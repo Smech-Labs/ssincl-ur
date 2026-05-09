@@ -1,0 +1,10 @@
+phase = "scaffolding"
+api_stable = false
+spec = "docs/components/triggers-core.md"
+progress_pct = 60
+last_updated = "2026-05-09"
+notes = "Crate scaffolded as pure data: TriggerRule, PathPattern, Command, SandboxSpec types; tiny segment-aware glob matcher (* segment-bounded, ** segment-spanning); default_ruleset with all 14 documented rules; affected_rules selecting rules-by-changed-paths in input order with per-rule deduplication. Three rules in the design table take a runtime parameter (gtk-update-icon-cache <theme>, semodule -i <file>, install-info <file> dir); the data here carries the static prefix and the runner is expected to append the per-match argument. Deferred: TUF-signed loading of external rulesets, syscall allowlist on SandboxSpec, and a per-matched-dir command variant if the runner cannot do that bookkeeping itself."
+
+[blockers]
+internal = []
+external = []

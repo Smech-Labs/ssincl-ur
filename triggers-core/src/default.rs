@@ -1,0 +1,154 @@
+//! Default trigger ruleset.
+//!
+//! Mirrors the table in `docs/design/triggers.md` verbatim. New entries here
+//! require an RFC -- this is data, not a place to add behavior.
+//!
+//! Three rules in the design table take a parameter that the runner
+//! resolves at execution time (`gtk-update-icon-cache <theme>`,
+//! `semodule -i <file>`, `install-info <file> dir`). Their `command` here
+//! is the static prefix; the runner appends the per-match argument when it
+//! dispatches. Runner-side parameter handling is tracked in the
+//! triggers-runner spec.
+
+use std::time::Duration;
+
+use crate::rule::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn default_ruleset() -> Vec<TriggerRule> {
+    vec![
+        rule(
+            "ldconfig",
+            &["/usr/lib*/lib*.so*"],
+            "/usr/sbin/ldconfig",
+            &[],
+            &["/usr"],
+            &["/etc/ld.so.cache", "/etc/ld.so.cache~"],
+        ),
+        rule(
+            "depmod",
+            &["/usr/lib/modules/*"],
+            "/usr/sbin/depmod",
+            &["-a"],
+            &["/usr/lib/modules"],
+            &["/usr/lib/modules"],
+        ),
+        rule(
+            "gtk-update-icon-cache",
+            &["/usr/share/icons/**"],
+            "/usr/bin/gtk-update-icon-cache",
+            &[],
+            &["/usr/share/icons"],
+            &["/usr/share/icons"],
+        ),
+        rule(
+            "update-desktop-database",
+            &["/usr/share/applications/**"],
+            "/usr/bin/update-desktop-database",
+            &[],
+            &["/usr/share/applications"],
+            &["/usr/share/applications"],
+        ),
+        rule(
+            "update-mime-database",
+            &["/usr/share/mime/**"],
+            "/usr/bin/update-mime-database",
+            &["/usr/share/mime"],
+            &["/usr/share/mime"],
+            &["/usr/share/mime"],
+        ),
+        rule(
+            "glib-compile-schemas",
+            &["/usr/share/glib-2.0/schemas/**"],
+            "/usr/bin/glib-compile-schemas",
+            &["/usr/share/glib-2.0/schemas"],
+            &["/usr/share/glib-2.0/schemas"],
+            &["/usr/share/glib-2.0/schemas"],
+        ),
+        rule(
+            "mandb",
+            &["/usr/share/man/**"],
+            "/usr/bin/mandb",
+            &["-q"],
+            &["/usr/share/man"],
+            &["/var/cache/man"],
+        ),
+        rule(
+            "fc-cache",
+            &["/usr/share/fonts/**"],
+            "/usr/bin/fc-cache",
+            &["-f"],
+            &["/usr/share/fonts"],
+            &["/usr/lib/fontconfig/cache", "/var/cache/fontconfig"],
+        ),
+        rule(
+            "update-ca-trust",
+            &["/etc/pki/ca-trust/source/**"],
+            "/usr/bin/update-ca-trust",
+            &[],
+            &["/etc/pki/ca-trust"],
+            &["/etc/pki/ca-trust/extracted"],
+        ),
+        rule(
+            "dconf-update",
+            &["/usr/lib/dconf/db/**"],
+            "/usr/bin/dconf",
+            &["update"],
+            &["/usr/lib/dconf/db"],
+            &["/usr/lib/dconf/db"],
+        ),
+        rule(
+            "semodule",
+            &["/usr/share/selinux/packages/*.pp"],
+            "/usr/sbin/semodule",
+            &["-i"],
+            &["/usr/share/selinux"],
+            &["/etc/selinux"],
+        ),
+        rule(
+            "systemctl-daemon-reload",
+            &["/usr/lib/systemd/system/**"],
+            "/usr/bin/systemctl",
+            &["daemon-reload"],
+            &["/usr/lib/systemd"],
+            &[],
+        ),
+        rule(
+            "install-info",
+            &["/usr/share/info/**"],
+            "/usr/bin/install-info",
+            &[],
+            &["/usr/share/info"],
+            &["/usr/share/info/dir"],
+        ),
+        rule(
+            "texhash",
+            &["/var/lib/texmf/**"],
+            "/usr/bin/texhash",
+            &[],
+            &["/var/lib/texmf"],
+            &["/var/lib/texmf"],
+        ),
+    ]
+}
+
+fn rule(
+    name: &str,
+    watches: &[&str],
+    program: &str,
+    args: &[&str],
+    read_paths: &[&str],
+    write_paths: &[&str],
+) -> TriggerRule {
+    TriggerRule {
+        name: name.to_string(),
+        watch: watches.iter().map(|p| PathPattern::new(*p)).collect(),
+        command: Command::new(program, args.iter().map(|a| a.to_string()).collect()),
+        timeout: DEFAULT_TIMEOUT,
+        sandbox: SandboxSpec {
+            read_paths: read_paths.iter().map(|p| p.to_string()).collect(),
+            write_paths: write_paths.iter().map(|p| p.to_string()).collect(),
+        },
+    }
+}

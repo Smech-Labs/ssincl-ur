@@ -1,0 +1,12 @@
+[package]
+name = "triggers-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Trigger ruleset for urlinux: fixed (watch-glob, command) pairs that run after package transactions."
+
+[lib]
+
+[dependencies]
