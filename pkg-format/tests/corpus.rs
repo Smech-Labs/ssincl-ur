@@ -18,6 +18,8 @@ struct Vector {
     #[serde(default)]
     canonical_check: Option<String>,
     #[serde(default)]
+    canonical_sha256: Option<String>,
+    #[serde(default)]
     error_kind: Option<String>,
     #[serde(default)]
     notes: Option<String>,
@@ -120,6 +122,8 @@ fn corpus_happy_parses_and_round_trips() {
 
 #[test]
 fn corpus_canonical_round_trips_and_canonical_idempotent() {
+    use sha2::{Digest, Sha256};
+
     let index = load_index("canonical");
     for vec in &index.vectors {
         assert_eq!(vec.expect, "ok", "canonical vectors must expect ok");
@@ -140,6 +144,29 @@ fn corpus_canonical_round_trips_and_canonical_idempotent() {
             "canonical/{}: canonical_bytes is not idempotent",
             vec.file
         );
+
+        match (vec.canonical_check.as_deref(), &vec.canonical_sha256) {
+            (Some("pending"), _) | (None, _) => {
+                panic!(
+                    "canonical/{}: canonical_check must name a property and pin canonical_sha256",
+                    vec.file
+                );
+            }
+            (Some(_), None) => {
+                panic!(
+                    "canonical/{}: canonical_check is set but canonical_sha256 is missing",
+                    vec.file
+                );
+            }
+            (Some(_), Some(expected)) => {
+                let actual = format!("{:x}", Sha256::digest(&canon1));
+                assert_eq!(
+                    &actual, expected,
+                    "canonical/{}: canonical_bytes hash mismatch (expected {expected}, got {actual})",
+                    vec.file
+                );
+            }
+        }
     }
 }
 

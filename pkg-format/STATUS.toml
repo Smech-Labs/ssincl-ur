@@ -1,10 +1,11 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-format.md"
-progress_pct = 70
+progress_pct = 80
 last_updated = "2026-05-09"
 notes = """
-2026-05-09: Crate implementation + integration test suite.
+2026-05-09: Crate implementation, integration tests, and canonical-bytes
+byte-identity gate.
 
 Public API: Manifest, PackageHeader, PayloadRef, Deps, Drops, License,
 LicenseFileEntry, FileEntry { Regular, Symlink, Directory }, RegularFile,
@@ -15,7 +16,11 @@ sha256 / mode / path / subpkg / version / arch (allowlist), basic SPDX
 expression checker with grammar parsing. License.files accepts two on-the-wire
 shapes -- bare-path string and explicit { path, spdx } inline table -- and
 normalizes both to LicenseFileEntry at parse time; the canonical writer emits
-the explicit form. Canonical writer produces deterministic, idempotent output.
+the explicit form. Canonical writer produces deterministic output, is
+idempotent, and is now byte-identity-gated: canonical_check + canonical_sha256
+are pinned for all six canonical/ vectors and the corpus harness fails any
+canonical-bytes drift. examples/dump_canonical emits canonical_bytes(parse(file))
+to stdout for offline hash recomputation.
 
 Tests passing: 38 corpus fixtures (6 canonical + 12 happy + 20 malformed)
 driven by 4 harness tests in tests/corpus.rs, plus 16 integration tests in
@@ -24,12 +29,20 @@ tests/units.rs and 13 inline SPDX unit tests in src/spdx.rs.
 MVP checklist (docs/components/pkg-format.md):
   [x] schema fully parseable
   [x] >=30 fixtures (currently 38)
-  [~] round-trip fixtures: parse->write->parse semantic equality + canonical
-      writer idempotency are verified for every fixture; the byte-identity
-      gate on canonical fixtures (canonical_sha256 pinning) still pending.
+  [x] round-trip fixtures byte-identical: parse->write->parse semantic
+      equality + canonical idempotency for every fixture, plus pinned
+      canonical_sha256 enforced on all six canonical/ vectors.
   [ ] cargo-fuzz 24h no-crash run                  -- blocked: test-fuzz
   [ ] >=90% coverage                               -- blocked: test-coverage
   [ ] >=80% mutation kill rate                     -- blocked: test-mutation
+
+Unblocked follow-ups I can pick up here:
+  * Decide whether signature.public_key / signature.value shape checks
+    (64- and 128-char lowercase hex for ed25519) live here or in pkg-sign;
+    update docs/design/format.md and the malformed/ corpus accordingly.
+  * One-line doc comments on the public types.
+  * Re-evaluate api_stable once pkg-state and pkg-resolve start consuming
+    the types and the surface stops shifting.
 """
 
 [blockers]

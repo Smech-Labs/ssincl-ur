@@ -13,3 +13,6 @@ description = "TOML manifest schema, parser, writer, and canonical-bytes seriali
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+sha2 = "0.10"
