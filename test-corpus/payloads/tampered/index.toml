@@ -1,0 +1,28 @@
+# Tampered payload vectors. Each fails the integrity check at one of three
+# layers: zstd frame decode, tar extraction, or per-file sha256 verification
+# during streaming install.
+
+[[vector]]
+file          = "01-flip-zst-mid.tar.zst"
+description   = "valid 02-single-file with one byte mid-stream replaced with 0xff"
+expect        = "reject"
+sha256        = "276a620e4fd32b4e7be22590963f4a28559cdfece718f847dcd5bb68e5366ec1"
+mutation      = "zst-mid-byte"
+fails_at      = "outer-sha-or-zstd-decode"
+
+[[vector]]
+file          = "02-bad-magic.tar.zst"
+description   = "first 4 bytes (zstd magic 28 b5 2f fd) overwritten with 00 00 00 00"
+expect        = "reject"
+sha256        = "11253c048287b708be4086362a23f210dd6dfa06b6fe78cd15c8818269b4e232"
+mutation      = "zst-magic"
+fails_at      = "zstd-magic-check"
+
+[[vector]]
+file          = "03-content-mutation.tar.zst"
+description   = "rebuilt single-file payload where /usr/bin/hello contains 'hello WORLD' instead of 'hello world'"
+expect        = "reject"
+sha256        = "a32f3b5536c3266a7d105df5837b837836c5853d3ac5ba834cf93a2982938101"
+mutation      = "inner-file-content"
+fails_at      = "per-file-sha256"
+notes         = "outer payload sha doesn't match manifests/happy/02-single-regular-file.toml's [payload].sha256, AND the inner /usr/bin/hello sha mismatches the manifest's [[files]] entry; covers both the upfront-bind check and the streaming per-file check"

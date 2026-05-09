@@ -1,0 +1,23 @@
+# Truncated payload vectors. Each is cut off at a structural boundary so the
+# extractor errors out before committing any file to the install destination.
+
+[[vector]]
+file        = "01-truncated-zst.tar.zst"
+description = "valid 02-single-file with the last 8 bytes removed; zstd frame is incomplete"
+expect      = "reject"
+sha256      = "329e2f2296a37ed2f322e4474a49983c8cad5c8431d9a98bdb9f7082a720893b"
+fails_at    = "zstd-frame-incomplete"
+
+[[vector]]
+file        = "02-truncated-tar.tar.zst"
+description = "zstd-compressed tar with the trailing 1024-byte end-of-archive marker dropped"
+expect      = "reject"
+sha256      = "37afe537b7669c3818816f54595449cb1908ad97a74204f5d4cdb1fca6371a67"
+fails_at    = "tar-eof-marker-missing"
+
+[[vector]]
+file        = "03-empty-file.tar.zst"
+description = "zero-byte file; not a zstd stream at all"
+expect      = "reject"
+sha256      = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+fails_at    = "empty-input"

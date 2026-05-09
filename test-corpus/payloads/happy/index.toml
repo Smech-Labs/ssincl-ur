@@ -1,0 +1,33 @@
+# Happy-path payload vectors. Each is a tar.zst that decompresses cleanly,
+# extracts cleanly, and whose SHA-256 matches the manifest's [payload].sha256.
+#
+# The reference manifest in `manifest` lives under ../../manifests/happy/.
+# When pkg-payload is wired up, the harness pairs each payload with its
+# manifest and verifies both the outer payload sha and every inner per-file sha.
+
+[[vector]]
+file        = "01-empty.tar.zst"
+description = "empty tar wrapped in zstd; smallest possible payload"
+expect      = "ok"
+sha256      = "f48f754672632c91725ada3f8682aa76df7b5f9af9030aee219a27b2a3f326a3"
+size        = 22
+manifest    = "../../manifests/happy/01-minimal.toml"
+notes       = "the inner tar contains no entries; useful for testing zero-file install"
+
+[[vector]]
+file        = "02-single-file.tar.zst"
+description = "tar containing /usr/bin/hello (mode 0755, 11 bytes 'hello world')"
+expect      = "ok"
+sha256      = "79eae3f8dc764ecf55a041011d070a33c3b112c3ac480e8e721bd8a4f1995c0e"
+size        = 128
+manifest    = "../../manifests/happy/02-single-regular-file.toml"
+notes       = "inner /usr/bin/hello sha256 = b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9; reproducibly built (--owner=0 --group=0 --mtime fixed --sort=name)"
+
+[[vector]]
+file        = "03-multi-file-symlink.tar.zst"
+description = "tar with /usr/lib64/libfoo.so.2.4.1, a symlink libfoo.so.2 -> libfoo.so.2.4.1, and /usr/bin/foo"
+expect      = "ok"
+sha256      = "a13b7e4206797d9fa8cbc47993431865496beea1d23d4bd67fbf62b13fd85341"
+size        = 197
+manifest    = "../../manifests/happy/03-symlink.toml"
+notes       = "exercises symlink extraction; extractor must not dereference"
