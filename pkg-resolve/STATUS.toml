@@ -1,0 +1,10 @@
+phase = "implementation"
+api_stable = false
+spec = "docs/components/pkg-resolve.md"
+progress_pct = 35
+last_updated = "2026-05-09"
+notes = "Crate scaffolded with hand-rolled BFS resolver matching the spec's public API (Resolver, Goal, Closure, ResolutionError, PackageSpec). Handles Install/Remove/Upgrade/Hold goals, Requires/Provides/Conflicts via package-id and virtual-name lookups, RPM-style version constraints (>=, <=, =, !=, conjunctions), rpmvercmp-equivalent comparison with tilde/caret semantics. 28 unit/integration tests + 2 proptest harnesses (256 cases each) pass. Pending: resolvo SAT-based backend integration (currently sync hand-rolled BFS handles trivial graphs but not deep backtracking), multi-installable parallel-install support, dependent-cascade on remove, performance against ~70k-package graphs, coverage >=90% measurement, scale up proptest to >=10000 cases."
+
+[blockers]
+internal = []
+external = []
