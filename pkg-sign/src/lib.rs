@@ -107,8 +107,7 @@ impl Signature {
 
 pub fn sign(privkey: &PrivateKey, manifest: &Manifest) -> Signature {
     let bytes = signing_bytes(manifest);
-    let sk = SigningKey::from_bytes(&privkey.0);
-    Signature(sk.sign(&bytes).to_bytes())
+    sign_bytes(privkey, &bytes)
 }
 
 pub fn verify(pubkey: &PublicKey, manifest: &Manifest, sig: &Signature) -> Result<(), Error> {
@@ -116,9 +115,18 @@ pub fn verify(pubkey: &PublicKey, manifest: &Manifest, sig: &Signature) -> Resul
         return Err(Error::UnsupportedAlgorithm);
     }
     let bytes = signing_bytes(manifest);
+    verify_bytes(pubkey, &bytes, sig)
+}
+
+pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature {
+    let sk = SigningKey::from_bytes(&privkey.0);
+    Signature(sk.sign(bytes).to_bytes())
+}
+
+pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result<(), Error> {
     let vk = VerifyingKey::from_bytes(&pubkey.0).map_err(|_| Error::InvalidPublicKey)?;
     let dalek_sig = DalekSig::from_bytes(&sig.0);
-    vk.verify(&bytes, &dalek_sig)
+    vk.verify(bytes, &dalek_sig)
         .map_err(|_| Error::VerificationFailed)
 }
 
