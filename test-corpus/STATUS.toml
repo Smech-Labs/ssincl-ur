@@ -1,0 +1,39 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/test-corpus.md"
+progress_pct = 60
+last_updated = "2026-05-09"
+notes = """
+2026-05-09 (later): refreshed follow-ups against upstream state.
+  * pkg-format is implementing (70%) and its conformance suite passes
+    against this corpus; the canonicalizer exists. Canonical follow-up
+    is now \"pin canonical_sha256 on the six canonical/ fixtures and
+    flip canonical_check from 'pending' to the property names already
+    listed in the index\" -- no upstream block.
+  * pkg-sign is alpha (90%, MVP done). The remaining cross-vector work
+    (signed manifests paired with payloads, full chain) is blocked by
+    pkg-payload (still design), not pkg-sign.
+  * pkg-tuf is still design; tuf/ signatures stay placeholder until it
+    gains a signing helper.
+  * The corpus is now actively consumed -- pkg-format runs its tests
+    against these fixtures. Per CLAUDE.md, vector paths are stable from
+    here on. Do not rename or delete existing vectors; deprecate via
+    notes and add siblings instead.
+  * Open coordination question (decision blocker, not code): whether
+    signature.public_key / signature.value shape validation
+    (64-/128-char lowercase hex for ed25519) lives in pkg-format or
+    pkg-sign. The answer dictates whether new malformed/ vectors land
+    here or under signatures/.
+
+2026-05-09: initial corpus seeded.
+  * manifests: 12 happy + 20 malformed + 6 canonical (38 total, MVP gate >=30)
+  * signatures: 4 valid (RFC 8032) + 10 tampered + 6 wrong-key (20 total, MVP gate >=20)
+  * tuf: 6 valid-chain + 3 rollback + 2 freeze + 5 mix-and-match entries (10 attack vectors)
+  * payloads: 3 happy + 3 tampered + 3 truncated tar.zst seeds
+  Each leaf has an index.toml with documented expected outcomes; README
+  explains the addition process.
+"""
+
+[blockers]
+internal = ["pkg-payload", "pkg-tuf"]
+external = ["decision: signature.public_key/value shape validation -- pkg-format or pkg-sign?"]
