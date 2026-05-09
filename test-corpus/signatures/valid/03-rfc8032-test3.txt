@@ -1,0 +1,11 @@
+RFC 8032 Section 7.1, TEST 3.
+
+Two-byte message (0xaf 0x82).
+
+  pubkey  = fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025
+  message = af82
+  sig     = 6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5a
+            c3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027bec
+            eea1ec40a
+
+Verify must succeed.

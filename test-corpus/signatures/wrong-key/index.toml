@@ -1,0 +1,59 @@
+# Wrong-key Ed25519 signature vectors. The signature and message are valid
+# (RFC 8032 vectors) but the pubkey supplied to verify belongs to a different
+# vector or is structurally invalid. Verify must reject every entry.
+
+[[vector]]
+file           = "01-test1-with-test2-key.sig"
+description    = "RFC 8032 TEST 1 sig+msg verified with TEST 2's pubkey"
+expect         = "reject"
+pubkey         = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+message_file   = "01-test1-with-test2-key.msg"
+signature_file = "01-test1-with-test2-key.sig"
+substitution   = "test1-sig-with-test2-pubkey"
+
+[[vector]]
+file           = "02-test2-with-test1-key.sig"
+description    = "RFC 8032 TEST 2 sig+msg verified with TEST 1's pubkey"
+expect         = "reject"
+pubkey         = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+message_file   = "02-test2-with-test1-key.msg"
+signature_file = "02-test2-with-test1-key.sig"
+substitution   = "test2-sig-with-test1-pubkey"
+
+[[vector]]
+file           = "03-test3-with-sha-abc-key.sig"
+description    = "RFC 8032 TEST 3 sig+msg verified with SHA(abc) pubkey"
+expect         = "reject"
+pubkey         = "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
+message_file   = "03-test3-with-sha-abc-key.msg"
+signature_file = "03-test3-with-sha-abc-key.sig"
+substitution   = "test3-sig-with-sha-abc-pubkey"
+
+[[vector]]
+file           = "04-sha-abc-with-test3-key.sig"
+description    = "RFC 8032 SHA(abc) sig+msg verified with TEST 3's pubkey"
+expect         = "reject"
+pubkey         = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+message_file   = "04-sha-abc-with-test3-key.msg"
+signature_file = "04-sha-abc-with-test3-key.sig"
+substitution   = "sha-abc-sig-with-test3-pubkey"
+
+[[vector]]
+file           = "05-test1-with-zero-key.sig"
+description    = "RFC 8032 TEST 1 sig+msg verified with all-zero 32-byte pubkey"
+expect         = "reject"
+pubkey         = "0000000000000000000000000000000000000000000000000000000000000000"
+message_file   = "05-test1-with-zero-key.msg"
+signature_file = "05-test1-with-zero-key.sig"
+substitution   = "all-zero-pubkey"
+notes          = "exercises the parser/verifier path for a degenerate (low-order or identity) point"
+
+[[vector]]
+file           = "06-test1-with-allones-key.sig"
+description    = "RFC 8032 TEST 1 sig+msg verified with all-0xff 32-byte pubkey"
+expect         = "reject"
+pubkey         = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+message_file   = "06-test1-with-allones-key.msg"
+signature_file = "06-test1-with-allones-key.sig"
+substitution   = "all-ones-pubkey"
+notes          = "the all-ones byte string is not a valid Ed25519 point encoding; pubkey decode must fail or verify must reject"

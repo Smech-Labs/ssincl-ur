@@ -1,0 +1,11 @@
+RFC 8032 Section 7.1, TEST 1.
+
+Empty message; canonical Ed25519 test vector.
+
+  pubkey  = d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+  message = (empty)
+  sig     = e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e0652249
+            01555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe2465514143
+            8e7a100b
+
+Verify must succeed.

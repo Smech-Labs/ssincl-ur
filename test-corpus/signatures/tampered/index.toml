@@ -1,0 +1,93 @@
+# Tampered Ed25519 signature vectors. Each is a valid RFC 8032 vector with one
+# byte mutated (in either the signature or the message), or with a structurally
+# malformed signature. Verify must reject every entry.
+
+[[vector]]
+file           = "01-test1-flip-sig-first.sig"
+description    = "RFC 8032 TEST 1 with first byte of signature flipped (e5 -> 65)"
+expect         = "reject"
+pubkey         = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+message_file   = "01-test1-flip-sig-first.msg"
+signature_file = "01-test1-flip-sig-first.sig"
+mutation       = "sig-byte-0"
+
+[[vector]]
+file           = "02-test1-flip-sig-last.sig"
+description    = "RFC 8032 TEST 1 with last byte of signature flipped (0b -> 0a)"
+expect         = "reject"
+pubkey         = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+message_file   = "02-test1-flip-sig-last.msg"
+signature_file = "02-test1-flip-sig-last.sig"
+mutation       = "sig-byte-63"
+
+[[vector]]
+file           = "03-test2-flip-msg.sig"
+description    = "RFC 8032 TEST 2 with message byte flipped (0x72 -> 0x73)"
+expect         = "reject"
+pubkey         = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+message_file   = "03-test2-flip-msg.msg"
+signature_file = "03-test2-flip-msg.sig"
+mutation       = "msg-byte-0"
+
+[[vector]]
+file           = "04-test2-flip-sig-first.sig"
+description    = "RFC 8032 TEST 2 with first byte of signature flipped"
+expect         = "reject"
+pubkey         = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+message_file   = "04-test2-flip-sig-first.msg"
+signature_file = "04-test2-flip-sig-first.sig"
+mutation       = "sig-byte-0"
+
+[[vector]]
+file           = "05-test3-flip-msg.sig"
+description    = "RFC 8032 TEST 3 with first message byte flipped (0xaf -> 0xbf)"
+expect         = "reject"
+pubkey         = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+message_file   = "05-test3-flip-msg.msg"
+signature_file = "05-test3-flip-msg.sig"
+mutation       = "msg-byte-0"
+
+[[vector]]
+file           = "06-test3-flip-sig-last.sig"
+description    = "RFC 8032 TEST 3 with last byte of signature flipped"
+expect         = "reject"
+pubkey         = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+message_file   = "06-test3-flip-sig-last.msg"
+signature_file = "06-test3-flip-sig-last.sig"
+mutation       = "sig-byte-63"
+
+[[vector]]
+file           = "07-sha-abc-flip-sig-first.sig"
+description    = "RFC 8032 TEST SHA(abc) with first byte of signature flipped"
+expect         = "reject"
+pubkey         = "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
+message_file   = "07-sha-abc-flip-sig-first.msg"
+signature_file = "07-sha-abc-flip-sig-first.sig"
+mutation       = "sig-byte-0"
+
+[[vector]]
+file           = "08-sha-abc-flip-msg-first.sig"
+description    = "RFC 8032 TEST SHA(abc) with first message byte flipped"
+expect         = "reject"
+pubkey         = "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
+message_file   = "08-sha-abc-flip-msg-first.msg"
+signature_file = "08-sha-abc-flip-msg-first.sig"
+mutation       = "msg-byte-0"
+
+[[vector]]
+file           = "09-test1-zero-sig.sig"
+description    = "test 1 message with all-zero 64-byte signature"
+expect         = "reject"
+pubkey         = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+message_file   = "09-test1-zero-sig.msg"
+signature_file = "09-test1-zero-sig.sig"
+mutation       = "sig-all-zero"
+
+[[vector]]
+file           = "10-test1-truncated-sig.sig"
+description    = "test 1 message with 63-byte truncated signature"
+expect         = "reject"
+pubkey         = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+message_file   = "10-test1-truncated-sig.msg"
+signature_file = "10-test1-truncated-sig.sig"
+mutation       = "sig-truncated"
