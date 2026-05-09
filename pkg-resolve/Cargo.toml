@@ -1,0 +1,17 @@
+[package]
+name = "pkg-resolve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Dependency resolver for urlinux: Requires/Provides/Conflicts/multi-installable closures over the package model."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
