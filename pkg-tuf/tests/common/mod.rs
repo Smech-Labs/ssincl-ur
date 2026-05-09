@@ -4,6 +4,7 @@ use pkg_sign::PrivateKey;
 use pkg_tuf::{
     MetaFile, RoleEntry, RoleName, Root, Signer, Snapshot, TargetFile, Targets, Timestamp, enroll,
 };
+use sha2::Digest;
 use std::collections::BTreeMap;
 
 pub fn signer_from_seed(seed: u8) -> Signer {
@@ -95,4 +96,100 @@ pub fn sample_timestamp() -> Timestamp {
         },
     );
     t
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let h = sha2::Sha256::digest(bytes);
+    hex::encode(h)
+}
+
+pub fn sha256_map(bytes: &[u8]) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    m.insert("sha256".to_string(), sha256_hex(bytes));
+    m
+}
+
+/// Build a fully signed and self-consistent chain at version 1: root enrols
+/// `signer` for all four roles; targets is signed; snapshot binds targets by
+/// version + length + sha256; timestamp binds snapshot the same way.
+pub fn build_chain(
+    signer: &Signer,
+    targets_version: u64,
+    snapshot_version: u64,
+    timestamp_version: u64,
+) -> (Root, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let root = fresh_root_single_signer(signer);
+
+    let mut targets = sample_targets();
+    targets.version = targets_version;
+    let targets_env = signer.sign_role(targets).unwrap();
+    let targets_bytes = targets_env.to_json_bytes().unwrap();
+
+    let mut snapshot = Snapshot::new(snapshot_version, future_expires());
+    snapshot.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: targets_version,
+            length: Some(targets_bytes.len() as u64),
+            hashes: Some(sha256_map(&targets_bytes)),
+        },
+    );
+    let snapshot_env = signer.sign_role(snapshot).unwrap();
+    let snapshot_bytes = snapshot_env.to_json_bytes().unwrap();
+
+    let mut timestamp = Timestamp::new(timestamp_version, future_expires());
+    timestamp.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: snapshot_version,
+            length: Some(snapshot_bytes.len() as u64),
+            hashes: Some(sha256_map(&snapshot_bytes)),
+        },
+    );
+    let timestamp_env = signer.sign_role(timestamp).unwrap();
+    let timestamp_bytes = timestamp_env.to_json_bytes().unwrap();
+
+    (root, timestamp_bytes, snapshot_bytes, targets_bytes)
+}
+
+/// Same as `build_chain` but the snapshot/timestamp meta entries omit
+/// length and hashes (TUF spec allows this -- only version is mandatory).
+pub fn build_chain_version_only(
+    signer: &Signer,
+    targets_version: u64,
+    snapshot_version: u64,
+    timestamp_version: u64,
+) -> (Root, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let root = fresh_root_single_signer(signer);
+
+    let mut targets = sample_targets();
+    targets.version = targets_version;
+    let targets_env = signer.sign_role(targets).unwrap();
+    let targets_bytes = targets_env.to_json_bytes().unwrap();
+
+    let mut snapshot = Snapshot::new(snapshot_version, future_expires());
+    snapshot.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: targets_version,
+            length: None,
+            hashes: None,
+        },
+    );
+    let snapshot_env = signer.sign_role(snapshot).unwrap();
+    let snapshot_bytes = snapshot_env.to_json_bytes().unwrap();
+
+    let mut timestamp = Timestamp::new(timestamp_version, future_expires());
+    timestamp.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: snapshot_version,
+            length: None,
+            hashes: None,
+        },
+    );
+    let timestamp_env = signer.sign_role(timestamp).unwrap();
+    let timestamp_bytes = timestamp_env.to_json_bytes().unwrap();
+
+    (root, timestamp_bytes, snapshot_bytes, targets_bytes)
 }
