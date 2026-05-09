@@ -1,0 +1,250 @@
+use pkg_format::{
+    Deps, DirectoryEntry, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
+    PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
+};
+use std::collections::BTreeMap;
+
+fn sample_manifest() -> Manifest {
+    let mut requires = BTreeMap::new();
+    requires.insert("glibc/main".into(), ">=2.38".into());
+    requires.insert("libzstd/libs".into(), ">=1.5".into());
+
+    let mut provides = BTreeMap::new();
+    provides.insert("libgcc_s.so.1".into(), ProvideAttrs {});
+    provides.insert("libstdc++.so.6".into(), ProvideAttrs {});
+
+    Manifest {
+        package: PackageHeader {
+            name: "gcc".into(),
+            subpkg: "libs".into(),
+            version: "13.2.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            size: 12345678,
+        },
+        deps: Deps {
+            requires,
+            provides,
+            conflicts: BTreeMap::new(),
+        },
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "GPL-3.0-or-later WITH GCC-exception-3.1".into(),
+            files: vec![LicenseFileEntry {
+                path: "/usr/lib64/libgcc_s.so.1".into(),
+                spdx: "GPL-3.0-or-later WITH GCC-exception-3.1".into(),
+            }],
+        },
+        files: vec![
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/lib64/libgcc_s.so".into(),
+                target: "libgcc_s.so.1".into(),
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/lib64/libgcc_s.so.1".into(),
+                mode: 0o755,
+                sha256: "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999"
+                    .into(),
+                size: 123456,
+            }),
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr/share/doc/libgcc".into(),
+                mode: 0o755,
+            }),
+        ],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "0011223344556677889900112233445566778899001122334455667788990011"
+                .into(),
+            value: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".into(),
+        },
+    }
+}
+
+#[test]
+fn round_trip_constructed_manifest() {
+    let m = sample_manifest();
+    let bytes = pkg_format::write(&m);
+    let parsed = pkg_format::parse(&bytes).expect("parses");
+    assert_eq!(m, parsed);
+}
+
+#[test]
+fn write_is_byte_idempotent() {
+    let m = sample_manifest();
+    let a = pkg_format::write(&m);
+    let parsed = pkg_format::parse(&a).expect("parses");
+    let b = pkg_format::write(&parsed);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn canonical_bytes_equal_write() {
+    let m = sample_manifest();
+    assert_eq!(pkg_format::write(&m), pkg_format::canonical_bytes(&m));
+}
+
+#[test]
+fn parse_rejects_non_utf8() {
+    let bad = b"\xff\xff\xff".to_vec();
+    let err = pkg_format::parse(&bad).expect_err("must fail");
+    assert!(err.to_string().contains("UTF-8"), "got: {err}");
+}
+
+#[test]
+fn special_characters_are_escaped_in_strings() {
+    let mut m = sample_manifest();
+    m.signature.value = "weird \"quoted\" \\ \n line".into();
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        s.contains(r#"value = "weird \"quoted\" \\ \n line""#),
+        "bad escape; got: {s}"
+    );
+    let parsed = pkg_format::parse(&bytes).expect("re-parses");
+    assert_eq!(m.signature.value, parsed.signature.value);
+}
+
+#[test]
+fn key_quoting_for_paths_with_slash() {
+    let m = sample_manifest();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    assert!(s.contains("\"glibc/main\" = \">=2.38\""));
+    assert!(s.contains("\"libgcc_s.so.1\" = {}"));
+}
+
+#[test]
+fn provides_emitted_as_empty_inline_tables() {
+    let m = sample_manifest();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    assert!(s.contains("\"libgcc_s.so.1\" = {}\n"));
+    assert!(s.contains("\"libstdc++.so.6\" = {}\n"));
+}
+
+#[test]
+fn mode_round_trip_preserves_high_bits() {
+    let mut m = sample_manifest();
+    for f in &mut m.files {
+        if let FileEntry::Regular(r) = f {
+            r.mode = 0o4755;
+        }
+    }
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    assert!(s.contains(r#"mode = "4755""#), "got: {s}");
+    let parsed = pkg_format::parse(&bytes).expect("parses");
+    let got_mode = parsed.files.iter().find_map(|f| {
+        if let FileEntry::Regular(r) = f {
+            if r.path == "/usr/lib64/libgcc_s.so.1" {
+                return Some(r.mode);
+            }
+        }
+        None
+    });
+    assert_eq!(got_mode, Some(0o4755));
+}
+
+#[test]
+fn empty_drops_emit_only_section_headers() {
+    let m = sample_manifest();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    let stack = "[drops.sysusers]\n[drops.tmpfiles]\n[drops.preset]\n";
+    assert!(
+        s.contains(stack),
+        "expected stacked empty drop headers; got slice from output:\n{s}"
+    );
+}
+
+#[test]
+fn populated_drops_emit_filename_to_content_pairs() {
+    let mut m = sample_manifest();
+    m.drops.sysusers.insert(
+        "zoo.conf".into(),
+        "u zookeeper - 'zk' /var/lib/zookeeper".into(),
+    );
+    m.drops
+        .tmpfiles
+        .insert("aardvark.conf".into(), "d /run/aardvark 0755 root root -".into());
+    let bytes = pkg_format::write(&m);
+    let parsed = pkg_format::parse(&bytes).expect("re-parses");
+    assert_eq!(
+        parsed.drops.sysusers.get("zoo.conf").map(String::as_str),
+        Some("u zookeeper - 'zk' /var/lib/zookeeper")
+    );
+    assert_eq!(
+        parsed.drops.tmpfiles.get("aardvark.conf").map(String::as_str),
+        Some("d /run/aardvark 0755 root root -")
+    );
+}
+
+#[test]
+fn license_files_emitted_as_inline_table_array() {
+    let m = sample_manifest();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    assert!(
+        s.contains("files = [\n    { path = \"/usr/lib64/libgcc_s.so.1\", spdx = \"GPL-3.0-or-later WITH GCC-exception-3.1\" },\n]"),
+        "license.files inline-table array malformed; got: {s}"
+    );
+}
+
+#[test]
+fn empty_license_files_renders_as_empty_array() {
+    let mut m = sample_manifest();
+    m.license.files.clear();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    assert!(s.contains("files = []\n"));
+    assert!(!s.contains("files = [\n"));
+}
+
+#[test]
+fn duplicate_files_rejected_at_parse() {
+    let bytes = include_bytes!("../../test-corpus/manifests/malformed/10-duplicate-file-path.toml");
+    let err = pkg_format::parse(bytes).expect_err("must reject");
+    assert!(err.to_string().contains("duplicate"), "got: {err}");
+}
+
+#[test]
+fn line_column_reported_for_invalid_toml() {
+    let bytes = include_bytes!("../../test-corpus/manifests/malformed/13-truncated.toml");
+    let err = pkg_format::parse(bytes).expect_err("must reject");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("line") && msg.contains("column"),
+        "expected line/column in error, got: {msg}"
+    );
+}
+
+#[test]
+fn file_entry_path_accessor_matches_variant() {
+    let f1 = FileEntry::Regular(RegularFile {
+        path: "/a".into(),
+        mode: 0o644,
+        sha256: "0".repeat(64),
+        size: 0,
+    });
+    let f2 = FileEntry::Symlink(SymlinkEntry {
+        path: "/b".into(),
+        target: "x".into(),
+    });
+    let f3 = FileEntry::Directory(DirectoryEntry {
+        path: "/c".into(),
+        mode: 0o755,
+    });
+    assert_eq!(f1.path(), "/a");
+    assert_eq!(f2.path(), "/b");
+    assert_eq!(f3.path(), "/c");
+}
+
+#[test]
+fn arch_must_be_in_supported_list() {
+    let mut m = sample_manifest();
+    m.package.arch = "vax".into();
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("vax is not supported");
+    assert!(err.to_string().contains("arch"), "got: {err}");
+}
