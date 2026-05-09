@@ -1,0 +1,93 @@
+//! Default ruleset structural checks. The acceptance criterion is "matches
+//! the documented table"; these tests pin the rule names, watch patterns,
+//! and command programs so accidental drift fails CI rather than silently
+//! changing what runs after every transaction.
+
+use triggers_core::default_ruleset;
+
+#[test]
+fn ruleset_has_expected_count() {
+    let r = default_ruleset();
+    // 14 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 14);
+}
+
+#[test]
+fn rule_names_are_unique() {
+    let r = default_ruleset();
+    let mut names: Vec<&str> = r.iter().map(|x| x.name.as_str()).collect();
+    names.sort();
+    let len = names.len();
+    names.dedup();
+    assert_eq!(names.len(), len, "duplicate rule names found");
+}
+
+#[test]
+fn each_rule_has_at_least_one_watch_and_a_program() {
+    for r in default_ruleset() {
+        assert!(!r.watch.is_empty(), "rule {} has no watch patterns", r.name);
+        assert!(!r.command.program.is_empty(), "rule {} has empty program", r.name);
+    }
+}
+
+#[test]
+fn programs_are_absolute_paths() {
+    // Triggers run in a sandbox without inheriting $PATH; the binary must
+    // be specified absolutely.
+    for r in default_ruleset() {
+        assert!(
+            r.command.program.starts_with('/'),
+            "rule {}: program {} is not absolute",
+            r.name,
+            r.command.program
+        );
+    }
+}
+
+#[test]
+fn timeouts_are_nonzero() {
+    for r in default_ruleset() {
+        assert!(
+            !r.timeout.is_zero(),
+            "rule {} has zero timeout",
+            r.name
+        );
+    }
+}
+
+#[test]
+fn pinned_rules_present() {
+    let r = default_ruleset();
+    let names: Vec<&str> = r.iter().map(|x| x.name.as_str()).collect();
+    for required in [
+        "ldconfig",
+        "depmod",
+        "gtk-update-icon-cache",
+        "update-desktop-database",
+        "update-mime-database",
+        "glib-compile-schemas",
+        "mandb",
+        "fc-cache",
+        "update-ca-trust",
+        "dconf-update",
+        "semodule",
+        "systemctl-daemon-reload",
+        "install-info",
+        "texhash",
+    ] {
+        assert!(
+            names.contains(&required),
+            "missing required rule: {required}"
+        );
+    }
+}
+
+#[test]
+fn ldconfig_pattern_matches_a_real_library_path() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let ldc = r.iter().find(|x| x.name == "ldconfig").unwrap();
+    assert!(ldc.matches_path(&PathBuf::from("/usr/lib/libc.so.6")));
+    assert!(ldc.matches_path(&PathBuf::from("/usr/lib64/libpthread.so.0")));
+    assert!(!ldc.matches_path(&PathBuf::from("/usr/share/foo")));
+}

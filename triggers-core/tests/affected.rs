@@ -1,0 +1,111 @@
+//! affected_rules: changed-path -> rule selection. Order matches the input
+//! ruleset; each rule appears at most once even when multiple changed paths
+//! match it (de-dup of work is the runner's concern, not the data layer's).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule, affected_rules, default_ruleset};
+
+fn rule(name: &str, pat: &str) -> TriggerRule {
+    TriggerRule {
+        name: name.to_string(),
+        watch: vec![PathPattern::new(pat)],
+        command: Command::new("/bin/true", vec![]),
+        timeout: Duration::from_secs(5),
+        sandbox: SandboxSpec::default(),
+    }
+}
+
+#[test]
+fn empty_changed_set_selects_no_rules() {
+    let rules = default_ruleset();
+    let v = affected_rules(&rules, &[]);
+    assert!(v.is_empty());
+}
+
+#[test]
+fn single_library_change_selects_only_ldconfig() {
+    let rules = default_ruleset();
+    let changed = vec![PathBuf::from("/usr/lib/libfoo.so.1")];
+    let v = affected_rules(&rules, &changed);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].name, "ldconfig");
+}
+
+#[test]
+fn unrelated_path_selects_nothing() {
+    let rules = default_ruleset();
+    let changed = vec![PathBuf::from("/var/tmp/scratch")];
+    let v = affected_rules(&rules, &changed);
+    assert!(v.is_empty());
+}
+
+#[test]
+fn multiple_changed_paths_select_multiple_rules() {
+    let rules = default_ruleset();
+    let changed = vec![
+        PathBuf::from("/usr/share/applications/foo.desktop"),
+        PathBuf::from("/usr/share/man/man1/foo.1.gz"),
+        PathBuf::from("/usr/lib/systemd/system/foo.service"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert!(names.contains(&"update-desktop-database"));
+    assert!(names.contains(&"mandb"));
+    assert!(names.contains(&"systemctl-daemon-reload"));
+    assert_eq!(names.len(), 3);
+}
+
+#[test]
+fn rule_appears_once_even_when_many_paths_match_it() {
+    let rules = default_ruleset();
+    let changed = vec![
+        PathBuf::from("/usr/share/icons/hicolor/16x16/apps/a.png"),
+        PathBuf::from("/usr/share/icons/hicolor/32x32/apps/b.png"),
+        PathBuf::from("/usr/share/icons/Adwaita/cursors/c"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].name, "gtk-update-icon-cache");
+}
+
+#[test]
+fn output_order_matches_input_ruleset_order() {
+    let rules = vec![
+        rule("a", "/x/**"),
+        rule("b", "/y/**"),
+        rule("c", "/z/**"),
+    ];
+    let changed = vec![
+        PathBuf::from("/z/foo"),
+        PathBuf::from("/x/bar"),
+        PathBuf::from("/y/baz"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "b", "c"]);
+}
+
+#[test]
+fn rule_with_multiple_watches_fires_if_any_matches() {
+    let mut r = rule("multi", "/a/**");
+    r.watch.push(PathPattern::new("/b/**"));
+    let rules = vec![r];
+    let v = affected_rules(&rules, &[PathBuf::from("/b/zzz")]);
+    assert_eq!(v.len(), 1);
+}
+
+#[test]
+fn selinux_module_change_selects_semodule_with_extension_match() {
+    let rules = default_ruleset();
+    let changed = vec![PathBuf::from("/usr/share/selinux/packages/foo.pp")];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert!(names.contains(&"semodule"));
+    // Non-.pp file in same dir must not fire semodule.
+    let changed2 = vec![PathBuf::from("/usr/share/selinux/packages/README")];
+    let v2 = affected_rules(&rules, &changed2);
+    let names2: Vec<&str> = v2.iter().map(|r| r.name.as_str()).collect();
+    assert!(!names2.contains(&"semodule"));
+}
