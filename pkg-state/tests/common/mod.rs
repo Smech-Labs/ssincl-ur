@@ -1,0 +1,71 @@
+use std::collections::BTreeMap;
+
+use pkg_format::{
+    Deps, DirectoryEntry, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
+    PackageHeader, PayloadRef, RegularFile, Signature, SymlinkEntry,
+};
+
+const HEX64_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const HEX64_B: &str = "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999";
+const HEX64_PK: &str = "0011223344556677889900112233445566778899001122334455667788990011";
+const HEX128_SIG: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+pub fn manifest(name: &str, subpkg: &str, files: Vec<FileEntry>) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: HEX64_A.into(),
+            size: 1024,
+        },
+        deps: Deps {
+            requires: BTreeMap::new(),
+            provides: BTreeMap::new(),
+            conflicts: BTreeMap::new(),
+        },
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![LicenseFileEntry {
+                path: "/usr/share/licenses/foo/LICENSE".into(),
+                spdx: "MIT".into(),
+            }],
+        },
+        files,
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: HEX64_PK.into(),
+            value: HEX128_SIG.into(),
+        },
+    }
+}
+
+pub fn regular(path: &str) -> FileEntry {
+    FileEntry::Regular(RegularFile {
+        path: path.into(),
+        mode: 0o644,
+        sha256: HEX64_B.into(),
+        size: 100,
+    })
+}
+
+pub fn symlink(path: &str, target: &str) -> FileEntry {
+    FileEntry::Symlink(SymlinkEntry {
+        path: path.into(),
+        target: target.into(),
+    })
+}
+
+pub fn dir(path: &str) -> FileEntry {
+    FileEntry::Directory(DirectoryEntry {
+        path: path.into(),
+        mode: 0o755,
+    })
+}
