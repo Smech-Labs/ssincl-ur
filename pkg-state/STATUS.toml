@@ -1,0 +1,10 @@
+phase = "implementation"
+api_stable = false
+spec = "docs/components/pkg-state.md"
+progress_pct = 25
+last_updated = "2026-05-09"
+notes = "Crate scaffolded; State open/list/get/owner_of, Transaction add/remove/commit/rollback with atomic rename, in-memory path index from manifests on open. 12 unit tests + 1 proptest invariant harness pass. TODO: index persistence and cache-rebuild benchmark, fsync of parent directory, multi-installable handling, crash-recovery harness with subprocess SIGKILL, scale up proptest to >=10000 cases."
+
+[blockers]
+internal = []
+external = []

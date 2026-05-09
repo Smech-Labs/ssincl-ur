@@ -1,0 +1,163 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pkg_format::Manifest;
+
+use crate::{Error, MANIFEST_FILE, PackageId, State};
+
+static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub struct Transaction<'a> {
+    state: &'a mut State,
+    txn_dir: PathBuf,
+    adds: BTreeMap<PackageId, Manifest>,
+    removes: BTreeMap<PackageId, ()>,
+    finished: bool,
+}
+
+impl<'a> Transaction<'a> {
+    pub(crate) fn begin(state: &'a mut State) -> Result<Self, Error> {
+        let n = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let txn_dir = state
+            .staging_dir()
+            .join(format!("txn-{}-{}", std::process::id(), n));
+        fs::create_dir_all(&txn_dir).map_err(|e| Error::Io {
+            path: txn_dir.clone(),
+            source: e,
+        })?;
+        Ok(Self {
+            state,
+            txn_dir,
+            adds: BTreeMap::new(),
+            removes: BTreeMap::new(),
+            finished: false,
+        })
+    }
+
+    pub fn add(&mut self, manifest: Manifest) -> Result<(), Error> {
+        if self.finished {
+            return Err(Error::TransactionFinished);
+        }
+        let id = PackageId::from_manifest(&manifest);
+        if self.adds.contains_key(&id) {
+            return Err(Error::AlreadyStaged(id));
+        }
+
+        let staged_pkg_dir = self.txn_dir.join("add").join(&id.name).join(&id.subpkg);
+        fs::create_dir_all(&staged_pkg_dir).map_err(|e| Error::Io {
+            path: staged_pkg_dir.clone(),
+            source: e,
+        })?;
+
+        let manifest_path = staged_pkg_dir.join(MANIFEST_FILE);
+        let bytes = pkg_format::canonical_bytes(&manifest);
+        write_file_durably(&manifest_path, &bytes)?;
+
+        self.adds.insert(id, manifest);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &PackageId) -> Result<(), Error> {
+        if self.finished {
+            return Err(Error::TransactionFinished);
+        }
+        if !self.state.get(id).is_some() {
+            return Err(Error::NotInstalled(id.clone()));
+        }
+        self.removes.insert(id.clone(), ());
+        Ok(())
+    }
+
+    pub fn commit(mut self) -> Result<(), Error> {
+        if self.finished {
+            return Err(Error::TransactionFinished);
+        }
+        let installed = self.state.installed_dir();
+        let backup_root = self.txn_dir.join("backup");
+
+        let mut applied_removes = Vec::new();
+        for id in self.removes.keys() {
+            let target = installed.join(&id.name).join(&id.subpkg);
+            let backup = backup_root.join(&id.name).join(&id.subpkg);
+            if let Some(parent) = backup.parent() {
+                fs::create_dir_all(parent).map_err(|e| Error::Io {
+                    path: parent.to_path_buf(),
+                    source: e,
+                })?;
+            }
+            fs::rename(&target, &backup).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+            applied_removes.push(id.clone());
+        }
+
+        let mut applied_adds = Vec::new();
+        for id in self.adds.keys() {
+            let staged = self.txn_dir.join("add").join(&id.name).join(&id.subpkg);
+            let target = installed.join(&id.name).join(&id.subpkg);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| Error::Io {
+                    path: parent.to_path_buf(),
+                    source: e,
+                })?;
+            }
+            fs::rename(&staged, &target).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+            applied_adds.push(id.clone());
+        }
+
+        let added: Vec<(PackageId, Manifest)> = self
+            .adds
+            .iter()
+            .filter(|(id, _)| applied_adds.contains(id))
+            .map(|(id, m)| (id.clone(), m.clone()))
+            .collect();
+        self.state.apply_committed(added, applied_removes);
+
+        let _ = fs::remove_dir_all(&self.txn_dir);
+        self.finished = true;
+        Ok(())
+    }
+
+    pub fn rollback(mut self) -> Result<(), Error> {
+        if self.finished {
+            return Err(Error::TransactionFinished);
+        }
+        fs::remove_dir_all(&self.txn_dir).map_err(|e| Error::Io {
+            path: self.txn_dir.clone(),
+            source: e,
+        })?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = fs::remove_dir_all(&self.txn_dir);
+        }
+    }
+}
+
+fn write_file_durably(path: &std::path::Path, bytes: &[u8]) -> Result<(), Error> {
+    let mut f = File::create(path).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    f.write_all(bytes).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    f.sync_all().map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
+}
