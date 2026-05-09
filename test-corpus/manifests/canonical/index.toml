@@ -1,0 +1,59 @@
+# Canonical-bytes serialization vectors. Each `file` is an input that is
+# *semantically* equivalent to the canonical form but differs in surface syntax
+# (key ordering, whitespace, comments, integer notation, etc.).
+#
+# The harness verifies three properties per vector:
+#   - parse(canonical_bytes(parse(input))) is semantically equal to parse(input)
+#   - canonical_bytes is idempotent: applying it twice produces identical bytes
+#   - sha256(canonical_bytes(parse(input))) == canonical_sha256 (byte-identity)
+#
+# canonical_check is set to the property name the vector exists to defend.
+# canonical_sha256 pins the exact bytes the canonicalizer must produce.
+
+[[vector]]
+file             = "01-key-ordering.toml"
+description      = "keys within tables in non-canonical order"
+expect           = "ok"
+canonical_check  = "stable-key-order"
+canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+property         = "stable-key-order"
+
+[[vector]]
+file             = "02-whitespace-noise.toml"
+description      = "extra inline whitespace and blank lines around tables"
+expect           = "ok"
+canonical_check  = "whitespace-normalization"
+canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+property         = "whitespace-normalization"
+
+[[vector]]
+file             = "03-comment-stripping.toml"
+description      = "top-level, inline, and block comments must be stripped"
+expect           = "ok"
+canonical_check  = "comments-stripped"
+canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+property         = "comments-stripped"
+
+[[vector]]
+file             = "04-number-formatting.toml"
+description      = "hex (0x01) and underscore-separated (1_000_000) integers"
+expect           = "ok"
+canonical_check  = "decimal-integer-only"
+canonical_sha256 = "2ef47aa3f6c9cbe197073a209f453abb2b5b7364146de4f0be23f361019acb14"
+property         = "decimal-integer-only"
+
+[[vector]]
+file             = "05-array-of-tables-order.toml"
+description      = "[[files]] entries given in non-path-sorted order"
+expect           = "ok"
+canonical_check  = "files-sorted-by-path"
+canonical_sha256 = "b378acdb447d0abc5fdfe6ca06bf7d6a8a0533f5d2c318a74818ee440910c1e0"
+property         = "files-sorted-by-path"
+
+[[vector]]
+file             = "06-trailing-whitespace.toml"
+description      = "two trailing newlines instead of canonical single trailing newline"
+expect           = "ok"
+canonical_check  = "single-trailing-newline"
+canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+property         = "single-trailing-newline"

@@ -1,0 +1,64 @@
+# Happy-path manifest vectors. Each must parse successfully and survive a
+# parse -> write -> parse round-trip with semantic equality.
+
+[[vector]]
+file        = "01-minimal.toml"
+description = "smallest valid manifest: no deps, no files, no drops"
+expect      = "ok"
+
+[[vector]]
+file        = "02-single-regular-file.toml"
+description = "one regular file with mode/sha256/size"
+expect      = "ok"
+
+[[vector]]
+file        = "03-symlink.toml"
+description = "soname chain expressed as two symlinks pointing at a regular file"
+expect      = "ok"
+notes       = "exercises [[files]] with type='symlink' and target only"
+
+[[vector]]
+file        = "04-directory-entry.toml"
+description = "directory entry plus regular file inside the directory"
+expect      = "ok"
+
+[[vector]]
+file        = "05-multi-installable.toml"
+description = "kernel-style multi-installable package"
+expect      = "ok"
+notes       = "[multi-installable].enabled = true; provides 'kernel'"
+
+[[vector]]
+file        = "06-many-deps.toml"
+description = "package with six requires entries and two provides"
+expect      = "ok"
+
+[[vector]]
+file        = "07-with-conflicts.toml"
+description = "package declaring conflicts against alternative implementations"
+expect      = "ok"
+
+[[vector]]
+file        = "08-with-drops.toml"
+description = "all three [drops.*] tables populated (sysusers, tmpfiles, preset)"
+expect      = "ok"
+
+[[vector]]
+file        = "09-per-file-license.toml"
+description = "[license].files inline-table array; per-file SPDX from askalono"
+expect      = "ok"
+
+[[vector]]
+file        = "10-arch-aarch64.toml"
+description = "arch=aarch64; same shape as 01-minimal otherwise"
+expect      = "ok"
+
+[[vector]]
+file        = "11-arch-noarch.toml"
+description = "arch=noarch; architecture-independent payload"
+expect      = "ok"
+
+[[vector]]
+file        = "12-subpkg-libs.toml"
+description = "subpkg=libs; provides multiple sonames"
+expect      = "ok"

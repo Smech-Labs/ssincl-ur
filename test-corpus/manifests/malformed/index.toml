@@ -1,0 +1,123 @@
+# Malformed manifest vectors. Each must fail parsing with the named error_kind.
+# error_kind values are advisory until pkg-format defines its public Error enum;
+# treat them as a contract the parser implementation must honor.
+
+[[vector]]
+file        = "01-empty.toml"
+description = "zero-byte input"
+expect      = "error"
+error_kind  = "empty-input"
+
+[[vector]]
+file        = "02-not-toml.toml"
+description = "valid JSON, not TOML"
+expect      = "error"
+error_kind  = "syntax"
+
+[[vector]]
+file        = "03-missing-package-name.toml"
+description = "[package] table missing required 'name' field"
+expect      = "error"
+error_kind  = "missing-required-field"
+
+[[vector]]
+file        = "04-missing-payload-sha.toml"
+description = "[payload] table missing required 'sha256' field"
+expect      = "error"
+error_kind  = "missing-required-field"
+
+[[vector]]
+file        = "05-bad-mode-string.toml"
+description = "file mode given as 'rwxr-xr-x' instead of octal '0755'"
+expect      = "error"
+error_kind  = "bad-mode-format"
+
+[[vector]]
+file        = "06-symlink-with-sha.toml"
+description = "type=symlink with sha256 set; symlinks have no payload bytes"
+expect      = "error"
+error_kind  = "symlink-with-sha"
+
+[[vector]]
+file        = "07-symlink-without-target.toml"
+description = "type=symlink missing required 'target' field"
+expect      = "error"
+error_kind  = "symlink-missing-target"
+
+[[vector]]
+file        = "08-unknown-arch.toml"
+description = "arch='vax'; not in the supported set"
+expect      = "error"
+error_kind  = "unknown-arch"
+
+[[vector]]
+file        = "09-version-not-string.toml"
+description = "version given as TOML float 1.0 instead of string '1.0.0'"
+expect      = "error"
+error_kind  = "type-mismatch"
+
+[[vector]]
+file        = "10-duplicate-file-path.toml"
+description = "two [[files]] entries with the same path"
+expect      = "error"
+error_kind  = "duplicate-file-path"
+
+[[vector]]
+file        = "11-bad-spdx.toml"
+description = "license.spdx is not a parseable SPDX expression"
+expect      = "error"
+error_kind  = "bad-spdx"
+
+[[vector]]
+file        = "12-negative-payload-size.toml"
+description = "payload.size = -1; sizes are unsigned"
+expect      = "error"
+error_kind  = "negative-size"
+
+[[vector]]
+file        = "13-truncated.toml"
+description = "input cut off mid-string before [payload] table"
+expect      = "error"
+error_kind  = "syntax"
+
+[[vector]]
+file        = "14-unknown-top-level.toml"
+description = "unknown top-level table [surprise]; strict parsing rejects unknowns"
+expect      = "error"
+error_kind  = "unknown-field"
+
+[[vector]]
+file        = "15-bad-sha-length.toml"
+description = "payload.sha256 is 8 hex chars; sha256 requires 64"
+expect      = "error"
+error_kind  = "bad-hash-length"
+
+[[vector]]
+file        = "16-missing-signature-value.toml"
+description = "[signature] table missing required 'value' field"
+expect      = "error"
+error_kind  = "missing-required-field"
+
+[[vector]]
+file        = "17-unknown-signature-algo.toml"
+description = "signature.algorithm = 'rsa-sha256'; only ed25519 is accepted"
+expect      = "error"
+error_kind  = "unknown-signature-algo"
+
+[[vector]]
+file        = "18-unknown-payload-algo.toml"
+description = "payload.algorithm = 'tar.gz'; only tar.zst is accepted"
+expect      = "error"
+error_kind  = "unknown-payload-algo"
+
+[[vector]]
+file        = "19-relative-file-path.toml"
+description = "[[files]].path = 'usr/bin/hello'; absolute paths required"
+expect      = "error"
+error_kind  = "relative-path"
+
+[[vector]]
+file        = "20-bad-utf8.bin"
+description = "raw bytes that are not valid UTF-8"
+expect      = "error"
+error_kind  = "bad-utf8"

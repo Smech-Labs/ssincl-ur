@@ -1,0 +1,38 @@
+[package]
+name    = "hello"
+subpkg  = "main"
+version = "1.0.0"
+release = 1
+arch    = "x86_64"
+
+[payload]
+sha256    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+size      = 0
+algorithm = "tar.zst"
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "MIT"
+files = []
+
+[[files]]
+path   = "usr/bin/hello"
+type   = "regular"
+mode   = "0755"
+sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+size   = 13
+
+[signature]
+algorithm  = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"

@@ -1,0 +1,45 @@
+[package]
+name    = "sendmail-compat"
+subpkg  = "main"
+version = "1.0.0"
+release = 1
+arch    = "x86_64"
+
+[payload]
+sha256    = "8a7c8d2186f7c0d7d5cb40f7e5a1baee6f78ad2b35c5e8d6b6a6e7c5d4b3a2f1"
+size      = 1024
+algorithm = "tar.zst"
+
+[deps.requires]
+
+[deps.provides]
+"sendmail" = {}
+
+[deps.conflicts]
+"postfix/main" = "*"
+"exim/main"    = "*"
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+
+[drops.tmpfiles]
+
+[drops.preset]
+
+[license]
+spdx  = "MIT"
+files = []
+
+[[files]]
+path   = "/usr/sbin/sendmail"
+type   = "regular"
+mode   = "0755"
+sha256 = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603"
+size   = 1024
+
+[signature]
+algorithm  = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007"

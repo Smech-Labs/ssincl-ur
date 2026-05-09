@@ -1,0 +1,60 @@
+[package]
+name    = "mixed-license"
+subpkg  = "main"
+version = "1.0.0"
+release = 1
+arch    = "x86_64"
+
+[payload]
+sha256    = "c0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1"
+size      = 2048
+algorithm = "tar.zst"
+
+[deps.requires]
+
+[deps.provides]
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+
+[drops.tmpfiles]
+
+[drops.preset]
+
+[license]
+spdx  = "Apache-2.0 AND MIT AND BSD-3-Clause"
+files = [
+    { path = "/usr/bin/mixed",            spdx = "Apache-2.0" },
+    { path = "/usr/lib/libmixed.so",      spdx = "MIT" },
+    { path = "/usr/share/doc/mixed/LICENSE", spdx = "BSD-3-Clause" },
+]
+
+[[files]]
+path   = "/usr/bin/mixed"
+type   = "regular"
+mode   = "0755"
+sha256 = "1100000000000000000000000000000000000000000000000000000000000011"
+size   = 1024
+
+[[files]]
+path   = "/usr/lib/libmixed.so"
+type   = "regular"
+mode   = "0755"
+sha256 = "2200000000000000000000000000000000000000000000000000000000000022"
+size   = 1024
+
+[[files]]
+path   = "/usr/share/doc/mixed/LICENSE"
+type   = "regular"
+mode   = "0644"
+sha256 = "3300000000000000000000000000000000000000000000000000000000000033"
+size   = 1024
+
+[signature]
+algorithm  = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009"

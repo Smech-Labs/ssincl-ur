@@ -1,0 +1,54 @@
+[package]
+name    = "libfoo"
+subpkg  = "libs"
+version = "2.4.1"
+release = 3
+arch    = "x86_64"
+
+[payload]
+sha256    = "abf7aad6438836dbe526aa231abde2aa5d27c739d7e8c9ce3e9d11d4cae6fbf6"
+size      = 8192
+algorithm = "tar.zst"
+
+[deps.requires]
+"glibc/main" = ">=2.38"
+
+[deps.provides]
+"libfoo.so.2" = {}
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+
+[drops.tmpfiles]
+
+[drops.preset]
+
+[license]
+spdx  = "LGPL-3.0-or-later"
+files = []
+
+[[files]]
+path   = "/usr/lib64/libfoo.so.2.4.1"
+type   = "regular"
+mode   = "0755"
+sha256 = "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"
+size   = 8000
+
+[[files]]
+path   = "/usr/lib64/libfoo.so.2"
+type   = "symlink"
+target = "libfoo.so.2.4.1"
+
+[[files]]
+path   = "/usr/lib64/libfoo.so"
+type   = "symlink"
+target = "libfoo.so.2"
+
+[signature]
+algorithm  = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003"
