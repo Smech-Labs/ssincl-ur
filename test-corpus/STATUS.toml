@@ -1,9 +1,18 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/test-corpus.md"
-progress_pct = 60
+progress_pct = 65
 last_updated = "2026-05-09"
 notes = """
+2026-05-09 (later still): added pubkeys/ category.
+  * pubkeys/happy: 5 vectors (4 RFC 8032 pubkeys + 1 uppercase variant)
+  * pubkeys/malformed: 8 vectors (empty, non-hex, too-short, too-long,
+    odd-length, 0x-prefix, internal-whitespace, trailing-newline)
+  * Driven by the test-fuzz pkg-sign-decode-pubkey harness; each file is
+    the literal byte sequence fed to pkg_sign::decode_pubkey -- no
+    trailing newline on happy entries.
+  * README and component spec now list pubkeys/ in the layout diagram.
+
 2026-05-09 (later): refreshed follow-ups against upstream state.
   * pkg-format is implementing (70%) and its conformance suite passes
     against this corpus; the canonicalizer exists. Canonical follow-up

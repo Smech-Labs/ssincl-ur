@@ -1,0 +1,32 @@
+# Happy-path Ed25519 public-key vectors. Each file holds exactly the bytes
+# fed to pkg_sign::decode_pubkey -- no trailing newline, no surrounding
+# whitespace. decode_pubkey must return Ok for every entry.
+#
+# Vectors 01-04 are the public keys from RFC 8032 Section 7.1 test vectors.
+# See ../../signatures/valid/index.toml for the matching messages and sigs.
+
+[[vector]]
+file        = "01-rfc8032-test1.txt"
+description = "RFC 8032 TEST 1 public key"
+expect      = "ok"
+
+[[vector]]
+file        = "02-rfc8032-test2.txt"
+description = "RFC 8032 TEST 2 public key"
+expect      = "ok"
+
+[[vector]]
+file        = "03-rfc8032-test3.txt"
+description = "RFC 8032 TEST 3 public key"
+expect      = "ok"
+
+[[vector]]
+file        = "04-rfc8032-sha-abc.txt"
+description = "RFC 8032 TEST SHA(abc) / TEST 1024 public key"
+expect      = "ok"
+
+[[vector]]
+file        = "05-uppercase.txt"
+description = "TEST 1 public key in uppercase hex; hex::decode is case-insensitive"
+expect      = "ok"
+notes       = "encode_pubkey emits lowercase, but the parser must accept either case"

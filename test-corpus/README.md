@@ -7,8 +7,8 @@ given the corpus.
 This is not a Rust crate. It is consumed by other crates' test suites:
 
 - `pkg-format`  -- `manifests/`
-- `pkg-sign`    -- `signatures/`
-- `pkg-tuf`     -- `tuf/`
+- `pkg-sign`    -- `signatures/`, `pubkeys/`
+- `pkg-tuf`     -- `tuf/` (and `pubkeys/` once root-key encoding lands)
 - `pkg-payload` -- `payloads/`
 - `pkg-tar`     -- payload + manifest combinations
 
@@ -24,6 +24,9 @@ test-corpus/
 |   +-- valid/        verify must succeed
 |   +-- tampered/     bit-flipped sigs / messages; verify must reject
 |   +-- wrong-key/    sig + key + message disagree; verify must reject
++-- pubkeys/
+|   +-- happy/        decode_pubkey must return Ok
+|   +-- malformed/    decode_pubkey must return the named Error variant
 +-- tuf/
 |   +-- valid-chains/         end-to-end chain accepted
 |   +-- attack-rollback/      old metadata replayed; client must reject
@@ -116,5 +119,5 @@ cargo test -p pkg-tuf    -- corpus
 cargo test -p pkg-payload -- corpus
 ```
 
-Continuous fuzzing seeds itself from `manifests/happy/` and `manifests/malformed/`
-via `test-fuzz`'s corpus management.
+Continuous fuzzing seeds itself from `manifests/{happy,malformed}/` and
+`pubkeys/{happy,malformed}/` via `test-fuzz`'s corpus management.

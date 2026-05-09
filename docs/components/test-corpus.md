@@ -25,6 +25,9 @@ test-corpus/
 |   +-- valid/
 |   +-- tampered/
 |   +-- wrong-key/
++-- pubkeys/
+|   +-- happy/
+|   +-- malformed/
 +-- tuf/
 |   +-- valid-chains/
 |   +-- attack-rollback/

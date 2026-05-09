@@ -1,0 +1,54 @@
+# Malformed Ed25519 public-key vectors. Each must fail decode_pubkey with
+# the named error_kind. error_kind values map to the InvalidPublicKey*
+# variants of pkg_sign::Error; treat them as a contract the parser
+# implementation must honor.
+
+[[vector]]
+file        = "01-empty.txt"
+description = "zero-byte input"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+notes       = "hex::decode of empty -> 0 bytes; 0 != 32 trips the length check"
+
+[[vector]]
+file        = "02-not-hex.txt"
+description = "ASCII text that contains non-hex characters"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+
+[[vector]]
+file        = "03-too-short.txt"
+description = "60 hex chars; decodes to 30 bytes, fails the 32-byte length check"
+expect      = "error"
+error_kind  = "invalid-public-key-length"
+
+[[vector]]
+file        = "04-too-long.txt"
+description = "66 hex chars; decodes to 33 bytes, fails the 32-byte length check"
+expect      = "error"
+error_kind  = "invalid-public-key-length"
+
+[[vector]]
+file        = "05-odd-length.txt"
+description = "63 hex chars; hex::decode rejects odd-length input"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+
+[[vector]]
+file        = "06-with-0x-prefix.txt"
+description = "0x prefix is not part of the wire format; the 'x' is non-hex"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+
+[[vector]]
+file        = "07-internal-whitespace.txt"
+description = "valid hex digits with an embedded space; whitespace is non-hex"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+
+[[vector]]
+file        = "08-trailing-newline.txt"
+description = "valid 64 hex chars followed by a single LF byte"
+expect      = "error"
+error_kind  = "invalid-public-key-encoding"
+notes       = "guards against accidentally trimming whitespace before decode"
