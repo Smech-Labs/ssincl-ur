@@ -1,0 +1,93 @@
+# Source code layout
+
+Two repo shapes, deliberately chosen for different scope:
+
+| Scope | Shape | Where |
+|---|---|---|
+| Toolchain (format, install, build, autobuilder, composition, triggers, ops, test infra) | **monorepo** | this repo (`urlinux`) |
+| Upstream package recipes (one per software project being packaged) | **polyrepo** -- one git repo per upstream | `urlinux-pkg-glibc`, `urlinux-pkg-gcc`, `urlinux-pkg-systemd`, ... (thousands at full scale) |
+
+No git submodules anywhere. The two scopes are linked by convention and tooling, not by submodule machinery.
+
+## Toolchain: monorepo
+
+The toolchain lives in this repository -- one git tree, one Cargo workspace, all ~48 component crates as siblings. See [`../dependency-graph.md`](../dependency-graph.md) for the component layout.
+
+### Why monorepo for the toolchain
+
+- **Tight coupling.** `pkg-format`'s types ripple through nearly every other crate. Refactoring the manifest schema requires updating consumers atomically; that's one PR in a monorepo, an N-PR coordination dance with submodules.
+- **Cargo workspace.** `cargo build --workspace`, `cargo test --workspace`, shared `[workspace.dependencies]` for pinned versions. None of this works cleanly across submodule boundaries.
+- **Single history.** One git log, one set of refs, one CI pipeline. Easier to navigate, bisect, and reason about.
+- **Solo / small-team stage.** Repository overhead per component is real; submodules amortize only when many independent maintainers actually exist. They don't yet.
+- **Precedent.** rust-lang/rust, tokio-rs/tokio, bytecodealliance/wasmtime, helix-editor/helix. The Rust ecosystem heavily favors workspace-monorepo for related crates, for these reasons.
+
+### What's in the toolchain monorepo
+
+Everything that ships *as* urlinux's tooling and core infrastructure:
+
+- The format / install / build / autobuilder / composition / triggers crates.
+- The CLI binary (`pkg-cli`).
+- Shared test infrastructure (`test-vm`, `test-fuzz`, `test-corpus`, `test-repro`, `test-mutation`, `test-coverage`).
+- Operational services (`upstream-watcher`, `signing-farm-controller`, `repo-server`, `pr-autobuilder-runner`, `removal-workflow`).
+- Frontends (`manifest-diff-ui`, `submission-ui`) -- TypeScript projects, not Cargo crates, but co-located here for atomic deploys with the backends they consume.
+- Documentation (`docs/`) -- design, components, dependency graph, governance, this file.
+
+What's NOT here: any individual upstream package's recipe.
+
+## Upstream package recipes: polyrepo (no submodules)
+
+Each upstream software project being packaged for urlinux gets its own git repo. Naming convention: `urlinux-pkg-<name>` (e.g., `urlinux-pkg-glibc`, `urlinux-pkg-systemd`, `urlinux-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
+
+```
+urlinux-pkg-<name>/
++-- sources.toml         # upstream URLs, hashes, version detection
++-- overrides.toml       # deltas: extra deps, env vars, manual phase overrides
++-- patches/
+|   +-- series           # ordered patch list with declared stages
+|   +-- 0001-*.patch
+|   +-- ...
++-- overrides.lua        # optional Lua escape hatch
++-- STATUS.toml          # phase, last-built version, blockers (same protocol as toolchain)
++-- README.md            # human-readable notes about this package
+```
+
+### Why polyrepo for upstream recipes
+
+- **Independent cadence.** Each upstream releases on its own schedule. Glibc has its rhythm; some niche library hasn't released in five years. Coupling thousands of unrelated cadences into one repo would be operational noise.
+- **Independent maintainership.** Different people will eventually own different package recipes. Per-repo permissions are the natural mechanism.
+- **Bot-driven updates.** The `upstream-watcher` opens PRs against per-upstream repos when upstream releases. PR-per-bump, isolated per package. Trivial to manage at scale.
+- **Per-upstream history is a useful changelog.** "When did we bump glibc to 2.40 and why?" answered by reading that one repo's git log. Not buried in a monorepo with thousands of unrelated commits per day.
+- **Scaling clones.** A maintainer working on one package clones one small repo, not the universe.
+
+### Why NOT submodules linking recipes into the monorepo
+
+- Submodules pin a SHA. Bumping any one upstream means a commit in the monorepo per upstream bump. Thousands of upstreams times bumps per week equals constant monorepo churn for zero informational gain.
+- Submodules are notoriously painful in practice (detached HEAD states, recursive clones, "did I update the submodule?" confusion, broken bisect).
+- The autobuilder doesn't need recipe repos to be physically inside the monorepo. It clones the recipe repo on demand during a build.
+- The bot infrastructure works fine without submodules. The `upstream-watcher` holds the registry of which recipe repos exist; that list lives in toolchain config and is the only "linkage" needed.
+
+## How the two scopes connect
+
+Loosely, by convention:
+
+- The toolchain monorepo defines the recipe schema (see [`autobuilder.md`](autobuilder.md): `sources.toml`, `overrides.toml`, patch series format, etc.).
+- Recipe repos follow that schema. The autobuilder validates conformance when it builds them; nonconformance fails CI on the recipe repo.
+- The `upstream-watcher` service holds the registry of recipe repos and what to poll for each.
+- Recipe repos do not depend on the toolchain as a submodule. They consume the toolchain via the published autobuilder binary or a pinned version reference.
+
+## What's deliberately not in this design
+
+- **Submodules.** Anywhere. The simplification is real: humans and tools never have to reason about submodule state.
+- **A `urlinux-monorepo-of-recipes` aggregator repo.** Tempting at small scale; at thousands of recipes it's unmanageable. The polyrepo registry pattern (a list of recipe repo URLs) scales better.
+- **Mirroring recipe repos into the toolchain.** Not done. Recipe repos are independently cloneable and don't need to be co-located.
+- **Per-component repos for the toolchain.** The toolchain crates stay as one repo for the reasons above. If a single component genuinely outgrows the workspace and needs independent release cadence (e.g., `pkg-lua` becomes a general-purpose Rust-Lua crate with its own users outside urlinux), it can be spun out then. That's a future migration, not a startup choice.
+
+## Future evolution
+
+If the toolchain monorepo grows uncomfortably large (>10k commits, >100 crates, slow CI), candidates for spinning out:
+
+- The frontends (`manifest-diff-ui`, `submission-ui`) -- different release cadence and skill set; natural seam.
+- `pkg-lua` -- if it gains adoption outside urlinux as a sandboxed-Lua-in-Rust binding.
+- `pkg-tuf` -- if it stabilizes and external projects want to depend on it.
+
+These are migrations to consider when there's real friction. Not preemptively.
