@@ -1,0 +1,306 @@
+use std::cmp::Ordering;
+
+use crate::error::ResolutionError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionConstraint {
+    Any,
+    All(Vec<Atom>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Atom {
+    pub op: Op,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl VersionConstraint {
+    pub fn parse(s: &str) -> Result<Self, ResolutionError> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed == "*" {
+            return Ok(VersionConstraint::Any);
+        }
+        let mut atoms = Vec::new();
+        for piece in trimmed.split(',') {
+            let piece = piece.trim();
+            if piece.is_empty() {
+                return Err(ResolutionError::BadConstraint(s.to_string()));
+            }
+            atoms.push(Atom::parse(piece)?);
+        }
+        Ok(VersionConstraint::All(atoms))
+    }
+
+    pub fn matches(&self, version: &str) -> bool {
+        match self {
+            VersionConstraint::Any => true,
+            VersionConstraint::All(atoms) => atoms.iter().all(|a| a.matches(version)),
+        }
+    }
+
+    pub const fn any() -> Self {
+        VersionConstraint::Any
+    }
+
+    pub fn exact(version: impl Into<String>) -> Self {
+        VersionConstraint::All(vec![Atom { op: Op::Eq, version: version.into() }])
+    }
+}
+
+impl std::fmt::Display for VersionConstraint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VersionConstraint::Any => write!(f, "*"),
+            VersionConstraint::All(atoms) => {
+                let parts: Vec<String> = atoms.iter().map(|a| a.to_string()).collect();
+                write!(f, "{}", parts.join(", "))
+            }
+        }
+    }
+}
+
+impl Atom {
+    fn parse(s: &str) -> Result<Self, ResolutionError> {
+        let bad = || ResolutionError::BadConstraint(s.to_string());
+        let bytes = s.as_bytes();
+        let (op, rest) = if s.starts_with(">=") {
+            (Op::Ge, &s[2..])
+        } else if s.starts_with("<=") {
+            (Op::Le, &s[2..])
+        } else if s.starts_with("==") {
+            (Op::Eq, &s[2..])
+        } else if s.starts_with("!=") {
+            (Op::Ne, &s[2..])
+        } else if !bytes.is_empty() && bytes[0] == b'>' {
+            (Op::Gt, &s[1..])
+        } else if !bytes.is_empty() && bytes[0] == b'<' {
+            (Op::Lt, &s[1..])
+        } else if !bytes.is_empty() && bytes[0] == b'=' {
+            (Op::Eq, &s[1..])
+        } else {
+            (Op::Eq, s)
+        };
+        let version = rest.trim();
+        if version.is_empty() {
+            return Err(bad());
+        }
+        Ok(Atom { op, version: version.to_string() })
+    }
+
+    pub fn matches(&self, version: &str) -> bool {
+        let ord = vercmp(version, &self.version);
+        match self.op {
+            Op::Eq => ord == Ordering::Equal,
+            Op::Ne => ord != Ordering::Equal,
+            Op::Lt => ord == Ordering::Less,
+            Op::Le => ord != Ordering::Greater,
+            Op::Gt => ord == Ordering::Greater,
+            Op::Ge => ord != Ordering::Less,
+        }
+    }
+}
+
+impl std::fmt::Display for Atom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let op = match self.op {
+            Op::Eq => "=",
+            Op::Ne => "!=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+        };
+        write!(f, "{}{}", op, self.version)
+    }
+}
+
+/// rpmvercmp-equivalent comparison. Handles numeric/alpha segmentation,
+/// tilde as pre-release (lower than nothing), and caret as post-release
+/// continuation (higher than nothing).
+pub fn vercmp(a: &str, b: &str) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    let mut ai = a.as_bytes();
+    let mut bi = b.as_bytes();
+
+    loop {
+        ai = trim_separators(ai);
+        bi = trim_separators(bi);
+
+        match (ai.first(), bi.first()) {
+            (None, None) => return Ordering::Equal,
+            (Some(&b'~'), Some(&b'~')) => {
+                ai = &ai[1..];
+                bi = &bi[1..];
+                continue;
+            }
+            (Some(&b'~'), _) => return Ordering::Less,
+            (_, Some(&b'~')) => return Ordering::Greater,
+            (Some(&b'^'), None) => return Ordering::Greater,
+            (None, Some(&b'^')) => return Ordering::Less,
+            (Some(&b'^'), Some(&b'^')) => {
+                ai = &ai[1..];
+                bi = &bi[1..];
+                continue;
+            }
+            (Some(&b'^'), _) => return Ordering::Less,
+            (_, Some(&b'^')) => return Ordering::Greater,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            _ => {}
+        }
+
+        let a_is_digit = ai[0].is_ascii_digit();
+        let b_is_digit = bi[0].is_ascii_digit();
+
+        if a_is_digit && !b_is_digit {
+            return Ordering::Greater;
+        }
+        if !a_is_digit && b_is_digit {
+            return Ordering::Less;
+        }
+
+        let (a_seg, a_rest) = take_segment(ai, a_is_digit);
+        let (b_seg, b_rest) = take_segment(bi, b_is_digit);
+
+        let ord = if a_is_digit {
+            cmp_numeric(a_seg, b_seg)
+        } else {
+            a_seg.cmp(b_seg)
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        ai = a_rest;
+        bi = b_rest;
+    }
+}
+
+fn trim_separators(s: &[u8]) -> &[u8] {
+    let mut i = 0;
+    while i < s.len() && !s[i].is_ascii_alphanumeric() && s[i] != b'~' && s[i] != b'^' {
+        i += 1;
+    }
+    &s[i..]
+}
+
+fn take_segment(s: &[u8], digit: bool) -> (&[u8], &[u8]) {
+    let mut i = 0;
+    while i < s.len() && s[i].is_ascii_alphanumeric() && s[i].is_ascii_digit() == digit {
+        i += 1;
+    }
+    (&s[..i], &s[i..])
+}
+
+fn cmp_numeric(a: &[u8], b: &[u8]) -> Ordering {
+    let a = strip_leading_zeros(a);
+    let b = strip_leading_zeros(b);
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn strip_leading_zeros(mut s: &[u8]) -> &[u8] {
+    while s.len() > 1 && s[0] == b'0' {
+        s = &s[1..];
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ord(a: &str, b: &str) -> Ordering {
+        vercmp(a, b)
+    }
+
+    #[test]
+    fn equal_versions() {
+        assert_eq!(ord("1.0", "1.0"), Ordering::Equal);
+        assert_eq!(ord("1.2.3", "1.2.3"), Ordering::Equal);
+    }
+
+    #[test]
+    fn numeric_comparison() {
+        assert_eq!(ord("1.0", "2.0"), Ordering::Less);
+        assert_eq!(ord("2.0", "1.0"), Ordering::Greater);
+        assert_eq!(ord("10.0", "9.0"), Ordering::Greater);
+        assert_eq!(ord("1.10", "1.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn leading_zeros_stripped() {
+        assert_eq!(ord("1.001", "1.1"), Ordering::Equal);
+    }
+
+    #[test]
+    fn alpha_lower_than_numeric_segment() {
+        assert_eq!(ord("1.0a", "1.0.1"), Ordering::Less);
+    }
+
+    #[test]
+    fn shorter_is_lower_when_otherwise_equal() {
+        assert_eq!(ord("1.0", "1.0.1"), Ordering::Less);
+    }
+
+    #[test]
+    fn tilde_is_pre_release() {
+        assert_eq!(ord("1.0~rc1", "1.0"), Ordering::Less);
+        assert_eq!(ord("1.0~rc1", "1.0~rc2"), Ordering::Less);
+        assert_eq!(ord("1.0~rc2", "1.0~rc1"), Ordering::Greater);
+    }
+
+    #[test]
+    fn caret_is_post_release() {
+        assert_eq!(ord("1.0", "1.0^post"), Ordering::Less);
+        assert_eq!(ord("1.0^post", "1.0"), Ordering::Greater);
+    }
+
+    #[test]
+    fn separator_is_irrelevant() {
+        assert_eq!(ord("1.0.0", "1-0-0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn parse_constraints() {
+        let c = VersionConstraint::parse(">=1.5").unwrap();
+        assert!(c.matches("1.5"));
+        assert!(c.matches("2.0"));
+        assert!(!c.matches("1.4"));
+
+        let c = VersionConstraint::parse(">=1.5, <2.0").unwrap();
+        assert!(c.matches("1.5"));
+        assert!(c.matches("1.99"));
+        assert!(!c.matches("2.0"));
+        assert!(!c.matches("1.4"));
+
+        let c = VersionConstraint::parse("*").unwrap();
+        assert!(c.matches("anything"));
+
+        let c = VersionConstraint::parse("").unwrap();
+        assert!(c.matches("anything"));
+    }
+
+    #[test]
+    fn parse_all_ops() {
+        for s in &["=1.0", "==1.0", "!=1.0", "<1.0", "<=1.0", ">1.0", ">=1.0", "1.0"] {
+            VersionConstraint::parse(s).unwrap();
+        }
+    }
+
+    #[test]
+    fn bad_constraints_rejected() {
+        assert!(VersionConstraint::parse(">=").is_err());
+        assert!(VersionConstraint::parse(">=1.0,").is_err());
+    }
+}
