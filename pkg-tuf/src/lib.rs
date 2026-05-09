@@ -7,7 +7,7 @@
 //! signing on top of the primitives in `pkg-sign`. The on-disk format is JSON;
 //! signatures cover canonical-JSON encoding of the `signed` body.
 //!
-//! Public surface (initial slice):
+//! Public surface:
 //!
 //! ```text
 //! Root, Targets, Snapshot, Timestamp -- typed role bodies
@@ -15,19 +15,22 @@
 //! Signer                             -- one private key, signs role bodies
 //! verify_role::<T>(&Root, &Signed<T>) -> Result<u32, Error>
 //! verify_root(&[u8], previous: Option<&Root>) -> Result<Root, Error>
+//! verify_chain(&Root, ts: &[u8], ss: &[u8], tg: &[u8]) -> Result<Verified, Error>
 //! ```
 //!
-//! Chain verification (root -> timestamp -> snapshot -> targets), root
-//! rotation, and freshness checks against a wall-clock are deferred to the
-//! next slice.
+//! Freshness (expiry against wall-clock) and rollback resistance against a
+//! previously-trusted state are caller responsibilities; they live in
+//! separate, narrower checks rather than baked into `verify_chain`.
 
 pub mod canonical_json;
+mod chain;
 mod envelope;
 mod error;
 mod keyid;
 mod role;
 mod sign;
 
+pub use chain::{Verified, verify_chain};
 pub use envelope::{Sig, Signed};
 pub use error::Error;
 pub use keyid::keyid_for;

@@ -60,4 +60,40 @@ pub enum Error {
 
     #[error("invalid version: must be >= 1, got {0}")]
     InvalidVersion(u64),
+
+    #[error("role {role} meta is missing required entry {filename}")]
+    MissingMetaEntry {
+        role: &'static str,
+        filename: &'static str,
+    },
+
+    #[error(
+        "role {role} meta[{filename}] declares version {expected} but {filename} body has version {got}"
+    )]
+    MetaVersionMismatch {
+        role: &'static str,
+        filename: &'static str,
+        expected: u64,
+        got: u64,
+    },
+
+    #[error(
+        "role {role} meta[{filename}] declares length {expected} but {filename} body is {got} bytes"
+    )]
+    MetaLengthMismatch {
+        role: &'static str,
+        filename: &'static str,
+        expected: u64,
+        got: u64,
+    },
+
+    #[error("role {role} meta[{filename}] {algorithm} hash mismatch")]
+    MetaHashMismatch {
+        role: &'static str,
+        filename: &'static str,
+        algorithm: String,
+    },
+
+    #[error("unsupported hash algorithm: {0}")]
+    UnsupportedHashAlgorithm(String),
 }
