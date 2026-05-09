@@ -1,0 +1,35 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/pkg-format.md"
+progress_pct = 50
+last_updated = "2026-05-09"
+notes = """
+2026-05-09: Crate scaffolded with first cut of types, parser, canonical
+writer, validators, and SPDX expression checker.
+
+Public API: Manifest, PackageHeader, PayloadRef, Deps, Drops, License,
+LicenseFileEntry, FileEntry { Regular, Symlink, Directory }, RegularFile,
+SymlinkEntry, DirectoryEntry, Signature, ProvideAttrs, MultiInstallable,
+SUPPORTED_ARCHES; functions parse / write / canonical_bytes. Strict TOML
+deserialization (deny_unknown_fields end to end), validators for
+sha256 / mode / path / subpkg / version / arch (allowlist). License.files
+accepts two on-the-wire shapes -- bare-path string and explicit
+{ path, spdx } inline table -- and normalizes both to LicenseFileEntry at
+parse time; the canonical writer emits the explicit form. Canonical writer
+produces deterministic, idempotent output.
+
+Tests: 13 inline SPDX unit tests in src/spdx.rs. Integration tests and
+conformance harness against test-corpus land separately.
+
+MVP checklist (docs/components/pkg-format.md):
+  [x] schema fully parseable
+  [ ] >=30 fixtures (deferred to integration-tests commit)
+  [ ] round-trip fixtures byte-identical
+  [ ] cargo-fuzz 24h no-crash run                  -- blocked: test-fuzz
+  [ ] >=90% coverage                               -- blocked: test-coverage
+  [ ] >=80% mutation kill rate                     -- blocked: test-mutation
+"""
+
+[blockers]
+internal = ["test-fuzz", "test-coverage", "test-mutation"]
+external = []

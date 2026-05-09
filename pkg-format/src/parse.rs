@@ -1,0 +1,303 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+
+use crate::{
+    Deps, DirectoryEntry, Drops, Error, FileEntry, License, LicenseFileEntry, Manifest,
+    MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
+    spdx, validate,
+};
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::NotUtf8)?;
+    let raw: RawManifest = toml::from_str(text)?;
+    raw.into_manifest()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    package: RawPackage,
+    payload: RawPayload,
+    #[serde(default)]
+    deps: RawDeps,
+    #[serde(rename = "multi-installable", default)]
+    multi_installable: RawMultiInstallable,
+    #[serde(default)]
+    drops: RawDrops,
+    license: RawLicense,
+    #[serde(rename = "files", default)]
+    files: Vec<RawFileEntry>,
+    signature: RawSignature,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPackage {
+    name: String,
+    subpkg: String,
+    version: String,
+    release: u32,
+    arch: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPayload {
+    algorithm: String,
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDeps {
+    #[serde(default)]
+    requires: BTreeMap<String, String>,
+    #[serde(default)]
+    provides: BTreeMap<String, RawProvide>,
+    #[serde(default)]
+    conflicts: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProvide {}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMultiInstallable {
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDrops {
+    #[serde(default)]
+    sysusers: BTreeMap<String, String>,
+    #[serde(default)]
+    tmpfiles: BTreeMap<String, String>,
+    #[serde(default)]
+    preset: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLicense {
+    spdx: String,
+    #[serde(default)]
+    files: Vec<RawLicenseFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawLicenseFile {
+    Detailed {
+        #[serde(flatten)]
+        inner: RawLicenseFileDetailed,
+    },
+    PathOnly(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLicenseFileDetailed {
+    path: String,
+    spdx: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum RawFileEntry {
+    #[serde(rename = "regular")]
+    Regular {
+        path: String,
+        mode: String,
+        sha256: String,
+        size: u64,
+    },
+    #[serde(rename = "symlink")]
+    Symlink { path: String, target: String },
+    #[serde(rename = "directory")]
+    Directory { path: String, mode: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSignature {
+    algorithm: String,
+    public_key: String,
+    value: String,
+}
+
+impl RawManifest {
+    fn into_manifest(self) -> Result<Manifest, Error> {
+        let package = self.package.into_typed()?;
+        let payload = self.payload.into_typed()?;
+        let deps = self.deps.into_typed();
+        let multi_installable = MultiInstallable {
+            enabled: self.multi_installable.enabled,
+        };
+        let drops = self.drops.into_typed();
+        let license = self.license.into_typed()?;
+
+        let mut files = Vec::with_capacity(self.files.len());
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for raw in self.files {
+            let entry = raw.into_typed()?;
+            if !seen.insert(entry.path().to_string()) {
+                return Err(Error::DuplicateFile(entry.path().to_string()));
+            }
+            files.push(entry);
+        }
+        files.sort_by(|a, b| a.path().cmp(b.path()));
+
+        let signature = self.signature.into_typed()?;
+
+        Ok(Manifest {
+            package,
+            payload,
+            deps,
+            multi_installable,
+            drops,
+            license,
+            files,
+            signature,
+        })
+    }
+}
+
+impl RawPackage {
+    fn into_typed(self) -> Result<PackageHeader, Error> {
+        validate::check_name("name", &self.name)?;
+        validate::check_subpkg(&self.subpkg)?;
+        validate::check_version(&self.version)?;
+        validate::check_arch(&self.arch)?;
+        Ok(PackageHeader {
+            name: self.name,
+            subpkg: self.subpkg,
+            version: self.version,
+            release: self.release,
+            arch: self.arch,
+        })
+    }
+}
+
+impl RawPayload {
+    fn into_typed(self) -> Result<PayloadRef, Error> {
+        if self.algorithm != "tar.zst" {
+            return Err(Error::UnsupportedPayloadAlgorithm(self.algorithm));
+        }
+        validate::check_sha256("payload.sha256", &self.sha256)?;
+        Ok(PayloadRef {
+            algorithm: self.algorithm,
+            sha256: self.sha256,
+            size: self.size,
+        })
+    }
+}
+
+impl RawDeps {
+    fn into_typed(self) -> Deps {
+        Deps {
+            requires: self.requires,
+            provides: self
+                .provides
+                .into_iter()
+                .map(|(k, _)| (k, ProvideAttrs {}))
+                .collect(),
+            conflicts: self.conflicts,
+        }
+    }
+}
+
+impl RawDrops {
+    fn into_typed(self) -> Drops {
+        Drops {
+            sysusers: self.sysusers,
+            tmpfiles: self.tmpfiles,
+            preset: self.preset,
+        }
+    }
+}
+
+impl RawLicense {
+    fn into_typed(self) -> Result<License, Error> {
+        spdx::check(&self.spdx)?;
+        let mut files = Vec::with_capacity(self.files.len());
+        let mut seen = BTreeSet::new();
+        for raw in self.files {
+            let (path, spdx) = match raw {
+                RawLicenseFile::Detailed { inner } => (inner.path, inner.spdx),
+                RawLicenseFile::PathOnly(p) => (p, self.spdx.clone()),
+            };
+            validate::check_absolute_path(
+                &format!("license.files[{path}].path"),
+                &path,
+            )?;
+            spdx::check(&spdx).map_err(|e| match e {
+                Error::InvalidPackageField { message, .. } => Error::InvalidPackageField {
+                    field: "license.files.spdx",
+                    message,
+                },
+                other => other,
+            })?;
+            if !seen.insert(path.clone()) {
+                return Err(Error::DuplicateFile(path));
+            }
+            files.push(LicenseFileEntry { path, spdx });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(License {
+            spdx: self.spdx,
+            files,
+        })
+    }
+}
+
+impl RawFileEntry {
+    fn into_typed(self) -> Result<FileEntry, Error> {
+        match self {
+            RawFileEntry::Regular {
+                path,
+                mode,
+                sha256,
+                size,
+            } => {
+                validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
+                let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
+                validate::check_sha256(&format!("files[{path}].sha256"), &sha256)?;
+                Ok(FileEntry::Regular(RegularFile {
+                    path,
+                    mode: mode_n,
+                    sha256,
+                    size,
+                }))
+            }
+            RawFileEntry::Symlink { path, target } => {
+                validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
+                validate::check_symlink_target(&format!("files[{path}].target"), &target)?;
+                Ok(FileEntry::Symlink(SymlinkEntry { path, target }))
+            }
+            RawFileEntry::Directory { path, mode } => {
+                validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
+                let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
+                Ok(FileEntry::Directory(DirectoryEntry { path, mode: mode_n }))
+            }
+        }
+    }
+}
+
+impl RawSignature {
+    fn into_typed(self) -> Result<Signature, Error> {
+        if self.algorithm != "ed25519" {
+            return Err(Error::UnsupportedSignatureAlgorithm(self.algorithm));
+        }
+        Ok(Signature {
+            algorithm: self.algorithm,
+            public_key: self.public_key,
+            value: self.value,
+        })
+    }
+}

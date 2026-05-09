@@ -1,0 +1,149 @@
+use crate::Error;
+
+pub(crate) fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Err(Error::InvalidPackageField {
+            field,
+            message: "must be non-empty".into(),
+        });
+    }
+    for c in s.chars() {
+        let ok = c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+');
+        if !ok {
+            return Err(Error::InvalidPackageField {
+                field,
+                message: format!("disallowed character {c:?}; allowed: [A-Za-z0-9._+-]"),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Err(Error::InvalidPackageField {
+            field: "subpkg",
+            message: "must be non-empty; use \"main\" for the default subpackage".into(),
+        });
+    }
+    for c in s.chars() {
+        let ok = c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/');
+        if !ok {
+            return Err(Error::InvalidPackageField {
+                field: "subpkg",
+                message: format!("disallowed character {c:?}; allowed: [A-Za-z0-9_/-]"),
+            });
+        }
+    }
+    if s.starts_with('/') || s.ends_with('/') || s.contains("//") {
+        return Err(Error::InvalidPackageField {
+            field: "subpkg",
+            message: "must not begin or end with '/' nor contain '//'".into(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn check_version(s: &str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Err(Error::InvalidPackageField {
+            field: "version",
+            message: "must be non-empty".into(),
+        });
+    }
+    for c in s.chars() {
+        if c.is_ascii_whitespace() || c.is_control() || c == '/' {
+            return Err(Error::InvalidPackageField {
+                field: "version",
+                message: format!("disallowed character {c:?}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_arch(s: &str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Err(Error::InvalidPackageField {
+            field: "arch",
+            message: "must be non-empty".into(),
+        });
+    }
+    if !crate::SUPPORTED_ARCHES.contains(&s) {
+        return Err(Error::InvalidPackageField {
+            field: "arch",
+            message: format!(
+                "unknown arch {s:?}; supported: {:?}",
+                crate::SUPPORTED_ARCHES
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_mode(context: &str, value: &str) -> Result<u32, Error> {
+    if value.len() != 4 {
+        return Err(Error::InvalidMode {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    let mut acc: u32 = 0;
+    for ch in value.chars() {
+        let digit = match ch {
+            '0'..='7' => ch as u32 - '0' as u32,
+            _ => {
+                return Err(Error::InvalidMode {
+                    context: context.into(),
+                    value: value.into(),
+                });
+            }
+        };
+        acc = acc * 8 + digit;
+    }
+    Ok(acc)
+}
+
+pub(crate) fn check_sha256(context: &str, value: &str) -> Result<(), Error> {
+    if value.len() != 64 {
+        return Err(Error::InvalidSha256 {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    for ch in value.chars() {
+        if !matches!(ch, '0'..='9' | 'a'..='f') {
+            return Err(Error::InvalidSha256 {
+                context: context.into(),
+                value: value.into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_absolute_path(context: &str, value: &str) -> Result<(), Error> {
+    if value.is_empty() || !value.starts_with('/') || value.contains("//") {
+        return Err(Error::InvalidPath {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    if value.contains('\0') {
+        return Err(Error::InvalidPath {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(Error::InvalidPath {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    Ok(())
+}
