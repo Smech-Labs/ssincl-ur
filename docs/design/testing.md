@@ -1,0 +1,50 @@
+# Testing strategy
+
+Extensive testing, effective full coverage. "Full coverage" is read as **every meaningful behavior exercised, every error path tested**, not literal 100% line coverage (the latter rewards padding for trivial getters and generated code).
+
+Aim for >=90% measured coverage, but the load-bearing thing is which test categories apply per component class.
+
+## Categories per component class
+
+| Component class | Required categories |
+|---|---|
+| Format / parsing (`pkg-format`, `pkg-payload`, `pkg-tar`, `pkg-tuf`) | Unit + round-trip + `cargo-fuzz` + conformance vectors. Fuzz runs continuously; corpus grows on every parser bug. |
+| State / install (`pkg-state`, `pkg-install`, `pkg-resolve`, `pkg-gc`) | Unit + proptest (random package graphs verify invariants) + VM integration (real kernel, real `/proc`, real fs) + crash-recovery (SIGKILL mid-transaction, verify state recoverable). |
+| Sandbox (`pkg-sandbox`) | Real-kernel escape tests -- every disallowed syscall, FS path, network call empirically blocked. Cannot be mocked. |
+| Build (`pkg-build`) | Reproducibility-as-CI-gate: every test build runs N times, byte-compared. Drift = block. |
+| Autobuilder probes | Per-probe corpus of representative upstreams. Detection precision + false-positive tests. End-to-end: probe -> classify -> emit -> byte-compare against expected manifest. |
+| Composition (`compose-*`) | Round-trip: compose -> mount/extract -> verify files present with correct hashes. `compose-disk`: actual qemu boot to login, not just successful compose. `compose-oci`: validate against spec. |
+| Crypto (`pkg-sign`, `pkg-tuf`) | Underlying-primitive test vectors + negative tests for every tampering case + key-rotation correctness + threshold-signing edge cases. |
+| CLI (`pkg-cli`) | Snapshot tests per subcommand against fixture state (`insta` or `trycmd`). |
+
+## Shared test infrastructure
+
+First-class infrastructure components, not optional:
+
+- **`test-vm`** -- qemu-based harness for kernel-touching tests. Snapshot-based for fast restore.
+- **`test-fuzz`** -- `cargo-fuzz` infrastructure; CI-scheduled fuzzing per parser; corpus management.
+- **`test-corpus`** -- conformance vectors shared across format/sign/tuf/payload; grows continuously.
+- **`test-repro`** -- reproducibility CI gate; rebuild touched packages N times, byte-compare.
+- **`test-mutation`** -- `cargo-mutants` integration; catches "covered but test would still pass if I delete the logic."
+- **`test-coverage`** -- `tarpaulin` or `llvm-cov`; CI enforcement per crate; trend tracking.
+
+## Anti-patterns to avoid
+
+- Tests of trivial getters/setters or generated parser tables. Pad coverage without value.
+- Tests that mirror the implementation. Rewriting the function as an assertion is false confidence.
+- Coverage as the sole quality signal. Pair with `cargo-mutants` to catch "covered but logic-deletable."
+- Snapshot tests without intent. Auto-accepting golden output silently regresses behavior.
+- Fuzzing without harness diversity. One fuzz target rarely covers the whole input space; one per parser entry point.
+
+## Categories that cannot be compromised regardless of timeline pressure
+
+- Fuzz on every parser.
+- Reproducibility-as-gate from week 1 of `pkg-build`.
+- Real-kernel escape tests for sandbox.
+- qemu-boot for `compose-disk`.
+
+These prevent classes of bugs that are nearly unfixable retroactively.
+
+## What gets cheaper later
+
+Front-loading testing pays off in **contributor onboarding**: a new probe author or composer contributor reads the test corpus to understand expected behavior. Tests double as executable spec. This compounds during the BDFL -> maintainer-team transition; the test suite is what proves a contributor's PR doesn't subtly break invariants.

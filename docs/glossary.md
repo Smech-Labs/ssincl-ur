@@ -1,0 +1,23 @@
+# Glossary
+
+Terminology used across Ur Linux design and code.
+
+| Term | Meaning |
+|---|---|
+| **autobuilder** | The pipeline that consumes an upstream tarball + nudges and produces signed `.pkg-meta` manifests. Replaces hand-written specs entirely. |
+| **classify rules** | Path-glob -> subpackage rules that turn build output into multiple subpackages (libs/devel/doc/etc.). |
+| **composition** | The phase that turns raw `.pkg-meta` + `.pkg-data` artifacts into a deployable shape (FHS install, slice, OCI image, disk image). |
+| **DT_NEEDED** | ELF dynamic-section entry naming a required shared library. The basis of GC-style remove safety. |
+| **erofs** | Read-only filesystem (kernel-mainline since 5.4) used as the on-disk format for slices. |
+| **FHS** | Filesystem Hierarchy Standard. Files live at standard paths (`/usr/bin`, `/usr/lib`, etc.). |
+| **GC** (in remove context) | Reference-counted removal safety: refuse to remove libraries while installed binaries, running processes, or loaded modules still need them. |
+| **manifest** | The TOML document inside `.pkg-meta`. Names, versions, deps, drops, per-file hashes, signature. |
+| **`.pkg-data`** | Payload tarball (tar.zst) for a package. Bound to manifest by SHA. |
+| **`.pkg-meta`** | TOML manifest + Ed25519 signature. Standalone after payload strip; becomes installed-state record. |
+| **`.pkgtar`** | Offline bundle: tar wrapping `pkg-meta` files, `data/` blobs, and a frozen TUF metadata snapshot. Self-verifying. |
+| **probe** | Build-system detector. Identifies cargo / cmake / meson / etc. and emits build-phase plan + claimed file set. |
+| **release** | Monotonic integer suffix on a version. Bumped when the same upstream tarball is repackaged with patches/template fixes. |
+| **slice** | An immutable, signed erofs artifact composed from a closure of packages. Mountable directly; stackable. |
+| **subpackage** | A path-component subdivision of a package (e.g., `gcc/libs`, `gcc/devel`). `main` is the default and always present. |
+| **trigger ruleset** | A fixed, system-owned set of (path-watched -> command) rules that regenerate caches after package changes. Replaces RPM scriptlets that did the same. |
+| **TUF** | The Update Framework. Specification for signed repository metadata supporting key rotation, role delegation, freshness guarantees. |

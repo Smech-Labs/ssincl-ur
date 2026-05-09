@@ -1,0 +1,68 @@
+# pkg-install
+
+**Layer:** Install
+**Sizing:** L (~8 weeks)
+**Status:** Not started
+
+## Purpose
+
+The transaction engine for install / remove / upgrade. Coordinates resolver output, payload extraction, drop application (sysusers/tmpfiles/preset/factory), trigger invocation, and state commit.
+
+## Position in architecture
+
+- **Depends on:** pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-runner.
+- **Depended on by:** compose-fhs, pkg-cli.
+
+## Public API surface (planned)
+
+```rust
+pub struct Engine {
+    state: State,
+    resolver: Resolver,
+    triggers: TriggersRunner,
+}
+
+pub fn open(state_root: &Path, repo: &RepoIndex) -> Result<Engine, Error>;
+
+impl Engine {
+    pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
+    pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error>;
+}
+
+pub struct Plan {
+    pub closure: Closure,
+    pub fetches: Vec<FetchSpec>,    // (.pkg-meta, .pkg-data) pairs to fetch
+    pub gc_checks: Vec<RemoveBlocker>,  // pre-flight blockers if any
+    pub estimated_disk: u64,
+}
+
+pub struct TxResult {
+    pub installed: Vec<PackageId>,
+    pub removed: Vec<PackageId>,
+    pub triggers_run: Vec<TriggerResult>,
+    pub needs_restart: Vec<NeedsRestart>,
+}
+```
+
+## Key invariants
+
+- Two-phase: plan, then apply. Plan is observable, reviewable, dry-runnable.
+- All fetches verified before any state mutation.
+- All payload extraction verified before commit.
+- Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
+- `--force` is the only way to override GC blockers.
+
+## Test requirements
+
+- **Unit:** plan generation across various goal shapes.
+- **VM integration:** real install/remove/upgrade on a Fedora VM with hand-rolled packages.
+- **Crash recovery:** SIGKILL at every transition point; verify state recovers to a coherent point.
+- **Property-based:** random goal sequences preserve invariants (no orphaned files, no dangling state).
+
+## Acceptance criteria for MVP
+
+- [ ] End-to-end install of a hand-rolled `.pkg-meta` + `.pkg-data` works on a Fedora VM.
+- [ ] Remove with GC checks blocks correctly; `--force` overrides.
+- [ ] Upgrade preserves invariants; needs-restart reports correctly.
+- [ ] Crash mid-transaction recovers cleanly.
+- [ ] Coverage >=90%; VM integration in CI.

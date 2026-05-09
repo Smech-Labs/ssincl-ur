@@ -1,0 +1,22 @@
+# Ur Linux -- Documentation
+
+A Linux distribution from first principles, designed in the open and built deliberately.
+
+The Ur Linux package system is layered: a build layer produces canonical raw artifacts (RPM-shaped, FHS-respecting, Rust-native, no Python anywhere), and a composition layer turns those into deployable shapes (FHS install, immutable slices, OCI images, bootable disk images). Authoring is automated by an "autobuilder" that consumes upstream tarballs and emits signed manifests directly -- humans write nudges, not specs.
+
+Single-person BDFL project, early design phase. The architecture and design choices are documented here so the work can be split into discrete components for parallel development as contributors arrive.
+
+## Documentation map
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) -- architectural summary; start here.
+- [`design/`](design/) -- established design choices, in topical chunks.
+- [`components/`](components/) -- per-component task specs, sized for individual assignment.
+- [`glossary.md`](glossary.md) -- terminology used throughout the project.
+
+## Status
+
+Design phase. No code yet. The Cargo workspace exists; component crates will be scaffolded as work begins on them.
+
+## License
+
+Apache-2.0 -- see [`../LICENSE`](../LICENSE).

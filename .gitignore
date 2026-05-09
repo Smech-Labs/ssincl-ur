@@ -1,0 +1,25 @@
+# Cargo
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Coverage (cargo-llvm-cov, tarpaulin)
+*.profraw
+*.profdata
+/coverage/
+/tarpaulin-report.html
+/cobertura.xml
+
+# Fuzzing (cargo-fuzz)
+**/fuzz/corpus/
+**/fuzz/artifacts/
+**/fuzz/coverage/
+
+# Mutation testing (cargo-mutants)
+**/mutants.out/
+
+# Editor / OS
+*.swp
+*.swo
+*~
+.DS_Store

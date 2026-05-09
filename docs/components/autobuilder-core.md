@@ -1,0 +1,56 @@
+# autobuilder-core
+
+**Layer:** Autobuilder
+**Sizing:** M (~5 weeks)
+**Status:** Not started
+
+## Purpose
+
+Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-probe) -> probe -> patch (build) -> build -> patch (post-build) -> classify -> emit signed manifests. Reads the per-upstream git tree (`sources.toml`, `overrides.toml`, `patches/`, optional `overrides.lua`).
+
+## Position in architecture
+
+- **Depends on:** pkg-format, pkg-build, pkg-sign, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch, all autobuilder probes.
+- **Depended on by:** pr-autobuilder-runner, signing-farm-controller.
+
+## Public API surface (planned)
+
+```rust
+pub struct UpstreamTree {
+    pub root: PathBuf,
+    pub sources: SourcesToml,
+    pub overrides: OverridesToml,
+    pub patches: PatchSeries,
+    pub lua: Option<LuaScript>,
+}
+
+pub fn run(tree: &UpstreamTree, signing_key: Option<&PrivateKey>) -> Result<BuildResult, Error>;
+
+pub struct BuildResult {
+    pub manifests: Vec<Manifest>,           // one per emitted subpackage
+    pub payloads: Vec<(PathBuf, Vec<u8>)>,  // (path, bytes) for each .pkg-data
+    pub warnings: Vec<Warning>,
+}
+```
+
+## Key invariants
+
+- Sources fetched once, hash-verified before unpack.
+- All probes run; their owned-file sets must not overlap (overlap = error, override resolves).
+- Classify pass divides staging output into subpackages by path-glob rules.
+- License discovery via askalono produces aggregate + per-file SPDX.
+- Output manifests are deterministic given the same inputs (reproducibility).
+
+## Test requirements
+
+- **Unit:** per-stage logic.
+- **Integration:** end-to-end against >=10 representative upstream projects (autotools, cmake, meson, cargo, multi-source, polyglot).
+- **Reproducibility:** running the autobuilder twice on the same inputs produces byte-identical outputs.
+- **Probe-conflict handling:** overlapping probe outputs surface clearly; overrides resolve.
+
+## Acceptance criteria for MVP
+
+- [ ] Pipeline runs end-to-end against >=10 hand-curated upstream projects.
+- [ ] Output is reproducible.
+- [ ] Probe overlap conflicts surface clearly.
+- [ ] Coverage >=90%.
