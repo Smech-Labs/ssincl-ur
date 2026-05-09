@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/malformed/04-too-long.txt

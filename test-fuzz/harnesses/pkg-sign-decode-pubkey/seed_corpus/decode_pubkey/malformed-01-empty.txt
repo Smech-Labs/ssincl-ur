@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/malformed/01-empty.txt

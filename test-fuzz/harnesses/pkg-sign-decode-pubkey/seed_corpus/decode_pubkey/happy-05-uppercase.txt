@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/happy/05-uppercase.txt

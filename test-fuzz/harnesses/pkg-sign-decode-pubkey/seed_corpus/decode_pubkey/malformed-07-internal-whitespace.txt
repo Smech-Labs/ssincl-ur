@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/malformed/07-internal-whitespace.txt

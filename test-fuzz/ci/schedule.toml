@@ -24,3 +24,12 @@ seed_corpus     = "harnesses/pkg-format-parse/seed_corpus/parse_manifest"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_format::parse on TOML manifest bytes."
+
+[[harness]]
+id              = "pkg-sign-decode-pubkey"
+crate           = "harnesses/pkg-sign-decode-pubkey"
+target          = "decode_pubkey"
+seed_corpus     = "harnesses/pkg-sign-decode-pubkey/seed_corpus/decode_pubkey"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_sign::decode_pubkey on hex-string inputs (UTF-8 only)."

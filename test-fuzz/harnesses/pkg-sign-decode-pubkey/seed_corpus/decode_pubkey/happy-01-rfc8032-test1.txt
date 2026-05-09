@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/happy/01-rfc8032-test1.txt

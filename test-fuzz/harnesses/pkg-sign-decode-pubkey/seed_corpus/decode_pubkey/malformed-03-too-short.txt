@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/malformed/03-too-short.txt

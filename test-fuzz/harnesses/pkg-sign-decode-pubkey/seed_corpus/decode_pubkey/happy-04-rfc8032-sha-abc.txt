@@ -1,0 +1,1 @@
+../../../../../test-corpus/pubkeys/happy/04-rfc8032-sha-abc.txt

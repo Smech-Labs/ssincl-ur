@@ -1,9 +1,23 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
-progress_pct = 25
+progress_pct = 35
 last_updated = "2026-05-09"
 notes = """
+2026-05-09 (later): pkg-sign-decode-pubkey harness added. Second parser
+entry point covered: pkg_sign::decode_pubkey on hex strings.
+
+  harnesses/pkg-sign-decode-pubkey/
+    Cargo.toml                       (cargo-fuzz crate, own [workspace])
+    fuzz_targets/decode_pubkey.rs    (UTF-8 gate, then decode_pubkey)
+    seed_corpus/decode_pubkey/       (13 symlinks into ../../../test-corpus/pubkeys/
+                                      -- 5 happy, 8 malformed)
+  ci/schedule.toml                   (24h/week added for pkg-sign-decode-pubkey)
+
+Drove the addition of test-corpus/pubkeys/ as a new top-level category;
+the harness symlinks into it rather than carrying inline seeds. Compiles
+under stable cargo check.
+
 2026-05-09: pkg-format-parse harness scaffolded. First parser entry point
 on the cargo-fuzz harness: pkg_format::parse via fuzz_targets/parse_manifest.rs.
 
@@ -20,18 +34,21 @@ Compiles under stable cargo check (5.87s); actual fuzz runs require
 nightly + cargo-fuzz which CI provides.
 
 MVP checklist (docs/components/test-fuzz.md):
-  [x] one harness for pkg-format::parse
-  [x] CI schedule entry for pkg-format-parse-manifest
+  [x] harness for pkg-format::parse
+  [x] harness for pkg-sign::decode_pubkey
+  [x] CI schedule entries for both harnesses
   [x] bug-triggering-inputs round-trip workflow documented in README
-  [ ] 24h no-crash run actually executed (CI dependency; clears
-      pkg-format STATUS.toml's MVP fuzz blocker)
+  [ ] 24h no-crash run actually executed for either harness
+      (CI dependency; clears pkg-format and pkg-sign MVP fuzz blockers)
+  [ ] harness for pkg-sign::Signature::from_hex      -- next, no upstream block
   [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
   [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
   [ ] harness for pkg-tuf::verify_root               -- blocked: pkg-tuf
 
-Next on the parser side once their crates land: pkg-payload-open,
-pkg-tar-open, pkg-tuf-root harnesses, each with their own seed corpus
-into the appropriate test-corpus subtree.
+Signature::from_hex is the obvious sibling of decode_pubkey -- same shape
+(64-byte payload encoded as 128-char lowercase hex) and same anti-pattern
+constraints (pure parser, no crypto). Land it before moving on to the
+upstream-blocked crates.
 """
 
 [blockers]

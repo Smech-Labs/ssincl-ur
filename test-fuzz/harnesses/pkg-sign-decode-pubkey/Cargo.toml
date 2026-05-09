@@ -1,0 +1,23 @@
+[package]
+name = "pkg-sign-decode-pubkey-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pkg-sign = { path = "../../../pkg-sign" }
+
+[[bin]]
+name = "decode_pubkey"
+path = "fuzz_targets/decode_pubkey.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
