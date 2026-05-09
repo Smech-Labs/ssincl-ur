@@ -1,0 +1,10 @@
+phase = "scaffolding"
+api_stable = false
+spec = "docs/components/pkg-tuf.md"
+progress_pct = 25
+last_updated = "2026-05-09"
+notes = "Crate scaffolded. Four role types (Root, Targets, Snapshot, Timestamp) parse and round-trip through canonical-JSON-for-signing. Threshold-N Ed25519 sign/verify works with N-of-M edge-case coverage. Self-signed root verification works. Deferred: chain verification (root -> timestamp -> snapshot -> targets), root rotation acceptance/rejection tests, freshness/expiry checks against wall-clock, and TUF attack-class negative tests (rollback, freeze, mix-and-match, key-compromise)."
+
+[blockers]
+internal = []
+external = []

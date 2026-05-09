@@ -1,0 +1,276 @@
+//! TUF role data structures.
+//!
+//! Four roles, each carrying its own metadata and a fixed `_type` discriminator
+//! per the TUF spec. The on-disk format is JSON; this module defines the typed
+//! representation that `parse` deserializes into and that `canonical_json`
+//! serializes back out for signing.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+pub const SPEC_VERSION: &str = "1.0.30";
+pub const KEYTYPE_ED25519: &str = "ed25519";
+pub const SCHEME_ED25519: &str = "ed25519";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleName {
+    Root,
+    Targets,
+    Snapshot,
+    Timestamp,
+}
+
+impl RoleName {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoleName::Root => "root",
+            RoleName::Targets => "targets",
+            RoleName::Snapshot => "snapshot",
+            RoleName::Timestamp => "timestamp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub keytype: String,
+    pub scheme: String,
+    pub keyval: KeyVal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyVal {
+    pub public: String,
+}
+
+impl Key {
+    pub fn ed25519(public_hex: String) -> Key {
+        Key {
+            keytype: KEYTYPE_ED25519.to_string(),
+            scheme: SCHEME_ED25519.to_string(),
+            keyval: KeyVal { public: public_hex },
+        }
+    }
+
+    pub fn check_ed25519(&self) -> Result<(), Error> {
+        if self.keytype != KEYTYPE_ED25519 {
+            return Err(Error::UnsupportedKeyType(self.keytype.clone()));
+        }
+        if self.scheme != SCHEME_ED25519 {
+            return Err(Error::UnsupportedKeyScheme(self.scheme.clone()));
+        }
+        let bytes = hex::decode(&self.keyval.public)
+            .map_err(|e| Error::InvalidKeyEncoding(format!("not hex: {e}")))?;
+        if bytes.len() != 32 {
+            return Err(Error::InvalidKeyEncoding(format!(
+                "expected 32 bytes, got {}",
+                bytes.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleEntry {
+    pub keyids: Vec<String>,
+    pub threshold: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Root {
+    #[serde(rename = "_type")]
+    pub _type: String,
+    pub spec_version: String,
+    pub version: u64,
+    pub expires: String,
+    pub consistent_snapshot: bool,
+    pub keys: BTreeMap<String, Key>,
+    pub roles: BTreeMap<String, RoleEntry>,
+}
+
+impl Root {
+    pub fn new(version: u64, expires: String) -> Root {
+        Root {
+            _type: "root".to_string(),
+            spec_version: SPEC_VERSION.to_string(),
+            version,
+            expires,
+            consistent_snapshot: true,
+            keys: BTreeMap::new(),
+            roles: BTreeMap::new(),
+        }
+    }
+
+    pub fn role(&self, name: RoleName) -> Result<&RoleEntry, Error> {
+        self.roles
+            .get(name.as_str())
+            .ok_or(Error::MissingRole(name.as_str()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetFile {
+    pub length: u64,
+    pub hashes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Targets {
+    #[serde(rename = "_type")]
+    pub _type: String,
+    pub spec_version: String,
+    pub version: u64,
+    pub expires: String,
+    pub targets: BTreeMap<String, TargetFile>,
+}
+
+impl Targets {
+    pub fn new(version: u64, expires: String) -> Targets {
+        Targets {
+            _type: "targets".to_string(),
+            spec_version: SPEC_VERSION.to_string(),
+            version,
+            expires,
+            targets: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaFile {
+    pub version: u64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hashes: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(rename = "_type")]
+    pub _type: String,
+    pub spec_version: String,
+    pub version: u64,
+    pub expires: String,
+    pub meta: BTreeMap<String, MetaFile>,
+}
+
+impl Snapshot {
+    pub fn new(version: u64, expires: String) -> Snapshot {
+        Snapshot {
+            _type: "snapshot".to_string(),
+            spec_version: SPEC_VERSION.to_string(),
+            version,
+            expires,
+            meta: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timestamp {
+    #[serde(rename = "_type")]
+    pub _type: String,
+    pub spec_version: String,
+    pub version: u64,
+    pub expires: String,
+    pub meta: BTreeMap<String, MetaFile>,
+}
+
+impl Timestamp {
+    pub fn new(version: u64, expires: String) -> Timestamp {
+        Timestamp {
+            _type: "timestamp".to_string(),
+            spec_version: SPEC_VERSION.to_string(),
+            version,
+            expires,
+            meta: BTreeMap::new(),
+        }
+    }
+}
+
+pub trait Role: Serialize + for<'de> Deserialize<'de> {
+    const NAME: RoleName;
+    fn version(&self) -> u64;
+    fn expires(&self) -> &str;
+    fn spec_version(&self) -> &str;
+    fn check_type(&self) -> Result<(), Error>;
+}
+
+impl Role for Root {
+    const NAME: RoleName = RoleName::Root;
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn expires(&self) -> &str {
+        &self.expires
+    }
+    fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
+    fn check_type(&self) -> Result<(), Error> {
+        check_role_type(self._type.as_str(), "root")
+    }
+}
+
+impl Role for Targets {
+    const NAME: RoleName = RoleName::Targets;
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn expires(&self) -> &str {
+        &self.expires
+    }
+    fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
+    fn check_type(&self) -> Result<(), Error> {
+        check_role_type(self._type.as_str(), "targets")
+    }
+}
+
+impl Role for Snapshot {
+    const NAME: RoleName = RoleName::Snapshot;
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn expires(&self) -> &str {
+        &self.expires
+    }
+    fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
+    fn check_type(&self) -> Result<(), Error> {
+        check_role_type(self._type.as_str(), "snapshot")
+    }
+}
+
+impl Role for Timestamp {
+    const NAME: RoleName = RoleName::Timestamp;
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn expires(&self) -> &str {
+        &self.expires
+    }
+    fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
+    fn check_type(&self) -> Result<(), Error> {
+        check_role_type(self._type.as_str(), "timestamp")
+    }
+}
+
+fn check_role_type(got: &str, expected: &'static str) -> Result<(), Error> {
+    if got != expected {
+        return Err(Error::WrongRoleType {
+            expected,
+            got: got.to_string(),
+        });
+    }
+    Ok(())
+}

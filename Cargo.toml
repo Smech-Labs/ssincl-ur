@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pkg-format", "pkg-sign", "pkg-state"]
+members = ["pkg-format", "pkg-sign", "pkg-state", "pkg-tuf"]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,6 +11,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 thiserror = "1"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "zeroize"] }

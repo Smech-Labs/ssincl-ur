@@ -1,0 +1,53 @@
+#![forbid(unsafe_code)]
+
+//! TUF metadata for urlinux.
+//!
+//! Implements [The Update Framework](https://theupdateframework.io/) metadata
+//! roles -- root, targets, snapshot, timestamp -- with threshold-N Ed25519
+//! signing on top of the primitives in `pkg-sign`. The on-disk format is JSON;
+//! signatures cover canonical-JSON encoding of the `signed` body.
+//!
+//! Public surface (initial slice):
+//!
+//! ```text
+//! Root, Targets, Snapshot, Timestamp -- typed role bodies
+//! Signed<T>                          -- envelope = body + signatures
+//! Signer                             -- one private key, signs role bodies
+//! verify_role::<T>(&Root, &Signed<T>) -> Result<u32, Error>
+//! verify_root(&[u8], previous: Option<&Root>) -> Result<Root, Error>
+//! ```
+//!
+//! Chain verification (root -> timestamp -> snapshot -> targets), root
+//! rotation, and freshness checks against a wall-clock are deferred to the
+//! next slice.
+
+pub mod canonical_json;
+mod envelope;
+mod error;
+mod keyid;
+mod role;
+mod sign;
+
+pub use envelope::{Sig, Signed};
+pub use error::Error;
+pub use keyid::keyid_for;
+pub use role::{
+    KEYTYPE_ED25519, Key, KeyVal, MetaFile, Role, RoleEntry, RoleName, Root, SCHEME_ED25519,
+    SPEC_VERSION, Snapshot, TargetFile, Targets, Timestamp,
+};
+pub use sign::{Signer, enroll, verify_role, verify_root_rotation, verify_root_self};
+
+/// Parse a Root envelope, validate its self-signature, and -- if a previous
+/// Root is provided -- also validate that the new Root is signed by the prior
+/// Root's `root` role keys at threshold (rotation path).
+pub fn verify_root(bytes: &[u8], previous: Option<&Root>) -> Result<Root, Error> {
+    let envelope: Signed<Root> = Signed::parse(bytes)?;
+    if envelope.signed.version < 1 {
+        return Err(Error::InvalidVersion(envelope.signed.version));
+    }
+    verify_root_self(&envelope)?;
+    if let Some(prev) = previous {
+        verify_root_rotation(prev, &envelope)?;
+    }
+    Ok(envelope.signed)
+}
