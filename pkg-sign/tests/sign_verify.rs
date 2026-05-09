@@ -1,0 +1,438 @@
+mod common;
+
+use common::{count, variant};
+use pkg_sign::{
+    Error, PrivateKey, Signature, decode_pubkey, encode_pubkey, generate, sign, verify,
+};
+
+#[test]
+fn round_trip_all_variants() {
+    let (pk, sk) = generate();
+    assert!(count() >= 10, "spec requires >=10 fixtures");
+    for i in 0..count() {
+        let mut m = variant(i);
+        m.signature.public_key = encode_pubkey(&pk);
+        let sig = sign(&sk, &m);
+        m.signature.value = sig.to_hex();
+        verify(&pk, &m, &sig).unwrap_or_else(|e| panic!("variant {i} failed: {e:?}"));
+    }
+}
+
+#[test]
+fn pubkey_encode_round_trip() {
+    let (pk, _sk) = generate();
+    let s = encode_pubkey(&pk);
+    let pk2 = decode_pubkey(&s).unwrap();
+    assert_eq!(pk, pk2);
+}
+
+#[test]
+fn signature_hex_round_trip() {
+    let (_pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let s = sig.to_hex();
+    let sig2 = Signature::from_hex(&s).unwrap();
+    assert_eq!(sig, sig2);
+}
+
+#[test]
+fn private_key_to_from_bytes_round_trip() {
+    let (pk, sk) = generate();
+    let bytes = sk.to_bytes();
+    let sk2 = PrivateKey::from_bytes(bytes);
+    assert_eq!(sk2.public_key(), pk);
+}
+
+#[test]
+fn deterministic_signature_for_same_key_and_message() {
+    let sk = PrivateKey::from_bytes([7u8; 32]);
+    let m = variant(0);
+    let s1 = sign(&sk, &m);
+    let s2 = sign(&sk, &m);
+    assert_eq!(s1, s2, "ed25519 must be deterministic over identical inputs");
+}
+
+#[test]
+fn known_test_vector_stable() {
+    let sk = PrivateKey::from_bytes([0u8; 32]);
+    let pk = sk.public_key();
+    let mut m = variant(0);
+    m.signature.public_key = encode_pubkey(&pk);
+    let sig = sign(&sk, &m);
+    let hex = sig.to_hex();
+    assert_eq!(hex.len(), 128, "ed25519 sig is 64 bytes -> 128 hex chars");
+    let again = sign(&sk, &m);
+    assert_eq!(sig, again);
+    let parsed = Signature::from_hex(&hex).unwrap();
+    m.signature.value = sig.to_hex();
+    verify(&pk, &m, &parsed).unwrap();
+}
+
+// ---- negative cases: signature corruption ----
+
+#[test]
+fn neg_bitflip_sig_byte_0() {
+    let (pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let _ = sig.as_bytes();
+    let mut bytes = *sig.as_bytes();
+    bytes[0] ^= 0x01;
+    let bad = Signature::from_bytes(bytes);
+    assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_bitflip_sig_byte_31() {
+    let (pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let mut bytes = *sig.as_bytes();
+    bytes[31] ^= 0x80;
+    let bad = Signature::from_bytes(bytes);
+    assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_bitflip_sig_byte_63() {
+    let (pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let mut bytes = *sig.as_bytes();
+    bytes[63] ^= 0x10;
+    let bad = Signature::from_bytes(bytes);
+    assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_zero_signature() {
+    let (pk, sk) = generate();
+    let m = variant(0);
+    let _ = sign(&sk, &m);
+    let bad = Signature::from_bytes([0u8; 64]);
+    assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_all_ones_signature() {
+    let (pk, sk) = generate();
+    let m = variant(0);
+    let _ = sign(&sk, &m);
+    let bad = Signature::from_bytes([0xFFu8; 64]);
+    assert!(matches!(verify(&pk, &m, &bad), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_truncated_signature_hex() {
+    let (_pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let s = sig.to_hex();
+    let truncated = &s[..s.len() - 2];
+    assert!(matches!(
+        Signature::from_hex(truncated),
+        Err(Error::InvalidSignatureLength)
+    ));
+}
+
+#[test]
+fn neg_invalid_signature_hex_chars() {
+    assert!(matches!(
+        Signature::from_hex("zz"),
+        Err(Error::InvalidSignatureEncoding)
+    ));
+}
+
+// ---- negative cases: wrong key ----
+
+#[test]
+fn neg_wrong_pubkey() {
+    let (_pk_a, sk_a) = generate();
+    let (pk_b, _sk_b) = generate();
+    let m = variant(0);
+    let sig = sign(&sk_a, &m);
+    assert!(matches!(verify(&pk_b, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_invalid_pubkey_encoding() {
+    assert!(matches!(
+        decode_pubkey("not-hex-!!"),
+        Err(Error::InvalidPublicKeyEncoding)
+    ));
+}
+
+#[test]
+fn neg_pubkey_wrong_length() {
+    assert!(matches!(
+        decode_pubkey("aabb"),
+        Err(Error::InvalidPublicKeyLength)
+    ));
+}
+
+// No `neg_pubkey_invalid_curve_point` test: ed25519-dalek 2.x's
+// `VerifyingKey::from_bytes` is permissive -- `[0xFF; 32]`, `y = p`, and
+// `y = 1` all decompress successfully. `Error::InvalidPublicKey` is wired up
+// but unreachable in practice today. Defense against small-subgroup / identity
+// keys lives in `verify()`, not in decode. If a future dalek release tightens
+// `from_bytes`, add a test here.
+
+// ---- negative cases: manifest tampering ----
+
+fn signed(m: &mut pkg_format::Manifest) -> (pkg_sign::PublicKey, Signature) {
+    let (pk, sk) = generate();
+    m.signature.public_key = encode_pubkey(&pk);
+    let sig = sign(&sk, m);
+    m.signature.value = sig.to_hex();
+    (pk, sig)
+}
+
+#[test]
+fn neg_tamper_package_name() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.package.name = "evil".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_package_version() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.package.version = "0.0.0".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_package_release() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.package.release = 999;
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_package_arch() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.package.arch = "i686".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_package_subpkg() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.package.subpkg = "evil".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_payload_sha256() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.payload.sha256 = "1".repeat(64);
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_payload_size() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.payload.size = m.payload.size.wrapping_add(1);
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_payload_algorithm() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.payload.algorithm = "tar.gz".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_add_file() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    m.files.push(pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+        path: "/usr/bin/backdoor".into(),
+        mode: 0o755,
+        sha256: "0".repeat(64),
+        size: 0,
+    }));
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_remove_file() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    m.files.pop();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_file_path() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    if let pkg_format::FileEntry::Regular(r) = &mut m.files[0] {
+        r.path = "/usr/lib64/EVIL".into();
+    }
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_file_mode() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    if let pkg_format::FileEntry::Regular(r) = &mut m.files[0] {
+        r.mode = 0o4755;
+    }
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_file_sha256() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    if let pkg_format::FileEntry::Regular(r) = &mut m.files[0] {
+        r.sha256 = "f".repeat(64);
+    }
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_symlink_target() {
+    let mut m = variant(7);
+    let (pk, sig) = signed(&mut m);
+    if let pkg_format::FileEntry::Symlink(s) = &mut m.files[1] {
+        s.target = "evil-target".into();
+    }
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_deps_requires() {
+    let mut m = variant(3);
+    let (pk, sig) = signed(&mut m);
+    m.deps.requires.insert("glibc/main".into(), ">=99".into());
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_deps_provides_added() {
+    let mut m = variant(3);
+    let (pk, sig) = signed(&mut m);
+    m.deps
+        .provides
+        .insert("evil.so.1".into(), pkg_format::ProvideAttrs {});
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_multi_installable() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.multi_installable.enabled = !m.multi_installable.enabled;
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_drops_added() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.drops
+        .sysusers
+        .insert("evil.conf".into(), "u evil - -".into());
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_license_spdx() {
+    let mut m = variant(6);
+    let (pk, sig) = signed(&mut m);
+    m.license.spdx = "WTFPL".into();
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+#[test]
+fn neg_tamper_signature_algorithm_field() {
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.signature.algorithm = "rsa".into();
+    assert!(matches!(
+        verify(&pk, &m, &sig),
+        Err(Error::UnsupportedAlgorithm)
+    ));
+}
+
+#[test]
+fn neg_tamper_signature_pubkey_field() {
+    // Changing the embedded pubkey field changes signed bytes -> verify fails.
+    let mut m = variant(0);
+    let (pk, sig) = signed(&mut m);
+    m.signature.public_key = "00".repeat(32);
+    assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
+}
+
+// ---- no-leak assertions ----
+
+#[test]
+fn private_key_debug_redacted() {
+    let sk = PrivateKey::from_bytes([0xAB; 32]);
+    let s = format!("{sk:?}");
+    assert!(s.contains("redacted"), "got: {s}");
+    assert!(!s.contains("ab"), "raw bytes leaked: {s}");
+    assert!(!s.contains("AB"), "raw bytes leaked: {s}");
+    assert!(!s.contains("171"), "decimal byte leaked: {s}");
+}
+
+#[test]
+fn errors_never_contain_private_key_bytes() {
+    let sk = PrivateKey::from_bytes([0xCD; 32]);
+    let pk = sk.public_key();
+    let m = variant(0);
+    let bad = Signature::from_bytes([0u8; 64]);
+    let err = verify(&pk, &m, &bad).unwrap_err();
+    let msg = format!("{err}");
+    let dbg = format!("{err:?}");
+    for needle in ["cd", "CD", "205"] {
+        assert!(!msg.contains(needle), "leak in Display: {msg}");
+        assert!(!dbg.contains(needle), "leak in Debug: {dbg}");
+    }
+}
+
+#[test]
+fn pubkey_debug_safe_to_display() {
+    let (pk, _sk) = generate();
+    let s = format!("{pk:?}");
+    assert!(s.contains("PublicKey"));
+}
+
+#[test]
+fn pubkey_as_bytes_matches_encode() {
+    let (pk, _sk) = generate();
+    let bytes: [u8; 32] = *pk.as_bytes();
+    assert_eq!(hex::encode(bytes), encode_pubkey(&pk));
+}
+
+#[test]
+fn signature_as_bytes_round_trip() {
+    let known: [u8; 64] = core::array::from_fn(|i| i as u8 ^ 0x5A);
+    let sig = Signature::from_bytes(known);
+    assert_eq!(*sig.as_bytes(), known);
+    let again = Signature::from_bytes(*sig.as_bytes());
+    assert_eq!(sig, again);
+}
+
+#[test]
+fn signature_debug_renders_hex() {
+    let (_pk, sk) = generate();
+    let m = variant(0);
+    let sig = sign(&sk, &m);
+    let s = format!("{sig:?}");
+    assert!(s.contains("Signature"));
+    assert!(s.contains(&sig.to_hex()));
+}

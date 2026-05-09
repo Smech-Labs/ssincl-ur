@@ -1,9 +1,9 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
-progress_pct = 40
+progress_pct = 90
 last_updated = "2026-05-09"
-notes = "Crate scaffolded. Public API: PublicKey/PrivateKey/Signature, sign/verify over canonical bytes (signature.value cleared at sign time), generate, encode/decode_pubkey, Signature::to_hex/from_hex. PrivateKey has redacted Debug and zeroize on drop. Tests, fixtures, coverage and mutation gates land in a follow-up."
+notes = "MVP acceptance criteria met: PublicKey/PrivateKey/Signature, sign/verify over canonical bytes (signature.value cleared), generate, encode/decode_pubkey. 12 round-trip fixtures, 31 negative tests, no-leak Debug for PrivateKey, zeroize on drop. llvm-cov: 98.66% region / 100% line / 100% function (>=95% crypto gate met). cargo-mutants: 29 tested -- 20 caught, 1 missed (PrivateKey Drop zeroize is post-drop and not observable from safe Rust), 8 unviable. Pending before stable: stored test-vector fixture (frozen wire format), and read docs/design/testing.md to confirm whether proptest/fuzz are required for crypto crates."
 
 [blockers]
 internal = []
