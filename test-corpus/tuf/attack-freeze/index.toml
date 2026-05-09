@@ -1,0 +1,23 @@
+# Freeze attack vectors. The attacker withholds new metadata, so the client
+# is stuck with stale freshness statements. The well-formed signed timestamp
+# or snapshot has an `expires` field in the past at the test time. TUF clients
+# must reject metadata whose `expires` has elapsed.
+#
+# `now` is the wall-clock time the harness should use when running this
+# vector; tests should freeze the clock to this value to avoid flakiness.
+
+[[vector]]
+file        = "01-stale-timestamp.json"
+description = "timestamp signed at v7 but expired (expires=2024-01-01) when served"
+expect      = "reject"
+attack      = "freeze"
+role        = "timestamp"
+now         = "2026-05-09T00:00:00Z"
+
+[[vector]]
+file        = "02-stale-snapshot.json"
+description = "snapshot signed at v7 but expired (expires=2024-06-01) when served"
+expect      = "reject"
+attack      = "freeze"
+role        = "snapshot"
+now         = "2026-05-09T00:00:00Z"

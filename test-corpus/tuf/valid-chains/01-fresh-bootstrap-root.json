@@ -1,0 +1,40 @@
+{
+  "signed": {
+    "_type": "root",
+    "spec_version": "1.0.0",
+    "version": 1,
+    "expires": "2030-01-01T00:00:00Z",
+    "consistent_snapshot": true,
+    "keys": {
+      "k-root-1": {
+        "keytype": "ed25519",
+        "scheme": "ed25519",
+        "keyval": { "public": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a" }
+      },
+      "k-targets-1": {
+        "keytype": "ed25519",
+        "scheme": "ed25519",
+        "keyval": { "public": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c" }
+      },
+      "k-snapshot-1": {
+        "keytype": "ed25519",
+        "scheme": "ed25519",
+        "keyval": { "public": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025" }
+      },
+      "k-timestamp-1": {
+        "keytype": "ed25519",
+        "scheme": "ed25519",
+        "keyval": { "public": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf" }
+      }
+    },
+    "roles": {
+      "root":      { "keyids": ["k-root-1"],      "threshold": 1 },
+      "targets":   { "keyids": ["k-targets-1"],   "threshold": 1 },
+      "snapshot":  { "keyids": ["k-snapshot-1"],  "threshold": 1 },
+      "timestamp": { "keyids": ["k-timestamp-1"], "threshold": 1 }
+    }
+  },
+  "signatures": [
+    { "keyid": "k-root-1", "sig": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" }
+  ]
+}

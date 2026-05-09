@@ -1,0 +1,49 @@
+# Mix-and-match attack vectors. Different roles disagree about which
+# version of a downstream role is current, or a blob that the chain claims
+# is current is in fact a different historical blob.
+#
+# These are vectors of *pairs* of files: the harness loads the timestamp
+# (or snapshot, or targets) plus the conflicting downstream and verifies
+# the client rejects.
+
+[[vector]]
+file        = "01-snapshot-version-mismatch-timestamp.json"
+description = "timestamp says snapshot v3 but the snapshot served is v5"
+expect      = "reject"
+attack      = "mix-and-match"
+role        = "timestamp"
+companion   = "01-snapshot-version-mismatch-snapshot.json"
+
+[[vector]]
+file        = "01-snapshot-version-mismatch-snapshot.json"
+description = "snapshot v5 served while the freshness timestamp pointed to v3"
+expect      = "reject"
+attack      = "mix-and-match"
+role        = "snapshot"
+companion   = "01-snapshot-version-mismatch-timestamp.json"
+
+[[vector]]
+file        = "02-targets-hash-mismatch-snapshot.json"
+description = "snapshot claims targets v4 has sha 'aa..aa' but the targets file served has a different hash"
+expect      = "reject"
+attack      = "mix-and-match"
+role        = "snapshot"
+companion   = "02-targets-hash-mismatch-targets.json"
+
+[[vector]]
+file        = "02-targets-hash-mismatch-targets.json"
+description = "targets v4 with content not matching the hash declared by snapshot"
+expect      = "reject"
+attack      = "mix-and-match"
+role        = "targets"
+companion   = "02-targets-hash-mismatch-snapshot.json"
+
+[[vector]]
+file              = "03-target-blob-mismatch-targets.json"
+description       = "targets declares hello pkg-meta has sha 99..99; the served blob hashes to 8aa1..."
+expect            = "reject"
+attack            = "mix-and-match"
+role              = "targets"
+companion         = "03-target-blob-mismatch-blob.bin"
+declared_sha256   = "9999999999999999999999999999999999999999999999999999999999999999"
+served_sha256     = "8aa120066edda4c43291dd0bab15e3340c4f3ab8827382e2d092713a3420e0ef"

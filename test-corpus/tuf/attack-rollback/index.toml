@@ -1,0 +1,31 @@
+# Rollback attack vectors. Client has previously seen newer metadata; the
+# attacker serves older metadata. TUF clients must reject metadata whose
+# version is less than the highest version they have already accepted.
+
+[[vector]]
+file              = "01-old-timestamp.json"
+description       = "timestamp v1 served after client accepted timestamp v5"
+expect            = "reject"
+attack            = "rollback"
+role              = "timestamp"
+client_state_ver  = 5
+served_ver        = 1
+
+[[vector]]
+file              = "02-old-snapshot.json"
+description       = "snapshot v2 served after client accepted snapshot v4"
+expect            = "reject"
+attack            = "rollback"
+role              = "snapshot"
+client_state_ver  = 4
+served_ver        = 2
+
+[[vector]]
+file              = "03-old-targets.json"
+description       = "targets v3 references older package version after client saw v6"
+expect            = "reject"
+attack            = "rollback"
+role              = "targets"
+client_state_ver  = 6
+served_ver        = 3
+notes             = "rollback also drops a known target (gcc/libs/13.2.0) the client previously had"

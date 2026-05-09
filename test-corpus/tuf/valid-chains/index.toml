@@ -1,0 +1,50 @@
+# Valid TUF chains. Each entry describes a metadata file or set of files that
+# the TUF client must accept under standard pkg-tuf rules.
+#
+# Note: signatures across all tuf/ vectors are placeholder zero-bytes until
+# pkg-tuf gains a signing helper. The harness is expected to validate
+# structural attack patterns first; signature verification gets toggled on
+# once pkg-sign + pkg-tuf are wired together.
+
+[[vector]]
+file        = "01-fresh-bootstrap-root.json"
+description = "fresh root.json v1 with one key per role, threshold=1"
+expect      = "accept"
+attack      = "none"
+role        = "root"
+
+[[vector]]
+file        = "01-fresh-bootstrap-targets.json"
+description = "fresh targets.json v1 with a single target"
+expect      = "accept"
+attack      = "none"
+role        = "targets"
+
+[[vector]]
+file        = "01-fresh-bootstrap-snapshot.json"
+description = "fresh snapshot.json v1 referencing targets v1"
+expect      = "accept"
+attack      = "none"
+role        = "snapshot"
+
+[[vector]]
+file        = "01-fresh-bootstrap-timestamp.json"
+description = "fresh timestamp.json v1 referencing snapshot v1"
+expect      = "accept"
+attack      = "none"
+role        = "timestamp"
+
+[[vector]]
+file        = "02-key-rotation-root-v2.json"
+description = "root.json v2 rotates the root key; signed by both old (k-root-1) and new (k-root-2)"
+expect      = "accept"
+attack      = "none"
+role        = "root"
+notes       = "valid rotation per TUF v1.0.0 sec. 5.3.4 (signed by both quorums)"
+
+[[vector]]
+file        = "03-delegated-targets.json"
+description = "targets.json delegating */libs/* paths to a libs-team key"
+expect      = "accept"
+attack      = "none"
+role        = "targets"
