@@ -1,0 +1,10 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/pkg-sign.md"
+progress_pct = 40
+last_updated = "2026-05-09"
+notes = "Crate scaffolded. Public API: PublicKey/PrivateKey/Signature, sign/verify over canonical bytes (signature.value cleared at sign time), generate, encode/decode_pubkey, Signature::to_hex/from_hex. PrivateKey has redacted Debug and zeroize on drop. Tests, fixtures, coverage and mutation gates land in a follow-up."
+
+[blockers]
+internal = []
+external = []

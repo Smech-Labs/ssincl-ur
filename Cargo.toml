@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pkg-format"]
+members = ["pkg-format", "pkg-sign"]
 
 [workspace.package]
 version = "0.0.0"
@@ -13,6 +13,10 @@ rust-version = "1.85"
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 thiserror = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "zeroize"] }
+rand_core = { version = "0.6", default-features = false, features = ["std", "getrandom"] }
+hex = { version = "0.4", default-features = false, features = ["std"] }
+zeroize = { version = "1", default-features = false }
 
 [profile.release]
 lto = "fat"
