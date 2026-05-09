@@ -1,0 +1,39 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/test-fuzz.md"
+progress_pct = 25
+last_updated = "2026-05-09"
+notes = """
+2026-05-09: pkg-format-parse harness scaffolded. First parser entry point
+on the cargo-fuzz harness: pkg_format::parse via fuzz_targets/parse_manifest.rs.
+
+Layout in place:
+  harnesses/pkg-format-parse/
+    Cargo.toml                       (cargo-fuzz crate, own [workspace])
+    fuzz_targets/parse_manifest.rs   (fuzz_target!(|data| pkg_format::parse(data)))
+    seed_corpus/parse_manifest/      (38 symlinks into ../../../test-corpus/manifests/
+                                      -- 6 canonical, 12 happy, 20 malformed)
+  ci/schedule.toml                   (24h/week budget for pkg-format-parse-manifest)
+  README.md                          (how to add a harness, triage workflow)
+
+Compiles under stable cargo check (5.87s); actual fuzz runs require
+nightly + cargo-fuzz which CI provides.
+
+MVP checklist (docs/components/test-fuzz.md):
+  [x] one harness for pkg-format::parse
+  [x] CI schedule entry for pkg-format-parse-manifest
+  [x] bug-triggering-inputs round-trip workflow documented in README
+  [ ] 24h no-crash run actually executed (CI dependency; clears
+      pkg-format STATUS.toml's MVP fuzz blocker)
+  [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
+  [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
+  [ ] harness for pkg-tuf::verify_root               -- blocked: pkg-tuf
+
+Next on the parser side once their crates land: pkg-payload-open,
+pkg-tar-open, pkg-tuf-root harnesses, each with their own seed corpus
+into the appropriate test-corpus subtree.
+"""
+
+[blockers]
+internal = ["pkg-payload", "pkg-tar", "pkg-tuf"]
+external = ["nightly toolchain + cargo-fuzz on CI runners"]

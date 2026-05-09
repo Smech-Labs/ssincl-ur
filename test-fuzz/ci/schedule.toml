@@ -1,0 +1,26 @@
+# test-fuzz CI schedule.
+#
+# Each entry declares one fuzz harness, the cumulative budget per week,
+# the per-run wall-clock cap, and a stable identifier the CI runner uses
+# to attribute coverage and find-rate metrics.
+#
+# Conventions:
+#   - cumulative_per_week: total libfuzzer time across the week (in
+#     seconds). The CI runner is free to split this into multiple
+#     shorter runs to fit a worker schedule, but the sum across all
+#     runs in a 7-day window must hit this budget.
+#   - max_run_seconds: per-invocation cap. Used to size individual CI
+#     jobs. A run that hits this cap exits cleanly (no crash); the
+#     accumulated corpus carries forward.
+#   - drops below cumulative_per_week surface as CI warnings.
+#
+# Add a new harness here when wiring it up. See ../README.md.
+
+[[harness]]
+id              = "pkg-format-parse-manifest"
+crate           = "harnesses/pkg-format-parse"
+target          = "parse_manifest"
+seed_corpus     = "harnesses/pkg-format-parse/seed_corpus/parse_manifest"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::parse on TOML manifest bytes."

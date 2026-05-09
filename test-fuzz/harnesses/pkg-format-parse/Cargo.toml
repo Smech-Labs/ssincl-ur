@@ -1,0 +1,23 @@
+[package]
+name = "pkg-format-parse-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pkg-format = { path = "../../../pkg-format" }
+
+[[bin]]
+name = "parse_manifest"
+path = "fuzz_targets/parse_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
