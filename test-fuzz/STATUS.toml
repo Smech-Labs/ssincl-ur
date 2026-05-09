@@ -1,56 +1,97 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
-progress_pct = 35
+progress_pct = 50
 last_updated = "2026-05-09"
 notes = """
-2026-05-09 (later): pkg-sign-decode-pubkey harness added. Second parser
-entry point covered: pkg_sign::decode_pubkey on hex strings.
+2026-05-09 (latest): cargo-fuzz -> bolero swap landed; harness layout
+restructured to bolero's native #[test] pattern. Coverage-guided
+fuzzing verified end-to-end with AFL++ on a rustup-managed stable
+toolchain.
+
+Source-side:
+  * Each harness is a tiny crate with src/lib.rs (empty) and one
+    tests/<target>.rs containing a single #[test] fn that calls
+    bolero::check!().for_each. No standalone binary, no #![no_main].
+  * Cargo.toml drops [package.metadata] cargo-fuzz and libfuzzer-sys;
+    adds bolero = \"0.13\" + a [profile.fuzz] block (bolero requires
+    the profile to exist).
+
+Three runtime modes, all verified on this host:
+  [x] cargo test <target>                        rng fuzz, stable rust
+                                                 1s default budget, no
+                                                 extra tools.
+  [x] cargo bolero test <target> --corpus-dir    corpus regression
+                                                 replay; no engine
+                                                 needed.
+  [x] cargo bolero test <target> --engine afl    coverage-guided.
+      --rustc-bootstrap --corpus-dir <dir>       Requires rustup +
+      --engine-args=-m --engine-args=none        cargo-afl + AFL++.
+
+End-to-end AFL++ run, verified on Fedora 43 + rustup stable 1.95.0 +
+cargo-bolero 0.13.4 + AFL++ 2.57b:
+  parse_manifest:  37 seeds, ~530 fuzz cases in 50s, 0 crashes.
+                   Avg exec speed 310 us/case (~3200/s instrumented).
+  decode_pubkey:   13 seeds, 56 fuzz cases in 25s, 0 crashes.
+
+Three runtime quirks documented in README (CI scripts must apply):
+  1. AFL skips non-regular files in the input dir, so the symlinked
+     seed_corpus/<target>/ must be cp -L'd into a temp dir before
+     handing to AFL via --corpus-dir.
+  2. ASAN's shadow memory blows past AFL's default 50MB cap; pass
+     -m none via --engine-args.
+  3. Kernel knobs: /proc/sys/kernel/core_pattern = core (one-time
+     root command); CPU governor = performance OR
+     AFL_SKIP_CPUFREQ=1 per invocation.
+
+Why rustup, not distro rust: bolero's coverage instrumentation passes
+-Cpasses=sancov-module -Zsanitizer=address. Those flags are nightly-
+only; --rustc-bootstrap sets RUSTC_BOOTSTRAP=1 so stable rustc accepts
+them (the bootstrap escape hatch the rust compiler uses internally).
+-Zsanitizer=address links against librustc-stable_rt.asan.a, which the
+rustup rust-std component ships but Fedora's rust-std-static rpm does
+not. Not a harness bug; runner toolchain choice.
+
+Doc-side:
+  * docs/components/test-fuzz.md: cargo-fuzz -> bolero, why-bolero
+    rationale documented.
+  * docs/design/testing.md: format-parsing row + test-fuzz infra entry
+    updated.
+  * test-fuzz/README.md: three flows + the three AFL quirks above
+    spelled out, with the verified invocation.
+  * ci/schedule.toml: engine = \"afl\" per harness.
+
+2026-05-09 (later): pkg-sign-decode-pubkey harness added.
 
   harnesses/pkg-sign-decode-pubkey/
-    Cargo.toml                       (cargo-fuzz crate, own [workspace])
-    fuzz_targets/decode_pubkey.rs    (UTF-8 gate, then decode_pubkey)
     seed_corpus/decode_pubkey/       (13 symlinks into ../../../test-corpus/pubkeys/
                                       -- 5 happy, 8 malformed)
-  ci/schedule.toml                   (24h/week added for pkg-sign-decode-pubkey)
 
 Drove the addition of test-corpus/pubkeys/ as a new top-level category;
-the harness symlinks into it rather than carrying inline seeds. Compiles
-under stable cargo check.
+the harness symlinks into it rather than carrying inline seeds.
 
-2026-05-09: pkg-format-parse harness scaffolded. First parser entry point
-on the cargo-fuzz harness: pkg_format::parse via fuzz_targets/parse_manifest.rs.
+2026-05-09: pkg-format-parse harness scaffolded. First parser entry point.
 
-Layout in place:
   harnesses/pkg-format-parse/
-    Cargo.toml                       (cargo-fuzz crate, own [workspace])
-    fuzz_targets/parse_manifest.rs   (fuzz_target!(|data| pkg_format::parse(data)))
     seed_corpus/parse_manifest/      (38 symlinks into ../../../test-corpus/manifests/
                                       -- 6 canonical, 12 happy, 20 malformed)
-  ci/schedule.toml                   (24h/week budget for pkg-format-parse-manifest)
-  README.md                          (how to add a harness, triage workflow)
-
-Compiles under stable cargo check (5.87s); actual fuzz runs require
-nightly + cargo-fuzz which CI provides.
 
 MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-format::parse
   [x] harness for pkg-sign::decode_pubkey
-  [x] CI schedule entries for both harnesses
+  [x] CI schedule entries for both harnesses, engine = afl
+  [x] stable-rust harness sources; nightly only via --rustc-bootstrap
+      escape hatch on coverage-guided runs
+  [x] coverage-guided fuzzing verified end-to-end on a rustup host
   [x] bug-triggering-inputs round-trip workflow documented in README
-  [ ] 24h no-crash run actually executed for either harness
-      (CI dependency; clears pkg-format and pkg-sign MVP fuzz blockers)
+  [ ] 24h no-crash run under AFL++ on a CI runner
+      (clears pkg-format and pkg-sign MVP fuzz blockers)
   [ ] harness for pkg-sign::Signature::from_hex      -- next, no upstream block
   [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
   [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
   [ ] harness for pkg-tuf::verify_root               -- blocked: pkg-tuf
-
-Signature::from_hex is the obvious sibling of decode_pubkey -- same shape
-(64-byte payload encoded as 128-char lowercase hex) and same anti-pattern
-constraints (pure parser, no crypto). Land it before moving on to the
-upstream-blocked crates.
 """
 
 [blockers]
 internal = ["pkg-payload", "pkg-tar", "pkg-tuf"]
-external = ["nightly toolchain + cargo-fuzz on CI runners"]
+external = ["rustup-managed stable + cargo-bolero + cargo-afl + AFL++ on CI runners"]

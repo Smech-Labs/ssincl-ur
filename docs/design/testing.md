@@ -8,7 +8,7 @@ Aim for >=90% measured coverage, but the load-bearing thing is which test catego
 
 | Component class | Required categories |
 |---|---|
-| Format / parsing (`pkg-format`, `pkg-payload`, `pkg-tar`, `pkg-tuf`) | Unit + round-trip + `cargo-fuzz` + conformance vectors. Fuzz runs continuously; corpus grows on every parser bug. |
+| Format / parsing (`pkg-format`, `pkg-payload`, `pkg-tar`, `pkg-tuf`) | Unit + round-trip + `bolero` (stable rust, AFL++ engine) + conformance vectors. Fuzz runs continuously; corpus grows on every parser bug. |
 | State / install (`pkg-state`, `pkg-install`, `pkg-resolve`, `pkg-gc`) | Unit + proptest (random package graphs verify invariants) + VM integration (real kernel, real `/proc`, real fs) + crash-recovery (SIGKILL mid-transaction, verify state recoverable). |
 | Sandbox (`pkg-sandbox`) | Real-kernel escape tests -- every disallowed syscall, FS path, network call empirically blocked. Cannot be mocked. |
 | Build (`pkg-build`) | Reproducibility-as-CI-gate: every test build runs N times, byte-compared. Drift = block. |
@@ -22,7 +22,7 @@ Aim for >=90% measured coverage, but the load-bearing thing is which test catego
 First-class infrastructure components, not optional:
 
 - **`test-vm`** -- qemu-based harness for kernel-touching tests. Snapshot-based for fast restore.
-- **`test-fuzz`** -- `cargo-fuzz` infrastructure; CI-scheduled fuzzing per parser; corpus management.
+- **`test-fuzz`** -- `bolero` infrastructure (stable rust); CI-scheduled fuzzing per parser via AFL++ backend; corpus management.
 - **`test-corpus`** -- conformance vectors shared across format/sign/tuf/payload; grows continuously.
 - **`test-repro`** -- reproducibility CI gate; rebuild touched packages N times, byte-compare.
 - **`test-mutation`** -- `cargo-mutants` integration; catches "covered but test would still pass if I delete the logic."

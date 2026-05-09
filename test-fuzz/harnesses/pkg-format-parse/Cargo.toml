@@ -6,18 +6,17 @@ license = "Apache-2.0"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 publish = false
 
-[package.metadata]
-cargo-fuzz = true
+[lib]
+path = "src/lib.rs"
 
 [dependencies]
-libfuzzer-sys = "0.4"
+bolero = "0.13"
 pkg-format = { path = "../../../pkg-format" }
 
-[[bin]]
-name = "parse_manifest"
-path = "fuzz_targets/parse_manifest.rs"
-test = false
-doc = false
-bench = false
+[profile.fuzz]
+inherits = "dev"
+opt-level = 3
+incremental = false
+codegen-units = 1
 
 [workspace]

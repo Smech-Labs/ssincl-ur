@@ -1,17 +1,24 @@
 # test-fuzz CI schedule.
 #
 # Each entry declares one fuzz harness, the cumulative budget per week,
-# the per-run wall-clock cap, and a stable identifier the CI runner uses
-# to attribute coverage and find-rate metrics.
+# the per-run wall-clock cap, the engine, and a stable identifier the CI
+# runner uses to attribute coverage and find-rate metrics.
+#
+# Harnesses use `bolero` (stable rust). AFL++ is the chosen coverage-guided
+# engine because it does not require nightly toolchain. Switching engines
+# does not require touching harness source code -- only this file plus the
+# `cargo bolero` invocation in the runner.
 #
 # Conventions:
-#   - cumulative_per_week: total libfuzzer time across the week (in
-#     seconds). The CI runner is free to split this into multiple
-#     shorter runs to fit a worker schedule, but the sum across all
-#     runs in a 7-day window must hit this budget.
-#   - max_run_seconds: per-invocation cap. Used to size individual CI
-#     jobs. A run that hits this cap exits cleanly (no crash); the
-#     accumulated corpus carries forward.
+#   - cumulative_per_week: total fuzz time across the week (in seconds).
+#     The CI runner is free to split this into multiple shorter runs to
+#     fit a worker schedule, but the sum across all runs in a 7-day window
+#     must hit this budget.
+#   - max_run_seconds: per-invocation cap. A run that hits this cap exits
+#     cleanly (no crash); the accumulated corpus carries forward.
+#   - engine: bolero backend selected at run time. "afl" requires
+#     cargo-afl + AFL++ on the runner; "honggfuzz" requires honggfuzz-rs;
+#     "libfuzzer" requires nightly (do not pick this without good reason).
 #   - drops below cumulative_per_week surface as CI warnings.
 #
 # Add a new harness here when wiring it up. See ../README.md.
@@ -21,6 +28,7 @@ id              = "pkg-format-parse-manifest"
 crate           = "harnesses/pkg-format-parse"
 target          = "parse_manifest"
 seed_corpus     = "harnesses/pkg-format-parse/seed_corpus/parse_manifest"
+engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_format::parse on TOML manifest bytes."
@@ -30,6 +38,7 @@ id              = "pkg-sign-decode-pubkey"
 crate           = "harnesses/pkg-sign-decode-pubkey"
 target          = "decode_pubkey"
 seed_corpus     = "harnesses/pkg-sign-decode-pubkey/seed_corpus/decode_pubkey"
+engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_sign::decode_pubkey on hex-string inputs (UTF-8 only)."
