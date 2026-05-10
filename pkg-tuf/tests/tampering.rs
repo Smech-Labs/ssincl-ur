@@ -109,3 +109,51 @@ fn wrong_type_field_in_envelope_is_rejected_at_parse() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn wrong_type_field_rejected_when_parsing_as_root() {
+    // Construct bytes that look like a Root structurally (keys + roles + the
+    // other root fields) but carry _type = "targets". Parsing as Signed<Root>
+    // must fail at the type-tag check, exercising Root::check_type.
+    let signer = signer_from_seed(105);
+    let mut root = pkg_tuf::Root::new(1, "2099-12-31T23:59:59Z".to_string());
+    pkg_tuf::enroll(&mut root, pkg_tuf::RoleName::Root, &signer).unwrap();
+    let env = signer.sign_role(root).unwrap();
+    let mut bytes = serde_json::to_value(&env).unwrap();
+    bytes["signed"]["_type"] = serde_json::Value::String("targets".to_string());
+    let raw = serde_json::to_vec(&bytes).unwrap();
+    let err = pkg_tuf::Signed::<pkg_tuf::Root>::parse(&raw).unwrap_err();
+    match err {
+        Error::WrongRoleType {
+            expected: "root",
+            got,
+        } if got == "targets" => {}
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn wrong_type_field_rejected_when_parsing_as_snapshot() {
+    let signer = signer_from_seed(106);
+    let mut snap = pkg_tuf::Snapshot::new(1, "2099-12-31T23:59:59Z".to_string());
+    snap.meta.insert(
+        "targets.json".to_string(),
+        pkg_tuf::MetaFile {
+            version: 1,
+            length: None,
+            hashes: None,
+        },
+    );
+    let env = signer.sign_role(snap).unwrap();
+    let mut bytes = serde_json::to_value(&env).unwrap();
+    bytes["signed"]["_type"] = serde_json::Value::String("timestamp".to_string());
+    let raw = serde_json::to_vec(&bytes).unwrap();
+    let err = pkg_tuf::Signed::<pkg_tuf::Snapshot>::parse(&raw).unwrap_err();
+    match err {
+        Error::WrongRoleType {
+            expected: "snapshot",
+            got,
+        } if got == "timestamp" => {}
+        other => panic!("unexpected error: {other:?}"),
+    }
+}

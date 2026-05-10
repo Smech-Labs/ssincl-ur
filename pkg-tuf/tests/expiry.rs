@@ -7,8 +7,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{at, at_offset, future_expires, sample_targets, signer_from_seed};
-use pkg_tuf::{Error, Targets, Timestamp, check_not_expired, parse_expires};
+use common::{
+    at, at_offset, fresh_root_single_signer, future_expires, sample_snapshot, sample_targets,
+    signer_from_seed,
+};
+use pkg_tuf::{Error, Root, Snapshot, Targets, Timestamp, check_not_expired, parse_expires};
 
 #[test]
 fn parse_known_instant() {
@@ -72,6 +75,63 @@ fn parse_rejects_offsets_and_fractions() {
             .then_some(())
             .unwrap_or_else(|| panic!("expected InvalidExpires for {bad:?}, got {err:?}"));
     }
+}
+
+#[test]
+fn parse_rejects_each_separator_position_individually() {
+    // Each input has exactly one wrong separator; the other five are correct.
+    // This kills `||` -> `&&` mutations in the separator chain that would
+    // otherwise survive a test where multiple separators are wrong at once.
+    for bad in [
+        "2026X05-10T12:34:56Z", // pos 4: year-month
+        "2026-05X10T12:34:56Z", // pos 7: month-day
+        "2026-05-10X12:34:56Z", // pos 10: date-time
+        "2026-05-10T12X34:56Z", // pos 13: hour-minute
+        "2026-05-10T12:34X56Z", // pos 16: minute-second
+        "2026-05-10T12:34:56X", // pos 19: trailing Z
+    ] {
+        let err = parse_expires(bad).unwrap_err();
+        matches!(err, Error::InvalidExpires(_))
+            .then_some(())
+            .unwrap_or_else(|| panic!("expected InvalidExpires for {bad:?}, got {err:?}"));
+    }
+}
+
+#[test]
+fn parse_rejects_post_1970_century_non_leap() {
+    // 2100 is post-epoch, divisible by 100 but not 400 -> not a leap year.
+    // The 1900 case is rejected by the year-range guard rather than the
+    // leap-year check, so it does not exercise is_leap. 2100 does.
+    let err = parse_expires("2100-02-29T00:00:00Z").unwrap_err();
+    matches!(err, Error::InvalidExpires(_))
+        .then_some(())
+        .expect("2100-02-29 must be rejected (century non-leap)");
+}
+
+#[test]
+fn parse_rejects_year_below_1970() {
+    // The year-range guard makes pre-epoch dates a hard parse error, so the
+    // negative-y branch of days_since_epoch's canonical formulation cannot
+    // be reached -- killing two mutations in that branch by removing it.
+    for bad in ["1969-12-31T23:59:59Z", "0000-01-01T00:00:00Z"] {
+        let err = parse_expires(bad).unwrap_err();
+        matches!(err, Error::InvalidExpires(_))
+            .then_some(())
+            .unwrap_or_else(|| panic!("expected InvalidExpires for {bad:?}, got {err:?}"));
+    }
+}
+
+#[test]
+fn parse_accepts_year_1970_lower_bound() {
+    // The lower bound is inclusive: 1970-01-01T00:00:00Z is the Unix epoch
+    // and parses to SystemTime::UNIX_EPOCH.
+    let t = parse_expires("1970-01-01T00:00:00Z").unwrap();
+    assert_eq!(t, std::time::SystemTime::UNIX_EPOCH);
+}
+
+#[test]
+fn parse_accepts_year_9999_upper_bound() {
+    parse_expires("9999-12-31T23:59:59Z").unwrap();
 }
 
 #[test]
@@ -172,4 +232,40 @@ fn check_not_expired_propagates_invalid_expires_format() {
     matches!(err, Error::InvalidExpires(_))
         .then_some(())
         .expect("malformed expires string must surface as InvalidExpires");
+}
+
+#[test]
+fn check_not_expired_works_for_root() {
+    // Root has its own expires field; ensure Role::expires is wired up there
+    // too. A fresh root with future_expires accepts; one with a past expires
+    // rejects with role = "root".
+    let signer = signer_from_seed(6);
+    let now = at("2026-05-10T00:00:00Z");
+
+    let fresh = fresh_root_single_signer(&signer);
+    check_not_expired::<Root>(&fresh, now).unwrap();
+
+    let mut stale = fresh_root_single_signer(&signer);
+    stale.expires = "2020-01-01T00:00:00Z".to_string();
+    let err = check_not_expired::<Root>(&stale, now).unwrap_err();
+    match err {
+        Error::Expired { role: "root", .. } => {}
+        other => panic!("expected Expired/root, got {other:?}"),
+    }
+}
+
+#[test]
+fn check_not_expired_works_for_snapshot() {
+    let now = at("2026-05-10T00:00:00Z");
+    let mut fresh = sample_snapshot();
+    fresh.expires = future_expires();
+    check_not_expired::<Snapshot>(&fresh, now).unwrap();
+
+    let mut stale = sample_snapshot();
+    stale.expires = "2020-01-01T00:00:00Z".to_string();
+    let err = check_not_expired::<Snapshot>(&stale, now).unwrap_err();
+    match err {
+        Error::Expired { role: "snapshot", .. } => {}
+        other => panic!("expected Expired/snapshot, got {other:?}"),
+    }
 }
