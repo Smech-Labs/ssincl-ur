@@ -1,0 +1,10 @@
+phase = "implementation"
+api_stable = false
+spec = "docs/components/pkg-gc.md"
+progress_pct = 40
+last_updated = "2026-05-10"
+notes = "Crate scaffolded with check_removable and needs_restart implemented end-to-end. ELF DT_NEEDED/DT_SONAME parsing via 'object' (read-only, ELF-feature only). /proc/<pid>/maps and /proc/modules parsers are pid-disappearance-tolerant and bypass test environments via Scanner { rootfs, proc_dir }. 24 integration tests cover: parses synthetic ELFs (5), proc_maps shape (6), proc_modules (3), check_removable goal types incl. self-DT_NEEDED exemption (7), needs_restart against fake /proc (3). Pending: needs_restart Transaction integration (currently exposed via needs_restart_for_paths since pkg-state's Transaction does not yet expose its add view), VM integration tests on a real /proc, soname coverage on .ko.zst kernel-module compression, ELFCLASS32 parser-fixture tests, dependent-cascade reasoning, coverage >=90% measurement."
+
+[blockers]
+internal = []
+external = []
