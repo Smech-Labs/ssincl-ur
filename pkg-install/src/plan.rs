@@ -7,7 +7,8 @@ use pkg_resolve::{Closure, Selected};
 /// caller needs to make available before `Engine::apply` will succeed;
 /// `gc_checks` is the pre-flight removal-safety report (empty when
 /// nothing is being removed, or when the scanner found no blockers);
-/// `estimated_disk` is a rough byte delta for sizing.
+/// `estimated_disk` is the sum of payload sizes for installs and the
+/// new side of upgrades, in bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub closure: Closure,
@@ -33,23 +34,25 @@ pub struct FetchSpec {
     pub data_size: u64,
 }
 
-/// One reason a planned removal is unsafe per pkg-gc's scan.
-/// Surface in `Plan.gc_checks` for the caller to display; `--force`
-/// at apply time is the only way to override.
+/// One reason a planned removal is unsafe per pkg-gc's scan. Surface
+/// in `Plan.gc_checks` for the caller to display; `--force` at apply
+/// time is the only way to override.
+///
+/// `package` identifies the install-state instance under
+/// `/var/lib/pkg/installed/`; `reason` is pkg-gc's own
+/// `RemoveBlocker` enum (re-exported as `BlockerReason` so the inner
+/// nesting reads naturally).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveBlocker {
     pub package: pkg_state::PackageId,
     pub reason: BlockerReason,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlockerReason {
-    /// An installed ELF still records `from` as a `DT_NEEDED` library
-    /// shipped by the package being removed.
-    DtNeeded { from: String },
-    /// A running process has the file mapped via `/proc/<pid>/maps`.
-    MappedByProcess { pid: u32, path: String },
-    /// A loaded kernel module shipped by the package is still resident
-    /// per `lsmod`.
-    LoadedKernelModule { name: String },
-}
+/// Re-export of `pkg_gc::RemoveBlocker`. Variants:
+/// - `InstalledBinaryNeeds { binary, soname }` -- another package's
+///   ELF still DT_NEEDs a soname provided by this package.
+/// - `RunningProcessHolds { pid, mapped_path }` -- a live process has
+///   one of this package's files mapped (via `/proc/<pid>/maps`).
+/// - `KernelModuleHolds { module }` -- a `.ko` shipped by this
+///   package is currently loaded (per `/proc/modules`).
+pub use pkg_gc::RemoveBlocker as BlockerReason;
