@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pkg-format", "pkg-gc", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "triggers-core", "triggers-runner"]
+members = ["pkg-format", "pkg-gc", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "triggers-core", "triggers-runner"]
 
 [workspace.package]
 version = "0.0.0"
@@ -22,6 +22,8 @@ sha2 = { version = "0.10", default-features = false, features = ["std"] }
 libc = { version = "0.2", default-features = false, features = ["std"] }
 landlock = { version = "0.4", default-features = false }
 seccompiler = { version = "0.5", default-features = false }
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
 
 [profile.release]
 lto = "fat"
