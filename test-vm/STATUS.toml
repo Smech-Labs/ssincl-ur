@@ -1,9 +1,35 @@
-phase = "design"
+phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-10"
+notes = """
+2026-05-10: Crate scaffolded and wired into the workspace. Public
+surface from docs/components/test-vm.md is locked in:
+
+  pub fn boot(base_image: &Path) -> Result<Vm, Error>;
+
+  pub struct Vm { pub base_image: PathBuf, pub snapshot_name: String }
+  impl Vm {
+      fn snapshot, restore, exec, copy_to, copy_from, shutdown
+  }
+
+  pub struct ExecResult { exit_code: i32, stdout: Vec<u8>, stderr: Vec<u8> }
+
+Every method that would touch qemu / qmp / ssh returns
+Error::NotImplemented(<method-name>) so callers see a recognisable
+failure mode while the wiring catches up. ExecResult is byte-oriented
+because some guest commands emit non-UTF-8.
+
+Tests (tests/scaffold.rs, 3 green): boot rejects with NotImplemented;
+all Vm methods return NotImplemented with their own tag; ExecResult
+shape behaves as documented.
+
+Next pass: qemu-system spawn + qmp socket for snapshot/restore, ssh
+for exec/copy_to/copy_from, multi-arch base image plumbing
+(x86_64 + aarch64). Sub-second snapshot restore is the performance
+bar.
+"""
 
 [blockers]
 internal = []

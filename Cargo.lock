@@ -843,6 +843,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-vm"
+version = "0.0.0"
+dependencies = [
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"

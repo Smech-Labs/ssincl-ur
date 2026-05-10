@@ -1,0 +1,13 @@
+[package]
+name = "test-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "qemu-based test harness for kernel-touching integration tests in urlinux."
+
+[lib]
+
+[dependencies]
+thiserror = { workspace = true }
