@@ -138,6 +138,33 @@ pub(crate) fn check_absolute_path(context: &str, value: &str) -> Result<(), Erro
     Ok(())
 }
 
+pub(crate) fn check_signature_hex(
+    algorithm: &str,
+    field: &'static str,
+    value: &str,
+    expected_len: usize,
+) -> Result<(), Error> {
+    if value.len() != expected_len {
+        return Err(Error::InvalidSignatureHexLength {
+            algorithm: algorithm.to_string(),
+            field,
+            value: value.to_string(),
+            expected_len,
+            actual_len: value.len(),
+        });
+    }
+    for ch in value.chars() {
+        if !matches!(ch, '0'..='9' | 'a'..='f') {
+            return Err(Error::InvalidSignatureHexChars {
+                algorithm: algorithm.to_string(),
+                field,
+                value: value.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
     if value.is_empty() || value.contains('\0') {
         return Err(Error::InvalidPath {

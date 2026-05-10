@@ -24,6 +24,26 @@ pub enum Error {
     #[error("invalid signature algorithm {0:?}: only \"ed25519\" is supported")]
     UnsupportedSignatureAlgorithm(String),
 
+    #[error(
+        "invalid signature.{field} {value:?}: expected {expected_len} lowercase hex characters for algorithm {algorithm:?}, got {actual_len}"
+    )]
+    InvalidSignatureHexLength {
+        algorithm: String,
+        field: &'static str,
+        value: String,
+        expected_len: usize,
+        actual_len: usize,
+    },
+
+    #[error(
+        "invalid signature.{field} {value:?}: must be lowercase hex (0-9, a-f) for algorithm {algorithm:?}"
+    )]
+    InvalidSignatureHexChars {
+        algorithm: String,
+        field: &'static str,
+        value: String,
+    },
+
     #[error("invalid payload algorithm {0:?}: only \"tar.zst\" is supported")]
     UnsupportedPayloadAlgorithm(String),
 }

@@ -291,9 +291,12 @@ impl RawFileEntry {
 
 impl RawSignature {
     fn into_typed(self) -> Result<Signature, Error> {
-        if self.algorithm != "ed25519" {
-            return Err(Error::UnsupportedSignatureAlgorithm(self.algorithm));
-        }
+        let (pub_len, val_len) = match self.algorithm.as_str() {
+            "ed25519" => (64usize, 128usize),
+            _ => return Err(Error::UnsupportedSignatureAlgorithm(self.algorithm)),
+        };
+        validate::check_signature_hex(&self.algorithm, "public_key", &self.public_key, pub_len)?;
+        validate::check_signature_hex(&self.algorithm, "value", &self.value, val_len)?;
         Ok(Signature {
             algorithm: self.algorithm,
             public_key: self.public_key,

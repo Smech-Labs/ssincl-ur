@@ -99,15 +99,17 @@ fn parse_rejects_non_utf8() {
 #[test]
 fn special_characters_are_escaped_in_strings() {
     let mut m = sample_manifest();
-    m.signature.value = "weird \"quoted\" \\ \n line".into();
+    m.drops
+        .sysusers
+        .insert("test.conf".to_string(), "weird \"quoted\" \\ \n line".to_string());
     let bytes = pkg_format::write(&m);
     let s = std::str::from_utf8(&bytes).expect("utf-8");
     assert!(
-        s.contains(r#"value = "weird \"quoted\" \\ \n line""#),
+        s.contains(r#""test.conf" = "weird \"quoted\" \\ \n line""#),
         "bad escape; got: {s}"
     );
     let parsed = pkg_format::parse(&bytes).expect("re-parses");
-    assert_eq!(m.signature.value, parsed.signature.value);
+    assert_eq!(m.drops.sysusers, parsed.drops.sysusers);
 }
 
 #[test]
@@ -248,3 +250,4 @@ fn arch_must_be_in_supported_list() {
     let err = pkg_format::parse(&bytes).expect_err("vax is not supported");
     assert!(err.to_string().contains("arch"), "got: {err}");
 }
+
