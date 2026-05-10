@@ -42,3 +42,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_sign::decode_pubkey on hex-string inputs (UTF-8 only)."
+
+[[harness]]
+id              = "pkg-sign-signature-from-hex"
+crate           = "harnesses/pkg-sign-signature-from-hex"
+target          = "signature_from_hex"
+seed_corpus     = "harnesses/pkg-sign-signature-from-hex/seed_corpus/signature_from_hex"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_sign::Signature::from_hex on hex-string inputs (UTF-8 only)."

@@ -1,0 +1,1 @@
+../../../../../test-corpus/signature-hex/happy/02-rfc8032-test2.txt

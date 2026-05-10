@@ -1,9 +1,34 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
-progress_pct = 50
-last_updated = "2026-05-09"
+progress_pct = 55
+last_updated = "2026-05-10"
 notes = """
+2026-05-10: pkg-sign-signature-from-hex harness added. Third parser
+entry point. Sibling of pkg-sign-decode-pubkey -- same structural
+shape (hex string in, Result out, no crypto on the hot path).
+
+  harnesses/pkg-sign-signature-from-hex/
+    Cargo.toml                         (cargo-fuzz crate, own [workspace])
+    tests/signature_from_hex.rs        (UTF-8 gate, then Signature::from_hex)
+    seed_corpus/signature_from_hex/    (13 symlinks into ../../../test-corpus/signature-hex/
+                                        -- 5 happy, 8 malformed)
+
+Drove the addition of test-corpus/signature-hex/ as a new top-level
+category; the 4 RFC 8032 happy vectors are hex-encoded directly from
+signatures/valid/*.sig so they stay byte-identical to the verified
+sigs that already live in the corpus.
+
+Verified end-to-end on this host:
+  cargo test signature_from_hex                       1s rng, ok
+  cargo bolero list                                   target discovered
+  cargo bolero test signature_from_hex --engine afl   13 seeds -> 62
+    --rustc-bootstrap --corpus-dir ...                cases in 25s,
+    --engine-args=-m --engine-args=none               0 crashes.
+
+ci/schedule.toml gets a 24h/week entry for the new harness, matching
+the pkg-format-parse and pkg-sign-decode-pubkey contracts.
+
 2026-05-09 (latest): cargo-fuzz -> bolero swap landed; harness layout
 restructured to bolero's native #[test] pattern. Coverage-guided
 fuzzing verified end-to-end with AFL++ on a rustup-managed stable
@@ -28,12 +53,6 @@ Three runtime modes, all verified on this host:
       --rustc-bootstrap --corpus-dir <dir>       Requires rustup +
       --engine-args=-m --engine-args=none        cargo-afl + AFL++.
 
-End-to-end AFL++ run, verified on Fedora 43 + rustup stable 1.95.0 +
-cargo-bolero 0.13.4 + AFL++ 2.57b:
-  parse_manifest:  37 seeds, ~530 fuzz cases in 50s, 0 crashes.
-                   Avg exec speed 310 us/case (~3200/s instrumented).
-  decode_pubkey:   13 seeds, 56 fuzz cases in 25s, 0 crashes.
-
 Three runtime quirks documented in README (CI scripts must apply):
   1. AFL skips non-regular files in the input dir, so the symlinked
      seed_corpus/<target>/ must be cp -L'd into a temp dir before
@@ -50,7 +69,7 @@ only; --rustc-bootstrap sets RUSTC_BOOTSTRAP=1 so stable rustc accepts
 them (the bootstrap escape hatch the rust compiler uses internally).
 -Zsanitizer=address links against librustc-stable_rt.asan.a, which the
 rustup rust-std component ships but Fedora's rust-std-static rpm does
-not. Not a harness bug; runner toolchain choice.
+not.
 
 Doc-side:
   * docs/components/test-fuzz.md: cargo-fuzz -> bolero, why-bolero
@@ -79,14 +98,14 @@ the harness symlinks into it rather than carrying inline seeds.
 MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-format::parse
   [x] harness for pkg-sign::decode_pubkey
-  [x] CI schedule entries for both harnesses, engine = afl
+  [x] harness for pkg-sign::Signature::from_hex
+  [x] CI schedule entries for all three harnesses, engine = afl
   [x] stable-rust harness sources; nightly only via --rustc-bootstrap
       escape hatch on coverage-guided runs
   [x] coverage-guided fuzzing verified end-to-end on a rustup host
   [x] bug-triggering-inputs round-trip workflow documented in README
   [ ] 24h no-crash run under AFL++ on a CI runner
       (clears pkg-format and pkg-sign MVP fuzz blockers)
-  [ ] harness for pkg-sign::Signature::from_hex      -- next, no upstream block
   [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
   [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
   [ ] harness for pkg-tuf::verify_root               -- blocked: pkg-tuf

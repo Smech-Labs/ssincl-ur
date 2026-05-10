@@ -1,0 +1,1 @@
+../../../../../test-corpus/signature-hex/happy/04-rfc8032-sha-abc.txt

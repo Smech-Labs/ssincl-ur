@@ -1,0 +1,1 @@
+../../../../../test-corpus/signature-hex/malformed/06-with-0x-prefix.txt

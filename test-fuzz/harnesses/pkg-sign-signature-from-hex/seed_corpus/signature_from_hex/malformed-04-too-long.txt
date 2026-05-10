@@ -1,0 +1,1 @@
+../../../../../test-corpus/signature-hex/malformed/04-too-long.txt
