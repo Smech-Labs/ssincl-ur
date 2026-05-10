@@ -1,6 +1,6 @@
 mod common;
 
-use common::manifest;
+use common::{MapStore, manifest};
 use pkg_install::{Error, Goal, PackageSpec};
 use pkg_resolve::{PackageId, RepoIndex};
 use tempfile::TempDir;
@@ -13,14 +13,16 @@ fn fresh_engine_dir() -> TempDir {
 fn open_against_fresh_root_succeeds() {
     let root = fresh_engine_dir();
     let repo = RepoIndex::new();
-    let _engine = pkg_install::open(root.path(), &repo).expect("open");
+    let store = MapStore::new();
+    let _engine = pkg_install::open(root.path(), &repo, &store).expect("open");
 }
 
 #[test]
 fn plan_install_emits_one_fetch_per_selected() {
     let root = fresh_engine_dir();
     let repo = RepoIndex::from_manifests([manifest("hello", "main", "1.0.0", 4096)]);
-    let engine = pkg_install::open(root.path(), &repo).expect("open");
+    let store = MapStore::new();
+    let engine = pkg_install::open(root.path(), &repo, &store).expect("open");
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
@@ -43,7 +45,8 @@ fn plan_install_emits_one_fetch_per_selected() {
 fn plan_unresolvable_returns_resolve_error() {
     let root = fresh_engine_dir();
     let repo = RepoIndex::new();
-    let engine = pkg_install::open(root.path(), &repo).expect("open");
+    let store = MapStore::new();
+    let engine = pkg_install::open(root.path(), &repo, &store).expect("open");
 
     let err = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
@@ -51,19 +54,4 @@ fn plan_unresolvable_returns_resolve_error() {
         )))])
         .unwrap_err();
     assert!(matches!(err, Error::Resolve(_)));
-}
-
-#[test]
-fn apply_is_not_implemented_yet() {
-    let root = fresh_engine_dir();
-    let repo = RepoIndex::from_manifests([manifest("hello", "main", "1.0.0", 0)]);
-    let mut engine = pkg_install::open(root.path(), &repo).expect("open");
-
-    let plan = engine
-        .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
-        )))])
-        .expect("plan");
-    let err = engine.apply(plan).unwrap_err();
-    assert!(matches!(err, Error::NotImplemented(1)));
 }

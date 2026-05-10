@@ -15,11 +15,13 @@ mod engine;
 mod error;
 mod plan;
 mod result;
+mod store;
 
 pub use engine::{Engine, open};
 pub use error::Error;
 pub use plan::{BlockerReason, FetchSpec, Plan, RemoveBlocker};
 pub use result::{NeedsRestart, TxResult};
+pub use store::PayloadStore;
 
 // Re-export the resolver-side vocabulary callers need to construct goals
 // and read the closure on a returned plan.

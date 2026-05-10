@@ -7,34 +7,50 @@ use pkg_state::State;
 use crate::error::Error;
 use crate::plan::{FetchSpec, Plan, RemoveBlocker};
 use crate::result::TxResult;
+use crate::store::PayloadStore;
 
 /// Transaction engine. Holds the live `pkg-state::State`, a borrowed
-/// `RepoIndex`, and the rootfs / proc-dir paths used by the pkg-gc
-/// scanner and (eventually) the triggers runner.
+/// `RepoIndex`, a borrowed `PayloadStore`, and the rootfs / proc-dir
+/// paths used by the pkg-gc scanner and (eventually) the triggers
+/// runner.
 ///
-/// Lifetime `'r` is the borrow of the repo index; the engine is meant
-/// to be opened, used for one transaction, and dropped.
-pub struct Engine<'r> {
+/// Lifetime `'r` is the borrow of the repo index; `'s` is the borrow
+/// of the payload store. The engine is meant to be opened, used for
+/// one transaction, and dropped.
+pub struct Engine<'r, 's> {
     state: State,
     repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
     rootfs: PathBuf,
     proc_dir: PathBuf,
 }
 
 /// Open an engine rooted at `state_root` (the parent of `installed/`,
-/// `installed.staging/`, `index/`) against the given `repo`. Online
-/// install mode -- triggers and GC scans target `/` and `/proc`.
-pub fn open<'r>(state_root: &Path, repo: &'r RepoIndex) -> Result<Engine<'r>, Error> {
-    Engine::open_with(state_root, repo, PathBuf::from("/"), PathBuf::from("/proc"))
+/// `installed.staging/`, `index/`) against the given `repo` and
+/// `store`. Online install mode -- triggers and GC scans target `/`
+/// and `/proc`.
+pub fn open<'r, 's>(
+    state_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<Engine<'r, 's>, Error> {
+    Engine::open_with(
+        state_root,
+        repo,
+        store,
+        PathBuf::from("/"),
+        PathBuf::from("/proc"),
+    )
 }
 
-impl<'r> Engine<'r> {
+impl<'r, 's> Engine<'r, 's> {
     /// Open with explicit rootfs and proc-dir paths. Test harnesses
     /// pass tmpdirs; production calls go through `pkg_install::open`,
     /// which fills in `/` and `/proc`.
     pub fn open_with(
         state_root: &Path,
         repo: &'r RepoIndex,
+        store: &'s dyn PayloadStore,
         rootfs: PathBuf,
         proc_dir: PathBuf,
     ) -> Result<Self, Error> {
@@ -42,6 +58,7 @@ impl<'r> Engine<'r> {
         Ok(Self {
             state,
             repo,
+            store,
             rootfs,
             proc_dir,
         })
@@ -71,13 +88,77 @@ impl<'r> Engine<'r> {
         })
     }
 
-    /// Apply a plan: fetch, verify, extract, commit metadata, run
-    /// triggers. Not yet implemented in this scaffold -- the public
-    /// surface is locked, the wiring lands in the next pass.
+    /// Apply a plan. Install-only happy path is wired up:
+    ///
+    /// 1. Reject removes / upgrades up front (next chunk of work).
+    /// 2. Reject if any GC blockers are present (the override knob
+    ///    lives in `--force`-style call sites which haven't landed
+    ///    yet; refuse defensively for now).
+    /// 3. For each `FetchSpec`, ask the store for a streaming
+    ///    `Read`, then drive `pkg_payload::PayloadReader` to extract
+    ///    bytes onto the rootfs. `extract_to` does its own per-file
+    ///    hash verification before each rename, so a tampered or
+    ///    truncated payload aborts before any committed file lands.
+    /// 4. After every payload is on disk, open a `pkg-state`
+    ///    `Transaction`, stage every install-side manifest, and
+    ///    commit. The metadata commit is what actually marks the
+    ///    transaction as done; a crash before commit leaves the
+    ///    payload bytes on disk but no metadata, and pkg-state's
+    ///    recovery handles the next-open cleanup.
+    /// 5. Triggers and needs-restart are not wired yet; the
+    ///    `TxResult` carries the install IDs and empty trigger /
+    ///    restart vectors.
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
-        Err(Error::NotImplemented(
-            plan.closure.install.len() + plan.closure.remove.len() + plan.closure.upgrade.len(),
-        ))
+        if !plan.closure.remove.is_empty() {
+            return Err(Error::RemoveNotYetImplemented(plan.closure.remove.len()));
+        }
+        if !plan.closure.upgrade.is_empty() {
+            return Err(Error::UpgradeNotYetImplemented(plan.closure.upgrade.len()));
+        }
+        if !plan.gc_checks.is_empty() {
+            return Err(Error::Blocked(plan.gc_checks));
+        }
+
+        for fetch in &plan.fetches {
+            let manifest = repo_manifest(self.repo, &fetch.selected)
+                .ok_or_else(|| Error::ManifestMissing(fetch.selected.clone()))?;
+            let reader = self
+                .store
+                .open(&fetch.data_sha256)
+                .map_err(|source| Error::Store {
+                    sha256: fetch.data_sha256.clone(),
+                    source,
+                })?;
+            let mut payload = pkg_payload::open(reader, manifest);
+            payload
+                .extract_to(&self.rootfs)
+                .map_err(|source| Error::Payload {
+                    selected: fetch.selected.clone(),
+                    source,
+                })?;
+        }
+
+        let state_root = self.state.root().to_path_buf();
+        let mut txn = self
+            .state
+            .begin_transaction()
+            .map_err(|e| Error::state(&state_root, e))?;
+        let mut installed = Vec::with_capacity(plan.closure.install.len());
+        for sel in &plan.closure.install {
+            let manifest = repo_manifest(self.repo, sel)
+                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
+            installed.push(pkg_state::PackageId::from_manifest(manifest));
+            txn.add(manifest.clone())
+                .map_err(|e| Error::state(&state_root, e))?;
+        }
+        txn.commit().map_err(|e| Error::state(&state_root, e))?;
+
+        Ok(TxResult {
+            installed,
+            removed: Vec::new(),
+            triggers_run: Vec::new(),
+            needs_restart: Vec::new(),
+        })
     }
 
     /// Borrow the underlying state -- useful for tests asserting that

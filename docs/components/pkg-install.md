@@ -16,15 +16,21 @@ The transaction engine for install / remove / upgrade. Coordinates resolver outp
 ## Public API surface (planned)
 
 ```rust
-pub struct Engine {
+pub struct Engine<'r, 's> {
     state: State,
-    resolver: Resolver,
-    triggers: TriggersRunner,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+    rootfs: PathBuf,
+    proc_dir: PathBuf,
 }
 
-pub fn open(state_root: &Path, repo: &RepoIndex) -> Result<Engine, Error>;
+pub fn open<'r, 's>(
+    state_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<Engine<'r, 's>, Error>;
 
-impl Engine {
+impl<'r, 's> Engine<'r, 's> {
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error>;
 }
@@ -42,7 +48,18 @@ pub struct TxResult {
     pub triggers_run: Vec<TriggerResult>,
     pub needs_restart: Vec<NeedsRestart>,
 }
+
+pub trait PayloadStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>>;
+}
 ```
+
+`PayloadStore` is the seam between pkg-install and the byte-transport
+layer. pkg-install never touches the network or a cache directory: it
+asks the store, by content hash, for a streaming `Read`. Concrete
+impls live elsewhere -- pkg-cli ships a local-cache impl; tests pass
+an in-memory map. The trait keeps `apply(plan)` single-arg per the
+two-phase-install contract.
 
 ## Key invariants
 

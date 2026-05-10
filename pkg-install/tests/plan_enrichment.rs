@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 
-use common::manifest;
+use common::{MapStore, manifest};
 use pkg_format::{FileEntry, RegularFile};
 use pkg_install::{BlockerReason, Goal, PackageSpec};
 use pkg_resolve::{PackageId, RepoIndex};
@@ -71,7 +71,8 @@ fn estimated_disk_sums_install_payload_sizes() {
         manifest("a", "main", "1.0.0", 1024),
         manifest("b", "main", "2.0.0", 4096),
     ]);
-    let engine = pkg_install::Engine::open_with(&state_root, &repo, rootfs, proc_dir).unwrap();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
         .plan(&[
@@ -87,7 +88,8 @@ fn estimated_disk_sums_install_payload_sizes() {
 fn gc_checks_empty_when_install_only() {
     let (_env, state_root, rootfs, proc_dir) = env();
     let repo = RepoIndex::from_manifests([manifest("a", "main", "1.0.0", 0)]);
-    let engine = pkg_install::Engine::open_with(&state_root, &repo, rootfs, proc_dir).unwrap();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new("a", "main")))])
@@ -102,8 +104,9 @@ fn gc_checks_empty_when_safe_remove() {
     install_into_state(&state_root, manifest("orphan", "main", "1.0.0", 0));
 
     let repo = RepoIndex::new();
+    let store = MapStore::new();
     let engine =
-        pkg_install::Engine::open_with(&state_root, &repo, rootfs.clone(), proc_dir.clone())
+        pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs.clone(), proc_dir.clone())
             .unwrap();
 
     let plan = engine
@@ -121,7 +124,8 @@ fn gc_checks_blocks_remove_of_loaded_kernel_module() {
     write_proc_modules(&proc_dir, &["nvidia"]);
 
     let repo = RepoIndex::new();
-    let engine = pkg_install::Engine::open_with(&state_root, &repo, rootfs, proc_dir).unwrap();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
         .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
@@ -147,7 +151,8 @@ fn gc_checks_clear_when_holder_in_same_remove_set() {
     write_proc_modules(&proc_dir, &[]); // no module loaded -> nv removable
 
     let repo = RepoIndex::new();
-    let engine = pkg_install::Engine::open_with(&state_root, &repo, rootfs, proc_dir).unwrap();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
         .plan(&[

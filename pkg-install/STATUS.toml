@@ -1,36 +1,63 @@
-phase = "scaffolding"
+phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 20
+progress_pct = 40
 last_updated = "2026-05-10"
 notes = """
-2026-05-10: Plan output enriched with the two computed fields the
-scaffold left at zero -- gc_checks (via pkg-gc::Scanner) and
-estimated_disk (sum of payload bytes for installs + upgrade-new).
+2026-05-10: apply() install-only happy path now lands. Spec-side
+patch: docs/components/pkg-install.md absorbs the open() signature
+change (added `store: &dyn PayloadStore`) and adds the
+PayloadStore trait section. Per the workspace rule, the doc moved
+first, then the code followed.
 
-gc_checks: walks closure.remove, maps each Selected to its live
-pkg-state PackageId (variant-aware), feeds the set to
-Scanner::check_removable_set so a holder that is itself being removed
-in the same transaction does not register as a blocker. BlockerReason
-is now a re-export of pkg_gc::RemoveBlocker (was a hand-written enum
-duplicating it). Upgrade-side GC -- where the new version may still
-provide the dependency the old version was providing -- is left for
-the apply pass.
+PayloadStore trait (src/store.rs): one method,
+`open(&self, sha256: &str) -> io::Result<Box<dyn Read + '_>>`. Keeps
+pkg-payload's streaming invariant honest -- impls return readers,
+not buffers. Tests use a MapStore (BTreeMap<sha, Vec<u8>>) wrapped
+in Cursor; pkg-cli will ship a LocalCacheStore against a content-
+addressed directory once that crate exists.
 
-Engine gained an open_with(state_root, repo, rootfs, proc_dir) so
-tests can inject tmpdirs; pkg_install::open keeps the production
-defaults of / and /proc.
+Engine grew a second lifetime ('s for store) and now actually uses
+all three injected concerns -- state, repo, store -- in a single
+transaction-shaped lifecycle (open / plan / apply / drop).
 
-Tests (now 9 green): scaffold suite (4) + plan_enrichment suite (5)
-covering estimated_disk arithmetic, empty gc_checks for install-only
-and safe-remove paths, KernelModuleHolds blocker via /proc/modules
-text, and the cascade case where the holder is also being removed.
+apply() flow:
+  1. Reject closure.remove and closure.upgrade up front via new
+     RemoveNotYetImplemented / UpgradeNotYetImplemented variants
+     (next chunks pick those up). Reject if gc_checks is non-empty
+     until --force lands.
+  2. For each FetchSpec: ask store, drive PayloadReader::extract_to
+     against rootfs. Per-file hash verification + atomic rename
+     come from pkg-payload; on tamper or store miss, abort before
+     any state mutation.
+  3. Open pkg-state Transaction, txn.add every install-side
+     manifest, commit. The metadata commit is the transaction's
+     atomicity boundary; partial payload-on-disk + no metadata is
+     pkg-state's recovery scenario.
+  4. Triggers + needs-restart still empty in TxResult (next chunks).
 
-apply() still returns Error::NotImplemented(closure-size). Open
-question for the next pass: how does apply() obtain payload bytes?
-The spec leaves it implicit -- Plan.fetches describes what is
-needed, but there is no payload-store handle on Engine yet. Worth a
-short discussion before adding a parameter to open() / apply().
+New Error variants: Store { sha256, source }, Payload { selected,
+source }, ManifestMissing(Selected), Blocked(Vec<RemoveBlocker>),
+RemoveNotYetImplemented(usize), UpgradeNotYetImplemented(usize).
+Old Error::NotImplemented gone.
+
+Tests (12 green):
+  scaffold (3): open, plan emits fetches, plan unresolvable
+  plan_enrichment (5): estimated_disk, gc_checks empty/blocked/
+    cascade flows, KernelModuleHolds blocker via /proc/modules
+  install_apply (4): real end-to-end install (build payload,
+    extract, commit, verify file at rootfs + manifest in state);
+    abort when store lacks payload (no metadata committed); abort
+    when payload bytes tampered (no metadata committed); remove
+    refused with RemoveNotYetImplemented.
+
+Next: removal + upgrade in apply(). Remove needs file unlinking
+(walk manifest.files in reverse, remove regulars + symlinks +
+empty dirs) and a state.txn.remove. Upgrade is install-then-remove
+on the same closure, with the GC blocker question that plan() left
+unanswered (does the new version still satisfy the old's
+dependents?). Then triggers via triggers-runner, then
+needs-restart, then --force.
 """
 
 [blockers]

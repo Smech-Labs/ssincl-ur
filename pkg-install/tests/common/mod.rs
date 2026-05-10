@@ -1,11 +1,51 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::sync::Mutex;
 
 use pkg_format::{
     Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs,
     Signature,
 };
+
+use pkg_install::PayloadStore;
+
+/// In-memory PayloadStore: sha256 -> bytes. Cursor wrapping keeps it
+/// streaming-shaped so it satisfies the trait the same way a
+/// File-backed store would.
+#[derive(Default)]
+pub struct MapStore {
+    by_sha: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MapStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&self, sha256: impl Into<String>, bytes: Vec<u8>) {
+        self.by_sha.lock().unwrap().insert(sha256.into(), bytes);
+    }
+}
+
+impl PayloadStore for MapStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let bytes = self
+            .by_sha
+            .lock()
+            .unwrap()
+            .get(sha256)
+            .cloned()
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("no payload for sha256={}", sha256),
+                )
+            })?;
+        Ok(Box::new(Cursor::new(bytes)))
+    }
+}
 
 pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Manifest {
     Manifest {
