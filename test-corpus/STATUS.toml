@@ -1,9 +1,21 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/test-corpus.md"
-progress_pct = 65
-last_updated = "2026-05-09"
+progress_pct = 70
+last_updated = "2026-05-10"
 notes = """
+2026-05-10: added signature-hex/ category.
+  * signature-hex/happy: 5 vectors (4 RFC 8032 signatures hex-encoded
+    from ../signatures/valid/*.sig + 1 uppercase variant)
+  * signature-hex/malformed: 8 vectors (empty, non-hex, too-short,
+    too-long, odd-length, 0x-prefix, internal-whitespace,
+    trailing-newline)
+  * Driven by the test-fuzz pkg-sign-signature-from-hex harness;
+    each file is the literal byte sequence fed to
+    pkg_sign::Signature::from_hex -- no trailing newline on happy
+    entries.
+  * README and component spec now list signature-hex/ in the layout.
+
 2026-05-09 (later still): added pubkeys/ category.
   * pubkeys/happy: 5 vectors (4 RFC 8032 pubkeys + 1 uppercase variant)
   * pubkeys/malformed: 8 vectors (empty, non-hex, too-short, too-long,

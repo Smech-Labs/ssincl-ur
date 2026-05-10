@@ -28,6 +28,9 @@ test-corpus/
 +-- pubkeys/
 |   +-- happy/
 |   +-- malformed/
++-- signature-hex/
+|   +-- happy/
+|   +-- malformed/
 +-- tuf/
 |   +-- valid-chains/
 |   +-- attack-rollback/

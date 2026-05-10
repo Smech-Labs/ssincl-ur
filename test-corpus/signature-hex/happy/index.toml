@@ -1,0 +1,32 @@
+# Happy-path Ed25519 signature hex vectors. Each file holds exactly the bytes
+# fed to pkg_sign::Signature::from_hex -- no trailing newline, no surrounding
+# whitespace. from_hex must return Ok for every entry.
+#
+# Vectors 01-04 are the signatures from RFC 8032 Section 7.1 test vectors,
+# hex-encoded from the matching .sig files in ../../signatures/valid/.
+
+[[vector]]
+file        = "01-rfc8032-test1.txt"
+description = "RFC 8032 TEST 1 signature (empty message)"
+expect      = "ok"
+
+[[vector]]
+file        = "02-rfc8032-test2.txt"
+description = "RFC 8032 TEST 2 signature (one-byte message 0x72)"
+expect      = "ok"
+
+[[vector]]
+file        = "03-rfc8032-test3.txt"
+description = "RFC 8032 TEST 3 signature (two-byte message 0xaf 0x82)"
+expect      = "ok"
+
+[[vector]]
+file        = "04-rfc8032-sha-abc.txt"
+description = "RFC 8032 TEST SHA(abc) signature"
+expect      = "ok"
+
+[[vector]]
+file        = "05-uppercase.txt"
+description = "TEST 1 signature in uppercase hex; hex::decode is case-insensitive"
+expect      = "ok"
+notes       = "to_hex emits lowercase, but the parser must accept either case"

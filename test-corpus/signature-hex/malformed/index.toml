@@ -1,0 +1,54 @@
+# Malformed Ed25519 signature hex vectors. Each must fail
+# pkg_sign::Signature::from_hex with the named error_kind. error_kind values
+# map to the InvalidSignature* variants of pkg_sign::Error; treat them as
+# a contract the parser implementation must honor.
+
+[[vector]]
+file        = "01-empty.txt"
+description = "zero-byte input"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+notes       = "hex::decode of empty -> 0 bytes; 0 != 64 trips the length check"
+
+[[vector]]
+file        = "02-not-hex.txt"
+description = "ASCII text with non-hex characters"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+
+[[vector]]
+file        = "03-too-short.txt"
+description = "124 hex chars; decodes to 62 bytes, fails the 64-byte length check"
+expect      = "error"
+error_kind  = "invalid-signature-length"
+
+[[vector]]
+file        = "04-too-long.txt"
+description = "130 hex chars; decodes to 65 bytes, fails the 64-byte length check"
+expect      = "error"
+error_kind  = "invalid-signature-length"
+
+[[vector]]
+file        = "05-odd-length.txt"
+description = "127 hex chars; hex::decode rejects odd-length input"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+
+[[vector]]
+file        = "06-with-0x-prefix.txt"
+description = "0x prefix is not part of the wire format; the 'x' is non-hex"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+
+[[vector]]
+file        = "07-internal-whitespace.txt"
+description = "valid hex digits with an embedded space; whitespace is non-hex"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+
+[[vector]]
+file        = "08-trailing-newline.txt"
+description = "valid 128 hex chars followed by a single LF byte"
+expect      = "error"
+error_kind  = "invalid-signature-encoding"
+notes       = "guards against accidentally trimming whitespace before decode"

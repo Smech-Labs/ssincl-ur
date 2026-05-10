@@ -1,0 +1,1 @@
+this string is not a hex sig and never will be no matter how hard it tries
