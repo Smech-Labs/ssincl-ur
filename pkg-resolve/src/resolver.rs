@@ -67,10 +67,12 @@ impl<'a> Resolver<'a> {
 struct Session<'a> {
     repo: Option<&'a RepoIndex>,
     holds: BTreeSet<PackageId>,
-    /// Selected instances chosen for the final state, keyed by
-    /// (id, version). Multi-installable packages can occupy multiple
-    /// entries with the same id and different versions.
-    chosen: BTreeMap<Selected, &'a Manifest>,
+    /// Selected instances chosen for the final state, organised as
+    /// id -> version -> manifest. The nesting keeps per-id lookups
+    /// O(log n + k) (k = versions for that id) so the BFS dep walk
+    /// stays linear in the number of edges instead of degenerating
+    /// to quadratic as the closure grows.
+    chosen: BTreeMap<PackageId, BTreeMap<String, &'a Manifest>>,
     /// State at session start. Vec lets multi-installable packages hold
     /// several manifests per id; for single-installable the Vec has at
     /// most one entry.
@@ -119,10 +121,22 @@ impl<'a> Session<'a> {
 
     fn chosen_for_id(&self, id: &PackageId) -> Vec<&'a Manifest> {
         self.chosen
-            .iter()
-            .filter(|(sel, _)| &sel.id == id)
-            .map(|(_, m)| *m)
-            .collect()
+            .get(id)
+            .map(|inner| inner.values().copied().collect())
+            .unwrap_or_default()
+    }
+
+    fn chosen_contains(&self, sel: &Selected) -> bool {
+        self.chosen
+            .get(&sel.id)
+            .is_some_and(|inner| inner.contains_key(&sel.version))
+    }
+
+    fn chosen_insert(&mut self, sel: Selected, m: &'a Manifest) {
+        self.chosen
+            .entry(sel.id)
+            .or_default()
+            .insert(sel.version, m);
     }
 
     fn is_removed(&self, m: &Manifest) -> bool {
@@ -159,8 +173,8 @@ impl<'a> Session<'a> {
         for m in self.installed_versions(&spec.id) {
             if spec.constraint.matches(&m.package.version) {
                 let sel = Selected::from_manifest(m);
-                if !self.chosen.contains_key(&sel) {
-                    self.chosen.insert(sel, m);
+                if !self.chosen_contains(&sel) {
+                    self.chosen_insert(sel, m);
                     self.enqueue_requires(m)?;
                 }
                 return Ok(());
@@ -178,7 +192,7 @@ impl<'a> Session<'a> {
             });
         }
         let sel = Selected::from_manifest(candidate);
-        self.chosen.insert(sel, candidate);
+        self.chosen_insert(sel, candidate);
         self.enqueue_requires(candidate)?;
         Ok(())
     }
@@ -263,7 +277,7 @@ impl<'a> Session<'a> {
             });
         };
         let sel = Selected::from_manifest(best);
-        self.chosen.insert(sel, best);
+        self.chosen_insert(sel, best);
         self.enqueue_requires(best)?;
         Ok(())
     }
@@ -366,8 +380,8 @@ impl<'a> Session<'a> {
                 }
                 if constraint.matches(&m.package.version) {
                     let sel = Selected::from_manifest(m);
-                    if !self.chosen.contains_key(&sel) {
-                        self.chosen.insert(sel, *m);
+                    if !self.chosen_contains(&sel) {
+                        self.chosen_insert(sel, *m);
                         self.enqueue_requires(m)?;
                     }
                     return Ok(());
@@ -387,7 +401,7 @@ impl<'a> Session<'a> {
             Err(e) => return Err(promote_to_requirer(e, &w.requirer, &w.key)),
         };
         let sel = Selected::from_manifest(candidate);
-        self.chosen.insert(sel, candidate);
+        self.chosen_insert(sel, candidate);
         self.enqueue_requires(candidate)?;
         Ok(())
     }
@@ -397,7 +411,12 @@ impl<'a> Session<'a> {
         w: &DepWork,
         constraint: &VersionConstraint,
     ) -> Result<(), ResolutionError> {
-        if any_provides(self.chosen.values().copied(), &w.key, constraint) {
+        let already_provided = self
+            .chosen
+            .values()
+            .flat_map(|inner| inner.values().copied())
+            .any(|m| provides(m, &w.key, constraint));
+        if already_provided {
             return Ok(());
         }
         let candidate_from_state: Option<&'a Manifest> = self
@@ -409,11 +428,11 @@ impl<'a> Session<'a> {
                     return false;
                 }
                 let sel = Selected::from_manifest(m);
-                !self.chosen.contains_key(&sel) && provides(m, &w.key, constraint)
+                !self.chosen_contains(&sel) && provides(m, &w.key, constraint)
             });
         if let Some(m) = candidate_from_state {
             let sel = Selected::from_manifest(m);
-            self.chosen.insert(sel, m);
+            self.chosen_insert(sel, m);
             self.enqueue_requires(m)?;
             return Ok(());
         }
@@ -435,7 +454,7 @@ impl<'a> Session<'a> {
             }
             if let Some(m) = best {
                 let sel = Selected::from_manifest(m);
-                self.chosen.insert(sel, m);
+                self.chosen_insert(sel, m);
                 self.enqueue_requires(m)?;
                 return Ok(());
             }
@@ -461,7 +480,7 @@ impl<'a> Session<'a> {
                     continue;
                 }
                 let sel = Selected::from_manifest(m);
-                if self.chosen.contains_key(&sel) {
+                if self.chosen_contains(&sel) {
                     continue;
                 }
                 if !m.multi_installable.enabled
@@ -474,8 +493,10 @@ impl<'a> Session<'a> {
                 out.push(*m);
             }
         }
-        for m in self.chosen.values() {
-            out.push(*m);
+        for inner in self.chosen.values() {
+            for m in inner.values() {
+                out.push(*m);
+            }
         }
         out
     }
@@ -598,21 +619,24 @@ impl<'a> Session<'a> {
             remove.push(sel.clone());
         }
 
-        for (sel, m) in &self.chosen {
-            let installed = self.installed_versions(&sel.id);
-            let exact_match = installed
-                .iter()
-                .any(|im| im.package.version == sel.version);
-            if exact_match {
-                continue;
+        for (id, inner) in &self.chosen {
+            for (version, m) in inner {
+                let sel = Selected::new(id.clone(), version.clone());
+                let installed = self.installed_versions(id);
+                let exact_match = installed
+                    .iter()
+                    .any(|im| &im.package.version == version);
+                if exact_match {
+                    continue;
+                }
+                if m.multi_installable.enabled || installed.is_empty() {
+                    install.push(sel);
+                    continue;
+                }
+                let prev = installed[0];
+                let from = Selected::from_manifest(prev);
+                upgrade.push((from, sel));
             }
-            if m.multi_installable.enabled || installed.is_empty() {
-                install.push(sel.clone());
-                continue;
-            }
-            let prev = installed[0];
-            let from = Selected::from_manifest(prev);
-            upgrade.push((from, sel.clone()));
         }
         install.sort();
         upgrade.sort();
@@ -627,19 +651,6 @@ fn parse_pkg_id(key: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((name, sub))
-}
-
-fn any_provides<'a, I: Iterator<Item = &'a Manifest>>(
-    iter: I,
-    key: &str,
-    constraint: &VersionConstraint,
-) -> bool {
-    for m in iter {
-        if provides(m, key, constraint) {
-            return true;
-        }
-    }
-    false
 }
 
 fn provides(m: &Manifest, key: &str, constraint: &VersionConstraint) -> bool {
