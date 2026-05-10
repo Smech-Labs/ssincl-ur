@@ -1,9 +1,33 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 25
-last_updated = "2026-05-09"
-notes = "Crate scaffolded; State open/list/get/owner_of, Transaction add/remove/commit/rollback with atomic rename, in-memory path index from manifests on open. 12 unit tests + 1 proptest invariant harness pass. TODO: index persistence and cache-rebuild benchmark, fsync of parent directory, multi-installable handling, crash-recovery harness with subprocess SIGKILL, scale up proptest to >=10000 cases."
+progress_pct = 30
+last_updated = "2026-05-10"
+notes = """
+2026-05-10: Transaction::commit now fsyncs parent directories after the
+rename phase, so a successful commit is durable across crashes. Without
+this the file contents were already sync_all'd in write_file_durably,
+but the rename(2) is just a parent-directory metadata change that the
+filesystem journal may not have committed when the call returns. The
+implementation collects all unique parent dirs touched by remove + add
+renames into a BTreeSet and fsyncs each once at the end of the success
+path; cheaper than fsync-after-each-rename, still correct for the
+final-state durability claim. Mid-crash recovery (the next item) is a
+separate concern and may want fsync between phases.
+
+12 unit tests + 1 proptest invariant harness still pass; no behavior
+change for existing scenarios.
+
+Crate scaffolded; State open/list/get/owner_of, Transaction add/remove/
+commit/rollback with atomic rename, in-memory path index from manifests
+on open.
+
+TODO:
+  * crash-recovery harness with subprocess SIGKILL
+  * multi-installable handling
+  * scale up proptest to >=10000 cases
+  * index persistence and cache-rebuild benchmark
+"""
 
 [blockers]
 internal = []

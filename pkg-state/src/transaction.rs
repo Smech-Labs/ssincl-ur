@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pkg_format::Manifest;
@@ -78,6 +78,13 @@ impl<'a> Transaction<'a> {
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
+        let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
+            if let Some(parent) = p.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        };
+
         let mut applied_removes = Vec::new();
         for id in self.removes.keys() {
             let target = installed.join(&id.name).join(&id.subpkg);
@@ -92,6 +99,8 @@ impl<'a> Transaction<'a> {
                 path: target.clone(),
                 source: e,
             })?;
+            record_parent(&mut dirs_to_fsync, &target);
+            record_parent(&mut dirs_to_fsync, &backup);
             applied_removes.push(id.clone());
         }
 
@@ -109,7 +118,17 @@ impl<'a> Transaction<'a> {
                 path: target.clone(),
                 source: e,
             })?;
+            record_parent(&mut dirs_to_fsync, &staged);
+            record_parent(&mut dirs_to_fsync, &target);
             applied_adds.push(id.clone());
+        }
+
+        // Without this, a successful commit can be lost on crash: the file
+        // contents are durable (sync_all in write_file_durably) but the
+        // rename is just a directory metadata change, which the journal
+        // may not have committed yet.
+        for dir in &dirs_to_fsync {
+            fsync_dir(dir)?;
         }
 
         let added: Vec<(PackageId, Manifest)> = self
@@ -146,12 +165,24 @@ impl Drop for Transaction<'_> {
     }
 }
 
-fn write_file_durably(path: &std::path::Path, bytes: &[u8]) -> Result<(), Error> {
+fn write_file_durably(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let mut f = File::create(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
     f.write_all(bytes).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    f.sync_all().map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
+}
+
+fn fsync_dir(path: &Path) -> Result<(), Error> {
+    let f = File::open(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
