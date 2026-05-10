@@ -41,6 +41,12 @@ pub fn parse_expires(s: &str) -> Result<SystemTime, Error> {
     let minute = parse_int(&bytes[14..16], s)?;
     let second = parse_int(&bytes[17..19], s)?;
 
+    // TUF metadata describes future expiry, never historical events. Bound
+    // the year to the four-digit civil-date range that the rest of the math
+    // (days_since_epoch and the post-epoch sanity check below) depends on.
+    if !(1970..=9999).contains(&year) {
+        return Err(Error::InvalidExpires(s.to_string()));
+    }
     if !(1..=12).contains(&month) {
         return Err(Error::InvalidExpires(s.to_string()));
     }
@@ -58,10 +64,8 @@ pub fn parse_expires(s: &str) -> Result<SystemTime, Error> {
     }
     let normalized_second = if second == 60 { 59 } else { second };
 
+    // Year is bounded to >= 1970 above, so days_since_epoch is non-negative.
     let days = days_since_epoch(year, month, day);
-    if days < 0 {
-        return Err(Error::InvalidExpires(s.to_string()));
-    }
     let secs = days as u64 * 86400
         + u64::from(hour) * 3600
         + u64::from(minute) * 60
@@ -115,11 +119,12 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 }
 
 /// Days from 1970-01-01 to the given civil date. Howard Hinnant's algorithm.
-/// Returns a signed count so pre-epoch dates produce negative values, which
-/// the caller treats as an out-of-range error.
+/// Caller guarantees year in 1970..=9999 (parse_expires enforces this), so
+/// the y-shifted value is always >= 1969 and the negative-year branch of the
+/// canonical formulation is unreachable here.
 fn days_since_epoch(year: u32, month: u32, day: u32) -> i64 {
     let y = year as i64 - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let era = y / 400;
     let yoe = (y - era * 400) as u64;
     let m = month as u64;
     let d = day as u64;

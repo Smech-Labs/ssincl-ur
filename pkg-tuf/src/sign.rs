@@ -37,10 +37,6 @@ impl Signer {
         &self.keyid
     }
 
-    pub fn public_hex(&self) -> &str {
-        &self.public_hex
-    }
-
     pub fn key(&self) -> Key {
         Key::ed25519(self.public_hex.clone())
     }

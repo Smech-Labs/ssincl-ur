@@ -197,7 +197,6 @@ pub trait Role: Serialize + for<'de> Deserialize<'de> {
     const NAME: RoleName;
     fn version(&self) -> u64;
     fn expires(&self) -> &str;
-    fn spec_version(&self) -> &str;
     fn check_type(&self) -> Result<(), Error>;
 }
 
@@ -208,9 +207,6 @@ impl Role for Root {
     }
     fn expires(&self) -> &str {
         &self.expires
-    }
-    fn spec_version(&self) -> &str {
-        &self.spec_version
     }
     fn check_type(&self) -> Result<(), Error> {
         check_role_type(self._type.as_str(), "root")
@@ -225,9 +221,6 @@ impl Role for Targets {
     fn expires(&self) -> &str {
         &self.expires
     }
-    fn spec_version(&self) -> &str {
-        &self.spec_version
-    }
     fn check_type(&self) -> Result<(), Error> {
         check_role_type(self._type.as_str(), "targets")
     }
@@ -241,9 +234,6 @@ impl Role for Snapshot {
     fn expires(&self) -> &str {
         &self.expires
     }
-    fn spec_version(&self) -> &str {
-        &self.spec_version
-    }
     fn check_type(&self) -> Result<(), Error> {
         check_role_type(self._type.as_str(), "snapshot")
     }
@@ -256,9 +246,6 @@ impl Role for Timestamp {
     }
     fn expires(&self) -> &str {
         &self.expires
-    }
-    fn spec_version(&self) -> &str {
-        &self.spec_version
     }
     fn check_type(&self) -> Result<(), Error> {
         check_role_type(self._type.as_str(), "timestamp")
