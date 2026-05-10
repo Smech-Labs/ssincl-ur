@@ -80,19 +80,10 @@ impl Scanner {
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
-            let blocker = match self.module_blocker(manifest) {
-                Ok(Some(b)) => Some(b),
-                Ok(None) => match self.binary_blocker(state, id, manifest, candidates) {
-                    Ok(Some(b)) => Some(b),
-                    Ok(None) => match self.process_blocker(manifest) {
-                        Ok(Some(b)) => Some(b),
-                        Ok(None) => None,
-                        Err(e) => Some(e),
-                    },
-                    Err(e) => Some(e),
-                },
-                Err(e) => Some(e),
-            };
+            let blocker = self
+                .module_blocker(manifest)
+                .or_else(|| self.binary_blocker(state, id, manifest, candidates))
+                .or_else(|| self.process_blocker(manifest));
             if let Some(b) = blocker {
                 out.insert(id.clone(), b);
             }
@@ -100,7 +91,7 @@ impl Scanner {
         out
     }
 
-    fn module_blocker(&self, manifest: &Manifest) -> Result<Option<RemoveBlocker>, RemoveBlocker> {
+    fn module_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
         let module_basenames: Vec<String> = manifest
             .files
             .iter()
@@ -115,15 +106,15 @@ impl Scanner {
             })
             .collect();
         if module_basenames.is_empty() {
-            return Ok(None);
+            return None;
         }
         let loaded = proc_modules::loaded(&self.proc_dir).unwrap_or_default();
         for name in &module_basenames {
             if loaded.iter().any(|m| m == name) {
-                return Ok(Some(RemoveBlocker::KernelModuleHolds { module: name.clone() }));
+                return Some(RemoveBlocker::KernelModuleHolds { module: name.clone() });
             }
         }
-        Ok(None)
+        None
     }
 
     fn binary_blocker(
@@ -132,10 +123,10 @@ impl Scanner {
         candidate: &PackageId,
         manifest: &Manifest,
         cascade: &BTreeSet<PackageId>,
-    ) -> Result<Option<RemoveBlocker>, RemoveBlocker> {
+    ) -> Option<RemoveBlocker> {
         let candidate_sonames = sonames_provided(self, manifest);
         if candidate_sonames.is_empty() {
-            return Ok(None);
+            return None;
         }
         for (other_id, other_manifest) in state.list() {
             if other_id == candidate {
@@ -153,21 +144,18 @@ impl Scanner {
                 };
                 for needed in &deps.needed {
                     if candidate_sonames.contains(needed.as_str()) {
-                        return Ok(Some(RemoveBlocker::InstalledBinaryNeeds {
+                        return Some(RemoveBlocker::InstalledBinaryNeeds {
                             binary: PathBuf::from(&r.path),
                             soname: needed.clone(),
-                        }));
+                        });
                     }
                 }
             }
         }
-        Ok(None)
+        None
     }
 
-    fn process_blocker(
-        &self,
-        manifest: &Manifest,
-    ) -> Result<Option<RemoveBlocker>, RemoveBlocker> {
+    fn process_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
         let candidate_paths: BTreeSet<PathBuf> = manifest
             .files
             .iter()
@@ -177,20 +165,20 @@ impl Scanner {
             })
             .collect();
         if candidate_paths.is_empty() {
-            return Ok(None);
+            return None;
         }
         let entries = proc_maps::scan(&self.proc_dir).unwrap_or_default();
         for entry in entries {
             for mapped in &entry.mapped_paths {
                 if candidate_paths.contains(mapped) {
-                    return Ok(Some(RemoveBlocker::RunningProcessHolds {
+                    return Some(RemoveBlocker::RunningProcessHolds {
                         pid: entry.pid,
                         mapped_path: mapped.clone(),
-                    }));
+                    });
                 }
             }
         }
-        Ok(None)
+        None
     }
 }
 
@@ -211,8 +199,7 @@ fn sonames_provided(scanner: &Scanner, manifest: &Manifest) -> BTreeSet<String> 
 }
 
 fn is_library_path(path: &str) -> bool {
-    let lower = path;
-    lower.contains(".so") && (lower.ends_with(".so") || lower.contains(".so."))
+    path.ends_with(".so") || path.contains(".so.")
 }
 
 fn sanitize_modname(stem: &str) -> String {

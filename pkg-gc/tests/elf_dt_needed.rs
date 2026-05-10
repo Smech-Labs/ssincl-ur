@@ -71,6 +71,51 @@ fn elfclass32_with_no_dynamic_entries_returns_empty() {
 }
 
 #[test]
+fn elf_with_only_magic_bytes_errors_on_truncated_ident() {
+    // Exactly the four magic bytes -- magic check passes (>= 4 and equal),
+    // but EI_CLASS at offset 4 is missing, hitting the "truncated ident"
+    // branch in parse().
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("just-magic.so");
+    std::fs::write(&path, b"\x7fELF").unwrap();
+    let err = pkg_gc::elf::read_deps(&path).err().unwrap();
+    assert!(format!("{err:?}").contains("truncated ident"));
+}
+
+#[test]
+fn elf_dynamic_section_with_unrelated_tags_is_handled() {
+    // Build an ELF whose .dynamic section starts with DT_SONAME (0xe) and
+    // a DT_NEEDED (0x1). Then patch the first 8 bytes of the dynamic data
+    // (the SONAME tag word) to DT_HASH (0x4) -- exercising the wildcard
+    // arm in parse_with's match. DT_NEEDED parsing must still produce
+    // libc.so.6, proving the wildcard skips cleanly.
+    let mut bytes = build_elf_with_needed(Some("libtagged.so.1"), &["libc.so.6"]);
+    // The fixture lays out: ELF header (64) + shstrtab + dynstr + dynamic.
+    // Find the dynamic section by scanning section headers at e_shoff for
+    // the entry whose sh_type == SHT_DYNAMIC (6).
+    let e_shoff = u64::from_le_bytes(bytes[40..48].try_into().unwrap()) as usize;
+    let mut dyn_off = None;
+    for hdr in (0..4).map(|i| e_shoff + i * 64) {
+        let sh_type = u32::from_le_bytes(bytes[hdr + 4..hdr + 8].try_into().unwrap());
+        if sh_type == 6 {
+            dyn_off =
+                Some(u64::from_le_bytes(bytes[hdr + 24..hdr + 32].try_into().unwrap()) as usize);
+            break;
+        }
+    }
+    let dyn_off = dyn_off.expect("dynamic section header");
+    bytes[dyn_off..dyn_off + 8].copy_from_slice(&4u64.to_le_bytes());
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tagged.so");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let deps = pkg_gc::elf::read_deps(&path).unwrap().unwrap();
+    assert!(deps.soname.is_none(), "DT_HASH must not be read as soname");
+    assert_eq!(deps.needed, vec!["libc.so.6"]);
+}
+
+#[test]
 fn unknown_elf_class_errors() {
     // EI_MAG, EI_CLASS=99 (neither ELFCLASS32 nor ELFCLASS64)
     let dir = tempdir().unwrap();
