@@ -1,14 +1,25 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 55
+progress_pct = 70
 last_updated = "2026-05-10"
 notes = """
-2026-05-10 (latest): proptest scaled from 64 -> 10_000 cases, meeting
-the MVP \">=10,000 random sequences\" gate. Configurable via
-PKG_STATE_PROPTEST_CASES env var for faster local iteration. Runs in
-~21s debug / ~7s release on this host; passes cleanly with the new
-journal + recovery code in place.
+2026-05-10 (latest): MVP perf gate exercised + scaled invariant test.
+
+  * tests/perf.rs::open_5k_packages_under_one_second is a #[ignore]
+    benchmark that creates 5000 manifests, commits them, then times
+    State::open on the resulting tree. Release-mode budget asserted
+    at 1s (per docs/components/pkg-state.md). On this host:
+        release: 112ms (9x under the 1s budget)
+        debug:   1.27s (debug print, no assertion)
+    Index persistence is not needed; rebuild-from-disk is fast enough.
+    Run with: cargo test --release -- --ignored.
+
+  * proptest scaled from 64 -> 10_000 cases, meeting the MVP
+    \">=10,000 random sequences\" gate. Configurable via
+    PKG_STATE_PROPTEST_CASES for faster local iteration. Runs in
+    ~21s debug / ~7s release; passes cleanly with the new journal +
+    recovery code in place.
 
 2026-05-10: full transaction journal + applied marker.
 
@@ -69,7 +80,6 @@ for any mid-commit kill point.
 
 TODO:
   * multi-installable handling
-  * index persistence and cache-rebuild benchmark
 """
 
 [blockers]
