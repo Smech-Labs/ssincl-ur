@@ -1,9 +1,27 @@
 phase = "implementing"
-api_stable = false
+api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 84
 last_updated = "2026-05-10"
 notes = """
+2026-05-10: api_stable flipped to true.
+
+Rationale: pkg-state (95%, mvp) and pkg-resolve (58%, implementation)
+both consume the surface in src/ -- Manifest, FileEntry, parse,
+canonical_bytes, pkg_format::Error -- and the surface has stopped
+shifting. Recent additions (signature hex-shape validation, doc
+comments) added behavior and documentation, not API.
+
+Stability promise: no ad-hoc churn to type names, function
+signatures, or field shapes. Pure additive growth of the TOML schema
+that requires new pub fields (e.g. populating ProvideAttrs) or new
+FileEntry variants is still a Rust-level breaking change -- the
+types do not carry #[non_exhaustive] because consumers construct
+them directly in tests and bins (pkg-state/src/bin/crash_helper.rs).
+In this single-workspace setup that is fine: schema growth is rare,
+already requires a coordinated workspace bump, and is signalled in
+this STATUS file before it lands.
+
 2026-05-10: One-line doc comments on the public API surface.
 
 Crate-level `//!` overview plus `///` summaries on Manifest,
@@ -62,13 +80,11 @@ MVP checklist (docs/components/pkg-format.md):
   [x] round-trip fixtures byte-identical: parse->write->parse semantic
       equality + canonical idempotency for every fixture, plus pinned
       canonical_sha256 enforced on all six canonical/ vectors.
-  [ ] cargo-fuzz 24h no-crash run                  -- blocked: test-fuzz
+  [ ] cargo-fuzz 24h no-crash run                  -- blocked: test-fuzz CI runner
   [ ] >=90% coverage                               -- blocked: test-coverage
   [ ] >=80% mutation kill rate                     -- blocked: test-mutation
 
-Unblocked follow-ups I can pick up here:
-  * Re-evaluate api_stable once pkg-state and pkg-resolve start consuming
-    the types and the surface stops shifting.
+No unblocked follow-ups; remaining MVP gates all live in other crates.
 """
 
 [blockers]
