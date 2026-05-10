@@ -69,6 +69,29 @@ public_key  = "..."
 value       = "..."   # over canonical-form bytes of the rest of the document
 ```
 
+## Signature field shapes
+
+The `[signature]` table is shape-checked at parse time, not deferred to
+verification:
+
+- `algorithm` -- allowlist. Only `"ed25519"` is currently accepted; new
+  algorithms require a written RFC and an entry added to `pkg-format`.
+- `public_key` -- lowercase hex with an algorithm-fixed length:
+  - `ed25519`: exactly 64 hex characters (32 raw bytes).
+- `value` -- lowercase hex with an algorithm-fixed length:
+  - `ed25519`: exactly 128 hex characters (64 raw bytes).
+
+Hex casing is restricted to lowercase to match the per-file `sha256` and
+`payload.sha256` rules and to give canonical bytes a single representation
+of every hash-shaped value. A manifest that accidentally smuggles
+uppercase or non-hex characters into the signature fields is rejected at
+parse time -- a wire-format error that would otherwise be caught only
+when `pkg-sign` decoded the bytes for a verification attempt.
+
+Length checks here are not the cryptographic check. `pkg-sign` still
+verifies the signature against the canonical bytes; this layer just
+ensures malformed shapes never reach that code.
+
 ## Why TOML
 
 - Human-readable when needed (debugging, autobuilder PR review).
