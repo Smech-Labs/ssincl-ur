@@ -1,9 +1,9 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
-progress_pct = 45
-last_updated = "2026-05-09"
-notes = "Crate scaffolded. Four role types parse and round-trip through canonical-JSON-for-signing. Threshold-N Ed25519 sign/verify works with N-of-M edge-case coverage. Self-signed root verification works. Chain verification (root -> timestamp -> snapshot -> targets) lands with cross-role binding by version, optional length, and optional sha256 -- mix-and-match attacks (substituted snapshot/targets at any layer) are caught. Deferred: root rotation acceptance/rejection tests, freshness/expiry checks against wall-clock, rollback resistance against previously-trusted state, and the named TUF freeze/key-compromise negative tests."
+progress_pct = 70
+last_updated = "2026-05-10"
+notes = "Crate scaffolded. Four role types parse and round-trip through canonical-JSON-for-signing. Threshold-N Ed25519 sign/verify works with N-of-M edge-case coverage. Self-signed root verification works. Chain verification (root -> timestamp -> snapshot -> targets) lands with cross-role binding by version, optional length, and optional sha256 -- mix-and-match attacks are caught. Freshness primitive (parse_expires + check_not_expired) lands with a strict RFC 3339 / ISO 8601 parser, leap-year and leap-second handling, and now-as-explicit-input semantics; the now == expires boundary is treated as expired. Rollback primitive (check_no_rollback) rejects strictly-lower candidate versions across all four role types and accepts equal versions. Root rotation accept/reject paths are tested at threshold = 1 and threshold = 2, including the unsigned-rotation, stranger-signed, and outsider-signed negative cases. Named TUF attack negatives (freeze, rollback at timestamp/snapshot, key-compromise after rotation) covered end-to-end. Coverage 90.17% regions / 89.96% lines via cargo llvm-cov; new modules (expiry, rollback) above 94%. Deferred: rollback semantics for equal-version-different-bytes (callers compare bytes for now), bolero/AFL fuzz target on Signed::parse, conformance vectors from test-corpus."
 
 [blockers]
 internal = []
