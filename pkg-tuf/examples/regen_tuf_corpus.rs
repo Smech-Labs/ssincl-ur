@@ -92,6 +92,13 @@ fn main() {
         &s_timestamp_1,
     );
 
+    write_attack_mix_and_match(
+        &root_dir.join("attack-mix-and-match"),
+        &s_targets_1,
+        &s_snapshot_1,
+        &s_timestamp_1,
+    );
+
     println!("regenerated TUF corpus under {}", root_dir.display());
 }
 
@@ -349,16 +356,129 @@ fn write_attack_freeze(dir: &Path, s_snapshot: &Signer, s_timestamp: &Signer) {
     write_pretty(&dir.join("02-stale-snapshot.json"), &env);
 }
 
+fn write_attack_mix_and_match(
+    dir: &Path,
+    s_targets: &Signer,
+    s_snapshot: &Signer,
+    s_timestamp: &Signer,
+) {
+    // 01: snapshot-version-mismatch. Timestamp v8 declares snapshot v3 but
+    // the snapshot served is v5. The signature on each piece is real; the
+    // chain rejects on the timestamp -> snapshot version binding.
+    let mut ts = Timestamp::new(8, FUTURE_EXPIRES.to_string());
+    ts.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: 3,
+            length: Some(256),
+            hashes: Some(sha256_map(
+                "3333333333333333333333333333333333333333333333333333333333333333",
+            )),
+        },
+    );
+    let env = s_timestamp.sign_role(ts).unwrap();
+    write_pretty(
+        &dir.join("01-snapshot-version-mismatch-timestamp.json"),
+        &env,
+    );
+
+    let mut ss = Snapshot::new(5, FUTURE_EXPIRES.to_string());
+    ss.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: 5,
+            length: None,
+            hashes: None,
+        },
+    );
+    let env = s_snapshot.sign_role(ss).unwrap();
+    write_pretty(
+        &dir.join("01-snapshot-version-mismatch-snapshot.json"),
+        &env,
+    );
+
+    // 02: targets-hash-mismatch. Snapshot v4 declares targets has sha256
+    // 'aa..aa'; the served targets has different (real) bytes. The
+    // snapshot -> targets hash binding rejects.
+    //
+    // Sign targets first so the snapshot can declare the actual envelope
+    // length (length is checked before hash; declaring the wrong length
+    // would mask the named attack with a length mismatch). The hash itself
+    // is the deliberate mismatch.
+    let mut tg = Targets::new(4, FUTURE_EXPIRES.to_string());
+    let mut hashes = BTreeMap::new();
+    hashes.insert(
+        "sha256".to_string(),
+        "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+    );
+    tg.targets.insert(
+        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        TargetFile {
+            length: 1024,
+            hashes,
+        },
+    );
+    let tg_env = s_targets.sign_role(tg).unwrap();
+    let tg_pretty = pretty_bytes(&tg_env);
+
+    let mut ss = Snapshot::new(4, FUTURE_EXPIRES.to_string());
+    ss.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: 4,
+            length: Some(tg_pretty.len() as u64),
+            hashes: Some(sha256_map(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            )),
+        },
+    );
+    let ss_env = s_snapshot.sign_role(ss).unwrap();
+    let _ = write_pretty(
+        &dir.join("02-targets-hash-mismatch-snapshot.json"),
+        &ss_env,
+    );
+    let _ = write_pretty(
+        &dir.join("02-targets-hash-mismatch-targets.json"),
+        &tg_env,
+    );
+
+    // 03: target-blob-mismatch. Targets v9 declares hello/.../pkg-meta has
+    // sha256 '99..99' and length matching the blob; the actual blob bytes
+    // hash to 8aa120... The blob lives next to this JSON as a .bin
+    // companion (committed separately, unchanged by this generator).
+    let mut tg = Targets::new(9, FUTURE_EXPIRES.to_string());
+    let mut hashes = BTreeMap::new();
+    hashes.insert(
+        "sha256".to_string(),
+        "9999999999999999999999999999999999999999999999999999999999999999".to_string(),
+    );
+    tg.targets.insert(
+        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        TargetFile {
+            length: 31, // matches the 31-byte companion blob
+            hashes,
+        },
+    );
+    let env = s_targets.sign_role(tg).unwrap();
+    write_pretty(&dir.join("03-target-blob-mismatch-targets.json"), &env);
+}
+
 fn sha256_map(hex: &str) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     m.insert("sha256".to_string(), hex.to_string());
     m
 }
 
-fn write_pretty<T: serde::Serialize>(path: &Path, value: &T) {
+fn pretty_bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(value).expect("serialize envelope");
     bytes.push(b'\n');
+    bytes
+}
+
+fn write_pretty<T: serde::Serialize>(path: &Path, value: &T) -> Vec<u8> {
+    let bytes = pretty_bytes(value);
     fs::write(path, &bytes).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     println!("  wrote {}", path.display());
+    bytes
 }
 
