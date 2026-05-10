@@ -1,7 +1,7 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 25
+progress_pct = 35
 last_updated = "2026-05-10"
 notes = """
 2026-05-10: Crate scaffolded and wired into the workspace. Public
@@ -25,10 +25,7 @@ QMP codec (src/qmp.rs, pub(crate)): Greeting / Execute / Response /
 Event / Timestamp / Message types per the QMP spec, plus
 parse_message, parse_stream (concatenated + newline-delimited),
 encode_execute, and a negotiate_capabilities helper for the
-mandatory post-greeting handshake. Demuxer classifies on top-level
-key: QMP -> Greeting, return -> Response::Ok, error -> Response::Err,
-event -> Event; rejects ambiguous (return + error) and unknown
-shapes.
+mandatory post-greeting handshake.
 
 Qemu cmdline builder (src/qemu.rs, pub(crate)): QemuLaunch + Arch
 {X86_64, Aarch64} + Accel {Kvm, Tcg, KvmOrTcg}. argv() emits the
@@ -39,26 +36,41 @@ flags vm.rs will hand to std::process::Command:
   -cpu host (under kvm) | max (under tcg / kvm:tcg)
   -m <mib>M -smp <n>
   -drive file=<base>,if=virtio,format=qcow2,snapshot=on
-  -device virtio-net-pci,netdev=n0
   -netdev user,id=n0,hostfwd=tcp:127.0.0.1:<port>-:22
   -qmp unix:<sock>,server=on,wait=off
   -nographic -serial null -monitor none
-  -bios <fw>  (only when firmware is set)
+  [-bios <fw>]  # only when firmware is set
 
 snapshot=on always set: writes go to a temp overlay so the base
-image stays byte-identical across runs (CI determinism). Internal
-qcow2 snapshots driven over QMP land in the overlay for the qemu
-process lifetime.
+image stays byte-identical across runs (CI determinism).
 
-Tests (32 green total): 18 qmp::tests (codec) + 11 qemu::tests
-(per-arch binary + machine, accel + cpu round-trips, drive flags,
-ssh hostfwd, qmp socket, headless, firmware presence/absence) +
-3 scaffold (boot/Vm/ExecResult shape).
+SSH/SCP cmdline builder (src/ssh.rs, pub(crate)): SshTarget
++ ssh_argv(cmd) / scp_to_argv(src, dest) / scp_from_argv(src, dest).
+Common options force a non-interactive, non-host-key-checking,
+non-prompting shape -- each VM boot regenerates host keys, so
+persistent host-key tracking is just noise; BatchMode=yes makes
+auth failures fail fast instead of waiting on a tty prompt.
 
-Next pass: ssh + scp cmdline builders for exec/copy_to/copy_from,
-then the spawn / connect / handshake layer that ties qmp.rs +
-qemu.rs together and wires boot/shutdown/snapshot/restore on Vm.
-Sub-second snapshot restore is the performance bar.
+  -p <port>  (ssh)  | -P <port>  (scp; capital)
+  -i <key_path>
+  -o StrictHostKeyChecking=no
+  -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR
+  -o BatchMode=yes
+  -o ConnectTimeout=5
+
+ssh inserts -- before the command so a future command starting
+with - is not misparsed as an ssh option. SSH_BIN / SCP_BIN are
+the binary-name constants vm.rs will hand to Command::new.
+
+Tests (39 green total): 18 qmp::tests + 11 qemu::tests + 7
+ssh::tests (port + key + target + command shape, -- guard, common
+options, scp_to/from direction, scp common options match ssh,
+binary names) + 3 scaffold (boot/Vm/ExecResult shape).
+
+Next pass: spawn / connect / handshake layer that ties qmp.rs +
+qemu.rs + ssh.rs together and wires boot/shutdown/snapshot/restore
+on Vm. Sub-second snapshot restore is the performance bar.
 """
 
 [blockers]

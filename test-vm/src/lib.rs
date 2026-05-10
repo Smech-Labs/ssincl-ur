@@ -13,6 +13,7 @@
 mod error;
 mod qemu;
 mod qmp;
+mod ssh;
 mod vm;
 
 pub use error::Error;
