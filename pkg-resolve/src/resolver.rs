@@ -63,7 +63,6 @@ struct Session<'a> {
     initial_installed: BTreeMap<PackageId, &'a Manifest>,
     explicit_remove: BTreeSet<PackageId>,
     queue: VecDeque<DepWork>,
-    upgrades: BTreeMap<PackageId, PackageId>,
 }
 
 struct DepWork {
@@ -84,7 +83,6 @@ impl<'a> Session<'a> {
             initial_installed,
             explicit_remove: BTreeSet::new(),
             queue: VecDeque::new(),
-            upgrades: BTreeMap::new(),
         }
     }
 
@@ -121,13 +119,6 @@ impl<'a> Session<'a> {
         }
         let candidate = self.pick_candidate(&spec.id, &spec.constraint)?;
         let candidate_id = PackageId::from_manifest(candidate);
-        if let Some(prev) = self.initial_installed.get(&candidate_id).copied() {
-            if prev.package.version != candidate.package.version
-                && !candidate.multi_installable.enabled
-            {
-                self.upgrades.insert(candidate_id.clone(), candidate_id.clone());
-            }
-        }
         self.chosen.insert(candidate_id, candidate);
         self.enqueue_requires(candidate)?;
         Ok(())
@@ -184,7 +175,6 @@ impl<'a> Session<'a> {
             });
         };
         self.chosen.insert(id.clone(), best);
-        self.upgrades.insert(id.clone(), id.clone());
         self.enqueue_requires(best)?;
         Ok(())
     }
