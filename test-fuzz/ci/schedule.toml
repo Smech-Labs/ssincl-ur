@@ -52,3 +52,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_sign::Signature::from_hex on hex-string inputs (UTF-8 only)."
+
+[[harness]]
+id              = "pkg-tuf-parse-root"
+crate           = "harnesses/pkg-tuf-parse-root"
+target          = "parse_root"
+seed_corpus     = "harnesses/pkg-tuf-parse-root/seed_corpus/parse_root"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_tuf::Signed::<Root>::parse on TUF root metadata bytes (parser only; signature verification is a separate slow path)."

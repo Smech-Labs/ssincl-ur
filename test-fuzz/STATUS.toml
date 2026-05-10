@@ -1,9 +1,36 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
-progress_pct = 55
+progress_pct = 65
 last_updated = "2026-05-10"
 notes = """
+2026-05-10 (later): pkg-tuf-parse-root harness added. Fourth parser
+entry point. Same shape as the siblings -- empty src/lib.rs, one
+tests/parse_root.rs with bolero::check!().for_each, own [workspace]
++ [profile.fuzz] in Cargo.toml.
+
+  harnesses/pkg-tuf-parse-root/
+    Cargo.toml                       (path dep on ../../../pkg-tuf)
+    tests/parse_root.rs              (Signed::<Root>::parse on raw bytes)
+    seed_corpus/parse_root/          (5 symlinks into ../../../test-corpus/tuf/
+                                      valid-chains/: 2 happy roots
+                                      + 3 diverse non-root shapes)
+
+Why parse_root and not verify_root, even though the MVP checklist
+labelled it the latter: the README and CLAUDE.md anti-pattern is
+explicit -- \"no crypto on the hot path\" for fuzz harnesses, since
+the engine measures coverage in micro-cycles per case. Signed::parse
+is the public TUF entry point that does no crypto: serde_json
+deserialization plus the role-type tag check. verify_role and
+verify_root layer the Ed25519 verification on top; those slow paths
+have unit and corpus tests.
+
+Verified end-to-end on this host:
+  cargo test parse_root                              1s rng, ok.
+  cargo bolero list                                  target discovered.
+
+ci/schedule.toml gets a 24h/week entry matching the sibling contracts.
+
 2026-05-10: pkg-sign-signature-from-hex harness added. Third parser
 entry point. Sibling of pkg-sign-decode-pubkey -- same structural
 shape (hex string in, Result out, no crypto on the hot path).
@@ -99,18 +126,18 @@ MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-format::parse
   [x] harness for pkg-sign::decode_pubkey
   [x] harness for pkg-sign::Signature::from_hex
-  [x] CI schedule entries for all three harnesses, engine = afl
+  [x] harness for pkg-tuf::Signed::<Root>::parse
+  [x] CI schedule entries for all four harnesses, engine = afl
   [x] stable-rust harness sources; nightly only via --rustc-bootstrap
       escape hatch on coverage-guided runs
   [x] coverage-guided fuzzing verified end-to-end on a rustup host
   [x] bug-triggering-inputs round-trip workflow documented in README
   [ ] 24h no-crash run under AFL++ on a CI runner
-      (clears pkg-format and pkg-sign MVP fuzz blockers)
+      (clears pkg-format, pkg-sign, and pkg-tuf MVP fuzz blockers)
   [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
   [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
-  [ ] harness for pkg-tuf::verify_root               -- blocked: pkg-tuf
 """
 
 [blockers]
-internal = ["pkg-payload", "pkg-tar", "pkg-tuf"]
+internal = ["pkg-payload", "pkg-tar"]
 external = ["rustup-managed stable + cargo-bolero + cargo-afl + AFL++ on CI runners"]
