@@ -104,6 +104,8 @@ impl<'a> Transaction<'a> {
             applied_removes.push(id.clone());
         }
 
+        maybe_crash_at("after-removes-before-adds");
+
         let mut applied_adds = Vec::new();
         for id in self.adds.keys() {
             let staged = self.txn_dir.join("add").join(&id.name).join(&id.subpkg);
@@ -181,7 +183,7 @@ fn write_file_durably(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn fsync_dir(path: &Path) -> Result<(), Error> {
+pub(crate) fn fsync_dir(path: &Path) -> Result<(), Error> {
     let f = File::open(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
@@ -191,4 +193,24 @@ fn fsync_dir(path: &Path) -> Result<(), Error> {
         source: e,
     })?;
     Ok(())
+}
+
+// Test-only fail-point hook. When PKG_STATE_CRASH_AT matches `point`,
+// writes a "ready" marker (path from PKG_STATE_CRASH_READY) and parks
+// indefinitely; the parent process SIGKILLs to simulate a crash. With
+// neither env var set, this is a single env::var call -- a few tens of
+// nanoseconds -- and a no-op.
+fn maybe_crash_at(point: &str) {
+    let Ok(target) = std::env::var("PKG_STATE_CRASH_AT") else {
+        return;
+    };
+    if target != point {
+        return;
+    }
+    if let Ok(marker) = std::env::var("PKG_STATE_CRASH_READY") {
+        let _ = fs::write(marker, b"ready");
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }

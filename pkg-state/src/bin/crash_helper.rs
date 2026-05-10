@@ -3,9 +3,13 @@
 //
 // Args:
 //   1. state-root path
-//   2. ready-marker path (created just before the helper parks)
-//   3. fail-point name: one of
-//        before-commit  -- begin txn, stage one add, write marker, park
+//   2. ready-marker path (created just before the helper parks, or used
+//      by the in-commit hook via PKG_STATE_CRASH_READY env var)
+//   3. mode: one of
+//        park-after-add       -- stage an add, write marker, park
+//        remove-then-commit   -- remove "preinstalled:main", commit;
+//                                expects PKG_STATE_CRASH_AT env to
+//                                trigger the in-commit hook to park
 //
 // The helper does not call libc::_exit; the parent SIGKILLs it via
 // std::process::Child::kill once it observes the ready marker. This
@@ -19,6 +23,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable, PackageHeader,
     PayloadRef, RegularFile, Signature,
 };
+use pkg_state::PackageId;
 
 const HEX64_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const HEX64_B: &str = "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999";
@@ -71,18 +76,24 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let state_root = PathBuf::from(args.get(1).expect("missing state-root arg"));
     let ready_marker = PathBuf::from(args.get(2).expect("missing ready-marker arg"));
-    let fail_point: &str = args.get(3).expect("missing fail-point arg");
+    let mode: &str = args.get(3).expect("missing mode arg");
 
     let mut state = pkg_state::open(&state_root).expect("open state");
     let mut txn = state.begin_transaction().expect("begin txn");
-    txn.add(manifest("crash-test", "main")).expect("add");
 
-    if fail_point == "before-commit" {
-        std::fs::write(&ready_marker, b"ready").expect("write ready marker");
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
+    match mode {
+        "park-after-add" => {
+            txn.add(manifest("crash-test", "main")).expect("add");
+            std::fs::write(&ready_marker, b"ready").expect("write ready marker");
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
+        "remove-then-commit" => {
+            txn.remove(&PackageId::new("preinstalled", "main"))
+                .expect("remove");
+            txn.commit().expect("commit");
+        }
+        other => panic!("unknown mode: {other}"),
     }
-
-    txn.commit().expect("commit");
 }

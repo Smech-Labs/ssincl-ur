@@ -4,12 +4,23 @@
 // state and asserts the on-disk view is exactly pre-state or post-state
 // -- never partial.
 //
-// MVH: one fail point ("before-commit"). Mid-commit fail points need
-// instrumentation hooks inside Transaction::commit and recovery logic
-// inside State::open; tracked as followups in pkg-state STATUS.toml.
+// Two flavors of fail point:
+//   - helper-side: helper parks before calling commit (mode=park-after-add)
+//   - in-commit:   helper calls commit() and the in-commit env-var hook
+//                  parks at the named point (PKG_STATE_CRASH_AT)
+//
+// State::open recovery rolls back orphaned transactions by restoring
+// any backups under txn-X/backup/ to installed/. Adds with no
+// corresponding backup are not yet rolled back -- tracked as a
+// followup in pkg-state STATUS.toml.
+
+mod common;
 
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use common::{manifest, regular};
+use pkg_state::PackageId;
 
 const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-state-crash-helper");
 
@@ -41,7 +52,7 @@ fn sigkill_before_commit_leaves_pre_state() {
     let mut child = Command::new(HELPER_BIN)
         .arg(&state_root)
         .arg(&ready)
-        .arg("before-commit")
+        .arg("park-after-add")
         .spawn()
         .expect("spawn helper");
 
@@ -55,5 +66,57 @@ fn sigkill_before_commit_leaves_pre_state() {
         s.list().count(),
         0,
         "crash before commit must leave state at pre-state"
+    );
+}
+
+#[test]
+fn sigkill_after_removes_restores_pre_state() {
+    let workdir = tempfile::tempdir().expect("tempdir");
+    let state_root = workdir.path().join("state");
+    let ready = workdir.path().join("ready");
+    std::fs::create_dir_all(&state_root).unwrap();
+
+    let id = PackageId::new("preinstalled", "main");
+    {
+        let mut state = pkg_state::open(&state_root).expect("seed open");
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(manifest(
+            "preinstalled",
+            "main",
+            vec![regular("/usr/bin/preinstalled")],
+        ))
+        .unwrap();
+        txn.commit().unwrap();
+        assert!(state.get(&id).is_some());
+    }
+
+    let mut child = Command::new(HELPER_BIN)
+        .arg(&state_root)
+        .arg(&ready)
+        .arg("remove-then-commit")
+        .env("PKG_STATE_CRASH_AT", "after-removes-before-adds")
+        .env("PKG_STATE_CRASH_READY", &ready)
+        .spawn()
+        .expect("spawn helper");
+
+    wait_for_marker(&ready, Duration::from_secs(10));
+
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    assert_eq!(
+        s.list().count(),
+        1,
+        "recovery must restore the backed-up package"
+    );
+    assert!(
+        s.get(&id).is_some(),
+        "recovery must restore the original package id"
+    );
+    let staging = state_root.join("installed.staging");
+    assert!(
+        staging.read_dir().unwrap().next().is_none(),
+        "recovery must clean up the orphan txn dir"
     );
 }

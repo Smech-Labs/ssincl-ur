@@ -1,46 +1,55 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 35
+progress_pct = 40
 last_updated = "2026-05-10"
 notes = """
-2026-05-10 (later): crash-recovery harness landed in MVH form.
-  * New [[bin]] pkg-state-crash-helper at src/bin/crash_helper.rs.
-    Args: state-root ready-marker fail-point. Begins a transaction,
-    stages a hardcoded manifest, writes the ready marker, parks. Parent
-    SIGKILLs via Child::kill once it sees the marker. No unsafe in
-    helper or test.
-  * tests/crash_recovery.rs uses CARGO_BIN_EXE_pkg-state-crash-helper
-    to spawn the helper. One fail point covered:
-        sigkill_before_commit_leaves_pre_state
-    proves orphaned txn_dir + SIGKILL leaves installed/ untouched.
-  * Mid-commit fail points (between-remove-and-add, mid-add) are NOT
-    yet covered. They need (a) instrumentation hooks inside
-    Transaction::commit to expose kill points, and (b) recovery code
-    inside State::open to roll partial commits forward or back. Both
-    are followups; the harness shape is now in place to add #[test]
-    fns trivially once those land.
+2026-05-10 (later): mid-commit fail point + State::open recovery for
+the remove side of a transaction.
 
-2026-05-10: Transaction::commit now fsyncs parent directories after the
-rename phase, so a successful commit is durable across crashes. Without
-this the file contents were already sync_all'd in write_file_durably,
-but the rename(2) is just a parent-directory metadata change that the
-filesystem journal may not have committed when the call returns. The
-implementation collects all unique parent dirs touched by remove + add
-renames into a BTreeSet and fsyncs each once at the end of the success
-path; cheaper than fsync-after-each-rename, still correct for the
-final-state durability claim. Mid-crash recovery (the next item) is a
-separate concern and may want fsync between phases.
+Transaction::commit grew a maybe_crash_at hook driven by env vars
+(PKG_STATE_CRASH_AT picks the point, PKG_STATE_CRASH_READY tells the
+hook where to write the parent's ready marker). With env unset the
+hook is a single env::var call and a no-op. Currently one fail point
+is wired: \"after-removes-before-adds\" -- between the remove rename
+loop and the add rename loop, where backup/ has been populated but
+installed/ has not yet received the new versions.
 
-12 unit tests + 1 proptest invariant harness still pass; no behavior
-change for existing scenarios.
+State::open now scans staging/ for orphan txn-* dirs and rolls them
+back: walks each txn's backup/ tree, removes any partial entries at
+the corresponding installed/ paths, and renames the backups back into
+place (with fsync_dir on the parents). Then removes the txn dir.
+
+New crash test: sigkill_after_removes_restores_pre_state pre-installs
+a package, then runs the helper with the env var set, which removes
+the package and parks at the in-commit hook. Parent SIGKILLs; reopen
+restores the backed-up original. The orphan txn dir is also cleaned
+up.
+
+Limitations (followups):
+  * Pure-add rollback: if a transaction crashes after some rename-ins
+    have completed but before remove_dir_all finishes, the completed
+    adds stay visible in installed/ and the orphan walk only sees an
+    empty backup/ -- so no rollback happens. Distinguishing this case
+    from \"commit fully completed; cleanup didn't run\" needs an
+    \"applied\" marker plus a plan.toml journal listing scheduled
+    operations, so recovery can both decide cleanup-vs-rollback and
+    know which installed/ entries to remove on rollback.
+  * Only one mid-commit fail point. The shape is in place; future
+    points (between rename-in and fsync, after fsync but before
+    cleanup, etc.) are trivial #[test] fns once the marker + journal
+    land.
+
+12 unit + 2 crash + 1 proptest tests all pass.
 
 Crate scaffolded; State open/list/get/owner_of, Transaction add/remove/
 commit/rollback with atomic rename, in-memory path index from manifests
-on open.
+on open, fsync of parent dirs on commit, mid-commit hook + remove-side
+recovery on open.
 
 TODO:
-  * mid-commit fail points + State::open recovery code
+  * applied marker + plan.toml journal -> pure-add rollback + accurate
+    cleanup-vs-rollback discrimination
   * multi-installable handling
   * scale up proptest to >=10000 cases
   * index persistence and cache-rebuild benchmark

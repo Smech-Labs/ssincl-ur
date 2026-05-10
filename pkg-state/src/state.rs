@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::Manifest;
 
 use crate::index::PathIndex;
-use crate::transaction::Transaction;
+use crate::transaction::{Transaction, fsync_dir};
 use crate::{Error, INDEX_DIR, INSTALLED_DIR, MANIFEST_FILE, PackageId, STAGING_DIR};
 
 pub struct State {
@@ -20,6 +20,8 @@ impl State {
         ensure_dir(&root.join(STAGING_DIR))?;
         ensure_dir(&root.join(INDEX_DIR))?;
         check_same_filesystem(&root.join(INSTALLED_DIR), &root.join(STAGING_DIR))?;
+
+        recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
 
         let manifests = load_all(&root.join(INSTALLED_DIR))?;
         let index = PathIndex::build(&manifests);
@@ -123,6 +125,103 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
         walk_subpkgs(&name_path, &name_path, &mut out)?;
     }
     Ok(out)
+}
+
+// Scan the staging directory for orphan transaction directories (process
+// killed mid-commit, txn-X/ left behind) and restore each to a coherent
+// state. Currently rolls back: restores backed-up package directories
+// from the txn's backup/ tree, removing any partial adds present at the
+// same installed/ paths. Does NOT yet detect "commit fully completed
+// but cleanup didn't run" -- distinguishing that from "commit incomplete"
+// requires an applied marker, which is a followup. Pure-add rollback
+// (removing installed/ entries that have no backup) also requires the
+// followup work since the walk only finds backups.
+fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
+    let entries = match fs::read_dir(staging) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(Error::Io {
+                path: staging.to_path_buf(),
+                source: e,
+            });
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io {
+            path: staging.to_path_buf(),
+            source: e,
+        })?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("txn-") {
+            continue;
+        }
+        roll_back_orphan(&path, installed)?;
+    }
+    Ok(())
+}
+
+fn roll_back_orphan(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
+    let backup_root = txn_dir.join("backup");
+    if backup_root.is_dir() {
+        let mut pkg_dirs: Vec<PathBuf> = Vec::new();
+        collect_pkg_dirs(&backup_root, &mut pkg_dirs)?;
+        for src in pkg_dirs {
+            let rel = src.strip_prefix(&backup_root).expect("src under backup");
+            let dst = installed.join(rel);
+            if dst.exists() {
+                fs::remove_dir_all(&dst).map_err(|e| Error::Io {
+                    path: dst.clone(),
+                    source: e,
+                })?;
+            }
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| Error::Io {
+                    path: parent.to_path_buf(),
+                    source: e,
+                })?;
+            }
+            fs::rename(&src, &dst).map_err(|e| Error::Io {
+                path: src.clone(),
+                source: e,
+            })?;
+            if let Some(parent) = dst.parent() {
+                fsync_dir(parent)?;
+            }
+        }
+    }
+    fs::remove_dir_all(txn_dir).map_err(|e| Error::Io {
+        path: txn_dir.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
+}
+
+fn collect_pkg_dirs(cursor: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+    if cursor.join(MANIFEST_FILE).is_file() {
+        out.push(cursor.to_path_buf());
+        return Ok(());
+    }
+    for entry in fs::read_dir(cursor).map_err(|e| Error::Io {
+        path: cursor.to_path_buf(),
+        source: e,
+    })? {
+        let entry = entry.map_err(|e| Error::Io {
+            path: cursor.to_path_buf(),
+            source: e,
+        })?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_pkg_dirs(&path, out)?;
+        }
+    }
+    Ok(())
 }
 
 fn walk_subpkgs(
