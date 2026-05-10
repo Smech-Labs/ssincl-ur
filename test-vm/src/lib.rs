@@ -11,6 +11,7 @@
 //! [`Error::NotImplemented`] until the wiring lands.
 
 mod error;
+mod qemu;
 mod qmp;
 mod vm;
 

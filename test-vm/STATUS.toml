@@ -1,7 +1,7 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 15
+progress_pct = 25
 last_updated = "2026-05-10"
 notes = """
 2026-05-10: Crate scaffolded and wired into the workspace. Public
@@ -28,17 +28,37 @@ encode_execute, and a negotiate_capabilities helper for the
 mandatory post-greeting handshake. Demuxer classifies on top-level
 key: QMP -> Greeting, return -> Response::Ok, error -> Response::Err,
 event -> Event; rejects ambiguous (return + error) and unknown
-shapes. 15 unit tests cover the happy paths, the rejection paths,
-and stream-mode error surfacing.
+shapes.
 
-Tests (21 green total): 18 qmp::tests (codec) + 3 scaffold
-(boot/Vm/ExecResult shape).
+Qemu cmdline builder (src/qemu.rs, pub(crate)): QemuLaunch + Arch
+{X86_64, Aarch64} + Accel {Kvm, Tcg, KvmOrTcg}. argv() emits the
+flags vm.rs will hand to std::process::Command:
 
-Next pass: qemu-system + ssh / scp cmdline builders (pure argv
-construction, multi-arch). Pass after that wires boot/shutdown to
-spawn qemu, opens the QMP socket, runs the capability handshake,
-and waits for guest readiness. Sub-second snapshot restore is the
-performance bar.
+  -machine type=q35  (x86_64) | type=virt,gic-version=max  (aarch64)
+  -accel kvm | tcg | kvm:tcg
+  -cpu host (under kvm) | max (under tcg / kvm:tcg)
+  -m <mib>M -smp <n>
+  -drive file=<base>,if=virtio,format=qcow2,snapshot=on
+  -device virtio-net-pci,netdev=n0
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:<port>-:22
+  -qmp unix:<sock>,server=on,wait=off
+  -nographic -serial null -monitor none
+  -bios <fw>  (only when firmware is set)
+
+snapshot=on always set: writes go to a temp overlay so the base
+image stays byte-identical across runs (CI determinism). Internal
+qcow2 snapshots driven over QMP land in the overlay for the qemu
+process lifetime.
+
+Tests (32 green total): 18 qmp::tests (codec) + 11 qemu::tests
+(per-arch binary + machine, accel + cpu round-trips, drive flags,
+ssh hostfwd, qmp socket, headless, firmware presence/absence) +
+3 scaffold (boot/Vm/ExecResult shape).
+
+Next pass: ssh + scp cmdline builders for exec/copy_to/copy_from,
+then the spawn / connect / handshake layer that ties qmp.rs +
+qemu.rs together and wires boot/shutdown/snapshot/restore on Vm.
+Sub-second snapshot restore is the performance bar.
 """
 
 [blockers]
