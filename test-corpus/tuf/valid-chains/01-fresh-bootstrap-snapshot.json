@@ -1,14 +1,19 @@
 {
   "signed": {
     "_type": "snapshot",
-    "spec_version": "1.0.0",
+    "spec_version": "1.0.30",
     "version": 1,
     "expires": "2030-01-01T00:00:00Z",
     "meta": {
-      "targets.json": { "version": 1 }
+      "targets.json": {
+        "version": 1
+      }
     }
   },
   "signatures": [
-    { "keyid": "k-snapshot-1", "sig": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" }
+    {
+      "keyid": "8bf5a507dc237a32c90c0a23b34bab6b386826145a5b726da75c91d466e4bf33",
+      "sig": "db520f5f8a720fa299420dcc953d6e713595e7af38afec4cbf332322fa01fe3968478b8861b82847b7b8b8540e3c15e19e3832127fee56df787125d3c86be603"
+    }
   ]
 }
