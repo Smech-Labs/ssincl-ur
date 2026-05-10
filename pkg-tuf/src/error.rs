@@ -102,4 +102,13 @@ pub enum Error {
         role: &'static str,
         expires: String,
     },
+
+    #[error(
+        "rollback detected for role {role}: trusted version {trusted}, candidate version {candidate}"
+    )]
+    Rollback {
+        role: &'static str,
+        trusted: u64,
+        candidate: u64,
+    },
 }

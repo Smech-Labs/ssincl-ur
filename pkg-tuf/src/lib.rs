@@ -32,6 +32,7 @@ mod error;
 mod expiry;
 mod keyid;
 mod role;
+mod rollback;
 mod sign;
 
 pub use chain::{Verified, verify_chain};
@@ -43,6 +44,7 @@ pub use role::{
     KEYTYPE_ED25519, Key, KeyVal, MetaFile, Role, RoleEntry, RoleName, Root, SCHEME_ED25519,
     SPEC_VERSION, Snapshot, TargetFile, Targets, Timestamp,
 };
+pub use rollback::check_no_rollback;
 pub use sign::{Signer, enroll, verify_role, verify_root_rotation, verify_root_self};
 
 /// Parse a Root envelope, validate its self-signature, and -- if a previous
