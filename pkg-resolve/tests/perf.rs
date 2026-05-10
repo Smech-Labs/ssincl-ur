@@ -1,6 +1,7 @@
-// Perf gate from the MVP spec (docs/components/pkg-resolve.md):
+// Perf gates from the MVP spec (docs/components/pkg-resolve.md):
 //   "Performance: resolve a 10,000-package goal in under 5 seconds."
-// Marked #[ignore] so it does not run on every `cargo test`; invoke with
+//   "Performance acceptable on a Fedora-scale package graph (~70k packages)."
+// Marked #[ignore] so they do not run on every `cargo test`; invoke with
 // `cargo test --release -- --ignored`. Debug builds print timing but do
 // not assert -- they are dominated by unoptimized BTreeMap and version
 // comparison and would always blow the release-mode budget.
@@ -13,6 +14,7 @@ use common::{manifest, simple};
 use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
 
 const PACKAGES: usize = 10_000;
+const FEDORA_SCALE: usize = 70_000;
 const RESOLVE_BUDGET_MS: u128 = 5_000;
 
 #[test]
@@ -84,6 +86,82 @@ fn ten_thousand_independent_installs_resolve_under_budget() {
         assert!(
             elapsed.as_millis() <= RESOLVE_BUDGET_MS,
             "10k independent-goal resolve took {:?} (release budget {RESOLVE_BUDGET_MS}ms)",
+            elapsed
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn linear_chain_of_70k_resolves_under_budget() {
+    // Fedora-scale acceptance gate. Same shape as the 10k chain --
+    // each pkg_i requires pkg_{i+1}, installing pkg0 pulls the entire
+    // chain. The walk is the natural worst-case for the BFS resolver
+    // because every requires edge produces a queue entry that has to
+    // be satisfied.
+    let mut repo = RepoIndex::new();
+    let names: Vec<String> = (0..FEDORA_SCALE).map(|i| format!("pkg{i:05}")).collect();
+    for i in 0..FEDORA_SCALE {
+        let next_key = if i + 1 < FEDORA_SCALE {
+            format!("{}/main", names[i + 1])
+        } else {
+            String::new()
+        };
+        let requires: Vec<(&str, &str)> = if next_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![(next_key.as_str(), "*")]
+        };
+        repo.insert(manifest(&names[i], "main", "1.0.0", &requires, &[], &[], false));
+    }
+
+    let resolver = Resolver::from_repo(&repo);
+    let start = Instant::now();
+    let closure = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(&names[0], "main")))])
+        .expect("resolves");
+    let elapsed = start.elapsed();
+
+    assert_eq!(closure.install.len(), FEDORA_SCALE);
+    eprintln!("resolve(70k linear-chain Install): {elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed.as_millis() <= RESOLVE_BUDGET_MS,
+            "70k linear-chain resolve took {:?} (release budget {RESOLVE_BUDGET_MS}ms)",
+            elapsed
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn seventy_thousand_independent_installs_resolve_under_budget() {
+    // 70k independent leaf-package Install goals. Exercises apply_goals
+    // + pick_candidate at Fedora scale with a trivial dep walk so any
+    // O(n^2) behaviour in the goal-application loop or candidate
+    // selection shows up here rather than in the linear-chain shape.
+    let mut repo = RepoIndex::new();
+    let names: Vec<String> = (0..FEDORA_SCALE).map(|i| format!("pkg{i:05}")).collect();
+    for n in &names {
+        repo.insert(simple(n, "main", "1.0.0"));
+    }
+
+    let goals: Vec<Goal> = names
+        .iter()
+        .map(|n| Goal::Install(PackageSpec::any(PackageId::new(n, "main"))))
+        .collect();
+
+    let resolver = Resolver::from_repo(&repo);
+    let start = Instant::now();
+    let closure = resolver.resolve(&goals).expect("resolves");
+    let elapsed = start.elapsed();
+
+    assert_eq!(closure.install.len(), FEDORA_SCALE);
+    eprintln!("resolve(70k independent Install goals): {elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed.as_millis() <= RESOLVE_BUDGET_MS,
+            "70k independent-goal resolve took {:?} (release budget {RESOLVE_BUDGET_MS}ms)",
             elapsed
         );
     }
