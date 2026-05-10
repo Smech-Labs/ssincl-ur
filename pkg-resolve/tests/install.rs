@@ -1,6 +1,6 @@
 mod common;
 
-use common::{manifest, simple};
+use common::{manifest, sel, simple};
 use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView};
 
 #[test]
@@ -11,7 +11,7 @@ fn install_single_package_no_deps() {
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("hello", "main")))])
         .unwrap();
-    assert_eq!(closure.install, vec![PackageId::new("hello", "main")]);
+    assert_eq!(closure.install, vec![sel("hello", "main", "1.0.0")]);
     assert!(closure.remove.is_empty());
     assert!(closure.upgrade.is_empty());
 }
@@ -29,7 +29,7 @@ fn install_picks_highest_satisfying_version() {
             constraint: pkg_resolve::VersionConstraint::parse(">=1.5, <2.0").unwrap(),
         })])
         .unwrap();
-    assert_eq!(closure.install, vec![PackageId::new("foo", "main")]);
+    assert_eq!(closure.install, vec![sel("foo", "main", "1.5.0")]);
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn install_pulls_in_required_packages() {
         .unwrap();
     let mut got = closure.install.clone();
     got.sort();
-    assert_eq!(got, vec![PackageId::new("app", "main"), PackageId::new("lib", "main")]);
+    assert_eq!(got, vec![sel("app", "main", "1.0"), sel("lib", "main", "2.5")]);
 }
 
 #[test]
@@ -63,8 +63,8 @@ fn install_resolves_virtual_provides() {
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
         .unwrap();
-    assert!(closure.install.contains(&PackageId::new("foo", "libs")));
-    assert!(closure.install.contains(&PackageId::new("app", "main")));
+    assert!(closure.install.contains(&sel("foo", "libs", "3.2")));
+    assert!(closure.install.contains(&sel("app", "main", "1.0")));
 }
 
 #[test]

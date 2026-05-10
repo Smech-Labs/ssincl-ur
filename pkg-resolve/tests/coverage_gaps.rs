@@ -127,10 +127,11 @@ fn virtual_dep_satisfied_by_already_installed_state() {
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
         .unwrap();
-    assert!(closure.install.contains(&PackageId::new("app", "main")));
+    use common::sel;
+    assert!(closure.install.contains(&sel("app", "main", "1.0")));
     // openssl/libs is pulled into chosen so the dependent check sees it;
     // since it was already installed it stays out of the install list.
-    assert!(!closure.install.contains(&PackageId::new("openssl", "libs")));
+    assert!(!closure.install.iter().any(|s| s.id.name == "openssl"));
 }
 
 #[test]
@@ -149,7 +150,7 @@ fn virtual_dep_picks_highest_versioned_provider_in_repo() {
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
         .unwrap();
-    assert!(closure.install.contains(&PackageId::new("openssl", "libs")));
+    assert!(closure.install.iter().any(|s| s.id.name == "openssl"));
 }
 
 #[test]
@@ -377,7 +378,7 @@ fn virtual_dep_satisfied_by_already_chosen_package() {
         ])
         .unwrap();
     assert_eq!(
-        closure.install.iter().filter(|id| id.name == "openssl").count(),
+        closure.install.iter().filter(|s| s.id.name == "openssl").count(),
         1
     );
 }

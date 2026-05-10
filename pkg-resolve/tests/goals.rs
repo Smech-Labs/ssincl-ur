@@ -1,6 +1,6 @@
 mod common;
 
-use common::{manifest, simple};
+use common::{manifest, sel, simple};
 use pkg_resolve::{
     Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView,
     VersionConstraint,
@@ -11,7 +11,7 @@ fn remove_explicit_package() {
     let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
     let resolver = Resolver::from_state(&state);
     let closure = resolver.resolve(&[Goal::Remove(PackageId::new("foo", "main"))]).unwrap();
-    assert_eq!(closure.remove, vec![PackageId::new("foo", "main")]);
+    assert_eq!(closure.remove, vec![sel("foo", "main", "1.0")]);
     assert!(closure.install.is_empty());
 }
 
@@ -37,7 +37,7 @@ fn upgrade_chooses_higher_version_from_repo() {
         .unwrap();
     assert_eq!(
         closure.upgrade,
-        vec![(PackageId::new("foo", "main"), PackageId::new("foo", "main"))]
+        vec![(sel("foo", "main", "1.0"), sel("foo", "main", "2.0"))]
     );
     assert!(closure.install.is_empty());
 }
@@ -137,6 +137,6 @@ fn install_into_state_emits_install_only_for_new_packages() {
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
         .unwrap();
-    assert_eq!(closure.install, vec![PackageId::new("app", "main")]);
+    assert_eq!(closure.install, vec![sel("app", "main", "1.0")]);
     assert!(closure.upgrade.is_empty());
 }

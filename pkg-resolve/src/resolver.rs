@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use pkg_format::Manifest;
 
 use crate::error::{Conflict, ConflictReason, ResolutionError};
-use crate::index::{PackageId, PackageSpec, RepoIndex, StateView};
+use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
 use crate::version::{VersionConstraint, vercmp};
 
 #[derive(Debug, Clone)]
@@ -16,9 +16,9 @@ pub enum Goal {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Closure {
-    pub install: Vec<PackageId>,
-    pub remove: Vec<PackageId>,
-    pub upgrade: Vec<(PackageId, PackageId)>,
+    pub install: Vec<Selected>,
+    pub remove: Vec<Selected>,
+    pub upgrade: Vec<(Selected, Selected)>,
 }
 
 pub struct Resolver<'a> {
@@ -59,8 +59,16 @@ impl<'a> Resolver<'a> {
 struct Session<'a> {
     repo: Option<&'a RepoIndex>,
     holds: BTreeSet<PackageId>,
-    chosen: BTreeMap<PackageId, &'a Manifest>,
-    initial_installed: BTreeMap<PackageId, &'a Manifest>,
+    /// Selected instances chosen for the final state, keyed by
+    /// (id, version). Multi-installable packages can occupy multiple
+    /// entries with the same id and different versions.
+    chosen: BTreeMap<Selected, &'a Manifest>,
+    /// State at session start. Vec lets multi-installable packages hold
+    /// several manifests per id; for single-installable the Vec has at
+    /// most one entry.
+    initial_installed: BTreeMap<PackageId, Vec<&'a Manifest>>,
+    /// PackageIds slated for removal. A single Remove goal removes every
+    /// installed instance of the id.
     explicit_remove: BTreeSet<PackageId>,
     queue: VecDeque<DepWork>,
 }
@@ -73,9 +81,15 @@ struct DepWork {
 
 impl<'a> Session<'a> {
     fn new(repo: Option<&'a RepoIndex>, state: Option<&'a StateView>) -> Self {
-        let initial_installed: BTreeMap<PackageId, &Manifest> = state
-            .map(|s| s.manifests().map(|m| (PackageId::from_manifest(m), m)).collect())
-            .unwrap_or_default();
+        let mut initial_installed: BTreeMap<PackageId, Vec<&Manifest>> = BTreeMap::new();
+        if let Some(s) = state {
+            for m in s.manifests() {
+                initial_installed
+                    .entry(PackageId::from_manifest(m))
+                    .or_default()
+                    .push(m);
+            }
+        }
         Self {
             repo,
             holds: BTreeSet::new(),
@@ -84,6 +98,21 @@ impl<'a> Session<'a> {
             explicit_remove: BTreeSet::new(),
             queue: VecDeque::new(),
         }
+    }
+
+    fn installed_versions(&self, id: &PackageId) -> Vec<&'a Manifest> {
+        self.initial_installed
+            .get(id)
+            .map(|v| v.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    fn chosen_for_id(&self, id: &PackageId) -> Vec<&'a Manifest> {
+        self.chosen
+            .iter()
+            .filter(|(sel, _)| &sel.id == id)
+            .map(|(_, m)| *m)
+            .collect()
     }
 
     fn apply_goals(&mut self, goals: &[Goal]) -> Result<(), ResolutionError> {
@@ -104,22 +133,29 @@ impl<'a> Session<'a> {
     }
 
     fn install_goal(&mut self, spec: &PackageSpec) -> Result<(), ResolutionError> {
-        if let Some(installed) = self.initial_installed.get(&spec.id).copied() {
-            if spec.constraint.matches(&installed.package.version) {
-                self.chosen.entry(spec.id.clone()).or_insert(installed);
-                self.enqueue_requires(installed)?;
+        for m in self.installed_versions(&spec.id) {
+            if spec.constraint.matches(&m.package.version) {
+                let sel = Selected::from_manifest(m);
+                if !self.chosen.contains_key(&sel) {
+                    self.chosen.insert(sel, m);
+                    self.enqueue_requires(m)?;
+                }
                 return Ok(());
-            }
-            if self.holds.contains(&spec.id) {
-                return Err(ResolutionError::HoldViolated {
-                    id: spec.id.clone(),
-                    version: installed.package.version.clone(),
-                });
             }
         }
         let candidate = self.pick_candidate(&spec.id, &spec.constraint)?;
-        let candidate_id = PackageId::from_manifest(candidate);
-        self.chosen.insert(candidate_id, candidate);
+        let installed = self.installed_versions(&spec.id);
+        if !candidate.multi_installable.enabled
+            && !installed.is_empty()
+            && self.holds.contains(&spec.id)
+        {
+            return Err(ResolutionError::HoldViolated {
+                id: spec.id.clone(),
+                version: installed[0].package.version.clone(),
+            });
+        }
+        let sel = Selected::from_manifest(candidate);
+        self.chosen.insert(sel, candidate);
         self.enqueue_requires(candidate)?;
         Ok(())
     }
@@ -127,13 +163,13 @@ impl<'a> Session<'a> {
     fn remove_goal(&mut self, id: &PackageId) -> Result<(), ResolutionError> {
         if self.holds.contains(id) {
             let v = self
-                .initial_installed
-                .get(id)
+                .installed_versions(id)
+                .first()
                 .map(|m| m.package.version.clone())
                 .unwrap_or_default();
             return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
         }
-        if !self.initial_installed.contains_key(id) {
+        if self.installed_versions(id).is_empty() {
             return Err(ResolutionError::NotFound(id.clone()));
         }
         self.explicit_remove.insert(id.clone());
@@ -143,38 +179,47 @@ impl<'a> Session<'a> {
     fn upgrade_goal(&mut self, id: &PackageId) -> Result<(), ResolutionError> {
         if self.holds.contains(id) {
             let v = self
-                .initial_installed
-                .get(id)
+                .installed_versions(id)
+                .first()
                 .map(|m| m.package.version.clone())
                 .unwrap_or_default();
             return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
         }
-        let installed = self
-            .initial_installed
-            .get(id)
+        let installed = self.installed_versions(id);
+        if installed.is_empty() {
+            return Err(ResolutionError::NotFound(id.clone()));
+        }
+        let highest_installed = installed
+            .iter()
             .copied()
-            .ok_or_else(|| ResolutionError::NotFound(id.clone()))?;
+            .max_by(|a, b| vercmp(&a.package.version, &b.package.version))
+            .expect("non-empty");
         let candidates = self.repo.map(|r| r.candidates(id)).unwrap_or(&[]);
         let mut best: Option<&Manifest> = None;
         for c in candidates {
-            if vercmp(&c.package.version, &installed.package.version) == std::cmp::Ordering::Greater
-                && best
-                    .map(|b| {
-                        vercmp(&c.package.version, &b.package.version)
-                            == std::cmp::Ordering::Greater
-                    })
-                    .unwrap_or(true)
+            if vercmp(&c.package.version, &highest_installed.package.version)
+                != std::cmp::Ordering::Greater
             {
+                continue;
+            }
+            if let Some(b) = best {
+                if vercmp(&c.package.version, &b.package.version)
+                    == std::cmp::Ordering::Greater
+                {
+                    best = Some(c);
+                }
+            } else {
                 best = Some(c);
             }
         }
         let Some(best) = best else {
             return Err(ResolutionError::NoCandidate {
                 name: id.to_string(),
-                constraint: format!(">{}", installed.package.version),
+                constraint: format!(">{}", highest_installed.package.version),
             });
         };
-        self.chosen.insert(id.clone(), best);
+        let sel = Selected::from_manifest(best);
+        self.chosen.insert(sel, best);
         self.enqueue_requires(best)?;
         Ok(())
     }
@@ -232,7 +277,7 @@ impl<'a> Session<'a> {
 
     fn satisfy_one(&mut self, w: &DepWork) -> Result<(), ResolutionError> {
         let constraint = VersionConstraint::parse(&w.constraint)?;
-        if let Some((_, _)) = parse_pkg_id(&w.key) {
+        if parse_pkg_id(&w.key).is_some() {
             self.satisfy_pkg_id(w, &constraint)
         } else {
             self.satisfy_virtual(w, &constraint)
@@ -246,31 +291,46 @@ impl<'a> Session<'a> {
     ) -> Result<(), ResolutionError> {
         let (name, sub) = parse_pkg_id(&w.key).expect("checked above");
         let id = PackageId::new(name, sub);
-        if let Some(m) = self.chosen.get(&id).copied() {
-            if !constraint.matches(&m.package.version) {
-                return Err(ResolutionError::Conflict(Conflict {
-                    requirer: w.requirer.clone(),
-                    requirement: w.key.clone(),
-                    conflicting: id,
-                    reason: ConflictReason::NoVersionMatches {
-                        available: vec![m.package.version.clone()],
-                        constraint: constraint.to_string(),
-                    },
-                }));
-            }
+        let already_chosen = self.chosen_for_id(&id);
+        if already_chosen.iter().any(|m| constraint.matches(&m.package.version)) {
             return Ok(());
         }
+        // A non-matching chosen instance that is single-installable cannot
+        // be replaced or shadowed by adding another version; surface the
+        // conflict immediately. Multi-installable chosen instances can
+        // coexist with a freshly added version of the same id.
+        if let Some(blocker) = already_chosen
+            .iter()
+            .copied()
+            .find(|m| !m.multi_installable.enabled)
+        {
+            return Err(ResolutionError::Conflict(Conflict {
+                requirer: w.requirer.clone(),
+                requirement: w.key.clone(),
+                conflicting: id,
+                reason: ConflictReason::NoVersionMatches {
+                    available: vec![blocker.package.version.clone()],
+                    constraint: constraint.to_string(),
+                },
+            }));
+        }
         if !self.explicit_remove.contains(&id) {
-            if let Some(m) = self.initial_installed.get(&id).copied() {
+            let installed = self.installed_versions(&id);
+            for m in &installed {
                 if constraint.matches(&m.package.version) {
-                    self.chosen.insert(id, m);
-                    self.enqueue_requires(m)?;
+                    let sel = Selected::from_manifest(m);
+                    if !self.chosen.contains_key(&sel) {
+                        self.chosen.insert(sel, *m);
+                        self.enqueue_requires(m)?;
+                    }
                     return Ok(());
                 }
-                if self.holds.contains(&id) {
+            }
+            if let Some(any) = installed.first().copied() {
+                if !any.multi_installable.enabled && self.holds.contains(&id) {
                     return Err(ResolutionError::HoldViolated {
                         id,
-                        version: m.package.version.clone(),
+                        version: any.package.version.clone(),
                     });
                 }
             }
@@ -279,7 +339,8 @@ impl<'a> Session<'a> {
             Ok(c) => c,
             Err(e) => return Err(promote_to_requirer(e, &w.requirer, &w.key)),
         };
-        self.chosen.insert(id.clone(), candidate);
+        let sel = Selected::from_manifest(candidate);
+        self.chosen.insert(sel, candidate);
         self.enqueue_requires(candidate)?;
         Ok(())
     }
@@ -292,15 +353,20 @@ impl<'a> Session<'a> {
         if any_provides(self.chosen.values().copied(), &w.key, constraint) {
             return Ok(());
         }
-        let already_installed = self.initial_installed.iter().filter(|(id, _)| {
-            !self.explicit_remove.contains(id) && !self.chosen.contains_key(id)
-        });
-        for (id, m) in already_installed {
-            if provides(m, &w.key, constraint) {
-                self.chosen.insert(id.clone(), m);
-                self.enqueue_requires(m)?;
-                return Ok(());
-            }
+        let candidate_from_state: Option<&'a Manifest> = self
+            .initial_installed
+            .iter()
+            .filter(|(id, _)| !self.explicit_remove.contains(id))
+            .flat_map(|(_, ms)| ms.iter().copied())
+            .find(|m| {
+                let sel = Selected::from_manifest(m);
+                !self.chosen.contains_key(&sel) && provides(m, &w.key, constraint)
+            });
+        if let Some(m) = candidate_from_state {
+            let sel = Selected::from_manifest(m);
+            self.chosen.insert(sel, m);
+            self.enqueue_requires(m)?;
+            return Ok(());
         }
         if let Some(repo) = self.repo {
             let mut best: Option<&Manifest> = None;
@@ -319,8 +385,8 @@ impl<'a> Session<'a> {
                 }
             }
             if let Some(m) = best {
-                let id = PackageId::from_manifest(m);
-                self.chosen.insert(id, m);
+                let sel = Selected::from_manifest(m);
+                self.chosen.insert(sel, m);
                 self.enqueue_requires(m)?;
                 return Ok(());
             }
@@ -333,45 +399,71 @@ impl<'a> Session<'a> {
         }))
     }
 
-    fn final_set(&self) -> BTreeMap<&PackageId, &Manifest> {
-        self.initial_installed
-            .iter()
-            .filter(|(id, _)| !self.explicit_remove.contains(id) && !self.chosen.contains_key(id))
-            .map(|(id, m)| (id, *m))
-            .chain(self.chosen.iter().map(|(id, m)| (id, *m)))
-            .collect()
+    /// Manifests that will be installed once the closure is applied. For
+    /// single-installable packages the chosen entry replaces the
+    /// previously-installed manifest; for multi-installable packages
+    /// every chosen instance and every untouched initial instance live
+    /// side by side.
+    fn final_manifests(&self) -> Vec<&'a Manifest> {
+        let mut out: Vec<&'a Manifest> = Vec::new();
+        for (id, installed) in &self.initial_installed {
+            if self.explicit_remove.contains(id) {
+                continue;
+            }
+            for m in installed {
+                let sel = Selected::from_manifest(m);
+                if self.chosen.contains_key(&sel) {
+                    continue;
+                }
+                if !m.multi_installable.enabled
+                    && self.chosen_for_id(id).iter().any(|c| !c.multi_installable.enabled)
+                {
+                    // Single-installable replaced by a chosen non-multi
+                    // version of the same id: drop the initial entry.
+                    continue;
+                }
+                out.push(*m);
+            }
+        }
+        for m in self.chosen.values() {
+            out.push(*m);
+        }
+        out
     }
 
     fn check_global_conflicts(&self) -> Result<(), ResolutionError> {
-        let final_set = self.final_set();
-
-        for (_, m) in final_set.iter() {
+        let final_set = self.final_manifests();
+        for m in &final_set {
             for (key, constraint) in &m.deps.conflicts {
                 let constraint_obj = VersionConstraint::parse(constraint)?;
                 if let Some((name, sub)) = parse_pkg_id(key) {
                     let other_id = PackageId::new(name, sub);
-                    if let Some(other) = final_set.get(&other_id) {
-                        if constraint_obj.matches(&other.package.version) {
-                            return Err(ResolutionError::Conflict(Conflict {
-                                requirer: PackageId::from_manifest(m),
-                                requirement: format!("conflicts {} {}", key, constraint),
-                                conflicting: other_id,
-                                reason: ConflictReason::ExplicitConflict {
-                                    conflict_expr: format!("{} {}", key, constraint),
-                                },
-                            }));
+                    for other in &final_set {
+                        if PackageId::from_manifest(other) != other_id {
+                            continue;
                         }
+                        if !constraint_obj.matches(&other.package.version) {
+                            continue;
+                        }
+                        return Err(ResolutionError::Conflict(Conflict {
+                            requirer: PackageId::from_manifest(m),
+                            requirement: format!("conflicts {} {}", key, constraint),
+                            conflicting: other_id,
+                            reason: ConflictReason::ExplicitConflict {
+                                conflict_expr: format!("{} {}", key, constraint),
+                            },
+                        }));
                     }
                 } else {
-                    for (other_id, other) in final_set.iter() {
-                        if PackageId::from_manifest(m) == **other_id {
+                    for other in &final_set {
+                        if PackageId::from_manifest(other) == PackageId::from_manifest(m) {
                             continue;
                         }
                         if provides(other, key, &constraint_obj) {
                             return Err(ResolutionError::Conflict(Conflict {
                                 requirer: PackageId::from_manifest(m),
                                 requirement: format!("conflicts {} {}", key, constraint),
-                                conflicting: (*other_id).clone(),
+                                conflicting: PackageId::from_manifest(other),
                                 reason: ConflictReason::ExplicitConflict {
                                     conflict_expr: format!("{} {}", key, constraint),
                                 },
@@ -388,13 +480,13 @@ impl<'a> Session<'a> {
         if self.explicit_remove.is_empty() {
             return Ok(());
         }
-        let initial_set: BTreeMap<&PackageId, &Manifest> = self
+        let initial_set: Vec<&Manifest> = self
             .initial_installed
-            .iter()
-            .map(|(id, m)| (id, *m))
+            .values()
+            .flat_map(|v| v.iter().copied())
             .collect();
-        let final_set = self.final_set();
-        for (_, m) in final_set.iter() {
+        let final_set = self.final_manifests();
+        for m in &final_set {
             let dependent = PackageId::from_manifest(m);
             for (key, constraint_str) in &m.deps.requires {
                 let constraint = VersionConstraint::parse(constraint_str)?;
@@ -427,30 +519,45 @@ impl<'a> Session<'a> {
         constraint: &VersionConstraint,
     ) -> Option<PackageId> {
         for id in &self.explicit_remove {
-            let Some(m) = self.initial_installed.get(id).copied() else { continue };
-            if let Some((name, sub)) = parse_pkg_id(key) {
-                if id.name == name && id.subpkg == sub && constraint.matches(&m.package.version) {
+            for m in self.installed_versions(id) {
+                if let Some((name, sub)) = parse_pkg_id(key) {
+                    if id.name == name && id.subpkg == sub && constraint.matches(&m.package.version) {
+                        return Some(id.clone());
+                    }
+                } else if provides(m, key, constraint) {
                     return Some(id.clone());
                 }
-            } else if provides(m, key, constraint) {
-                return Some(id.clone());
             }
         }
         None
     }
 
     fn into_closure(self) -> Closure {
-        let mut install: Vec<PackageId> = Vec::new();
-        let mut upgrade: Vec<(PackageId, PackageId)> = Vec::new();
-        let mut remove: Vec<PackageId> = self.explicit_remove.iter().cloned().collect();
+        let mut install: Vec<Selected> = Vec::new();
+        let mut upgrade: Vec<(Selected, Selected)> = Vec::new();
+        let mut remove: Vec<Selected> = Vec::new();
 
-        for (id, m) in &self.chosen {
-            match self.initial_installed.get(id) {
-                Some(prev) if prev.package.version == m.package.version => {}
-                Some(_) => upgrade.push((id.clone(), id.clone())),
-                None => install.push(id.clone()),
+        for id in &self.explicit_remove {
+            for m in self.installed_versions(id) {
+                remove.push(Selected::from_manifest(m));
             }
-            let _ = m;
+        }
+
+        for (sel, m) in &self.chosen {
+            let installed = self.installed_versions(&sel.id);
+            let exact_match = installed
+                .iter()
+                .any(|im| im.package.version == sel.version);
+            if exact_match {
+                continue;
+            }
+            if m.multi_installable.enabled || installed.is_empty() {
+                install.push(sel.clone());
+                continue;
+            }
+            let prev = installed[0];
+            let from = Selected::from_manifest(prev);
+            upgrade.push((from, sel.clone()));
         }
         install.sort();
         upgrade.sort();
@@ -488,18 +595,17 @@ fn provides(m: &Manifest, key: &str, constraint: &VersionConstraint) -> bool {
 }
 
 fn requirement_satisfied(
-    final_set: &BTreeMap<&PackageId, &Manifest>,
+    final_set: &[&Manifest],
     key: &str,
     constraint: &VersionConstraint,
 ) -> bool {
     if let Some((name, sub)) = parse_pkg_id(key) {
         let needle = PackageId::new(name, sub);
-        if let Some(m) = final_set.get(&needle) {
-            return constraint.matches(&m.package.version);
-        }
-        return false;
+        return final_set
+            .iter()
+            .any(|m| PackageId::from_manifest(m) == needle && constraint.matches(&m.package.version));
     }
-    final_set.values().any(|m| provides(m, key, constraint))
+    final_set.iter().any(|m| provides(m, key, constraint))
 }
 
 fn promote_to_requirer(

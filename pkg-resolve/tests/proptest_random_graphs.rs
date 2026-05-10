@@ -55,7 +55,7 @@ proptest! {
         ))]);
         match result {
             Ok(closure) => {
-                prop_assert!(closure.install.iter().any(|id| &id.name == target));
+                prop_assert!(closure.install.iter().any(|s| &s.id.name == target));
                 let mut sorted = closure.install.clone();
                 sorted.sort();
                 let mut dedup = sorted.clone();
@@ -103,7 +103,7 @@ proptest! {
             Ok(closure) => {
                 prop_assert!(closure.install.is_empty());
                 prop_assert!(closure.upgrade.is_empty());
-                prop_assert!(closure.remove.contains(&target_id));
+                prop_assert!(closure.remove.iter().any(|s| s.id == target_id));
             }
             Err(ResolutionError::DependentBlocksRemoval {
                 being_removed,

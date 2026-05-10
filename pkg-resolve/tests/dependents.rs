@@ -1,6 +1,6 @@
 mod common;
 
-use common::{manifest, simple};
+use common::{manifest, sel, simple};
 use pkg_resolve::{Goal, PackageId, RepoIndex, ResolutionError, Resolver, StateView};
 
 #[test]
@@ -53,7 +53,7 @@ fn removing_dependent_and_provider_together_is_allowed() {
     got.sort();
     assert_eq!(
         got,
-        vec![PackageId::new("app", "main"), PackageId::new("libc", "main")]
+        vec![sel("app", "main", "1.0"), sel("libc", "main", "2.38")]
     );
 }
 
@@ -115,7 +115,7 @@ fn virtual_provider_remove_allowed_when_alternative_provider_exists() {
     let closure = resolver
         .resolve(&[Goal::Remove(PackageId::new("openssl", "libs"))])
         .unwrap();
-    assert_eq!(closure.remove, vec![PackageId::new("openssl", "libs")]);
+    assert_eq!(closure.remove, vec![sel("openssl", "libs", "3.0")]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn cycle_remove_both_halves_allowed() {
     got.sort();
     assert_eq!(
         got,
-        vec![PackageId::new("a", "main"), PackageId::new("b", "main")]
+        vec![sel("a", "main", "1.0"), sel("b", "main", "1.0")]
     );
 }
 
@@ -195,7 +195,7 @@ fn pre_existing_inconsistency_does_not_block_remove() {
     let closure = resolver
         .resolve(&[Goal::Remove(PackageId::new("libfoo", "main"))])
         .unwrap();
-    assert_eq!(closure.remove, vec![PackageId::new("libfoo", "main")]);
+    assert_eq!(closure.remove, vec![sel("libfoo", "main", "1.0")]);
 }
 
 #[test]
@@ -226,5 +226,5 @@ fn install_does_not_trigger_dependent_check() {
             PackageId::new("hello", "main"),
         ))])
         .unwrap();
-    assert_eq!(closure.install, vec![PackageId::new("hello", "main")]);
+    assert_eq!(closure.install, vec![sel("hello", "main", "1.0.0")]);
 }

@@ -6,7 +6,7 @@ mod resolver;
 mod version;
 
 pub use error::{Conflict, ResolutionError};
-pub use index::{PackageId, PackageSpec, RepoIndex, StateView};
+pub use index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
 pub use resolver::{Closure, Goal, Resolver};
 pub use version::{VersionConstraint, vercmp};
 

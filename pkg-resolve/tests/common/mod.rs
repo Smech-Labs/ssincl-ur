@@ -6,6 +6,11 @@ use pkg_format::{
     Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs,
     Signature,
 };
+use pkg_resolve::{PackageId, Selected};
+
+pub fn sel(name: &str, sub: &str, version: &str) -> Selected {
+    Selected::new(PackageId::new(name, sub), version)
+}
 
 pub fn manifest(
     name: &str,
