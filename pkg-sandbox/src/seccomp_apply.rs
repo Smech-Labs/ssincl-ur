@@ -170,6 +170,21 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "memfd_create" => libc::SYS_memfd_create,
         "pidfd_open" => libc::SYS_pidfd_open,
         "pidfd_send_signal" => libc::SYS_pidfd_send_signal,
+        "socket" => libc::SYS_socket,
+        "socketpair" => libc::SYS_socketpair,
+        "connect" => libc::SYS_connect,
+        "bind" => libc::SYS_bind,
+        "listen" => libc::SYS_listen,
+        "accept4" => libc::SYS_accept4,
+        "getsockname" => libc::SYS_getsockname,
+        "getpeername" => libc::SYS_getpeername,
+        "getsockopt" => libc::SYS_getsockopt,
+        "setsockopt" => libc::SYS_setsockopt,
+        "shutdown" => libc::SYS_shutdown,
+        "sendto" => libc::SYS_sendto,
+        "recvfrom" => libc::SYS_recvfrom,
+        "sendmsg" => libc::SYS_sendmsg,
+        "recvmsg" => libc::SYS_recvmsg,
 
         // Arch-specific legacy syscalls (present on x86_64, absent on
         // aarch64 / riscv64 which dropped them in favor of the *at forms).
@@ -311,6 +326,14 @@ const BUILD_EXTRA: &[&str] = &[
     // event loops used by cargo, ninja, make's jobserver, etc.
     "epoll_create1", "epoll_ctl", "epoll_pwait", "ppoll", "pselect6",
     "eventfd2",
+
+    // socket family. Defense-in-depth still applies: NetMode::None blocks
+    // even localhost; NetMode::Loopback exposes only lo; only NetMode::Full
+    // grants the host network. Build needs this for distcc, ccache, sccache,
+    // and other compiler-driver IPC.
+    "socket", "socketpair", "connect", "bind", "listen", "accept4",
+    "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",
+    "sendto", "recvfrom", "sendmsg", "recvmsg",
     #[cfg(target_arch = "x86_64")] "epoll_create",
     #[cfg(target_arch = "x86_64")] "epoll_wait",
     #[cfg(target_arch = "x86_64")] "eventfd",

@@ -3,7 +3,8 @@
 //! Inside the child via `pre_exec`: `unshare(CLONE_NEWUSER)`, write
 //! `/proc/self/setgroups` (deny), `/proc/self/uid_map` and
 //! `/proc/self/gid_map` for the requested mapping; `unshare(CLONE_NEWNET)`
-//! when `NetMode::None`; apply landlock fs rules; install the seccomp
+//! when `NetMode::None` or `NetMode::Loopback` (the latter additionally
+//! brings lo UP via netlink); apply landlock fs rules; install the seccomp
 //! filter. The child then `exec`s the target. The parent polls `try_wait`
 //! against the spec's timeout and `SIGKILL`s the child if it overruns.
 //!
@@ -37,7 +38,7 @@ use std::process::{Command as StdCommand, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, seccomp_apply};
+use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback, seccomp_apply};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -105,9 +106,6 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
     spec.validate()?;
     if spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1 {
         return Err(Error::MultiRangeMapUnsupported);
-    }
-    if matches!(spec.net, NetMode::Loopback) {
-        return Err(Error::NetModeNotSupported(spec.net));
     }
 
     let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
@@ -223,10 +221,18 @@ fn setup_namespaces(
             write_proc_file(b"/proc/self/gid_map\0", gid_map)?;
         }
         // Network namespace. CLONE_NEWNET requires CAP_SYS_ADMIN, which
-        // we now have inside the userns we just entered.
-        if matches!(net, NetMode::None) && libc::unshare(libc::CLONE_NEWNET) != 0 {
+        // we now have inside the userns we just entered. NetMode::None
+        // and NetMode::Loopback both get their own netns; Loopback then
+        // brings lo UP via netlink so 127.0.0.1 is reachable while the
+        // host network stays isolated.
+        if matches!(net, NetMode::None | NetMode::Loopback)
+            && libc::unshare(libc::CLONE_NEWNET) != 0
+        {
             return Err(std::io::Error::last_os_error());
         }
+    }
+    if matches!(net, NetMode::Loopback) {
+        netns_loopback::bring_up_lo()?;
     }
     Ok(())
 }

@@ -21,6 +21,7 @@
 
 mod error;
 mod landlock_apply;
+mod netns_loopback;
 mod run;
 mod seccomp_apply;
 mod spec;

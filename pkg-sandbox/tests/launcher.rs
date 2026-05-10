@@ -167,16 +167,59 @@ fn multi_range_uid_map_is_rejected_by_unprivileged_launcher() {
 }
 
 #[test]
-fn netmode_loopback_is_rejected_until_supported() {
-    // Rejection happens in the parent before any fork, so no userns probe.
+fn netmode_loopback_brings_lo_up_inside_netns() {
+    skip_unless_userns!();
+    // /sys/class/net/lo/flags is per-netns; we get the *sandbox's* lo.
+    // IFF_UP is bit 0. Read flags as hex and assert (flags & 1) == 1.
     let mut spec = launchable("/tmp");
     spec.net = NetMode::Loopback;
-    let cmd = Command::new("/bin/true");
-    let err = spawn_command(spec, cmd).unwrap_err();
-    match err {
-        Error::NetModeNotSupported(NetMode::Loopback) => {}
-        other => panic!("expected NetModeNotSupported(Loopback), got {other:?}"),
-    }
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.fs_allow.push(FsRule::new("/sys", FsAccess::RO));
+    let cmd = Command::new("/bin/sh").arg("-c").arg(
+        r#"flags=$(/usr/bin/cat /sys/class/net/lo/flags); /usr/bin/test $((flags & 1)) -eq 1"#,
+    );
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "lo IFF_UP not set after NetMode::Loopback: {o:?}");
+}
+
+#[test]
+fn netmode_loopback_makes_127_0_0_1_reachable() {
+    skip_unless_userns!();
+    // With lo UP, the kernel auto-installs 127.0.0.0/8 in the local
+    // table. Connecting to a closed local port returns ECONNREFUSED,
+    // whereas under NetMode::None it would be ENETUNREACH.
+    let mut spec = launchable("/tmp");
+    spec.net = NetMode::Loopback;
+    spec.syscall_allow = SyscallProfile::Build;
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"{ exec 3<>/dev/tcp/127.0.0.1/1; } 2>&1; true"#);
+    let o = spawn_command(spec, cmd).unwrap();
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        s.contains("Connection refused"),
+        "expected lo to be reachable (Connection refused), got: {s:?}",
+    );
+}
+
+#[test]
+fn netmode_loopback_does_not_grant_external_reachability() {
+    skip_unless_userns!();
+    // Even with lo UP, the netns has no non-loopback interface, so
+    // routing for any non-127.0.0.0/8 destination fails. ENETUNREACH is
+    // the expected kernel response.
+    let mut spec = launchable("/tmp");
+    spec.net = NetMode::Loopback;
+    spec.syscall_allow = SyscallProfile::Build;
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"(exec 3<>/dev/tcp/8.8.8.8/53) 2>&1; true"#);
+    let o = spawn_command(spec, cmd).unwrap();
+    let s = String::from_utf8_lossy(&o.stderr) + String::from_utf8_lossy(&o.stdout);
+    assert!(
+        s.contains("Network is unreachable") || s.contains("No route"),
+        "expected external host unreachable, got: {s:?}",
+    );
 }
 
 #[test]
