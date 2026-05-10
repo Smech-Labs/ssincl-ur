@@ -8,9 +8,11 @@
 //! cloned process via userns + landlock + seccomp"). No external
 //! `bubblewrap`/`firejail` shellouts; pure Rust over kernel features.
 //!
-//! The current launcher slice enforces userns isolation only -- landlock
-//! filesystem rules and seccomp syscall filters land in subsequent slices
-//! behind the same `spawn_command` entry point.
+//! The current launcher slice enforces userns + landlock + (NetMode::None)
+//! netns isolation. Seccomp syscall filters land in a subsequent slice
+//! behind the same `spawn_command` entry point. The launcher also pipes
+//! and captures the child's stdout/stderr into `Output`; stdin is wired
+//! to /dev/null.
 //!
 //! Crate-level safety policy: unsafe is `deny`'d everywhere except inside
 //! `run`, which calls `unshare(2)`, writes `/proc/self/uid_map`, and uses
@@ -23,5 +25,5 @@ mod run;
 mod spec;
 
 pub use error::Error;
-pub use run::{Command, ExitStatus, spawn_command};
+pub use run::{Command, ExitStatus, Output, spawn_command};
 pub use spec::{FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap};

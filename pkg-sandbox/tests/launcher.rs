@@ -9,7 +9,7 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, ExitStatus, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, UidMap,
+    Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, UidMap,
     spawn_command,
 };
 
@@ -69,10 +69,10 @@ fn run_true_exits_zero() {
     skip_unless_userns!();
     let spec = launchable("/tmp");
     let cmd = Command::new("/bin/true");
-    let s: ExitStatus = spawn_command(spec, cmd).unwrap();
-    assert!(s.success());
-    assert_eq!(s.code, Some(0));
-    assert!(!s.timed_out);
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success());
+    assert_eq!(o.status.code, Some(0));
+    assert!(!o.status.timed_out);
 }
 
 #[test]
@@ -80,9 +80,9 @@ fn run_false_exits_nonzero() {
     skip_unless_userns!();
     let spec = launchable("/tmp");
     let cmd = Command::new("/bin/false");
-    let s = spawn_command(spec, cmd).unwrap();
-    assert!(!s.success());
-    assert_eq!(s.code, Some(1));
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(!o.success());
+    assert_eq!(o.status.code, Some(1));
 }
 
 #[test]
@@ -90,8 +90,8 @@ fn run_shell_with_explicit_exit_code() {
     skip_unless_userns!();
     let spec = launchable("/tmp");
     let cmd = Command::new("/bin/sh").arg("-c").arg("exit 42");
-    let s = spawn_command(spec, cmd).unwrap();
-    assert_eq!(s.code, Some(42));
+    let o = spawn_command(spec, cmd).unwrap();
+    assert_eq!(o.status.code, Some(42));
 }
 
 #[test]
@@ -103,8 +103,8 @@ fn userns_root_mapping_makes_id_zero_inside() {
     let cmd = Command::new("/bin/sh")
         .arg("-c")
         .arg(r#"[ "$(id -u)" = "0" ] && [ "$(id -g)" = "0" ]"#);
-    let s = spawn_command(spec, cmd).unwrap();
-    assert!(s.success(), "uid/gid not mapped to root inside userns: {s:?}");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "uid/gid not mapped to root inside userns: {o:?}");
 }
 
 #[test]
@@ -114,14 +114,14 @@ fn timeout_kills_overrunning_child() {
     spec.timeout = Duration::from_millis(200);
     let cmd = Command::new("/bin/sh").arg("-c").arg("sleep 5");
     let started = std::time::Instant::now();
-    let s = spawn_command(spec, cmd).unwrap();
+    let o = spawn_command(spec, cmd).unwrap();
     let elapsed = started.elapsed();
-    assert!(s.timed_out, "expected timed_out, got {s:?}");
+    assert!(o.status.timed_out, "expected timed_out, got {o:?}");
     assert!(
         elapsed < Duration::from_secs(2),
         "child not killed promptly: elapsed = {elapsed:?}"
     );
-    assert_eq!(s.signal, Some(libc::SIGKILL));
+    assert_eq!(o.status.signal, Some(libc::SIGKILL));
 }
 
 #[test]
@@ -195,8 +195,8 @@ fn netmode_none_unshares_network_namespace() {
     let cmd = Command::new("/bin/sh").arg("-c").arg(
         r#"child=$(/usr/bin/readlink /proc/self/ns/net); [ "$child" != "$PARENT_NET_NS" ]"#,
     );
-    let s = spawn_command(spec, cmd).unwrap();
-    assert!(s.success(), "child net ns matched parent: {s:?}");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "child net ns matched parent: {o:?}");
 }
 
 #[test]
@@ -212,10 +212,10 @@ fn netmode_none_has_empty_route_table() {
     let cmd = Command::new("/bin/sh").arg("-c").arg(
         r#"lines=$(/usr/bin/wc -l < /proc/net/route); [ "$lines" = "0" ]"#,
     );
-    let s = spawn_command(spec, cmd).unwrap();
+    let o = spawn_command(spec, cmd).unwrap();
     assert!(
-        s.success(),
-        "/proc/net/route was not the empty table of a fresh netns: {s:?}"
+        o.success(),
+        "/proc/net/route was not the empty table of a fresh netns: {o:?}"
     );
 }
 
@@ -232,6 +232,86 @@ fn env_clear_means_inherited_env_does_not_leak() {
     let cmd = Command::new("/bin/sh")
         .arg("-c")
         .arg(format!(r#"[ -z "${probe}" ]"#));
-    let s = spawn_command(spec, cmd).unwrap();
-    assert!(s.success(), "env leaked into sandbox: {s:?}");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "env leaked into sandbox: {o:?}");
+}
+
+#[test]
+fn captures_stdout_bytes_verbatim() {
+    skip_unless_userns!();
+    let spec = launchable("/tmp");
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf 'hello stdout\\n'");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "shell exited non-zero: {o:?}");
+    assert_eq!(o.stdout, b"hello stdout\n");
+    assert!(o.stderr.is_empty(), "unexpected stderr: {:?}", o.stderr);
+}
+
+#[test]
+fn captures_stderr_bytes_verbatim() {
+    skip_unless_userns!();
+    let spec = launchable("/tmp");
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf 'oops\\n' 1>&2");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "shell exited non-zero: {o:?}");
+    assert!(o.stdout.is_empty(), "unexpected stdout: {:?}", o.stdout);
+    assert_eq!(o.stderr, b"oops\n");
+}
+
+#[test]
+fn stdout_and_stderr_are_separated() {
+    skip_unless_userns!();
+    let spec = launchable("/tmp");
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf 'O\\n'; printf 'E\\n' 1>&2");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert_eq!(o.stdout, b"O\n");
+    assert_eq!(o.stderr, b"E\n");
+}
+
+#[test]
+fn no_output_yields_empty_vecs() {
+    skip_unless_userns!();
+    let spec = launchable("/tmp");
+    let o = spawn_command(spec, Command::new("/bin/true")).unwrap();
+    assert!(o.stdout.is_empty());
+    assert!(o.stderr.is_empty());
+}
+
+#[test]
+fn large_stdout_does_not_deadlock_against_pipe_buffer() {
+    // Linux pipe buffer is ~64 KiB. If we only read at the end the child
+    // would block on write. Ask for more than 256 KiB and confirm the
+    // full byte count comes back.
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.timeout = Duration::from_secs(30);
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("/usr/bin/yes . | /usr/bin/head -c 300000");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "shell pipeline failed: {o:?}");
+    assert_eq!(o.stdout.len(), 300_000);
+    assert!(o.stderr.is_empty());
+}
+
+#[test]
+fn timed_out_child_still_yields_pre_kill_output() {
+    // A child that emits a banner and then sleeps past the timeout: we
+    // SIGKILL it, but the bytes it already wrote to its stdout pipe are
+    // still in the pipe buffer. Confirm they survive into Output.stdout.
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.timeout = Duration::from_millis(300);
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf 'banner\\n'; sleep 5");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.status.timed_out, "expected timed_out: {o:?}");
+    assert_eq!(o.stdout, b"banner\n");
 }

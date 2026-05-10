@@ -1,14 +1,19 @@
 //! Sandbox launcher.
 //!
-//! This slice implements userns isolation only: `unshare(CLONE_NEWUSER)` in
-//! the child via `pre_exec`, then write `/proc/self/setgroups` (deny),
-//! `/proc/self/uid_map`, `/proc/self/gid_map` to install the requested
-//! mapping. The child then `exec`s the target. The parent polls
-//! `try_wait` against the spec's timeout and `SIGKILL`s the child if it
-//! overruns.
+//! Inside the child via `pre_exec`: `unshare(CLONE_NEWUSER)`, write
+//! `/proc/self/setgroups` (deny), `/proc/self/uid_map` and
+//! `/proc/self/gid_map` for the requested mapping; `unshare(CLONE_NEWNET)`
+//! when `NetMode::None`; apply landlock fs rules. The child then `exec`s
+//! the target. The parent polls `try_wait` against the spec's timeout and
+//! `SIGKILL`s the child if it overruns.
 //!
-//! Landlock filesystem rules and seccomp syscall filters land in
-//! subsequent slices behind this same launcher; they slot into the
+//! stdin is wired to /dev/null; stdout and stderr are piped and drained
+//! into `Vec<u8>` by per-pipe reader threads. Concurrent drainers are
+//! required: pipe buffers are bounded (~64 KiB on Linux), so a child that
+//! writes more than that and a parent that only reads at the end would
+//! deadlock against the try_wait loop.
+//!
+//! Seccomp syscall filters land in a subsequent slice; they slot into the
 //! `setup_namespaces` pre_exec callback alongside the userns step.
 //!
 //! Multi-range uid/gid maps require `newuidmap`/`newgidmap` setuid helpers
@@ -23,9 +28,11 @@
 
 #![allow(unsafe_code)]
 
+use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply};
@@ -74,7 +81,25 @@ impl ExitStatus {
     }
 }
 
-pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Error> {
+/// Result of a sandboxed launch: process status plus captured output.
+///
+/// stdout/stderr are captured as raw bytes (no UTF-8 assumption); callers
+/// such as `triggers-runner` log them verbatim or hand them to a structured
+/// log sink. stdin is wired to /dev/null and is not represented here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    pub fn success(&self) -> bool {
+        self.status.success()
+    }
+}
+
+pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
     spec.validate()?;
     if spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1 {
         return Err(Error::MultiRangeMapUnsupported);
@@ -97,8 +122,8 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
     }
     std_cmd
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     unsafe {
         std_cmd.pre_exec(move || {
@@ -110,17 +135,18 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
 
     let mut child = std_cmd.spawn().map_err(Error::Spawn)?;
 
+    // Drain stdout and stderr in dedicated threads. If the child writes
+    // more than the pipe buffer (~64 KiB on Linux) and we only read at the
+    // end, the child blocks on write -- which would deadlock against our
+    // try_wait loop. Concurrent drainers prevent that and also let us
+    // capture whatever bytes the child managed to emit before SIGKILL.
+    let stdout_thread = child.stdout.take().map(spawn_drainer);
+    let stderr_thread = child.stderr.take().map(spawn_drainer);
+
     let start = Instant::now();
-    loop {
-        match child.try_wait().map_err(Error::Wait)? {
-            Some(status) => {
-                return Ok(ExitStatus {
-                    code: status.code(),
-                    signal: status.signal(),
-                    timed_out: false,
-                });
-            }
-            None => {}
+    let (status, timed_out) = loop {
+        if let Some(status) = child.try_wait().map_err(Error::Wait)? {
+            break (status, false);
         }
         if start.elapsed() >= spec.timeout {
             // SIGKILL is a best-effort safety net. The child is still in
@@ -130,14 +156,37 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
                 libc::kill(child.id() as libc::pid_t, libc::SIGKILL);
             }
             let status = child.wait().map_err(Error::Wait)?;
-            return Ok(ExitStatus {
-                code: status.code(),
-                signal: status.signal(),
-                timed_out: true,
-            });
+            break (status, true);
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout = join_drainer(stdout_thread);
+    let stderr = join_drainer(stderr_thread);
+
+    Ok(Output {
+        status: ExitStatus {
+            code: status.code(),
+            signal: status.signal(),
+            timed_out,
+        },
+        stdout,
+        stderr,
+    })
+}
+
+fn spawn_drainer<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        // Errors here mean the pipe was severed mid-read; whatever bytes
+        // we got are still meaningful, so return what we have.
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    })
+}
+
+fn join_drainer(handle: Option<thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    handle.and_then(|h| h.join().ok()).unwrap_or_default()
 }
 
 fn format_idmap(ranges: &[IdRange]) -> String {
