@@ -3,18 +3,20 @@
 //! Inside the child via `pre_exec`: `unshare(CLONE_NEWUSER)`, write
 //! `/proc/self/setgroups` (deny), `/proc/self/uid_map` and
 //! `/proc/self/gid_map` for the requested mapping; `unshare(CLONE_NEWNET)`
-//! when `NetMode::None`; apply landlock fs rules. The child then `exec`s
-//! the target. The parent polls `try_wait` against the spec's timeout and
-//! `SIGKILL`s the child if it overruns.
+//! when `NetMode::None`; apply landlock fs rules; install the seccomp
+//! filter. The child then `exec`s the target. The parent polls `try_wait`
+//! against the spec's timeout and `SIGKILL`s the child if it overruns.
+//!
+//! Seccomp is applied *after* landlock because landlock setup needs the
+//! `landlock_*` syscalls (which we may or may not have in the allowlist)
+//! and is itself a kernel security feature: once landlock is on, the
+//! seccomp filter cannot weaken what landlock already locked down.
 //!
 //! stdin is wired to /dev/null; stdout and stderr are piped and drained
 //! into `Vec<u8>` by per-pipe reader threads. Concurrent drainers are
 //! required: pipe buffers are bounded (~64 KiB on Linux), so a child that
 //! writes more than that and a parent that only reads at the end would
 //! deadlock against the try_wait loop.
-//!
-//! Seccomp syscall filters land in a subsequent slice; they slot into the
-//! `setup_namespaces` pre_exec callback alongside the userns step.
 //!
 //! Multi-range uid/gid maps require `newuidmap`/`newgidmap` setuid helpers
 //! (or CAP_SETUID), which is out of scope for this slice. We accept only
@@ -35,7 +37,7 @@ use std::process::{Command as StdCommand, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply};
+use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, seccomp_apply};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -112,6 +114,7 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
     let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
     let fs_allow = spec.fs_allow.clone();
     let net_mode = spec.net;
+    let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow)?;
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
@@ -129,6 +132,7 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
         std_cmd.pre_exec(move || {
             setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode)?;
             landlock_apply::apply(&fs_allow)?;
+            seccomp_apply::apply(&seccomp_bpf)?;
             Ok(())
         });
     }

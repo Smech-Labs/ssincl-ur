@@ -1,0 +1,318 @@
+//! Seccomp syscall filtering.
+//!
+//! Compiles a `SyscallProfile` to a BPF program in the parent and installs
+//! it in the child during `pre_exec`, after landlock. Default action for
+//! any syscall not in the allowlist is `KillProcess` -- a denied syscall
+//! terminates the child outright with SIGSYS, so callers see a clean
+//! `ExitStatus.signal == SIGSYS` instead of a process limping on past an
+//! errno return.
+//!
+//! Build the BPF in the parent: filter compilation allocates and uses
+//! HashMaps, neither of which is safe between fork and exec. The compiled
+//! `BpfProgram` is a `Vec<sock_filter>` whose backing storage was
+//! allocated in the parent; reading it post-fork is async-signal-safe.
+//! `seccompiler::apply_filter` itself only calls `prctl(PR_SET_NO_NEW_PRIVS)`
+//! and `seccomp(SECCOMP_SET_MODE_FILTER, ..)` plus a stack `sock_fprog`,
+//! which is allocation-free.
+//!
+//! Architecture mapping: syscall numbers are arch-dependent (e.g. `open`
+//! exists only on x86_64; aarch64 requires `openat`). We resolve names to
+//! numbers via a hand-maintained table that cfg-gates the arch-specific
+//! entries, so the Minimal/Build profiles compile to a kernel-correct
+//! BPF on each supported host.
+
+use std::collections::BTreeMap;
+
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+
+use crate::{Error, SyscallProfile};
+
+pub fn compile(profile: &SyscallProfile) -> Result<BpfProgram, Error> {
+    let names: Vec<&str> = match profile {
+        SyscallProfile::Minimal => MINIMAL.iter().copied().collect(),
+        SyscallProfile::Build => MINIMAL.iter().chain(BUILD_EXTRA.iter()).copied().collect(),
+        SyscallProfile::Custom(list) => list.iter().map(String::as_str).collect(),
+    };
+
+    let mut numbers: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
+    for name in &names {
+        let nr = name_to_nr(name).ok_or_else(|| Error::UnknownSyscall((*name).to_string()))?;
+        numbers.entry(nr as i64).or_default();
+    }
+
+    let arch: TargetArch = std::env::consts::ARCH
+        .try_into()
+        .map_err(|_| Error::SeccompUnsupportedArch(std::env::consts::ARCH))?;
+    let filter = SeccompFilter::new(
+        numbers.into_iter().collect(),
+        SeccompAction::KillProcess,
+        SeccompAction::Allow,
+        arch,
+    )
+    .map_err(|e| Error::SeccompCompile(e.to_string()))?;
+    let bpf: BpfProgram = filter
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))?;
+    Ok(bpf)
+}
+
+pub fn apply(bpf: &BpfProgram) -> std::io::Result<()> {
+    seccompiler::apply_filter(bpf).map_err(|e| match e {
+        seccompiler::Error::Prctl(io) | seccompiler::Error::Seccomp(io) => io,
+        other => std::io::Error::other(other.to_string()),
+    })
+}
+
+/// Resolves a syscall name to its arch-specific number. The table is
+/// intentionally hand-maintained: it covers what Minimal+Build need plus
+/// the common names callers reach for via `Custom`. Unknown names are a
+/// hard error rather than a silent allow.
+#[allow(clippy::too_many_lines)]
+fn name_to_nr(name: &str) -> Option<libc::c_long> {
+    Some(match name {
+        "read" => libc::SYS_read,
+        "write" => libc::SYS_write,
+        "readv" => libc::SYS_readv,
+        "writev" => libc::SYS_writev,
+        "pread64" => libc::SYS_pread64,
+        "pwrite64" => libc::SYS_pwrite64,
+        "close" => libc::SYS_close,
+        "close_range" => libc::SYS_close_range,
+        "openat" => libc::SYS_openat,
+        "openat2" => libc::SYS_openat2,
+        "fstat" => libc::SYS_fstat,
+        "newfstatat" => libc::SYS_newfstatat,
+        "statx" => libc::SYS_statx,
+        "statfs" => libc::SYS_statfs,
+        "fstatfs" => libc::SYS_fstatfs,
+        "getdents64" => libc::SYS_getdents64,
+        "lseek" => libc::SYS_lseek,
+        "fadvise64" => libc::SYS_fadvise64,
+        "faccessat" => libc::SYS_faccessat,
+        "faccessat2" => libc::SYS_faccessat2,
+        "brk" => libc::SYS_brk,
+        "mmap" => libc::SYS_mmap,
+        "mprotect" => libc::SYS_mprotect,
+        "munmap" => libc::SYS_munmap,
+        "mremap" => libc::SYS_mremap,
+        "madvise" => libc::SYS_madvise,
+        "execve" => libc::SYS_execve,
+        "execveat" => libc::SYS_execveat,
+        "exit" => libc::SYS_exit,
+        "exit_group" => libc::SYS_exit_group,
+        "rt_sigaction" => libc::SYS_rt_sigaction,
+        "rt_sigprocmask" => libc::SYS_rt_sigprocmask,
+        "rt_sigreturn" => libc::SYS_rt_sigreturn,
+        "sigaltstack" => libc::SYS_sigaltstack,
+        "prctl" => libc::SYS_prctl,
+        "set_tid_address" => libc::SYS_set_tid_address,
+        "set_robust_list" => libc::SYS_set_robust_list,
+        "rseq" => libc::SYS_rseq,
+        "prlimit64" => libc::SYS_prlimit64,
+        "getrlimit" => libc::SYS_getrlimit,
+        "getrandom" => libc::SYS_getrandom,
+        "getpid" => libc::SYS_getpid,
+        "getppid" => libc::SYS_getppid,
+        "gettid" => libc::SYS_gettid,
+        "getuid" => libc::SYS_getuid,
+        "geteuid" => libc::SYS_geteuid,
+        "getgid" => libc::SYS_getgid,
+        "getegid" => libc::SYS_getegid,
+        "getresuid" => libc::SYS_getresuid,
+        "getresgid" => libc::SYS_getresgid,
+        "getpgrp" => libc::SYS_getpgrp,
+        "getpgid" => libc::SYS_getpgid,
+        "getsid" => libc::SYS_getsid,
+        "utimensat" => libc::SYS_utimensat,
+        "clock_gettime" => libc::SYS_clock_gettime,
+        "clock_nanosleep" => libc::SYS_clock_nanosleep,
+        "nanosleep" => libc::SYS_nanosleep,
+        "gettimeofday" => libc::SYS_gettimeofday,
+        "ioctl" => libc::SYS_ioctl,
+        "fcntl" => libc::SYS_fcntl,
+        "dup" => libc::SYS_dup,
+        "dup3" => libc::SYS_dup3,
+        "pipe2" => libc::SYS_pipe2,
+        "eventfd2" => libc::SYS_eventfd2,
+        "epoll_create1" => libc::SYS_epoll_create1,
+        "epoll_ctl" => libc::SYS_epoll_ctl,
+        "epoll_pwait" => libc::SYS_epoll_pwait,
+        "ppoll" => libc::SYS_ppoll,
+        "pselect6" => libc::SYS_pselect6,
+        "futex" => libc::SYS_futex,
+        "sched_yield" => libc::SYS_sched_yield,
+        "uname" => libc::SYS_uname,
+        "sysinfo" => libc::SYS_sysinfo,
+        "tgkill" => libc::SYS_tgkill,
+        "kill" => libc::SYS_kill,
+
+        // Build extras: process spawning, FS manipulation, debuggers.
+        "clone" => libc::SYS_clone,
+        "clone3" => libc::SYS_clone3,
+        "wait4" => libc::SYS_wait4,
+        "waitid" => libc::SYS_waitid,
+        "chdir" => libc::SYS_chdir,
+        "fchdir" => libc::SYS_fchdir,
+        "getcwd" => libc::SYS_getcwd,
+        "mkdirat" => libc::SYS_mkdirat,
+        "unlinkat" => libc::SYS_unlinkat,
+        "renameat2" => libc::SYS_renameat2,
+        "symlinkat" => libc::SYS_symlinkat,
+        "readlinkat" => libc::SYS_readlinkat,
+        "linkat" => libc::SYS_linkat,
+        "fchmod" => libc::SYS_fchmod,
+        "fchmodat" => libc::SYS_fchmodat,
+        "fchown" => libc::SYS_fchown,
+        "fchownat" => libc::SYS_fchownat,
+        "ftruncate" => libc::SYS_ftruncate,
+        "truncate" => libc::SYS_truncate,
+        "umask" => libc::SYS_umask,
+        "memfd_create" => libc::SYS_memfd_create,
+        "pidfd_open" => libc::SYS_pidfd_open,
+        "pidfd_send_signal" => libc::SYS_pidfd_send_signal,
+
+        // Arch-specific legacy syscalls (present on x86_64, absent on
+        // aarch64 / riscv64 which dropped them in favor of the *at forms).
+        #[cfg(target_arch = "x86_64")]
+        "arch_prctl" => libc::SYS_arch_prctl,
+        #[cfg(target_arch = "x86_64")]
+        "open" => libc::SYS_open,
+        #[cfg(target_arch = "x86_64")]
+        "creat" => libc::SYS_creat,
+        #[cfg(target_arch = "x86_64")]
+        "stat" => libc::SYS_stat,
+        #[cfg(target_arch = "x86_64")]
+        "lstat" => libc::SYS_lstat,
+        #[cfg(target_arch = "x86_64")]
+        "access" => libc::SYS_access,
+        #[cfg(target_arch = "x86_64")]
+        "poll" => libc::SYS_poll,
+        #[cfg(target_arch = "x86_64")]
+        "select" => libc::SYS_select,
+        #[cfg(target_arch = "x86_64")]
+        "pipe" => libc::SYS_pipe,
+        #[cfg(target_arch = "x86_64")]
+        "dup2" => libc::SYS_dup2,
+        #[cfg(target_arch = "x86_64")]
+        "fork" => libc::SYS_fork,
+        #[cfg(target_arch = "x86_64")]
+        "vfork" => libc::SYS_vfork,
+        #[cfg(target_arch = "x86_64")]
+        "mkdir" => libc::SYS_mkdir,
+        #[cfg(target_arch = "x86_64")]
+        "rmdir" => libc::SYS_rmdir,
+        #[cfg(target_arch = "x86_64")]
+        "unlink" => libc::SYS_unlink,
+        #[cfg(target_arch = "x86_64")]
+        "rename" => libc::SYS_rename,
+        #[cfg(target_arch = "x86_64")]
+        "symlink" => libc::SYS_symlink,
+        #[cfg(target_arch = "x86_64")]
+        "readlink" => libc::SYS_readlink,
+        #[cfg(target_arch = "x86_64")]
+        "chmod" => libc::SYS_chmod,
+        #[cfg(target_arch = "x86_64")]
+        "chown" => libc::SYS_chown,
+        #[cfg(target_arch = "x86_64")]
+        "lchown" => libc::SYS_lchown,
+        #[cfg(target_arch = "x86_64")]
+        "epoll_create" => libc::SYS_epoll_create,
+        #[cfg(target_arch = "x86_64")]
+        "epoll_wait" => libc::SYS_epoll_wait,
+        #[cfg(target_arch = "x86_64")]
+        "eventfd" => libc::SYS_eventfd,
+
+        _ => return None,
+    })
+}
+
+/// Bare-essential syscalls for executing a statically- or dynamically-linked
+/// program that reads input, writes output, and exits. Sized for /bin/true,
+/// /bin/cat, /bin/sh (sans subprocess spawning), and similar.
+#[rustfmt::skip]
+const MINIMAL: &[&str] = &[
+    // exec / exit
+    "execve", "execveat", "exit", "exit_group",
+
+    // stdin/stdout/stderr I/O
+    "read", "write", "readv", "writev", "pread64", "pwrite64", "lseek",
+    "fadvise64",
+    "close", "close_range",
+
+    // file descriptors and metadata
+    "openat", "openat2",
+    "fstat", "newfstatat", "statx",
+    "statfs", "fstatfs", "getdents64",
+    "faccessat", "faccessat2",
+    "fcntl", "ioctl", "dup", "dup3",
+    "pipe2",
+
+    // memory management (libc + dynamic loader)
+    "brk", "mmap", "mprotect", "munmap", "mremap", "madvise",
+
+    // signals and process state (libc startup)
+    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack",
+    "set_tid_address", "set_robust_list", "rseq",
+    "prctl", "prlimit64", "getrlimit",
+    "getpid", "getppid", "gettid",
+    "getuid", "geteuid", "getgid", "getegid",
+    "getresuid", "getresgid", "getpgrp", "getpgid", "getsid",
+    "getcwd",
+    "utimensat",
+    "tgkill", "kill",
+
+    // time / scheduling
+    "clock_gettime", "clock_nanosleep", "nanosleep", "gettimeofday",
+    "sched_yield", "futex",
+
+    // misc startup
+    "getrandom", "uname", "sysinfo",
+
+    // x86_64 legacy forms still emitted by current glibc on Fedora 43:
+    // arch_prctl (FS register), access (still used by ld.so), poll, pipe.
+    #[cfg(target_arch = "x86_64")] "arch_prctl",
+    #[cfg(target_arch = "x86_64")] "access",
+    #[cfg(target_arch = "x86_64")] "poll",
+    #[cfg(target_arch = "x86_64")] "pipe",
+    #[cfg(target_arch = "x86_64")] "dup2",
+    #[cfg(target_arch = "x86_64")] "stat",
+    #[cfg(target_arch = "x86_64")] "lstat",
+    #[cfg(target_arch = "x86_64")] "open",
+];
+
+/// Build extras on top of Minimal: process spawning (for compilers driving
+/// preprocessors/assemblers/linkers), filesystem manipulation, and the
+/// epoll/eventfd family used by modern build systems.
+#[rustfmt::skip]
+const BUILD_EXTRA: &[&str] = &[
+    // process spawning + reaping
+    "clone", "clone3", "wait4", "waitid",
+    "pidfd_open", "pidfd_send_signal",
+    #[cfg(target_arch = "x86_64")] "fork",
+    #[cfg(target_arch = "x86_64")] "vfork",
+
+    // working directory (`getcwd` is in Minimal -- shells use it everywhere).
+    "chdir", "fchdir",
+
+    // filesystem mutation
+    "mkdirat", "unlinkat", "renameat2", "symlinkat", "readlinkat", "linkat",
+    "fchmod", "fchmodat", "fchown", "fchownat", "ftruncate", "truncate",
+    "umask", "memfd_create",
+    #[cfg(target_arch = "x86_64")] "mkdir",
+    #[cfg(target_arch = "x86_64")] "rmdir",
+    #[cfg(target_arch = "x86_64")] "unlink",
+    #[cfg(target_arch = "x86_64")] "rename",
+    #[cfg(target_arch = "x86_64")] "symlink",
+    #[cfg(target_arch = "x86_64")] "readlink",
+    #[cfg(target_arch = "x86_64")] "chmod",
+    #[cfg(target_arch = "x86_64")] "chown",
+    #[cfg(target_arch = "x86_64")] "lchown",
+
+    // event loops used by cargo, ninja, make's jobserver, etc.
+    "epoll_create1", "epoll_ctl", "epoll_pwait", "ppoll", "pselect6",
+    "eventfd2",
+    #[cfg(target_arch = "x86_64")] "epoll_create",
+    #[cfg(target_arch = "x86_64")] "epoll_wait",
+    #[cfg(target_arch = "x86_64")] "eventfd",
+    #[cfg(target_arch = "x86_64")] "select",
+];

@@ -1,0 +1,188 @@
+//! Real-kernel seccomp tests. Verify that the BPF filter compiled from a
+//! SyscallProfile is actually loaded in the child and that disallowed
+//! syscalls are killed with SIGSYS, and that PR_SET_NO_NEW_PRIVS is set.
+//!
+//! Skip cleanly when unprivileged userns is unavailable, matching the
+//! convention used by tests/launcher.rs and tests/landlock.rs.
+
+use std::process::Command as StdCommand;
+use std::time::Duration;
+
+use pkg_sandbox::{
+    Command, Error, FsAccess, FsRule, IdRange, SandboxSpec, SyscallProfile, UidMap, spawn_command,
+};
+
+fn root_uidmap() -> UidMap {
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    UidMap {
+        uid_ranges: vec![IdRange { inside: 0, outside: uid, count: 1 }],
+        gid_ranges: vec![IdRange { inside: 0, outside: gid, count: 1 }],
+    }
+}
+
+fn launchable(profile: SyscallProfile) -> SandboxSpec {
+    let mut s = SandboxSpec::deny_all("/tmp");
+    s.uid_map = root_uidmap();
+    s.timeout = Duration::from_secs(10);
+    s.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/proc", FsAccess::RO),
+    ];
+    s.syscall_allow = profile;
+    s
+}
+
+fn userns_available() -> bool {
+    StdCommand::new("/usr/bin/unshare")
+        .args(["--user", "--map-root-user", "/bin/true"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+macro_rules! skip_unless_userns {
+    () => {
+        if !userns_available() {
+            eprintln!("skipping: unprivileged userns not available on this host");
+            return;
+        }
+    };
+}
+
+#[test]
+fn minimal_profile_runs_bin_true() {
+    skip_unless_userns!();
+    let spec = launchable(SyscallProfile::Minimal);
+    let o = spawn_command(spec, Command::new("/bin/true")).unwrap();
+    assert!(
+        o.success(),
+        "Minimal must support /bin/true, got status={:?} stderr={:?}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr),
+    );
+}
+
+#[test]
+fn build_profile_lets_shell_spawn_subprocess() {
+    skip_unless_userns!();
+    let spec = launchable(SyscallProfile::Build);
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("/bin/true && echo ok");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "Build must support sh + subprocess: status={:?} stderr={:?}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr),
+    );
+    assert_eq!(o.stdout, b"ok\n");
+}
+
+#[test]
+fn no_new_privs_is_set_in_the_sandboxed_child() {
+    // After seccompiler::apply_filter, PR_SET_NO_NEW_PRIVS is 1; this is
+    // visible in /proc/self/status. If seccomp did not run, it would be 0.
+    skip_unless_userns!();
+    let spec = launchable(SyscallProfile::Build);
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("grep ^NoNewPrivs /proc/self/status");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "grep failed: {o:?}");
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        line.trim() == "NoNewPrivs:\t1",
+        "expected NoNewPrivs: 1, got {line:?}",
+    );
+}
+
+#[test]
+fn custom_profile_without_mmap_kills_bin_true_with_sigsys() {
+    // /bin/true mmaps glibc shared objects as its second syscall (after
+    // execve). With mmap deliberately missing, the kernel must terminate
+    // the child with SECCOMP_RET_KILL_PROCESS, which surfaces as SIGSYS
+    // (signal 31) in our wait() result.
+    skip_unless_userns!();
+    let allow = vec![
+        "execve".to_string(),
+        "exit_group".to_string(),
+        "brk".to_string(),
+        "arch_prctl".to_string(),
+    ];
+    let spec = launchable(SyscallProfile::Custom(allow));
+    let o = spawn_command(spec, Command::new("/bin/true")).unwrap();
+    assert_eq!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "expected SIGSYS kill, got status={:?}",
+        o.status,
+    );
+}
+
+#[test]
+fn unknown_syscall_name_in_custom_is_a_typed_error() {
+    // No userns probe needed: rejection happens at compile time in the
+    // parent, before any fork.
+    let allow = vec!["definitely_not_a_real_syscall_xyz123".to_string()];
+    let spec = launchable(SyscallProfile::Custom(allow));
+    let err = spawn_command(spec, Command::new("/bin/true")).unwrap_err();
+    match err {
+        Error::UnknownSyscall(name) => {
+            assert_eq!(name, "definitely_not_a_real_syscall_xyz123");
+        }
+        other => panic!("expected UnknownSyscall, got {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_names_in_custom_are_deduplicated() {
+    // Repeating a name must compile fine -- the kernel allowlist is a set,
+    // not a multiset. We just verify the compile succeeds end-to-end by
+    // launching /bin/true.
+    skip_unless_userns!();
+    // Start from Minimal and double it: every name appears twice.
+    let mut s = SandboxSpec::deny_all("/tmp");
+    s.uid_map = root_uidmap();
+    s.timeout = Duration::from_secs(10);
+    s.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+    ];
+    // Use a hand-picked Custom that's broad enough for /bin/true, with
+    // duplicates sprinkled in. If dedup were broken, SeccompFilter::new
+    // would refuse the duplicate entries.
+    s.syscall_allow = SyscallProfile::Custom(vec![
+        "execve".into(), "execve".into(),
+        "exit_group".into(),
+        "brk".into(), "brk".into(),
+        "mmap".into(),
+        "mprotect".into(),
+        "munmap".into(),
+        "arch_prctl".into(),
+        "set_tid_address".into(),
+        "set_robust_list".into(),
+        "rseq".into(),
+        "prlimit64".into(),
+        "getrandom".into(),
+        "openat".into(),
+        "close".into(),
+        "read".into(),
+        "pread64".into(),
+        "fstat".into(),
+        "newfstatat".into(),
+        "access".into(),
+    ]);
+    let o = spawn_command(s, Command::new("/bin/true")).unwrap();
+    assert!(
+        o.success(),
+        "Custom with duplicates must succeed: status={:?} stderr={:?}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr),
+    );
+}

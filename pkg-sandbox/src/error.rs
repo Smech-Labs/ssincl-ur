@@ -51,4 +51,13 @@ pub enum Error {
 
     #[error("net mode {0:?} is not yet supported by the launcher")]
     NetModeNotSupported(crate::NetMode),
+
+    #[error("unknown syscall name in syscall allowlist: {0}")]
+    UnknownSyscall(String),
+
+    #[error("seccomp filter compilation failed: {0}")]
+    SeccompCompile(String),
+
+    #[error("seccomp target architecture is not supported: {0}")]
+    SeccompUnsupportedArch(&'static str),
 }

@@ -9,8 +9,8 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, UidMap,
-    spawn_command,
+    Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, SyscallProfile,
+    UidMap, spawn_command,
 };
 
 fn root_uidmap() -> UidMap {
@@ -99,7 +99,8 @@ fn userns_root_mapping_makes_id_zero_inside() {
     // Inside the new userns, our outside uid maps to inside uid 0. Verify
     // by running `sh -c '[ "$(id -u)" = "0" ]'`: exits 0 on success.
     skip_unless_userns!();
-    let spec = launchable("/tmp");
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
     let cmd = Command::new("/bin/sh")
         .arg("-c")
         .arg(r#"[ "$(id -u)" = "0" ] && [ "$(id -g)" = "0" ]"#);
@@ -190,6 +191,7 @@ fn netmode_none_unshares_network_namespace() {
 
     let mut spec = launchable("/tmp");
     spec.net = NetMode::None;
+    spec.syscall_allow = SyscallProfile::Build;
     spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
     spec.env.push(("PARENT_NET_NS".into(), parent_link));
     let cmd = Command::new("/bin/sh").arg("-c").arg(
@@ -208,6 +210,7 @@ fn netmode_none_has_empty_route_table() {
     skip_unless_userns!();
     let mut spec = launchable("/tmp");
     spec.net = NetMode::None;
+    spec.syscall_allow = SyscallProfile::Build;
     spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
     let cmd = Command::new("/bin/sh").arg("-c").arg(
         r#"lines=$(/usr/bin/wc -l < /proc/net/route); [ "$lines" = "0" ]"#,
@@ -291,6 +294,7 @@ fn large_stdout_does_not_deadlock_against_pipe_buffer() {
     skip_unless_userns!();
     let mut spec = launchable("/tmp");
     spec.timeout = Duration::from_secs(30);
+    spec.syscall_allow = SyscallProfile::Build;
     let cmd = Command::new("/bin/sh")
         .arg("-c")
         .arg("/usr/bin/yes . | /usr/bin/head -c 300000");
