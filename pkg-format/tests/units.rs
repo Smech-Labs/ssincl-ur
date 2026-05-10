@@ -319,3 +319,123 @@ fn unknown_signature_algorithm_errors_before_shape_check() {
     assert!(msg.contains("ed25519"), "got: {msg}");
     assert!(!msg.contains("expected 64"), "shape error leaked through: {msg}");
 }
+
+fn parse_with(mutate: impl FnOnce(&mut Manifest)) -> pkg_format::Error {
+    let mut m = sample_manifest();
+    mutate(&mut m);
+    let bytes = pkg_format::write(&m);
+    pkg_format::parse(&bytes).expect_err("must reject")
+}
+
+#[test]
+fn package_name_empty_rejected() {
+    let err = parse_with(|m| m.package.name = String::new());
+    assert!(err.to_string().contains("name"), "got: {err}");
+}
+
+#[test]
+fn package_name_disallowed_char_rejected() {
+    let err = parse_with(|m| m.package.name = "gcc!".into());
+    assert!(err.to_string().contains("name"), "got: {err}");
+}
+
+#[test]
+fn subpkg_empty_rejected() {
+    let err = parse_with(|m| m.package.subpkg = String::new());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn subpkg_leading_slash_rejected() {
+    let err = parse_with(|m| m.package.subpkg = "/libs".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn subpkg_trailing_slash_rejected() {
+    let err = parse_with(|m| m.package.subpkg = "libs/".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn subpkg_double_slash_rejected() {
+    let err = parse_with(|m| m.package.subpkg = "libs//inner".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn version_whitespace_rejected() {
+    let err = parse_with(|m| m.package.version = "13 2 0".into());
+    assert!(err.to_string().contains("version"), "got: {err}");
+}
+
+#[test]
+fn version_control_char_rejected() {
+    let err = parse_with(|m| m.package.version = "13.2\u{01}0".into());
+    assert!(err.to_string().contains("version"), "got: {err}");
+}
+
+#[test]
+fn version_slash_rejected() {
+    let err = parse_with(|m| m.package.version = "13.2/0".into());
+    assert!(err.to_string().contains("version"), "got: {err}");
+}
+
+#[test]
+fn symlink_target_empty_rejected() {
+    let err = parse_with(|m| {
+        for f in &mut m.files {
+            if let FileEntry::Symlink(s) = f {
+                s.target.clear();
+            }
+        }
+    });
+    let msg = err.to_string();
+    assert!(msg.contains("target") || msg.contains("path"), "got: {msg}");
+}
+
+#[test]
+fn invalid_spdx_token_rejected() {
+    // is_license_id rejects identifiers with disallowed characters.
+    let err = parse_with(|m| m.license.spdx = "GPL!3.0".into());
+    assert!(err.to_string().contains("spdx"), "got: {err}");
+}
+
+#[test]
+fn spdx_deeply_nested_but_within_limit_accepted() {
+    // 16 levels of paren nesting is the documented ceiling -- depth > 16
+    // errors, depth == 16 is fine. Verifies the boundary doesn't shift.
+    let mut m = sample_manifest();
+    let n = 16;
+    m.license.spdx = format!("{}{}{}", "(".repeat(n), "BSD-3-Clause", ")".repeat(n));
+    let bytes = pkg_format::write(&m);
+    pkg_format::parse(&bytes).expect("16 levels of nesting must parse");
+}
+
+#[test]
+fn spdx_overly_nested_rejected() {
+    // Beyond 16 levels of paren nesting must error. Defends the depth
+    // increment in parse_atom: without `depth + 1` the limit never trips.
+    let n = 18;
+    let err = parse_with(|m| {
+        m.license.spdx = format!("{}{}{}", "(".repeat(n), "BSD-3-Clause", ")".repeat(n));
+    });
+    let msg = err.to_string();
+    assert!(msg.contains("spdx") && msg.contains("deep"), "got: {msg}");
+}
+
+#[test]
+fn canonical_string_escapes_all_control_chars() {
+    let mut m = sample_manifest();
+    m.drops.sysusers.insert(
+        "ctrl.conf".into(),
+        "tab=\t bs=\u{08} ff=\u{0c} cr=\r low=\u{01} del=\u{7f}".into(),
+    );
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).expect("utf-8");
+    for needle in ["\\t", "\\b", "\\f", "\\r", "\\u0001", "\\u007F"] {
+        assert!(s.contains(needle), "missing escape {needle:?} in: {s}");
+    }
+    let parsed = pkg_format::parse(&bytes).expect("re-parses");
+    assert_eq!(m.drops.sysusers, parsed.drops.sysusers);
+}
