@@ -136,6 +136,42 @@ fn refuses_when_kernel_module_loaded() {
 }
 
 #[test]
+fn refuses_when_compressed_kernel_module_loaded() {
+    // The shipped file is .ko.zst; /proc/modules lists the bare module name
+    // (no extension, with dashes mapped to underscores). The basename
+    // computation must strip both the compression suffix and the .ko.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib/modules/6.7.0/extra/my-fs.ko.zst",
+        b"\0",
+    );
+    install(
+        &mut state,
+        manifest(
+            "myfs",
+            "module",
+            "1.0",
+            vec![regular("/usr/lib/modules/6.7.0/extra/my-fs.ko.zst")],
+        ),
+    );
+    write_proc_modules(proc_dir.path(), &["my_fs", "ext4"]);
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("myfs", "module"))
+        .unwrap_err();
+    match err {
+        RemoveBlocker::KernelModuleHolds { module } => assert_eq!(module, "my_fs"),
+        other => panic!("expected KernelModuleHolds, got {other:?}"),
+    }
+}
+
+#[test]
 fn module_not_loaded_does_not_block() {
     let pkg_root = tempdir().unwrap();
     let rootfs = tempdir().unwrap();

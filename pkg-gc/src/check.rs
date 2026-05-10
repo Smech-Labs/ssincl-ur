@@ -190,14 +190,9 @@ fn is_library_path(path: &str) -> bool {
 }
 
 fn sanitize_modname(stem: &str) -> String {
-    let trimmed = stem
-        .strip_suffix(".ko")
-        .unwrap_or(stem)
-        .strip_suffix(".ko.gz")
-        .unwrap_or(stem)
-        .strip_suffix(".ko.xz")
-        .unwrap_or(stem)
-        .strip_suffix(".ko.zst")
-        .unwrap_or(stem);
+    // Path::file_stem already removed any compression suffix (.gz/.xz/.zst).
+    // For uncompressed "foo.ko" the stem is "foo"; for "foo.ko.zst" the stem
+    // is "foo.ko", so a single trailing ".ko" is the only thing left to drop.
+    let trimmed = stem.strip_suffix(".ko").unwrap_or(stem);
     trimmed.replace('-', "_")
 }
