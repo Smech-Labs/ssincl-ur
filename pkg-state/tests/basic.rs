@@ -184,6 +184,52 @@ fn upgrade_via_remove_and_add_in_one_transaction() {
 }
 
 #[test]
+fn staged_views_expose_pending_adds_and_removes() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let installed_m = manifest("old", "main", vec![regular("/usr/bin/old")]);
+    let installed_id = PackageId::from_manifest(&installed_m);
+
+    let mut prep = state.begin_transaction().unwrap();
+    prep.add(installed_m).unwrap();
+    prep.commit().unwrap();
+
+    let new_a = manifest("new", "a", vec![regular("/usr/bin/a")]);
+    let new_b = manifest("new", "b", vec![regular("/usr/bin/b")]);
+    let new_a_id = PackageId::from_manifest(&new_a);
+    let new_b_id = PackageId::from_manifest(&new_b);
+
+    let mut txn = state.begin_transaction().unwrap();
+    txn.remove(&installed_id).unwrap();
+    txn.add(new_a.clone()).unwrap();
+    txn.add(new_b.clone()).unwrap();
+
+    let adds: Vec<&PackageId> = txn.staged_adds().map(|(id, _)| id).collect();
+    assert_eq!(adds, vec![&new_a_id, &new_b_id]);
+    let add_paths: Vec<&str> = txn
+        .staged_adds()
+        .flat_map(|(_, m)| m.files.iter())
+        .filter_map(|fe| match fe {
+            pkg_format::FileEntry::Regular(r) => Some(r.path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(add_paths, vec!["/usr/bin/a", "/usr/bin/b"]);
+
+    let removes: Vec<&PackageId> = txn.staged_removes().collect();
+    assert_eq!(removes, vec![&installed_id]);
+}
+
+#[test]
+fn staged_views_are_empty_on_fresh_transaction() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let txn = state.begin_transaction().unwrap();
+    assert_eq!(txn.staged_adds().count(), 0);
+    assert_eq!(txn.staged_removes().count(), 0);
+}
+
+#[test]
 fn nested_subpkg_directory_is_supported() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();

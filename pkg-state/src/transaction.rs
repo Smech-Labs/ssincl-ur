@@ -88,6 +88,26 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Read-only view of packages staged for addition in this transaction.
+    /// Order is the BTreeMap iteration order (sorted by PackageId).
+    pub fn staged_adds(&self) -> impl Iterator<Item = (&PackageId, &Manifest)> {
+        self.adds.iter()
+    }
+
+    /// Read-only view of packages staged for removal in this transaction.
+    /// Order is the BTreeMap iteration order (sorted by PackageId).
+    pub fn staged_removes(&self) -> impl Iterator<Item = &PackageId> {
+        self.removes.keys()
+    }
+
+    /// Read-only borrow of the underlying state. Lets a consumer that holds
+    /// a `&Transaction` look up the manifests of staged-remove ids without
+    /// needing a separate `&State` borrow (which would conflict with the
+    /// `&mut State` the Transaction itself holds).
+    pub fn state(&self) -> &State {
+        self.state
+    }
+
     pub fn commit(mut self) -> Result<(), Error> {
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
