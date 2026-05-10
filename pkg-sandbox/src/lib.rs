@@ -1,6 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-//! Hermetic sandbox specification for urlinux.
+//! Hermetic sandbox specification and launcher for urlinux.
 //!
 //! `pkg-sandbox` is the sandbox crate used by `pkg-build` for build phases
 //! and by `triggers-runner` for trigger execution. It owns the spec
@@ -8,14 +8,19 @@
 //! cloned process via userns + landlock + seccomp"). No external
 //! `bubblewrap`/`firejail` shellouts; pure Rust over kernel features.
 //!
-//! This initial slice ships the spec and its validation rules only. The
-//! launcher (clone, userns mappings, landlock ruleset apply, seccomp
-//! filter apply, exec, wait) is implemented in subsequent slices behind
-//! the same public types -- callers can construct and validate specs now
-//! and run them once the launcher lands.
+//! The current launcher slice enforces userns isolation only -- landlock
+//! filesystem rules and seccomp syscall filters land in subsequent slices
+//! behind the same `spawn_command` entry point.
+//!
+//! Crate-level safety policy: unsafe is `deny`'d everywhere except inside
+//! `run`, which calls `unshare(2)`, writes `/proc/self/uid_map`, and uses
+//! `Command::pre_exec`. That module locally allows unsafe and isolates it
+//! to a small, audited surface.
 
 mod error;
+mod run;
 mod spec;
 
 pub use error::Error;
+pub use run::{Command, ExitStatus, spawn_command};
 pub use spec::{FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap};

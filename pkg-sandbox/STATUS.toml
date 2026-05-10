@@ -1,9 +1,9 @@
-phase = "scaffolding"
+phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-sandbox.md"
-progress_pct = 15
+progress_pct = 35
 last_updated = "2026-05-10"
-notes = "Crate scaffolded with the spec types and their validation only. SandboxSpec, FsRule/FsAccess (RO/RW/RX/RWX presets), SyscallProfile (Minimal/Build/Custom), NetMode (None/Loopback/Full), UidMap with non-overlapping IdRange validation, env name/value sanity, absolute-path enforcement, NUL-byte rejection. SandboxSpec::deny_all is structurally default-deny. The launcher (clone, userns mappings, landlock ruleset apply, seccomp filter apply, exec, wait) is not yet implemented -- callers can construct and validate specs now and run them once the launcher lands. Deferred slices: userns + clone/exec; landlock rule apply; seccomp filter apply; netns + NetMode enforcement; real-kernel escape tests across kernel versions."
+notes = "Userns launcher landed. spawn_command(spec, cmd) clones via std Command + pre_exec(unshare CLONE_NEWUSER), writes /proc/self/setgroups deny + uid_map + gid_map, then execs the target. Parent polls try_wait against spec.timeout and SIGKILLs on overrun (signal reported back as ExitStatus.signal=SIGKILL with timed_out=true). env_clear is implicit -- spec.env is the entire environment passed to the child. Multi-range uid/gid maps require setuid newuidmap/newgidmap helpers and are explicitly rejected by the unprivileged launcher with a typed error. Real-kernel tests run /bin/true, /bin/false, sh -c with explicit exit codes, the id-u-zero verification of userns root mapping, the SIGKILL-on-overrun timeout, the spawn-error path for nonexistent programs, the validation-rejected-before-fork path, multi-range rejection, and the env-leak negative test. Deferred: landlock filesystem rule application, seccomp syscall filter application, network namespace + NetMode enforcement, multi-range uid maps (setuid helpers), Build/Custom syscall profiles, and the broader real-kernel escape suite required by the spec."
 
 [blockers]
 internal = []

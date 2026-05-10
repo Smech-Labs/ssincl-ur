@@ -36,4 +36,16 @@ pub enum Error {
 
     #[error("custom syscall allowlist is empty")]
     EmptySyscallAllowlist,
+
+    #[error("spawn failed: {0}")]
+    Spawn(std::io::Error),
+
+    #[error("wait failed: {0}")]
+    Wait(std::io::Error),
+
+    #[error("userns setup failed: {0}")]
+    UsernsSetup(std::io::Error),
+
+    #[error("multi-range uid/gid maps are not supported by the unprivileged launcher")]
+    MultiRangeMapUnsupported,
 }
