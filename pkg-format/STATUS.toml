@@ -1,9 +1,30 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-format.md"
-progress_pct = 80
-last_updated = "2026-05-09"
+progress_pct = 82
+last_updated = "2026-05-10"
 notes = """
+2026-05-10: Signature hex-shape validation now lives at parse time.
+
+Decision recorded in docs/design/format.md: signature.algorithm is an
+allowlist (ed25519 only), and signature.public_key / signature.value
+must be lowercase hex with algorithm-fixed length (64 / 128 chars for
+ed25519). Length and casing are checked at parse time so a malformed
+shape never reaches pkg-sign for a verification attempt.
+
+Implementation: Error::InvalidSignatureHexLength and
+Error::InvalidSignatureHexChars; validate::check_signature_hex called
+from RawSignature::into_typed after the algorithm allowlist branches.
+Algorithm rejection still wins -- shape check does not run for
+unsupported algorithms.
+
+Corpus: four new malformed vectors (21..24) covering bad pubkey
+length, bad value length, uppercase pubkey hex, non-hex value chars.
+Two new error_kind values wired into corpus.rs's substring map.
+
+Test count: 39 (13 spdx + 4 corpus harnesses driving 42 fixtures + 22
+units, up from 33 / 38 / 16 respectively).
+
 2026-05-09: Crate implementation, integration tests, and canonical-bytes
 byte-identity gate.
 
@@ -22,13 +43,9 @@ are pinned for all six canonical/ vectors and the corpus harness fails any
 canonical-bytes drift. examples/dump_canonical emits canonical_bytes(parse(file))
 to stdout for offline hash recomputation.
 
-Tests passing: 38 corpus fixtures (6 canonical + 12 happy + 20 malformed)
-driven by 4 harness tests in tests/corpus.rs, plus 16 integration tests in
-tests/units.rs and 13 inline SPDX unit tests in src/spdx.rs.
-
 MVP checklist (docs/components/pkg-format.md):
   [x] schema fully parseable
-  [x] >=30 fixtures (currently 38)
+  [x] >=30 fixtures (currently 42)
   [x] round-trip fixtures byte-identical: parse->write->parse semantic
       equality + canonical idempotency for every fixture, plus pinned
       canonical_sha256 enforced on all six canonical/ vectors.
@@ -37,9 +54,6 @@ MVP checklist (docs/components/pkg-format.md):
   [ ] >=80% mutation kill rate                     -- blocked: test-mutation
 
 Unblocked follow-ups I can pick up here:
-  * Decide whether signature.public_key / signature.value shape checks
-    (64- and 128-char lowercase hex for ed25519) live here or in pkg-sign;
-    update docs/design/format.md and the malformed/ corpus accordingly.
   * One-line doc comments on the public types.
   * Re-evaluate api_stable once pkg-state and pkg-resolve start consuming
     the types and the surface stops shifting.
