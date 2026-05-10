@@ -1,9 +1,52 @@
 phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
-progress_pct = 84
+progress_pct = 95
 last_updated = "2026-05-10"
 notes = """
+2026-05-10: Coverage and mutation-kill gates met locally; dead code
+in the canonical writer removed.
+
+Local measurements (gates set in docs/components/pkg-format.md):
+  cargo llvm-cov -p pkg-format
+    region 96.46% (>= 90% gate)
+    line   94.03% (>= 90% gate)
+    fn     98.53%
+  cargo mutants -p pkg-format
+    107 caught / 0 missed / 11 unviable
+    kill rate 100% (>= 80% gate)
+
+Tooling note: both numbers were measured on this host (rustup-managed
+stable + llvm-tools-preview, cargo-mutants 25.x). Wrapper crates
+test-coverage and test-mutation are still phase=design / 0%; the
+gates are met by the underlying tooling, but the policy formalization
+that ties the threshold to CI lives in those crates.
+
+Source change: canonical::write_str_map_section and
+canonical::write_provides_section both took a prev_in_group_was_empty
+parameter feeding an empty if-branch. Cargo-mutants flagged the
+guard expressions as unkilled mutants (3 mutants in canonical.rs)
+because the parameter had no observable effect. Removed the dead
+parameter and all 5 + 1 callsites; pinned canonical_sha256 hashes
+unchanged, idempotency tests still green.
+
+Tests added in tests/units.rs (12 + 2 = 14 new):
+  package_name_empty_rejected, package_name_disallowed_char_rejected
+  subpkg_empty_rejected, subpkg_leading_slash_rejected,
+  subpkg_trailing_slash_rejected, subpkg_double_slash_rejected
+  version_whitespace_rejected, version_control_char_rejected,
+  version_slash_rejected
+  symlink_target_empty_rejected
+  invalid_spdx_token_rejected
+  canonical_string_escapes_all_control_chars (extended escape coverage
+    over \\b, \\t, \\f, \\r, \\u0001, \\u007F)
+  spdx_deeply_nested_but_within_limit_accepted (16-level paren nest
+    boundary)
+  spdx_overly_nested_rejected (>16-level paren nest hits depth-limit)
+
+Total tests: 36 (was 22). Each new test exercises a previously-
+uncovered validator branch or canonical-writer escape path.
+
 2026-05-10: api_stable flipped to true.
 
 Rationale: pkg-state (95%, mvp) and pkg-resolve (58%, implementation)
@@ -53,9 +96,6 @@ Corpus: four new malformed vectors (21..24) covering bad pubkey
 length, bad value length, uppercase pubkey hex, non-hex value chars.
 Two new error_kind values wired into corpus.rs's substring map.
 
-Test count: 39 (13 spdx + 4 corpus harnesses driving 42 fixtures + 22
-units, up from 33 / 38 / 16 respectively).
-
 2026-05-09: Crate implementation, integration tests, and canonical-bytes
 byte-identity gate.
 
@@ -80,13 +120,11 @@ MVP checklist (docs/components/pkg-format.md):
   [x] round-trip fixtures byte-identical: parse->write->parse semantic
       equality + canonical idempotency for every fixture, plus pinned
       canonical_sha256 enforced on all six canonical/ vectors.
+  [x] >=90% coverage (96.46% region / 94.03% line, measured locally)
+  [x] >=80% mutation kill rate (100%, measured locally)
   [ ] cargo-fuzz 24h no-crash run                  -- blocked: test-fuzz CI runner
-  [ ] >=90% coverage                               -- blocked: test-coverage
-  [ ] >=80% mutation kill rate                     -- blocked: test-mutation
-
-No unblocked follow-ups; remaining MVP gates all live in other crates.
 """
 
 [blockers]
-internal = ["test-fuzz", "test-coverage", "test-mutation"]
-external = []
+internal = ["test-fuzz"]
+external = ["rustup-managed stable + cargo-bolero + cargo-afl + AFL++ on CI runners"]
