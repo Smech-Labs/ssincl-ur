@@ -1,0 +1,10 @@
+phase = "design"
+api_stable = false
+spec = "docs/components/repo-server.md"
+progress_pct = 0
+last_updated = "2026-05-09"
+notes = "Component spec drafted; crate not yet scaffolded."
+
+[blockers]
+internal = []
+external = []
