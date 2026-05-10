@@ -30,7 +30,7 @@ pub enum RemoveBlocker {
     KernelModuleHolds { module: String },
 }
 
-pub fn needs_restart(state: &State, transaction: &Transaction) -> Vec<NeedsRestart>;
+pub fn needs_restart(transaction: &Transaction) -> Vec<NeedsRestart>;
 
 pub struct NeedsRestart {
     pub pid: i32,

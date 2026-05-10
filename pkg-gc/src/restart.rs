@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use pkg_state::{State, Transaction};
+use pkg_format::FileEntry;
+use pkg_state::Transaction;
 
 use crate::Scanner;
 use crate::proc_maps;
@@ -13,23 +14,28 @@ pub struct NeedsRestart {
     pub stale_mappings: Vec<PathBuf>,
 }
 
-pub fn needs_restart(state: &State, transaction: &Transaction<'_>) -> Vec<NeedsRestart> {
-    Scanner::default().needs_restart(state, transaction)
+pub fn needs_restart(transaction: &Transaction<'_>) -> Vec<NeedsRestart> {
+    Scanner::default().needs_restart(transaction)
 }
 
 impl Scanner {
-    pub fn needs_restart(
-        &self,
-        state: &State,
-        _transaction: &Transaction<'_>,
-    ) -> Vec<NeedsRestart> {
-        let _ = state;
-        Vec::new()
+    pub fn needs_restart(&self, transaction: &Transaction<'_>) -> Vec<NeedsRestart> {
+        let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+        for (_, m) in transaction.staged_adds() {
+            collect_regular_paths(m, &mut paths);
+        }
+        let state = transaction.state();
+        for id in transaction.staged_removes() {
+            if let Some(m) = state.get(id) {
+                collect_regular_paths(m, &mut paths);
+            }
+        }
+        self.needs_restart_for_paths(&paths)
     }
 
-    /// Variant that takes the set of paths that were updated as input. This
-    /// is the testable shape; the production needs_restart will derive this
-    /// set from a Transaction once pkg-state exposes its add/remove view.
+    /// Variant that takes the set of paths that were updated as input. The
+    /// `needs_restart` entry point above derives that set from a Transaction;
+    /// callers that already know the touched paths can use this directly.
     pub fn needs_restart_for_paths(
         &self,
         updated_paths: &BTreeSet<PathBuf>,
@@ -55,6 +61,14 @@ impl Scanner {
             }
         }
         out
+    }
+}
+
+fn collect_regular_paths(m: &pkg_format::Manifest, out: &mut BTreeSet<PathBuf>) {
+    for fe in &m.files {
+        if let FileEntry::Regular(r) = fe {
+            out.insert(PathBuf::from(&r.path));
+        }
     }
 }
 
