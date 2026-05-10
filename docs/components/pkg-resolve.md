@@ -30,6 +30,7 @@ impl Resolver {
 pub enum Goal {
     Install(PackageSpec),
     Remove(PackageId),
+    RemoveOne(Selected),
     Upgrade(PackageId),
     Hold(PackageId),
 }
@@ -60,8 +61,18 @@ resolver treats those instances independently:
 - `Goal::Remove(id)`: removes every installed instance of `id`. For
   single-installable packages this is at most one; for multi-installable
   it is all of them. Each removed instance appears in `closure.remove`
-  with its own version. Targeting one specific version of a
-  multi-installable package is a future API extension.
+  with its own version.
+- `Goal::RemoveOne(selected)`: removes exactly one installed instance
+  identified by `(id, version)`. If no installed instance has that
+  exact version, the resolver returns `NotFound`. Used for
+  multi-installable packages when the user wants to drop a specific
+  version (e.g. an old kernel) while keeping the others. For
+  single-installable packages it is equivalent to `Remove(id)` when
+  the version matches; otherwise `NotFound`. The hold and dependent
+  checks fire just like for `Remove`: if `id` is held the call
+  fails, and if removing this specific instance leaves a dependent's
+  requirement unmet and no surviving instance of `id` satisfies the
+  requirement, `DependentBlocksRemoval` fires.
 - `Goal::Upgrade(id)`: installs the highest higher-than-installed
   candidate. For single-installable packages this replaces the
   installed version (an `upgrade` entry). For multi-installable
