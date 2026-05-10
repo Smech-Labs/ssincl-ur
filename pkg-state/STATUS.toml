@@ -1,10 +1,16 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 50
+progress_pct = 55
 last_updated = "2026-05-10"
 notes = """
-2026-05-10 (latest): full transaction journal + applied marker.
+2026-05-10 (latest): proptest scaled from 64 -> 10_000 cases, meeting
+the MVP \">=10,000 random sequences\" gate. Configurable via
+PKG_STATE_PROPTEST_CASES env var for faster local iteration. Runs in
+~21s debug / ~7s release on this host; passes cleanly with the new
+journal + recovery code in place.
+
+2026-05-10: full transaction journal + applied marker.
 
 New src/journal.rs:
   * plan.toml schema: lists [[add]] and [[remove]] entries with
@@ -63,7 +69,6 @@ for any mid-commit kill point.
 
 TODO:
   * multi-installable handling
-  * scale up proptest to >=10000 cases
   * index persistence and cache-rebuild benchmark
 """
 

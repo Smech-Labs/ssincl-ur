@@ -51,8 +51,20 @@ fn drop_pkg(state: &mut State, id: &PackageId) -> bool {
     true
 }
 
+// 10_000 cases is the pkg-state MVP target. Override via env for
+// faster local iteration (e.g. PKG_STATE_PROPTEST_CASES=256).
+fn proptest_cases() -> u32 {
+    std::env::var("PKG_STATE_PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig {
+        cases: proptest_cases(),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn random_sequences_preserve_invariants(ops in ops_strategy()) {
