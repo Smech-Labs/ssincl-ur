@@ -1,9 +1,64 @@
-phase = "implementation"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
-progress_pct = 40
+progress_pct = 90
 last_updated = "2026-05-10"
-notes = "Crate scaffolded with check_removable and needs_restart implemented end-to-end. ELF DT_NEEDED/DT_SONAME parsing via 'object' (read-only, ELF-feature only). /proc/<pid>/maps and /proc/modules parsers are pid-disappearance-tolerant and bypass test environments via Scanner { rootfs, proc_dir }. 24 integration tests cover: parses synthetic ELFs (5), proc_maps shape (6), proc_modules (3), check_removable goal types incl. self-DT_NEEDED exemption (7), needs_restart against fake /proc (3). Pending: needs_restart Transaction integration (currently exposed via needs_restart_for_paths since pkg-state's Transaction does not yet expose its add view), VM integration tests on a real /proc, soname coverage on .ko.zst kernel-module compression, ELFCLASS32 parser-fixture tests, dependent-cascade reasoning, coverage >=90% measurement."
+notes = """
+2026-05-10 (latest): four pending items closed; coverage past MVP gate.
+
+  * sanitize_modname rewrite: previous chained strip_suffix unwrap_or
+    cascade was broken for compressed kernel modules (foo.ko.zst would
+    surface as 'foo.ko' rather than 'foo'). file_stem strips one
+    extension; one strip_suffix(\".ko\") is the correct (and complete)
+    operation. New test refuses_when_compressed_kernel_module_loaded
+    proves /proc/modules matching now works for .ko.zst with dash->
+    underscore mapping.
+
+  * ELFCLASS32 parser-fixture tests: tests/common gained
+    build_elf32_with_needed (Elf32_Dyn = 8 bytes, e_ehsize = 52,
+    sh_size = 40). Three new tests in elf_dt_needed cover the
+    parse_with::<FileHeader32> branch end to end plus the
+    unknown-EI_CLASS error path.
+
+  * check_removable_set: cascade-aware removal. When multiple
+    packages are removed together, a DT_NEEDED reference from a
+    binary in another to-be-removed package no longer counts as a
+    blocker. The single-candidate check_removable is now a thin
+    wrapper. Module and process blockers are unaffected (loaded
+    modules and live mappings are hard constraints).
+
+  * needs_restart wired to Transaction. pkg-state grew three
+    accessors (staged_adds, staged_removes, state); pkg-gc derives
+    the touched-paths set from those and feeds the existing
+    needs_restart_for_paths. Spec updated: signature dropped the
+    redundant &State (Transaction holds &mut State internally, so
+    passing both was a borrow conflict).
+
+  * Coverage measurement: cargo llvm-cov reports 94.57% lines /
+    91.68% regions / 88.10% functions on pkg-gc, comfortably past
+    the >=90% MVP gate. tests/coverage_gaps targets Display impls,
+    the free check_removable / needs_restart entry points, parse_line
+    edge cases (anon_inode, pathless), read_command cmdline fallback,
+    proc_modules error propagation, and DT-wildcard / truncated-ident
+    ELF paths.
+
+    Remaining gaps in elf.rs (~14 lines) are object-crate internal
+    error closures that fire only on intentionally-malformed ELFs
+    past the magic + EI_CLASS checks. Triggering them requires fault
+    injection; not pursued for MVP.
+
+Refactor: blocker helpers (module/binary/process) returned
+Result<Option<...>, RemoveBlocker> but never actually returned Err,
+forcing three dead Err arms in the caller. Switched to
+Option<RemoveBlocker> + a clean .or_else chain. Same scope: dropped
+the no-op 'let lower = path' shadow in is_library_path.
+
+Pending (post-MVP):
+  * VM integration tests on a real /proc with live processes -- needs
+    test-vm scaffolding.
+  * dlopen / language-module-system caveat: documented but not
+    detected. Out of scope for MVP per docs/components/pkg-gc.md.
+"""
 
 [blockers]
 internal = []
