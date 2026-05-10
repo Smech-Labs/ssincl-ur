@@ -24,6 +24,15 @@ pub enum ResolutionError {
 
     #[error("hold violated: '{id}' must remain at version '{version}'")]
     HoldViolated { id: PackageId, version: String },
+
+    #[error(
+        "cannot remove '{being_removed}': '{dependent}' still requires '{requirement}'"
+    )]
+    DependentBlocksRemoval {
+        being_removed: PackageId,
+        dependent: PackageId,
+        requirement: String,
+    },
 }
 
 #[derive(Debug, Clone)]

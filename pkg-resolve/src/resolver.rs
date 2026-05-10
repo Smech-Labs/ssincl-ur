@@ -51,6 +51,7 @@ impl<'a> Resolver<'a> {
         session.apply_goals(goals)?;
         session.walk_dependencies()?;
         session.check_global_conflicts()?;
+        session.check_dependents()?;
         Ok(session.into_closure())
     }
 }
@@ -342,14 +343,17 @@ impl<'a> Session<'a> {
         }))
     }
 
-    fn check_global_conflicts(&self) -> Result<(), ResolutionError> {
-        let final_set: BTreeMap<&PackageId, &Manifest> = self
-            .initial_installed
+    fn final_set(&self) -> BTreeMap<&PackageId, &Manifest> {
+        self.initial_installed
             .iter()
             .filter(|(id, _)| !self.explicit_remove.contains(id) && !self.chosen.contains_key(id))
             .map(|(id, m)| (id, *m))
             .chain(self.chosen.iter().map(|(id, m)| (id, *m)))
-            .collect();
+            .collect()
+    }
+
+    fn check_global_conflicts(&self) -> Result<(), ResolutionError> {
+        let final_set = self.final_set();
 
         for (_, m) in final_set.iter() {
             for (key, constraint) in &m.deps.conflicts {
@@ -388,6 +392,48 @@ impl<'a> Session<'a> {
             }
         }
         Ok(())
+    }
+
+    fn check_dependents(&self) -> Result<(), ResolutionError> {
+        if self.explicit_remove.is_empty() {
+            return Ok(());
+        }
+        let final_set = self.final_set();
+        for (_, m) in final_set.iter() {
+            let dependent = PackageId::from_manifest(m);
+            for (key, constraint_str) in &m.deps.requires {
+                let constraint = VersionConstraint::parse(constraint_str)?;
+                if requirement_satisfied(&final_set, key, &constraint) {
+                    continue;
+                }
+                let blame = self.find_blame_in_removed(key, &constraint);
+                let being_removed = blame.unwrap_or_else(|| dependent.clone());
+                return Err(ResolutionError::DependentBlocksRemoval {
+                    being_removed,
+                    dependent,
+                    requirement: format!("{} {}", key, constraint_str),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn find_blame_in_removed(
+        &self,
+        key: &str,
+        constraint: &VersionConstraint,
+    ) -> Option<PackageId> {
+        for id in &self.explicit_remove {
+            let Some(m) = self.initial_installed.get(id).copied() else { continue };
+            if let Some((name, sub)) = parse_pkg_id(key) {
+                if id.name == name && id.subpkg == sub && constraint.matches(&m.package.version) {
+                    return Some(id.clone());
+                }
+            } else if provides(m, key, constraint) {
+                return Some(id.clone());
+            }
+        }
+        None
     }
 
     fn into_closure(self) -> Closure {
@@ -436,6 +482,21 @@ fn provides(m: &Manifest, key: &str, constraint: &VersionConstraint) -> bool {
         return false;
     }
     constraint.matches(&m.package.version)
+}
+
+fn requirement_satisfied(
+    final_set: &BTreeMap<&PackageId, &Manifest>,
+    key: &str,
+    constraint: &VersionConstraint,
+) -> bool {
+    if let Some((name, sub)) = parse_pkg_id(key) {
+        let needle = PackageId::new(name, sub);
+        if let Some(m) = final_set.get(&needle) {
+            return constraint.matches(&m.package.version);
+        }
+        return false;
+    }
+    final_set.values().any(|m| provides(m, key, constraint))
 }
 
 fn promote_to_requirer(
