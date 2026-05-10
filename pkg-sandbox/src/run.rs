@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::{Error, IdRange, SandboxSpec};
+use crate::{Error, IdRange, SandboxSpec, landlock_apply};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -82,6 +82,7 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
 
     let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
     let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
+    let fs_allow = spec.fs_allow.clone();
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
@@ -96,7 +97,11 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
         .stderr(Stdio::null());
 
     unsafe {
-        std_cmd.pre_exec(move || setup_namespaces(&uid_map_bytes, &gid_map_bytes));
+        std_cmd.pre_exec(move || {
+            setup_namespaces(&uid_map_bytes, &gid_map_bytes)?;
+            landlock_apply::apply(&fs_allow)?;
+            Ok(())
+        });
     }
 
     let mut child = std_cmd.spawn().map_err(Error::Spawn)?;

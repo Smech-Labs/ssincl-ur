@@ -18,6 +18,7 @@
 //! to a small, audited surface.
 
 mod error;
+mod landlock_apply;
 mod run;
 mod spec;
 

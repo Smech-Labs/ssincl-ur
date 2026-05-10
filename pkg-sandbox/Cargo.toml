@@ -12,3 +12,4 @@ description = "Hermetic sandbox for urlinux: userns + landlock + seccomp over ke
 [dependencies]
 thiserror = { workspace = true }
 libc = { workspace = true }
+landlock = { workspace = true }

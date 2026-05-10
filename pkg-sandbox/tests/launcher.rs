@@ -9,7 +9,7 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, ExitStatus, IdRange, SandboxSpec, UidMap, spawn_command,
+    Command, Error, ExitStatus, FsAccess, FsRule, IdRange, SandboxSpec, UidMap, spawn_command,
 };
 
 fn root_uidmap() -> UidMap {
@@ -33,6 +33,13 @@ fn launchable(working_dir: &str) -> SandboxSpec {
     let mut s = SandboxSpec::deny_all(working_dir);
     s.uid_map = root_uidmap();
     s.timeout = Duration::from_secs(10);
+    // Minimum allow set to exec a dynamically-linked Fedora binary under
+    // landlock. Slice-3 tests cover the rule semantics; this helper just
+    // makes the launcher tests bootable.
+    s.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+    ];
     s
 }
 
