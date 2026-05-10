@@ -251,3 +251,71 @@ fn arch_must_be_in_supported_list() {
     assert!(err.to_string().contains("arch"), "got: {err}");
 }
 
+#[test]
+fn signature_pubkey_too_short_rejected() {
+    let mut m = sample_manifest();
+    m.signature.public_key = "0".repeat(63);
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject");
+    let msg = err.to_string();
+    assert!(msg.contains("public_key"), "got: {msg}");
+    assert!(msg.contains("expected 64"), "got: {msg}");
+}
+
+#[test]
+fn signature_pubkey_too_long_rejected() {
+    let mut m = sample_manifest();
+    m.signature.public_key = "0".repeat(65);
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject");
+    assert!(err.to_string().contains("public_key"));
+}
+
+#[test]
+fn signature_value_too_short_rejected() {
+    let mut m = sample_manifest();
+    m.signature.value = "0".repeat(127);
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject");
+    let msg = err.to_string();
+    assert!(msg.contains("value"));
+    assert!(msg.contains("expected 128"), "got: {msg}");
+}
+
+#[test]
+fn signature_pubkey_uppercase_hex_rejected() {
+    let mut m = sample_manifest();
+    m.signature.public_key =
+        "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A".into();
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject uppercase hex");
+    let msg = err.to_string();
+    assert!(msg.contains("lowercase hex"), "got: {msg}");
+}
+
+#[test]
+fn signature_value_non_hex_chars_rejected() {
+    let mut m = sample_manifest();
+    let mut bad = String::from("g");
+    bad.push_str(&"0".repeat(127));
+    m.signature.value = bad;
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject 'g'");
+    let msg = err.to_string();
+    assert!(msg.contains("lowercase hex"), "got: {msg}");
+}
+
+#[test]
+fn unknown_signature_algorithm_errors_before_shape_check() {
+    // Shape check must not run for unsupported algorithms; the algorithm
+    // error wins regardless of pubkey/value content.
+    let mut m = sample_manifest();
+    m.signature.algorithm = "rsa-sha256".into();
+    m.signature.public_key = "00".into();
+    m.signature.value = "00".into();
+    let bytes = pkg_format::write(&m);
+    let err = pkg_format::parse(&bytes).expect_err("must reject algorithm first");
+    let msg = err.to_string();
+    assert!(msg.contains("ed25519"), "got: {msg}");
+    assert!(!msg.contains("expected 64"), "shape error leaked through: {msg}");
+}
