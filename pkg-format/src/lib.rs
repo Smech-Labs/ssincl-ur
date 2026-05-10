@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+//! TOML manifest schema, parser, writer, and canonical-bytes serializer
+//! for the urlinux `pkg-meta` wire format.
+//!
+//! Foundation crate. The types here are the contract every downstream
+//! crate operates on; the format itself is specified in
+//! `docs/design/format.md`.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +16,7 @@ mod validate;
 
 pub use error::Error;
 
+/// Parsed `pkg-meta` document: identity, payload binding, deps, drops, file table, signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub package: PackageHeader,
@@ -22,6 +29,7 @@ pub struct Manifest {
     pub signature: Signature,
 }
 
+/// Identity tuple `(name, subpkg, version, release, arch)` -- the package coordinate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageHeader {
     pub name: String,
@@ -31,6 +39,7 @@ pub struct PackageHeader {
     pub arch: String,
 }
 
+/// Cryptographic binding from the manifest to its `pkg-data` blob: algorithm, sha256, size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayloadRef {
     pub algorithm: String,
@@ -38,6 +47,7 @@ pub struct PayloadRef {
     pub size: u64,
 }
 
+/// Dependency relations: `requires`, `provides`, `conflicts`. Keys are `name/subpkg`; values are version constraints.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deps {
     pub requires: BTreeMap<String, String>,
@@ -45,14 +55,17 @@ pub struct Deps {
     pub conflicts: BTreeMap<String, String>,
 }
 
+/// Per-provide attribute bag. Empty today; reserved so adding flags later is non-breaking on the wire.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProvideAttrs {}
 
+/// Opt-in flag for kernel-style side-by-side installs of multiple versions; default `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MultiInstallable {
     pub enabled: bool,
 }
 
+/// `/usr/lib`-shipped configuration drops (sysusers/tmpfiles/preset), keyed by filename.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Drops {
     pub sysusers: BTreeMap<String, String>,
@@ -60,18 +73,21 @@ pub struct Drops {
     pub preset: BTreeMap<String, String>,
 }
 
+/// Top-level SPDX expression plus the per-file license map produced by askalono.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct License {
     pub spdx: String,
     pub files: Vec<LicenseFileEntry>,
 }
 
+/// One entry in `[license].files`: a payload path and the SPDX expression scanned for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseFileEntry {
     pub path: String,
     pub spdx: String,
 }
 
+/// One row of the `[[files]]` table: regular file, symlink, or directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileEntry {
     Regular(RegularFile),
@@ -80,6 +96,7 @@ pub enum FileEntry {
 }
 
 impl FileEntry {
+    /// Filesystem path of the entry, regardless of variant.
     pub fn path(&self) -> &str {
         match self {
             FileEntry::Regular(r) => &r.path,
@@ -89,6 +106,7 @@ impl FileEntry {
     }
 }
 
+/// Regular file entry: path, octal mode, sha256 over the file's contents in the payload, and size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegularFile {
     pub path: String,
@@ -97,18 +115,24 @@ pub struct RegularFile {
     pub size: u64,
 }
 
+/// Symlink entry: link path and link target (target string is not validated against the file table).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymlinkEntry {
     pub path: String,
     pub target: String,
 }
 
+/// Directory entry: path and octal mode. Owned directories the package is responsible for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryEntry {
     pub path: String,
     pub mode: u32,
 }
 
+/// Detached signature over the canonical-form bytes of the rest of the manifest.
+///
+/// Algorithm is allowlisted (currently `ed25519` only); `public_key` and `value`
+/// are lowercase hex with algorithm-fixed length, shape-checked at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub algorithm: String,
@@ -116,18 +140,22 @@ pub struct Signature {
     pub value: String,
 }
 
+/// Strict TOML parse with full schema validation; rejects unknown keys and bad shapes with line+column.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
     parse::parse(bytes)
 }
 
+/// Serialize a `Manifest` to its canonical wire bytes. Equivalent to [`canonical_bytes`].
 pub fn write(m: &Manifest) -> Vec<u8> {
     canonical::canonical_bytes(m)
 }
 
+/// Deterministic, platform-independent canonical-bytes serialization -- the bytes the signature covers.
 pub fn canonical_bytes(m: &Manifest) -> Vec<u8> {
     canonical::canonical_bytes(m)
 }
 
+/// Allowlist of architecture strings accepted in `[package].arch`.
 pub const SUPPORTED_ARCHES: &[&str] = &[
     "x86_64",
     "aarch64",
