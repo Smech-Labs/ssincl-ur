@@ -1,0 +1,15 @@
+[package]
+name = "triggers-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Trigger runner for urlinux: dispatches triggers-core rules through pkg-sandbox in online or prebake mode."
+
+[lib]
+
+[dependencies]
+triggers-core = { path = "../triggers-core" }
+pkg-sandbox = { path = "../pkg-sandbox" }
+libc = { workspace = true }

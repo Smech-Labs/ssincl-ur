@@ -458,6 +458,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
+ "toml",
 ]
 
 [[package]]
@@ -823,6 +824,15 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 [[package]]
 name = "triggers-core"
 version = "0.0.0"
+
+[[package]]
+name = "triggers-runner"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "pkg-sandbox",
+ "triggers-core",
+]
 
 [[package]]
 name = "typenum"
