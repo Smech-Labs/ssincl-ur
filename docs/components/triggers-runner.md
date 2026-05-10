@@ -30,6 +30,11 @@ pub fn open(mode: RunMode, root: &Path) -> Runner;
 
 impl Runner {
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult>;
+    pub fn run_with_changes(
+        &mut self,
+        affected: &[&TriggerRule],
+        changed: &[PathBuf],
+    ) -> Vec<TriggerResult>;
 }
 
 pub struct TriggerResult {
@@ -47,6 +52,18 @@ pub struct TriggerResult {
 - Online mode failures are warnings; transaction has already committed.
 - Prebake mode failures are errors that fail the composition.
 - Output captured for logs; never logged in plaintext if it might contain secrets (none expected, but defensive).
+
+## Parameter substitution
+
+Three rules in the default ruleset carry only the invariant prefix in their static command and need a per-match argument resolved at dispatch:
+
+- `gtk-update-icon-cache`: one fire per unique theme directory beneath `/usr/share/icons` (dedup by first path segment under the icons root).
+- `semodule`: one fire per matched `.pp` module file; the matched file is appended to the static `-i` prefix.
+- `install-info`: one fire per matched `.info` file; the matched file plus the canonical `/usr/share/info/dir` are appended.
+
+`run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches fire zero times; non-parameterized rules fire exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
+
+`run(affected)` is shorthand for `run_with_changes(affected, &[])`: parameterized rules receive no matched paths and therefore fire zero times. Callers driving the default ruleset end-to-end should use `run_with_changes`.
 
 ## Test requirements
 

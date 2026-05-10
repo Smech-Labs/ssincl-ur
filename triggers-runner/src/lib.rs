@@ -24,6 +24,7 @@
 //! verbatim into `TriggerResult`. stdin is wired to /dev/null by the
 //! sandbox; triggers must not expect interactive input.
 
+mod resolver;
 mod runner;
 mod uid;
 

@@ -7,9 +7,10 @@
 //!
 //! Path translation: every absolute path that comes out of the rule
 //! (`command.program`, each `sandbox.read_paths` entry, each
-//! `sandbox.write_paths` entry) is joined beneath `root`. In Online
-//! mode `root = "/"` and the join is a no-op; in Prebake mode it
-//! re-roots the rule onto a staging tree.
+//! `sandbox.write_paths` entry, plus any `ExtraArg::Path` from the
+//! parameter resolver) is joined beneath `root`. In Online mode
+//! `root = "/"` and the join is a no-op; in Prebake mode it re-roots
+//! the rule onto a staging tree.
 //!
 //! Sandbox FS rules: `read_paths` map to `FsAccess::RO`, `write_paths` to
 //! `FsAccess::RW`. A baseline of `/usr` RX and `/etc/ld.so.cache` RO
@@ -19,6 +20,16 @@
 //! baseline paths in its write set, the access mode is upgraded rather
 //! than duplicated -- `pkg_sandbox::SandboxSpec::validate` rejects
 //! duplicate `fs_allow` paths.
+//!
+//! Parameter substitution: three rules in the default ruleset
+//! (`gtk-update-icon-cache`, `semodule`, `install-info`) need an
+//! argument derived from the matched paths. `run_with_changes`
+//! consults `crate::resolver` to compute per-rule invocations; each
+//! parameterized fire produces its own `TriggerResult` with the
+//! disambiguating path appended to `rule_name` (e.g.
+//! `gtk-update-icon-cache(/usr/share/icons/hicolor)`). `run` is a
+//! shorthand for `run_with_changes(_, &[])`: parameterized rules
+//! receive no matched paths and therefore fire zero times.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -29,6 +40,7 @@ use pkg_sandbox::{
 };
 use triggers_core::TriggerRule;
 
+use crate::resolver::{self, ExtraArg, ParamInvocation};
 use crate::uid::current_user_to_root;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,14 +87,48 @@ pub fn open(mode: RunMode, root: &Path) -> Runner {
 }
 
 impl Runner {
+    /// Dispatch each affected rule with its static command. Parameterized
+    /// rules (gtk-update-icon-cache, semodule, install-info) need
+    /// per-match arguments that this shorthand does not provide -- they
+    /// fire zero times. For full coverage of the default ruleset, callers
+    /// should use `run_with_changes` and pass the original changed paths.
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult> {
-        affected.iter().map(|r| self.run_one(r)).collect()
+        self.run_with_changes(affected, &[])
     }
 
-    fn run_one(&self, rule: &TriggerRule) -> TriggerResult {
+    /// Dispatch each affected rule. Parameterized rules expand into one
+    /// invocation per derived argument set; their `TriggerResult`s carry
+    /// a disambiguating suffix on `rule_name`.
+    pub fn run_with_changes(
+        &mut self,
+        affected: &[&TriggerRule],
+        changed: &[PathBuf],
+    ) -> Vec<TriggerResult> {
+        let mut out: Vec<TriggerResult> = Vec::with_capacity(affected.len());
+        for rule in affected {
+            let matched: Vec<&Path> = changed
+                .iter()
+                .filter(|p| rule.matches_path(p))
+                .map(|p| p.as_path())
+                .collect();
+            match resolver::derive(&rule.name, &matched) {
+                Some(invocations) => {
+                    for inv in &invocations {
+                        out.push(self.dispatch(rule, inv));
+                    }
+                }
+                None => {
+                    out.push(self.dispatch(rule, &ParamInvocation { extra_args: vec![] }));
+                }
+            }
+        }
+        out
+    }
+
+    fn dispatch(&self, rule: &TriggerRule, inv: &ParamInvocation) -> TriggerResult {
         let start = Instant::now();
         let spec = self.build_spec(rule);
-        let cmd = self.build_command(rule);
+        let cmd = self.build_command(rule, inv);
         let (status, stdout, stderr) = match spawn_command(spec, cmd) {
             Ok(o) => {
                 let SbOutput { status, stdout, stderr } = o;
@@ -91,7 +137,7 @@ impl Runner {
             Err(e) => (ExecStatus::Error(e.to_string()), Vec::new(), Vec::new()),
         };
         TriggerResult {
-            rule_name: rule.name.clone(),
+            rule_name: result_name(&rule.name, inv),
             status,
             stdout,
             stderr,
@@ -125,10 +171,17 @@ impl Runner {
         }
     }
 
-    fn build_command(&self, rule: &TriggerRule) -> SbCommand {
+    fn build_command(&self, rule: &TriggerRule, inv: &ParamInvocation) -> SbCommand {
+        let mut args = rule.command.args.clone();
+        for extra in &inv.extra_args {
+            match extra {
+                ExtraArg::Path(p) => args.push(self.translate_path(p).to_string_lossy().into_owned()),
+                ExtraArg::Literal(s) => args.push(s.clone()),
+            }
+        }
         SbCommand {
             program: self.translate(&rule.command.program),
-            args: rule.command.args.clone(),
+            args,
         }
     }
 
@@ -138,6 +191,11 @@ impl Runner {
             return self.root.clone();
         }
         self.root.join(stripped)
+    }
+
+    fn translate_path(&self, p: &Path) -> PathBuf {
+        let s = p.to_string_lossy();
+        self.translate(&s)
     }
 }
 
@@ -171,6 +229,17 @@ fn classify(s: pkg_sandbox::ExitStatus) -> ExecStatus {
     }
 }
 
+fn result_name(base: &str, inv: &ParamInvocation) -> String {
+    let suffix = inv.extra_args.iter().find_map(|e| match e {
+        ExtraArg::Path(p) => Some(p.display().to_string()),
+        ExtraArg::Literal(_) => None,
+    });
+    match suffix {
+        Some(s) => format!("{base}({s})"),
+        None => base.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +267,16 @@ mod tests {
         assert!(m.read && m.write && !m.execute);
         let m = merge_access(FsAccess::RX, FsAccess::RW);
         assert!(m.read && m.write && m.execute);
+
+        // Asymmetric inputs to ensure each field's union is a true OR,
+        // not an AND -- otherwise mutating `||` to `&&` slips by when
+        // both sides happen to agree on every field.
+        let write_only = FsAccess { read: false, write: true, execute: false };
+        let read_only = FsAccess { read: true, write: false, execute: false };
+        let m = merge_access(write_only, read_only);
+        assert!(m.read, "read should be true: false || true");
+        assert!(m.write, "write should be true: true || false");
+        assert!(!m.execute, "execute should remain false: false || false");
     }
 
     #[test]
@@ -284,5 +363,90 @@ mod tests {
         let r = open(RunMode::Prebake, Path::new("/var/tmp/stage"));
         assert_eq!(r.mode, RunMode::Prebake);
         assert_eq!(r.root, PathBuf::from("/var/tmp/stage"));
+    }
+
+    #[test]
+    fn build_command_appends_path_extras_translated_under_root() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "install-info".to_string(),
+            watch: vec![PathPattern::new("/usr/share/info/**")],
+            command: Command::new("/usr/bin/install-info", vec![]),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let inv = ParamInvocation {
+            extra_args: vec![
+                ExtraArg::Path(PathBuf::from("/usr/share/info/foo.info")),
+                ExtraArg::Path(PathBuf::from("/usr/share/info/dir")),
+            ],
+        };
+
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        let cmd = runner.build_command(&rule, &inv);
+        assert_eq!(cmd.program, PathBuf::from("/stage/usr/bin/install-info"));
+        assert_eq!(
+            cmd.args,
+            vec![
+                "/stage/usr/share/info/foo.info".to_string(),
+                "/stage/usr/share/info/dir".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_command_preserves_static_args_then_appends_literals() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "semodule".to_string(),
+            watch: vec![PathPattern::new("/usr/share/selinux/packages/*.pp")],
+            command: Command::new("/usr/sbin/semodule", vec!["-i".to_string()]),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let inv = ParamInvocation {
+            extra_args: vec![
+                ExtraArg::Path(PathBuf::from("/usr/share/selinux/packages/foo.pp")),
+                ExtraArg::Literal("--verbose".to_string()),
+            ],
+        };
+        let runner = open(RunMode::Online, Path::new("/"));
+        let cmd = runner.build_command(&rule, &inv);
+        assert_eq!(
+            cmd.args,
+            vec![
+                "-i".to_string(),
+                "/usr/share/selinux/packages/foo.pp".to_string(),
+                "--verbose".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn result_name_suffixes_first_path_extra() {
+        let inv = ParamInvocation {
+            extra_args: vec![
+                ExtraArg::Path(PathBuf::from("/usr/share/icons/hicolor")),
+            ],
+        };
+        assert_eq!(
+            result_name("gtk-update-icon-cache", &inv),
+            "gtk-update-icon-cache(/usr/share/icons/hicolor)"
+        );
+    }
+
+    #[test]
+    fn result_name_is_bare_when_no_path_extras() {
+        let inv = ParamInvocation { extra_args: vec![] };
+        assert_eq!(result_name("ldconfig", &inv), "ldconfig");
+
+        let inv = ParamInvocation {
+            extra_args: vec![ExtraArg::Literal("only-literal".into())],
+        };
+        assert_eq!(result_name("ldconfig", &inv), "ldconfig");
     }
 }

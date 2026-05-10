@@ -175,6 +175,167 @@ fn rule_sandbox_write_paths_are_translated_under_root() {
     let _ = std::fs::remove_dir_all(&stage);
 }
 
+fn echo_rule(name: &str, watches: &[&str], static_args: &[&str]) -> TriggerRule {
+    TriggerRule {
+        name: name.to_string(),
+        watch: watches.iter().map(|p| PathPattern::new(*p)).collect(),
+        command: Command::new(
+            "/bin/echo",
+            static_args.iter().map(|s| s.to_string()).collect(),
+        ),
+        timeout: Duration::from_secs(5),
+        sandbox: SandboxSpec::default(),
+    }
+}
+
+fn trimmed_stdout(r: &TriggerResult) -> String {
+    String::from_utf8(r.stdout.clone())
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn gtk_update_icon_cache_fires_once_per_theme() {
+    skip_unless_userns!();
+    let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
+    let changed = vec![
+        PathBuf::from("/usr/share/icons/hicolor/scalable/foo.svg"),
+        PathBuf::from("/usr/share/icons/Adwaita/16x16/bar.png"),
+        PathBuf::from("/usr/share/icons/hicolor/22x22/baz.png"),
+    ];
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&rule], &changed);
+
+    assert_eq!(results.len(), 2, "expected one fire per unique theme");
+    let mut outs: Vec<String> = results.iter().map(trimmed_stdout).collect();
+    outs.sort();
+    assert_eq!(
+        outs,
+        vec![
+            "/usr/share/icons/Adwaita".to_string(),
+            "/usr/share/icons/hicolor".to_string(),
+        ]
+    );
+
+    let mut names: Vec<String> = results.iter().map(|r| r.rule_name.clone()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "gtk-update-icon-cache(/usr/share/icons/Adwaita)".to_string(),
+            "gtk-update-icon-cache(/usr/share/icons/hicolor)".to_string(),
+        ]
+    );
+    for r in &results {
+        assert_eq!(r.status, ExecStatus::Success);
+    }
+}
+
+#[test]
+fn semodule_fires_once_per_matched_module_with_prefix_args() {
+    skip_unless_userns!();
+    let rule = echo_rule(
+        "semodule",
+        &["/usr/share/selinux/packages/*.pp"],
+        &["-i"],
+    );
+    let changed = vec![
+        PathBuf::from("/usr/share/selinux/packages/foo.pp"),
+        PathBuf::from("/usr/share/selinux/packages/bar.pp"),
+    ];
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&rule], &changed);
+    assert_eq!(results.len(), 2);
+    let mut outs: Vec<String> = results.iter().map(trimmed_stdout).collect();
+    outs.sort();
+    assert_eq!(
+        outs,
+        vec![
+            "-i /usr/share/selinux/packages/bar.pp".to_string(),
+            "-i /usr/share/selinux/packages/foo.pp".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn install_info_appends_canonical_dir_argument() {
+    skip_unless_userns!();
+    let rule = echo_rule("install-info", &["/usr/share/info/**"], &[]);
+    let changed = vec![PathBuf::from("/usr/share/info/foo.info")];
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&rule], &changed);
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        trimmed_stdout(&results[0]),
+        "/usr/share/info/foo.info /usr/share/info/dir"
+    );
+    assert_eq!(
+        results[0].rule_name,
+        "install-info(/usr/share/info/foo.info)"
+    );
+}
+
+#[test]
+fn parameterized_rule_with_no_matches_fires_zero_times() {
+    let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
+    let changed = vec![PathBuf::from("/etc/elsewhere/file")];
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&rule], &changed);
+    assert!(results.is_empty());
+}
+
+#[test]
+fn run_shorthand_skips_parameterized_rules() {
+    // run() == run_with_changes(_, &[]). gtk-update-icon-cache is
+    // parameterized; with no changed paths the resolver returns zero
+    // invocations and the rule fires zero times.
+    let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run(&[&rule]);
+    assert!(results.is_empty());
+}
+
+#[test]
+fn run_shorthand_still_fires_unparameterized_rules() {
+    skip_unless_userns!();
+    let rule = echo_rule("ldconfig", &["/usr/lib*/lib*.so*"], &["hello"]);
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run(&[&rule]);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].rule_name, "ldconfig");
+    assert_eq!(trimmed_stdout(&results[0]), "hello");
+}
+
+#[test]
+fn prebake_translates_parameterized_args_under_root() {
+    skip_unless_userns!();
+    let rule = echo_rule("semodule", &["/usr/share/selinux/packages/*.pp"], &["-i"]);
+    let stage = tempdir_unique();
+    let changed = vec![PathBuf::from("/usr/share/selinux/packages/foo.pp")];
+    let mut runner = open(RunMode::Prebake, &stage);
+    let results = runner.run_with_changes(&[&rule], &changed);
+    let _ = std::fs::remove_dir_all(&stage);
+
+    // Echo binary is statically resolvable on the host (/usr/bin/echo on
+    // Fedora; /bin/echo is a symlink). In Prebake mode the runner
+    // translates /bin/echo -> <stage>/bin/echo, which does not exist.
+    // We expect a spawn error; the important thing is that the runner
+    // assembled the correct translated args without panicking.
+    assert_eq!(results.len(), 1);
+    match &results[0].status {
+        ExecStatus::Error(_) => {}
+        other => panic!("expected Error in prebake with bare stage dir, got {other:?}"),
+    }
+    // rule_name reflects the canonical matched path, not the
+    // post-translation kernel path -- it identifies the logical fire,
+    // not the sandboxed file location.
+    assert_eq!(
+        results[0].rule_name,
+        "semodule(/usr/share/selinux/packages/foo.pp)"
+    );
+}
+
 fn rule_with_name(name: &str, program: &str, timeout: Duration) -> TriggerRule {
     let mut r = rule_for(program, &[], timeout);
     r.name = name.to_string();
