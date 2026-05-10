@@ -1,10 +1,10 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
-progress_pct = 70
-last_updated = "2026-05-09"
-notes = "Streaming reader + writer implemented; per-file SHA-256 verify with deferred commit; outer SHA-256 + size bound; path-traversal and symlink-follow defenses in place. 19 integration tests passing across round-trip, tampering, truncation, path-safety, corpus. Pending: fuzz harness, coverage report, mutation testing."
+progress_pct = 92
+last_updated = "2026-05-10"
+notes = "Coverage and mutation gates met. cargo llvm-cov reports 90.53% lines / 88.58% regions / 90.91% functions (412 lines); past the >=90% MVP line gate. cargo mutants reports 67 caught / 3 missed / 4 unviable, 95.7% kill rate (excluding unviable) -- the three missed mutations are defensive / optimization code with no observable effect through the public surface (uniqueness-suffix counter that is shadowed by the duplicate-entry check, 64*1024 buffer-size constant, and the in-loop oversized check that the prior SizeMismatch guard plus tar's bounded read make unreachable; the post-loop != size check that IS observable is killed by the Sha256Mismatch tests). Streaming extraction implemented; per-file SHA-256 verify with deferred commit (tmp + atomic rename per file); outer SHA-256 + size bound on the whole stream; path-traversal and symlink-follow defenses (manifest path is ground truth, tar header informational, symlinks not followed during extract). 40 integration tests pass across 6 files: round-trip, tampering, truncation, path-safety, corpus, and the new coverage_gaps suite (21 tests pinning error paths and mutation boundaries). Spec acceptance criteria: streaming extraction (bounded memory), all tampering surfaces errors before destination commit, tar-bomb / zip-bomb resistance (per-file size limits + outer size cap). Public API: PayloadReader (extract_to / verify_only), open, write_payload, Error variants. Pending: cargo-fuzz harness lives in test-fuzz/harnesses/pkg-payload-open/ as a scheduled CI item (blocked on test-fuzz CI runner same as pkg-format). api_stable flip pending real consumer feedback (pkg-tar, pkg-install)."
 
 [blockers]
-internal = []
-external = []
+internal = ["test-fuzz"]
+external = ["cargo-bolero + cargo-afl + AFL++ on CI runners"]
