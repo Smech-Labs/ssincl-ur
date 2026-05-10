@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pkg_format::{FileEntry, Manifest};
@@ -61,21 +61,43 @@ impl Scanner {
         state: &State,
         candidate: &PackageId,
     ) -> Result<(), RemoveBlocker> {
-        let manifest = match state.get(candidate) {
-            Some(m) => m,
-            None => return Ok(()),
-        };
+        let single: BTreeSet<PackageId> = std::iter::once(candidate.clone()).collect();
+        match self.check_removable_set(state, &single).remove(candidate) {
+            Some(blocker) => Err(blocker),
+            None => Ok(()),
+        }
+    }
 
-        if let Some(blocker) = self.module_blocker(manifest)? {
-            return Err(blocker);
+    /// Checks every candidate as if all of `candidates` are removed together:
+    /// a DT_NEEDED reference from a package that is itself being removed does
+    /// not count as a blocker. Returns the subset that remains blocked, mapped
+    /// to the first reason found. Empty map -> all candidates removable.
+    pub fn check_removable_set(
+        &self,
+        state: &State,
+        candidates: &BTreeSet<PackageId>,
+    ) -> BTreeMap<PackageId, RemoveBlocker> {
+        let mut out = BTreeMap::new();
+        for id in candidates {
+            let Some(manifest) = state.get(id) else { continue };
+            let blocker = match self.module_blocker(manifest) {
+                Ok(Some(b)) => Some(b),
+                Ok(None) => match self.binary_blocker(state, id, manifest, candidates) {
+                    Ok(Some(b)) => Some(b),
+                    Ok(None) => match self.process_blocker(manifest) {
+                        Ok(Some(b)) => Some(b),
+                        Ok(None) => None,
+                        Err(e) => Some(e),
+                    },
+                    Err(e) => Some(e),
+                },
+                Err(e) => Some(e),
+            };
+            if let Some(b) = blocker {
+                out.insert(id.clone(), b);
+            }
         }
-        if let Some(blocker) = self.binary_blocker(state, candidate, manifest)? {
-            return Err(blocker);
-        }
-        if let Some(blocker) = self.process_blocker(manifest)? {
-            return Err(blocker);
-        }
-        Ok(())
+        out
     }
 
     fn module_blocker(&self, manifest: &Manifest) -> Result<Option<RemoveBlocker>, RemoveBlocker> {
@@ -109,6 +131,7 @@ impl Scanner {
         state: &State,
         candidate: &PackageId,
         manifest: &Manifest,
+        cascade: &BTreeSet<PackageId>,
     ) -> Result<Option<RemoveBlocker>, RemoveBlocker> {
         let candidate_sonames = sonames_provided(self, manifest);
         if candidate_sonames.is_empty() {
@@ -116,6 +139,9 @@ impl Scanner {
         }
         for (other_id, other_manifest) in state.list() {
             if other_id == candidate {
+                continue;
+            }
+            if cascade.contains(other_id) {
                 continue;
             }
             for fe in &other_manifest.files {

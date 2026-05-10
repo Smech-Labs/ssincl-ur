@@ -3,6 +3,8 @@ mod common;
 use common::{
     build_elf_with_needed, manifest, place_file, regular, write_proc_modules, write_proc_pid,
 };
+use std::collections::BTreeSet;
+
 use pkg_gc::{RemoveBlocker, Scanner};
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
@@ -207,6 +209,83 @@ fn unknown_package_is_trivially_removable() {
     scanner
         .check_removable(&state, &PackageId::new("ghost", "main"))
         .unwrap();
+}
+
+#[test]
+fn cascade_set_unblocks_when_dependent_is_also_removed() {
+    // foo:libs provides libfoo.so.1; user:main DT_NEEDs it. Removing foo:libs
+    // alone is blocked. Removing both together is fine.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib64/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    place_file(
+        rootfs.path(),
+        "/usr/bin/userapp",
+        &build_elf_with_needed(None, &["libfoo.so.1"]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+    );
+    install(
+        &mut state,
+        manifest("user", "main", "1.0", vec![regular("/usr/bin/userapp")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let solo: BTreeSet<PackageId> =
+        [PackageId::new("foo", "libs")].into_iter().collect();
+    let blocked = scanner.check_removable_set(&state, &solo);
+    assert!(blocked.contains_key(&PackageId::new("foo", "libs")));
+
+    let pair: BTreeSet<PackageId> = [
+        PackageId::new("foo", "libs"),
+        PackageId::new("user", "main"),
+    ]
+    .into_iter()
+    .collect();
+    let blocked = scanner.check_removable_set(&state, &pair);
+    assert!(
+        blocked.is_empty(),
+        "cascade should clear binary blocker, got {blocked:?}"
+    );
+}
+
+#[test]
+fn cascade_does_not_unblock_running_process() {
+    // Even if every other installed package is removed, a live mapping is
+    // still a hard blocker -- you cannot wish a running process away by
+    // adding it to the removal set.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib64/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+    );
+    write_proc_pid(proc_dir.path(), 99, "leftover", &["/usr/lib64/libfoo.so.1"]);
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let pair: BTreeSet<PackageId> = [PackageId::new("foo", "libs")].into_iter().collect();
+    let blocked = scanner.check_removable_set(&state, &pair);
+    match blocked.get(&PackageId::new("foo", "libs")) {
+        Some(RemoveBlocker::RunningProcessHolds { .. }) => {}
+        other => panic!("expected RunningProcessHolds, got {other:?}"),
+    }
 }
 
 #[test]
