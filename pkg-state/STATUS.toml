@@ -1,9 +1,26 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 30
+progress_pct = 35
 last_updated = "2026-05-10"
 notes = """
+2026-05-10 (later): crash-recovery harness landed in MVH form.
+  * New [[bin]] pkg-state-crash-helper at src/bin/crash_helper.rs.
+    Args: state-root ready-marker fail-point. Begins a transaction,
+    stages a hardcoded manifest, writes the ready marker, parks. Parent
+    SIGKILLs via Child::kill once it sees the marker. No unsafe in
+    helper or test.
+  * tests/crash_recovery.rs uses CARGO_BIN_EXE_pkg-state-crash-helper
+    to spawn the helper. One fail point covered:
+        sigkill_before_commit_leaves_pre_state
+    proves orphaned txn_dir + SIGKILL leaves installed/ untouched.
+  * Mid-commit fail points (between-remove-and-add, mid-add) are NOT
+    yet covered. They need (a) instrumentation hooks inside
+    Transaction::commit to expose kill points, and (b) recovery code
+    inside State::open to roll partial commits forward or back. Both
+    are followups; the harness shape is now in place to add #[test]
+    fns trivially once those land.
+
 2026-05-10: Transaction::commit now fsyncs parent directories after the
 rename phase, so a successful commit is durable across crashes. Without
 this the file contents were already sync_all'd in write_file_durably,
@@ -23,7 +40,7 @@ commit/rollback with atomic rename, in-memory path index from manifests
 on open.
 
 TODO:
-  * crash-recovery harness with subprocess SIGKILL
+  * mid-commit fail points + State::open recovery code
   * multi-installable handling
   * scale up proptest to >=10000 cases
   * index persistence and cache-rebuild benchmark

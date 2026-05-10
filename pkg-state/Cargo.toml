@@ -9,6 +9,13 @@ description = "Installed-package state store for urlinux: transactional file lay
 
 [lib]
 
+[[bin]]
+name = "pkg-state-crash-helper"
+path = "src/bin/crash_helper.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 thiserror = { workspace = true }
