@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use pkg_tuf::{
-    Root, Signed, Snapshot, Targets, Timestamp, check_no_rollback, check_not_expired,
-    parse_expires, verify_role, verify_root, verify_root_rotation,
+    MetaFile, Root, Signed, Snapshot, Targets, Timestamp, check_no_rollback, check_not_expired,
+    parse_expires, verify_chain, verify_role, verify_root, verify_root_rotation, verify_target,
 };
 
 #[derive(Deserialize, Debug)]
@@ -50,6 +50,7 @@ struct Vector {
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     declared_sha256: Option<String>,
     #[serde(default)]
     served_sha256: Option<String>,
@@ -281,26 +282,155 @@ fn freeze_attacks_are_caught_by_expiry() {
 }
 
 #[test]
-fn mix_and_match_vectors_are_listed_pending_chain_assembly() {
-    // Mix-and-match vectors are valid signed envelopes that disagree across
-    // roles, so they require assembling a verify_chain call from the corpus
-    // pieces (and synthesizing missing pieces). Until that wiring lands,
-    // assert the index entries are present and well-formed so the corpus
-    // does not silently drift.
+fn mix_and_match_attacks_are_caught_by_chain_or_target_check() {
+    // Three vector pairs:
+    //   01 (snapshot version mismatch) -- timestamp says snapshot v3, snapshot
+    //      is v5. verify_chain rejects on the timestamp -> snapshot version
+    //      binding. Targets is synthesized at runtime since it isn't part of
+    //      the recorded attack and verify_chain needs all four roles.
+    //   02 (targets hash mismatch) -- snapshot says targets has hash 'aa..',
+    //      targets bytes hash to something else. verify_chain rejects on the
+    //      snapshot -> targets hash binding. Timestamp is synthesized to
+    //      bind the served snapshot, so the timestamp -> snapshot check
+    //      passes and we reach the snapshot -> targets failure.
+    //   03 (target blob mismatch) -- targets declares hash 99.., the served
+    //      blob hashes to something else. This is the verify_target check on
+    //      a per-blob entry, run after a chain has verified.
+    //
+    // Each vector pair iterates twice (timestamp and snapshot, or snapshot
+    // and targets). To avoid running the same check twice, route on the
+    // *primary* file of each pair -- i.e. the lower role in the chain --
+    // and ignore the partner.
     let index = load_index("attack-mix-and-match");
-    assert!(!index.vectors.is_empty(), "mix-and-match index is empty");
+    let bootstrap_root_bytes = read_fixture("valid-chains", "01-fresh-bootstrap-root.json");
+    let bootstrap_root =
+        verify_root(&bootstrap_root_bytes, None).expect("bootstrap root self-verifies");
+
     for v in &index.vectors {
         assert_eq!(v.expect, "reject", "{}: must be reject", v.file);
         assert_eq!(v.attack.as_deref(), Some("mix-and-match"));
-        // Companions are paired or self-referential metadata; either shape
-        // is allowed but the field exists for every entry.
-        assert!(
-            v.companion.is_some() || v.declared_sha256.is_some() || v.served_sha256.is_some(),
-            "{}: mix-and-match entries must declare a companion or hash pair",
-            v.file
-        );
+
+        match v.file.as_str() {
+            "01-snapshot-version-mismatch-snapshot.json" => {
+                let ts_bytes = read_fixture(
+                    "attack-mix-and-match",
+                    "01-snapshot-version-mismatch-timestamp.json",
+                );
+                let ss_bytes = read_fixture("attack-mix-and-match", &v.file);
+                let tg_bytes = synth_targets_envelope_bytes(5);
+                let err = verify_chain(&bootstrap_root, &ts_bytes, &ss_bytes, &tg_bytes)
+                    .err()
+                    .unwrap_or_else(|| {
+                        panic!("{}: verify_chain unexpectedly accepted", v.file)
+                    });
+                matches!(
+                    err,
+                    pkg_tuf::Error::MetaVersionMismatch {
+                        role: "timestamp",
+                        filename: "snapshot.json",
+                        ..
+                    }
+                )
+                .then_some(())
+                .unwrap_or_else(|| panic!("{}: wrong rejection: {err:?}", v.file));
+            }
+            "02-targets-hash-mismatch-targets.json" => {
+                let ss_bytes = read_fixture(
+                    "attack-mix-and-match",
+                    "02-targets-hash-mismatch-snapshot.json",
+                );
+                let tg_bytes = read_fixture("attack-mix-and-match", &v.file);
+                let ts_bytes = synth_timestamp_envelope_bytes(8, 4, &ss_bytes);
+                let err = verify_chain(&bootstrap_root, &ts_bytes, &ss_bytes, &tg_bytes)
+                    .err()
+                    .unwrap_or_else(|| {
+                        panic!("{}: verify_chain unexpectedly accepted", v.file)
+                    });
+                matches!(
+                    err,
+                    pkg_tuf::Error::MetaHashMismatch {
+                        role: "snapshot",
+                        filename: "targets.json",
+                        ..
+                    }
+                )
+                .then_some(())
+                .unwrap_or_else(|| panic!("{}: wrong rejection: {err:?}", v.file));
+            }
+            "03-target-blob-mismatch-targets.json" => {
+                let tg_bytes = read_fixture("attack-mix-and-match", &v.file);
+                let env: Signed<Targets> = Signed::parse(&tg_bytes)
+                    .unwrap_or_else(|e| panic!("{}: parse: {e:?}", v.file));
+                verify_role::<Targets>(&bootstrap_root, &env)
+                    .unwrap_or_else(|e| panic!("{}: signature unexpectedly invalid: {e:?}", v.file));
+                let companion = v.companion.as_deref().expect("vector 03 has companion");
+                let blob = read_fixture("attack-mix-and-match", companion);
+                // Confirm the served blob really does hash to served_sha256
+                // (otherwise the test could pass for the wrong reason).
+                if let Some(want) = v.served_sha256.as_deref() {
+                    let got = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&blob));
+                    assert_eq!(got, want, "{}: blob hash drift", v.file);
+                }
+                let mut rejected = false;
+                for target in env.signed.targets.values() {
+                    if verify_target(target, &blob).is_err() {
+                        rejected = true;
+                        break;
+                    }
+                }
+                assert!(rejected, "{}: verify_target unexpectedly accepted", v.file);
+            }
+            // The partner files are handled by their primaries above.
+            "01-snapshot-version-mismatch-timestamp.json"
+            | "02-targets-hash-mismatch-snapshot.json" => continue,
+            other => panic!("unrouted mix-and-match vector: {other}"),
+        }
     }
-    eprintln!("note: mix-and-match conformance pending chain-assembly support");
+}
+
+fn synth_targets_envelope_bytes(version: u64) -> Vec<u8> {
+    use pkg_sign::PrivateKey;
+    use pkg_tuf::{Signer, TargetFile};
+    use std::collections::BTreeMap;
+    // Same seeded targets key as the regen example; the bootstrap root
+    // enrolls this keyid for the targets role.
+    let signer = Signer::new(PrivateKey::from_bytes([0x02; 32])).unwrap();
+    let mut tg = Targets::new(version, "2030-01-01T00:00:00Z".to_string());
+    let mut hashes = BTreeMap::new();
+    hashes.insert(
+        "sha256".to_string(),
+        "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+    );
+    tg.targets.insert(
+        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        TargetFile { length: 1024, hashes },
+    );
+    let env = signer.sign_role(tg).unwrap();
+    env.to_json_bytes().unwrap()
+}
+
+fn synth_timestamp_envelope_bytes(
+    version: u64,
+    snapshot_version: u64,
+    snapshot_bytes: &[u8],
+) -> Vec<u8> {
+    use pkg_sign::PrivateKey;
+    use pkg_tuf::Signer;
+    let signer = Signer::new(PrivateKey::from_bytes([0x04; 32])).unwrap();
+    let mut ts = Timestamp::new(version, "2030-01-01T00:00:00Z".to_string());
+    let h = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(snapshot_bytes));
+    let mut hashes = std::collections::BTreeMap::new();
+    hashes.insert("sha256".to_string(), h);
+    ts.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: snapshot_version,
+            length: Some(snapshot_bytes.len() as u64),
+            hashes: Some(hashes),
+        },
+    );
+    let env = signer.sign_role(ts).unwrap();
+    env.to_json_bytes().unwrap()
 }
 
 fn synth_timestamp(version: u64) -> Timestamp {
