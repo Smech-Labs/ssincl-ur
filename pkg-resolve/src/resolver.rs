@@ -398,6 +398,11 @@ impl<'a> Session<'a> {
         if self.explicit_remove.is_empty() {
             return Ok(());
         }
+        let initial_set: BTreeMap<&PackageId, &Manifest> = self
+            .initial_installed
+            .iter()
+            .map(|(id, m)| (id, *m))
+            .collect();
         let final_set = self.final_set();
         for (_, m) in final_set.iter() {
             let dependent = PackageId::from_manifest(m);
@@ -406,8 +411,16 @@ impl<'a> Session<'a> {
                 if requirement_satisfied(&final_set, key, &constraint) {
                     continue;
                 }
-                let blame = self.find_blame_in_removed(key, &constraint);
-                let being_removed = blame.unwrap_or_else(|| dependent.clone());
+                // Pre-existing inconsistency: the requirement was already
+                // unsatisfied before any goal applied. Not this remove's
+                // fault; the input state is broken and the user has bigger
+                // problems than a refused remove.
+                if !requirement_satisfied(&initial_set, key, &constraint) {
+                    continue;
+                }
+                let Some(being_removed) = self.find_blame_in_removed(key, &constraint) else {
+                    continue;
+                };
                 return Err(ResolutionError::DependentBlocksRemoval {
                     being_removed,
                     dependent,

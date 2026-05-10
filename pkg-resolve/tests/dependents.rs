@@ -177,10 +177,12 @@ fn cycle_remove_both_halves_allowed() {
 }
 
 #[test]
-fn version_mismatch_does_not_block() {
-    // dep requires libfoo/main >=2.0, but installed libfoo/main is 1.0.
-    // The dep was unsatisfied before any goal; removing libfoo cannot be
-    // blamed for what was already broken.
+fn pre_existing_inconsistency_does_not_block_remove() {
+    // app requires libfoo/main >=2.0, but installed libfoo is only 1.0.
+    // The state was already inconsistent before any goal; removing libfoo
+    // is not what broke app's requirement, and refusing the remove on
+    // those grounds would leave the user unable to clean up a broken
+    // system. Allow the remove.
     let state = StateView::from_manifests([
         simple("libfoo", "main", "1.0"),
         manifest(
@@ -190,18 +192,10 @@ fn version_mismatch_does_not_block() {
         ),
     ]);
     let resolver = Resolver::from_state(&state);
-    let err = resolver
+    let closure = resolver
         .resolve(&[Goal::Remove(PackageId::new("libfoo", "main"))])
-        .unwrap_err();
-    // The state was already inconsistent: app required >=2.0 from libfoo
-    // but only 1.0 was installed. Removing libfoo still surfaces a block,
-    // but blame falls on app rather than corrupting the closure.
-    match err {
-        ResolutionError::DependentBlocksRemoval { dependent, .. } => {
-            assert_eq!(dependent, PackageId::new("app", "main"));
-        }
-        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
-    }
+        .unwrap();
+    assert_eq!(closure.remove, vec![PackageId::new("libfoo", "main")]);
 }
 
 #[test]
