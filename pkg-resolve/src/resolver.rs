@@ -9,7 +9,15 @@ use crate::version::{VersionConstraint, vercmp};
 #[derive(Debug, Clone)]
 pub enum Goal {
     Install(PackageSpec),
+    /// Remove every installed instance of this id. For single-installable
+    /// packages this is at most one; for multi-installable it is all
+    /// of them. See `RemoveOne` to target a single instance.
     Remove(PackageId),
+    /// Remove exactly one installed instance identified by `(id, version)`.
+    /// Mainly useful for multi-installable packages (e.g. dropping a
+    /// specific old kernel) but accepted for single-installable too.
+    /// Returns `NotFound` if no installed instance matches the version.
+    RemoveOne(Selected),
     Upgrade(PackageId),
     Hold(PackageId),
 }
@@ -67,9 +75,11 @@ struct Session<'a> {
     /// several manifests per id; for single-installable the Vec has at
     /// most one entry.
     initial_installed: BTreeMap<PackageId, Vec<&'a Manifest>>,
-    /// PackageIds slated for removal. A single Remove goal removes every
-    /// installed instance of the id.
-    explicit_remove: BTreeSet<PackageId>,
+    /// Specific instances slated for removal. `Goal::Remove(id)` expands
+    /// to one Selected per installed instance; `Goal::RemoveOne(sel)`
+    /// adds just that one. The set is keyed by Selected so the
+    /// remainder of the resolver works at instance granularity.
+    explicit_remove: BTreeSet<Selected>,
     queue: VecDeque<DepWork>,
 }
 
@@ -115,6 +125,18 @@ impl<'a> Session<'a> {
             .collect()
     }
 
+    fn is_removed(&self, m: &Manifest) -> bool {
+        self.explicit_remove.contains(&Selected::from_manifest(m))
+    }
+
+    fn id_fully_removed(&self, id: &PackageId) -> bool {
+        let installed = self.installed_versions(id);
+        if installed.is_empty() {
+            return false;
+        }
+        installed.iter().all(|m| self.is_removed(m))
+    }
+
     fn apply_goals(&mut self, goals: &[Goal]) -> Result<(), ResolutionError> {
         for g in goals {
             if let Goal::Hold(id) = g {
@@ -126,6 +148,7 @@ impl<'a> Session<'a> {
                 Goal::Hold(_) => {}
                 Goal::Install(spec) => self.install_goal(spec)?,
                 Goal::Remove(id) => self.remove_goal(id)?,
+                Goal::RemoveOne(sel) => self.remove_one_goal(sel)?,
                 Goal::Upgrade(id) => self.upgrade_goal(id)?,
             }
         }
@@ -169,10 +192,31 @@ impl<'a> Session<'a> {
                 .unwrap_or_default();
             return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
         }
-        if self.installed_versions(id).is_empty() {
+        let installed = self.installed_versions(id);
+        if installed.is_empty() {
             return Err(ResolutionError::NotFound(id.clone()));
         }
-        self.explicit_remove.insert(id.clone());
+        for m in installed {
+            self.explicit_remove.insert(Selected::from_manifest(m));
+        }
+        Ok(())
+    }
+
+    fn remove_one_goal(&mut self, sel: &Selected) -> Result<(), ResolutionError> {
+        if self.holds.contains(&sel.id) {
+            return Err(ResolutionError::HoldViolated {
+                id: sel.id.clone(),
+                version: sel.version.clone(),
+            });
+        }
+        let matches = self
+            .installed_versions(&sel.id)
+            .iter()
+            .any(|m| m.package.version == sel.version);
+        if !matches {
+            return Err(ResolutionError::NotFound(sel.id.clone()));
+        }
+        self.explicit_remove.insert(sel.clone());
         Ok(())
     }
 
@@ -314,9 +358,12 @@ impl<'a> Session<'a> {
                 },
             }));
         }
-        if !self.explicit_remove.contains(&id) {
+        if !self.id_fully_removed(&id) {
             let installed = self.installed_versions(&id);
             for m in &installed {
+                if self.is_removed(m) {
+                    continue;
+                }
                 if constraint.matches(&m.package.version) {
                     let sel = Selected::from_manifest(m);
                     if !self.chosen.contains_key(&sel) {
@@ -355,10 +402,12 @@ impl<'a> Session<'a> {
         }
         let candidate_from_state: Option<&'a Manifest> = self
             .initial_installed
-            .iter()
-            .filter(|(id, _)| !self.explicit_remove.contains(id))
-            .flat_map(|(_, ms)| ms.iter().copied())
+            .values()
+            .flat_map(|ms| ms.iter().copied())
             .find(|m| {
+                if self.is_removed(m) {
+                    return false;
+                }
                 let sel = Selected::from_manifest(m);
                 !self.chosen.contains_key(&sel) && provides(m, &w.key, constraint)
             });
@@ -407,10 +456,10 @@ impl<'a> Session<'a> {
     fn final_manifests(&self) -> Vec<&'a Manifest> {
         let mut out: Vec<&'a Manifest> = Vec::new();
         for (id, installed) in &self.initial_installed {
-            if self.explicit_remove.contains(id) {
-                continue;
-            }
             for m in installed {
+                if self.is_removed(m) {
+                    continue;
+                }
                 let sel = Selected::from_manifest(m);
                 if self.chosen.contains_key(&sel) {
                     continue;
@@ -518,15 +567,23 @@ impl<'a> Session<'a> {
         key: &str,
         constraint: &VersionConstraint,
     ) -> Option<PackageId> {
-        for id in &self.explicit_remove {
-            for m in self.installed_versions(id) {
-                if let Some((name, sub)) = parse_pkg_id(key) {
-                    if id.name == name && id.subpkg == sub && constraint.matches(&m.package.version) {
-                        return Some(id.clone());
-                    }
-                } else if provides(m, key, constraint) {
-                    return Some(id.clone());
+        for sel in &self.explicit_remove {
+            let Some(m) = self
+                .installed_versions(&sel.id)
+                .into_iter()
+                .find(|m| m.package.version == sel.version)
+            else {
+                continue;
+            };
+            if let Some((name, sub)) = parse_pkg_id(key) {
+                if sel.id.name == name
+                    && sel.id.subpkg == sub
+                    && constraint.matches(&m.package.version)
+                {
+                    return Some(sel.id.clone());
                 }
+            } else if provides(m, key, constraint) {
+                return Some(sel.id.clone());
             }
         }
         None
@@ -537,10 +594,8 @@ impl<'a> Session<'a> {
         let mut upgrade: Vec<(Selected, Selected)> = Vec::new();
         let mut remove: Vec<Selected> = Vec::new();
 
-        for id in &self.explicit_remove {
-            for m in self.installed_versions(id) {
-                remove.push(Selected::from_manifest(m));
-            }
+        for sel in &self.explicit_remove {
+            remove.push(sel.clone());
         }
 
         for (sel, m) in &self.chosen {
