@@ -48,4 +48,7 @@ pub enum Error {
 
     #[error("multi-range uid/gid maps are not supported by the unprivileged launcher")]
     MultiRangeMapUnsupported,
+
+    #[error("net mode {0:?} is not yet supported by the launcher")]
+    NetModeNotSupported(crate::NetMode),
 }

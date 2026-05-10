@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::{Error, IdRange, SandboxSpec, landlock_apply};
+use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -79,10 +79,14 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
     if spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1 {
         return Err(Error::MultiRangeMapUnsupported);
     }
+    if matches!(spec.net, NetMode::Loopback) {
+        return Err(Error::NetModeNotSupported(spec.net));
+    }
 
     let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
     let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
     let fs_allow = spec.fs_allow.clone();
+    let net_mode = spec.net;
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
@@ -98,7 +102,7 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<ExitStatus, Erro
 
     unsafe {
         std_cmd.pre_exec(move || {
-            setup_namespaces(&uid_map_bytes, &gid_map_bytes)?;
+            setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode)?;
             landlock_apply::apply(&fs_allow)?;
             Ok(())
         });
@@ -147,7 +151,11 @@ fn format_idmap(ranges: &[IdRange]) -> String {
 
 /// Runs in the child after fork, before exec. Async-signal-safe context:
 /// no allocations, only libc syscalls and reads from pre-allocated bytes.
-fn setup_namespaces(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
+fn setup_namespaces(
+    uid_map: &[u8],
+    gid_map: &[u8],
+    net: NetMode,
+) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
             return Err(std::io::Error::last_os_error());
@@ -160,6 +168,11 @@ fn setup_namespaces(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
         }
         if !gid_map.is_empty() {
             write_proc_file(b"/proc/self/gid_map\0", gid_map)?;
+        }
+        // Network namespace. CLONE_NEWNET requires CAP_SYS_ADMIN, which
+        // we now have inside the userns we just entered.
+        if matches!(net, NetMode::None) && libc::unshare(libc::CLONE_NEWNET) != 0 {
+            return Err(std::io::Error::last_os_error());
         }
     }
     Ok(())

@@ -9,7 +9,8 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, ExitStatus, FsAccess, FsRule, IdRange, SandboxSpec, UidMap, spawn_command,
+    Command, Error, ExitStatus, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, UidMap,
+    spawn_command,
 };
 
 fn root_uidmap() -> UidMap {
@@ -162,6 +163,60 @@ fn multi_range_uid_map_is_rejected_by_unprivileged_launcher() {
     matches!(err, Error::MultiRangeMapUnsupported)
         .then_some(())
         .expect("expected MultiRangeMapUnsupported");
+}
+
+#[test]
+fn netmode_loopback_is_rejected_until_supported() {
+    // Rejection happens in the parent before any fork, so no userns probe.
+    let mut spec = launchable("/tmp");
+    spec.net = NetMode::Loopback;
+    let cmd = Command::new("/bin/true");
+    let err = spawn_command(spec, cmd).unwrap_err();
+    match err {
+        Error::NetModeNotSupported(NetMode::Loopback) => {}
+        other => panic!("expected NetModeNotSupported(Loopback), got {other:?}"),
+    }
+}
+
+#[test]
+fn netmode_none_unshares_network_namespace() {
+    skip_unless_userns!();
+    // Parent's net ns identifier looks like "net:[4026531992]". After
+    // CLONE_NEWNET the child's symlink target must differ.
+    let parent_link = std::fs::read_link("/proc/self/ns/net")
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let mut spec = launchable("/tmp");
+    spec.net = NetMode::None;
+    spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
+    spec.env.push(("PARENT_NET_NS".into(), parent_link));
+    let cmd = Command::new("/bin/sh").arg("-c").arg(
+        r#"child=$(/usr/bin/readlink /proc/self/ns/net); [ "$child" != "$PARENT_NET_NS" ]"#,
+    );
+    let s = spawn_command(spec, cmd).unwrap();
+    assert!(s.success(), "child net ns matched parent: {s:?}");
+}
+
+#[test]
+fn netmode_none_has_empty_route_table() {
+    // In a fresh netns with `lo` still DOWN, /proc/net/route emits zero
+    // bytes (no header, no entries). On the host it has many entries.
+    // >0 lines means the host's table leaked in -- i.e. CLONE_NEWNET
+    // did not happen.
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.net = NetMode::None;
+    spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
+    let cmd = Command::new("/bin/sh").arg("-c").arg(
+        r#"lines=$(/usr/bin/wc -l < /proc/net/route); [ "$lines" = "0" ]"#,
+    );
+    let s = spawn_command(spec, cmd).unwrap();
+    assert!(
+        s.success(),
+        "/proc/net/route was not the empty table of a fresh netns: {s:?}"
+    );
 }
 
 #[test]
