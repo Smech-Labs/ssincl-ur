@@ -1,7 +1,7 @@
 {
   "signed": {
     "_type": "targets",
-    "spec_version": "1.0.0",
+    "spec_version": "1.0.30",
     "version": 4,
     "expires": "2030-01-01T00:00:00Z",
     "targets": {
@@ -14,6 +14,9 @@
     }
   },
   "signatures": [
-    { "keyid": "k-targets-1", "sig": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" }
+    {
+      "keyid": "c3f860ca5da4454d33496ca33bb48f0cdcd5b731be7316b67ca191db0185aa26",
+      "sig": "e9ccb2cfa93df05eeae661444ee8e0a2c231c6cf56f1c6b33f714964fb4ce37553e4f7b784167de96b7168bd6d3f4864d3c6a14ade93da325a5330ad9ec5d906"
+    }
   ]
 }
