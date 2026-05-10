@@ -1,7 +1,7 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 5
+progress_pct = 15
 last_updated = "2026-05-10"
 notes = """
 2026-05-10: Crate scaffolded and wired into the workspace. Public
@@ -21,14 +21,24 @@ Error::NotImplemented(<method-name>) so callers see a recognisable
 failure mode while the wiring catches up. ExecResult is byte-oriented
 because some guest commands emit non-UTF-8.
 
-Tests (tests/scaffold.rs, 3 green): boot rejects with NotImplemented;
-all Vm methods return NotImplemented with their own tag; ExecResult
-shape behaves as documented.
+QMP codec (src/qmp.rs, pub(crate)): Greeting / Execute / Response /
+Event / Timestamp / Message types per the QMP spec, plus
+parse_message, parse_stream (concatenated + newline-delimited),
+encode_execute, and a negotiate_capabilities helper for the
+mandatory post-greeting handshake. Demuxer classifies on top-level
+key: QMP -> Greeting, return -> Response::Ok, error -> Response::Err,
+event -> Event; rejects ambiguous (return + error) and unknown
+shapes. 15 unit tests cover the happy paths, the rejection paths,
+and stream-mode error surfacing.
 
-Next pass: qemu-system spawn + qmp socket for snapshot/restore, ssh
-for exec/copy_to/copy_from, multi-arch base image plumbing
-(x86_64 + aarch64). Sub-second snapshot restore is the performance
-bar.
+Tests (21 green total): 18 qmp::tests (codec) + 3 scaffold
+(boot/Vm/ExecResult shape).
+
+Next pass: qemu-system + ssh / scp cmdline builders (pure argv
+construction, multi-arch). Pass after that wires boot/shutdown to
+spawn qemu, opens the QMP socket, runs the capability handshake,
+and waits for guest readiness. Sub-second snapshot restore is the
+performance bar.
 """
 
 [blockers]

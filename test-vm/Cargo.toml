@@ -11,3 +11,5 @@ description = "qemu-based test harness for kernel-touching integration tests in 
 
 [dependencies]
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

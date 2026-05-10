@@ -11,6 +11,7 @@
 //! [`Error::NotImplemented`] until the wiring lands.
 
 mod error;
+mod qmp;
 mod vm;
 
 pub use error::Error;
