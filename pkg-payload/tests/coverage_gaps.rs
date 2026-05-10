@@ -387,6 +387,23 @@ fn directory_extracted_with_manifest_mode_applied() {
 }
 
 #[test]
+fn minimum_manifest_path_length_two_accepted() {
+    // manifest_to_relative rejects path.len() < 2; "/x" (len 2) is the
+    // shortest accepted path. This pins the < boundary: any mutation
+    // that turns < into <= or == breaks here.
+    let content = b"y";
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/x", content)]);
+    let mut manifest = make_manifest(vec![regular("/x", 0o644, content)]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest).extract_to(dest.path()).unwrap();
+    assert_eq!(std::fs::read(dest.path().join("x")).unwrap(), content);
+}
+
+#[test]
 fn manifest_path_with_double_slash_is_invalid() {
     // manifest_to_relative rejects paths like "//file" -- after stripping
     // the leading slash, "/file" parses as RootDir + Normal, hitting the
