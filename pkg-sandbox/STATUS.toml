@@ -1,0 +1,10 @@
+phase = "scaffolding"
+api_stable = false
+spec = "docs/components/pkg-sandbox.md"
+progress_pct = 15
+last_updated = "2026-05-10"
+notes = "Crate scaffolded with the spec types and their validation only. SandboxSpec, FsRule/FsAccess (RO/RW/RX/RWX presets), SyscallProfile (Minimal/Build/Custom), NetMode (None/Loopback/Full), UidMap with non-overlapping IdRange validation, env name/value sanity, absolute-path enforcement, NUL-byte rejection. SandboxSpec::deny_all is structurally default-deny. The launcher (clone, userns mappings, landlock ruleset apply, seccomp filter apply, exec, wait) is not yet implemented -- callers can construct and validate specs now and run them once the launcher lands. Deferred slices: userns + clone/exec; landlock rule apply; seccomp filter apply; netns + NetMode enforcement; real-kernel escape tests across kernel versions."
+
+[blockers]
+internal = []
+external = []

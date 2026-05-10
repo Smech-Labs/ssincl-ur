@@ -1,0 +1,13 @@
+[package]
+name = "pkg-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Hermetic sandbox for urlinux: userns + landlock + seccomp over kernel features (no bubblewrap dependency)."
+
+[lib]
+
+[dependencies]
+thiserror = { workspace = true }

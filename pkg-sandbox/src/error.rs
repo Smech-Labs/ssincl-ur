@@ -1,0 +1,39 @@
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("path must be absolute: {0:?}")]
+    RelativePath(PathBuf),
+
+    #[error("path contains a NUL byte: {0:?}")]
+    NulInPath(PathBuf),
+
+    #[error("duplicate fs_allow path: {0:?}")]
+    DuplicateFsRule(PathBuf),
+
+    #[error("conflicting fs_allow access modes for {0:?}")]
+    ConflictingFsAccess(PathBuf),
+
+    #[error("env var name must be non-empty and free of '=' and NUL: {0:?}")]
+    InvalidEnvName(String),
+
+    #[error("env var value contains a NUL byte: name={name:?}")]
+    InvalidEnvValue { name: String },
+
+    #[error("duplicate env var: {0}")]
+    DuplicateEnvName(String),
+
+    #[error("timeout must be non-zero")]
+    ZeroTimeout,
+
+    #[error("uid/gid map is empty; userns requires at least one mapping")]
+    EmptyUidMap,
+
+    #[error("uid/gid map ranges overlap or are non-monotonic")]
+    OverlappingUidMap,
+
+    #[error("custom syscall allowlist is empty")]
+    EmptySyscallAllowlist,
+}
