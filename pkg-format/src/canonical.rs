@@ -42,26 +42,12 @@ fn write_payload(out: &mut String, p: &PayloadRef) {
 }
 
 fn write_deps(out: &mut String, d: &Deps) {
-    write_str_map_section(out, "deps.requires", &d.requires, false);
-    write_provides_section(out, &d.provides, d.requires.is_empty());
-    write_str_map_section(
-        out,
-        "deps.conflicts",
-        &d.conflicts,
-        d.requires.is_empty() && d.provides.is_empty(),
-    );
+    write_str_map_section(out, "deps.requires", &d.requires);
+    write_provides_section(out, &d.provides);
+    write_str_map_section(out, "deps.conflicts", &d.conflicts);
 }
 
-fn write_str_map_section(
-    out: &mut String,
-    header: &str,
-    map: &BTreeMap<String, String>,
-    prev_in_group_was_empty: bool,
-) {
-    if !prev_in_group_was_empty {
-        // Already a blank-line separator was emitted at the end of the
-        // previous non-empty subtable. Nothing more to do.
-    }
+fn write_str_map_section(out: &mut String, header: &str, map: &BTreeMap<String, String>) {
     out.push('[');
     out.push_str(header);
     out.push_str("]\n");
@@ -77,11 +63,7 @@ fn write_str_map_section(
     out.push('\n');
 }
 
-fn write_provides_section(
-    out: &mut String,
-    provides: &BTreeMap<String, ProvideAttrs>,
-    _prev_in_group_was_empty: bool,
-) {
+fn write_provides_section(out: &mut String, provides: &BTreeMap<String, ProvideAttrs>) {
     out.push_str("[deps.provides]\n");
     if provides.is_empty() {
         return;
@@ -101,14 +83,9 @@ fn write_multi_installable(out: &mut String, m: &MultiInstallable) {
 }
 
 fn write_drops(out: &mut String, d: &Drops) {
-    write_str_map_section(out, "drops.sysusers", &d.sysusers, false);
-    write_str_map_section(out, "drops.tmpfiles", &d.tmpfiles, d.sysusers.is_empty());
-    write_str_map_section(
-        out,
-        "drops.preset",
-        &d.preset,
-        d.sysusers.is_empty() && d.tmpfiles.is_empty(),
-    );
+    write_str_map_section(out, "drops.sysusers", &d.sysusers);
+    write_str_map_section(out, "drops.tmpfiles", &d.tmpfiles);
+    write_str_map_section(out, "drops.preset", &d.preset);
 }
 
 fn write_license(out: &mut String, l: &License) {
