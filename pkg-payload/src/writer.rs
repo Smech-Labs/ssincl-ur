@@ -1,0 +1,93 @@
+use std::io::Write;
+use std::path::Path;
+
+use pkg_format::{FileEntry, Manifest};
+use tar::{EntryType, Header};
+
+use crate::Error;
+use crate::path::manifest_to_relative;
+
+pub fn write_payload<W: Write>(staging: &Path, manifest: &Manifest, out: W) -> Result<(), Error> {
+    let encoder = zstd::stream::write::Encoder::new(out, 0)?;
+    let mut builder = tar::Builder::new(encoder);
+    builder.follow_symlinks(false);
+
+    for fe in &manifest.files {
+        let rel = manifest_to_relative(fe.path())?;
+        match fe {
+            FileEntry::Regular(r) => write_regular(&mut builder, staging, rel, r)?,
+            FileEntry::Symlink(s) => write_symlink(&mut builder, rel, s)?,
+            FileEntry::Directory(d) => write_directory(&mut builder, rel, d)?,
+        }
+    }
+
+    let encoder = builder.into_inner()?;
+    encoder.finish()?;
+    Ok(())
+}
+
+fn fill_common(header: &mut Header, mode: u32, size: u64) {
+    header.set_mode(mode);
+    header.set_size(size);
+    header.set_mtime(0);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_username("").ok();
+    header.set_groupname("").ok();
+    header.set_device_major(0).ok();
+    header.set_device_minor(0).ok();
+}
+
+fn write_regular<W: Write>(
+    builder: &mut tar::Builder<W>,
+    staging: &Path,
+    rel: &str,
+    r: &pkg_format::RegularFile,
+) -> Result<(), Error> {
+    let src = staging.join(rel);
+    let mut f = std::fs::File::open(&src)?;
+    let metadata = f.metadata()?;
+    if metadata.len() != r.size {
+        return Err(Error::StagingSizeMismatch {
+            path: r.path.clone(),
+            expected: r.size,
+            actual: metadata.len(),
+        });
+    }
+    let mut header = Header::new_gnu();
+    header.set_path(rel)?;
+    header.set_entry_type(EntryType::Regular);
+    fill_common(&mut header, r.mode, r.size);
+    header.set_cksum();
+    builder.append(&header, &mut f)?;
+    Ok(())
+}
+
+fn write_symlink<W: Write>(
+    builder: &mut tar::Builder<W>,
+    rel: &str,
+    s: &pkg_format::SymlinkEntry,
+) -> Result<(), Error> {
+    let mut header = Header::new_gnu();
+    header.set_path(rel)?;
+    header.set_link_name(&s.target)?;
+    header.set_entry_type(EntryType::Symlink);
+    fill_common(&mut header, 0o777, 0);
+    header.set_cksum();
+    builder.append(&header, std::io::empty())?;
+    Ok(())
+}
+
+fn write_directory<W: Write>(
+    builder: &mut tar::Builder<W>,
+    rel: &str,
+    d: &pkg_format::DirectoryEntry,
+) -> Result<(), Error> {
+    let mut header = Header::new_gnu();
+    header.set_path(rel)?;
+    header.set_entry_type(EntryType::Directory);
+    fill_common(&mut header, d.mode, 0);
+    header.set_cksum();
+    builder.append(&header, std::io::empty())?;
+    Ok(())
+}

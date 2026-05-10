@@ -1,0 +1,58 @@
+use std::io;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io error: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("manifest path {0:?} is not absolute or is empty")]
+    InvalidManifestPath(String),
+
+    #[error("path traversal attempt in manifest path {0:?}")]
+    PathTraversal(String),
+
+    #[error("tar entry path {0:?} is invalid: must be relative with no parent components")]
+    InvalidTarPath(String),
+
+    #[error("tar entry {0:?} has no corresponding manifest entry")]
+    ExtraTarEntry(String),
+
+    #[error("manifest entry {0:?} has no corresponding tar entry")]
+    MissingTarEntry(String),
+
+    #[error("duplicate tar entry {0:?}")]
+    DuplicateTarEntry(String),
+
+    #[error("entry {path:?} type mismatch: manifest says {expected}, tar says {actual}")]
+    TypeMismatch { path: String, expected: &'static str, actual: &'static str },
+
+    #[error("entry {path:?} size mismatch: manifest declares {expected}, tar header reports {actual}")]
+    SizeMismatch { path: String, expected: u64, actual: u64 },
+
+    #[error("entry {path:?} declared size {declared}, payload contained more bytes")]
+    OversizedFile { path: String, declared: u64 },
+
+    #[error("entry {path:?} declared size {declared}, payload contained {actual}")]
+    ShortFile { path: String, declared: u64, actual: u64 },
+
+    #[error("entry {path:?} sha256 mismatch: expected {expected}, got {actual}")]
+    Sha256Mismatch { path: String, expected: String, actual: String },
+
+    #[error("entry {path:?} symlink target mismatch: expected {expected:?}, tar has {actual:?}")]
+    SymlinkTargetMismatch { path: String, expected: String, actual: String },
+
+    #[error("symlink entry {0:?} missing target in tar header")]
+    MissingSymlinkTarget(String),
+
+    #[error("outer payload size mismatch: manifest declares {expected}, payload was {actual}")]
+    OuterSizeMismatch { expected: u64, actual: u64 },
+
+    #[error("outer payload sha256 mismatch: expected {expected}, got {actual}")]
+    OuterSha256Mismatch { expected: String, actual: String },
+
+    #[error("staging file {path:?} size {actual} does not match manifest declared size {expected}")]
+    StagingSizeMismatch { path: String, expected: u64, actual: u64 },
+
+    #[error("manifest sha256 hex {0:?} could not be parsed")]
+    BadSha256Hex(String),
+}

@@ -1,0 +1,10 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/components/pkg-payload.md"
+progress_pct = 70
+last_updated = "2026-05-09"
+notes = "Streaming reader + writer implemented; per-file SHA-256 verify with deferred commit; outer SHA-256 + size bound; path-traversal and symlink-follow defenses in place. 19 integration tests passing across round-trip, tampering, truncation, path-safety, corpus. Pending: fuzz harness, coverage report, mutation testing."
+
+[blockers]
+internal = []
+external = []
