@@ -1,9 +1,22 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-format.md"
-progress_pct = 82
+progress_pct = 84
 last_updated = "2026-05-10"
 notes = """
+2026-05-10: One-line doc comments on the public API surface.
+
+Crate-level `//!` overview plus `///` summaries on Manifest,
+PackageHeader, PayloadRef, Deps, ProvideAttrs, MultiInstallable,
+Drops, License, LicenseFileEntry, FileEntry, FileEntry::path,
+RegularFile, SymlinkEntry, DirectoryEntry, Signature, parse, write,
+canonical_bytes, and SUPPORTED_ARCHES. Each line states the role,
+not the field list -- consumers (pkg-sign, pkg-payload, pkg-tar,
+pkg-tuf, pkg-state, pkg-resolve, pkg-install, pkg-build,
+autobuilder-core, compose-core, pkg-cli, signing-farm-controller,
+repo-server) read these in rustdoc when picking the type they need.
+`cargo doc -p pkg-format --no-deps` clean, no warnings.
+
 2026-05-10: Signature hex-shape validation now lives at parse time.
 
 Decision recorded in docs/design/format.md: signature.algorithm is an
@@ -54,7 +67,6 @@ MVP checklist (docs/components/pkg-format.md):
   [ ] >=80% mutation kill rate                     -- blocked: test-mutation
 
 Unblocked follow-ups I can pick up here:
-  * One-line doc comments on the public types.
   * Re-evaluate api_stable once pkg-state and pkg-resolve start consuming
     the types and the surface stops shifting.
 """
