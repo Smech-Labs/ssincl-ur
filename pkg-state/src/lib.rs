@@ -3,6 +3,7 @@
 mod error;
 mod id;
 mod index;
+mod journal;
 mod state;
 mod transaction;
 

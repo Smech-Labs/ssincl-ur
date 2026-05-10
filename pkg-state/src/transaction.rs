@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pkg_format::Manifest;
 
+use crate::journal::{PLAN_FILE, Plan, PlanEntry, write_applied_marker};
 use crate::{Error, MANIFEST_FILE, PackageId, State};
 
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -78,6 +79,20 @@ impl<'a> Transaction<'a> {
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
+        // Persist a plan.toml describing the operations so State::open
+        // can roll the transaction back if we crash before the applied
+        // marker is written. Without this, recovery has no way to know
+        // which installed/ entries are partial adds vs which were
+        // already there.
+        let plan = Plan {
+            adds: self.adds.keys().map(PlanEntry::from).collect(),
+            removes: self.removes.keys().map(PlanEntry::from).collect(),
+        };
+        plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
+        fsync_dir(&self.txn_dir)?;
+
+        maybe_crash_at("after-plan-write");
+
         let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
         let mut record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
             if let Some(parent) = p.parent() {
@@ -132,6 +147,18 @@ impl<'a> Transaction<'a> {
         for dir in &dirs_to_fsync {
             fsync_dir(dir)?;
         }
+
+        maybe_crash_at("after-fsync-before-marker");
+
+        // The applied marker says "every rename is durable; on the next
+        // open, do not roll back -- just clean up." Recovery uses the
+        // marker plus plan.toml to make a three-way decision: marker
+        // present -> cleanup, plan present without marker -> roll back
+        // per plan, neither -> discard (commit never started).
+        write_applied_marker(&self.txn_dir)?;
+        fsync_dir(&self.txn_dir)?;
+
+        maybe_crash_at("after-marker");
 
         let added: Vec<(PackageId, Manifest)> = self
             .adds

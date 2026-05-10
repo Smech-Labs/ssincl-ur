@@ -70,6 +70,83 @@ fn sigkill_before_commit_leaves_pre_state() {
 }
 
 #[test]
+fn sigkill_after_fsync_pure_add_rolls_back() {
+    // Pure add (no remove), kill after data is durable but before the
+    // applied marker is written. plan.toml exists, marker doesn't,
+    // installed/ may have the new package. Recovery rolls back per
+    // plan: removes installed/<add>/, leaves state empty.
+    let workdir = tempfile::tempdir().expect("tempdir");
+    let state_root = workdir.path().join("state");
+    let ready = workdir.path().join("ready");
+    std::fs::create_dir_all(&state_root).unwrap();
+
+    let mut child = Command::new(HELPER_BIN)
+        .arg(&state_root)
+        .arg(&ready)
+        .arg("add-then-commit")
+        .env("PKG_STATE_CRASH_AT", "after-fsync-before-marker")
+        .env("PKG_STATE_CRASH_READY", &ready)
+        .spawn()
+        .expect("spawn helper");
+
+    wait_for_marker(&ready, Duration::from_secs(10));
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    assert_eq!(
+        s.list().count(),
+        0,
+        "pure-add crash before applied marker must roll back"
+    );
+    let staging = state_root.join("installed.staging");
+    assert!(
+        staging.read_dir().unwrap().next().is_none(),
+        "recovery must clean up the orphan txn dir"
+    );
+}
+
+#[test]
+fn sigkill_after_marker_keeps_post_state() {
+    // Marker is written and durable; commit succeeded fully. Crash
+    // here is just before the best-effort txn dir cleanup. Recovery
+    // sees the marker and cleans up without rolling back.
+    let workdir = tempfile::tempdir().expect("tempdir");
+    let state_root = workdir.path().join("state");
+    let ready = workdir.path().join("ready");
+    std::fs::create_dir_all(&state_root).unwrap();
+
+    let mut child = Command::new(HELPER_BIN)
+        .arg(&state_root)
+        .arg(&ready)
+        .arg("add-then-commit")
+        .env("PKG_STATE_CRASH_AT", "after-marker")
+        .env("PKG_STATE_CRASH_READY", &ready)
+        .spawn()
+        .expect("spawn helper");
+
+    wait_for_marker(&ready, Duration::from_secs(10));
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    assert_eq!(
+        s.list().count(),
+        1,
+        "crash after applied marker must keep post-state"
+    );
+    assert!(
+        s.get(&PackageId::new("crash-test", "main")).is_some(),
+        "the committed package must be visible"
+    );
+    let staging = state_root.join("installed.staging");
+    assert!(
+        staging.read_dir().unwrap().next().is_none(),
+        "recovery must clean up the orphan txn dir even when the marker is present"
+    );
+}
+
+#[test]
 fn sigkill_after_removes_restores_pre_state() {
     let workdir = tempfile::tempdir().expect("tempdir");
     let state_root = workdir.path().join("state");

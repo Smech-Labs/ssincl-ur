@@ -1,55 +1,67 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 40
+progress_pct = 50
 last_updated = "2026-05-10"
 notes = """
-2026-05-10 (later): mid-commit fail point + State::open recovery for
-the remove side of a transaction.
+2026-05-10 (latest): full transaction journal + applied marker.
 
-Transaction::commit grew a maybe_crash_at hook driven by env vars
-(PKG_STATE_CRASH_AT picks the point, PKG_STATE_CRASH_READY tells the
-hook where to write the parent's ready marker). With env unset the
-hook is a single env::var call and a no-op. Currently one fail point
-is wired: \"after-removes-before-adds\" -- between the remove rename
-loop and the add rename loop, where backup/ has been populated but
-installed/ has not yet received the new versions.
+New src/journal.rs:
+  * plan.toml schema: lists [[add]] and [[remove]] entries with
+    name + subpkg, written via toml::to_string + sync_all + parent
+    fsync at commit start. Survives any crash from the moment commit
+    begins.
+  * applied marker (file named \"applied\" inside the txn dir):
+    written + fsync'd after every rename and every parent-dir fsync
+    has succeeded. Its presence means \"every byte of the new state
+    is durable; do not roll back -- just clean up.\"
 
-State::open now scans staging/ for orphan txn-* dirs and rolls them
-back: walks each txn's backup/ tree, removes any partial entries at
-the corresponding installed/ paths, and renames the backups back into
-place (with fsync_dir on the parents). Then removes the txn dir.
+Transaction::commit flow now is:
+  1. begin (existing): create txn dir
+  2. add()/remove() stage manifests under txn-X/add/ (existing)
+  3. commit:
+     a. write plan.toml + fsync txn dir         (new)
+        hook: \"after-plan-write\"
+     b. rename-out loop (target -> backup)
+        hook: \"after-removes-before-adds\"
+     c. rename-in loop (staged -> target)
+     d. fsync every touched parent dir
+        hook: \"after-fsync-before-marker\"
+     e. write applied marker + fsync txn dir   (new)
+        hook: \"after-marker\"
+     f. apply in-memory state
+     g. best-effort remove_dir_all of txn dir
 
-New crash test: sigkill_after_removes_restores_pre_state pre-installs
-a package, then runs the helper with the env var set, which removes
-the package and parks at the in-commit hook. Parent SIGKILLs; reopen
-restores the backed-up original. The orphan txn dir is also cleaned
-up.
+State::open recovery on each orphan txn-X:
+  marker present  -> commit fully durable, just clean up
+  plan present    -> roll back per plan: remove planned adds from
+                     installed/, restore planned removes from backup/
+  neither         -> commit never started, discard
 
-Limitations (followups):
-  * Pure-add rollback: if a transaction crashes after some rename-ins
-    have completed but before remove_dir_all finishes, the completed
-    adds stay visible in installed/ and the orphan walk only sees an
-    empty backup/ -- so no rollback happens. Distinguishing this case
-    from \"commit fully completed; cleanup didn't run\" needs an
-    \"applied\" marker plus a plan.toml journal listing scheduled
-    operations, so recovery can both decide cleanup-vs-rollback and
-    know which installed/ entries to remove on rollback.
-  * Only one mid-commit fail point. The shape is in place; future
-    points (between rename-in and fsync, after fsync but before
-    cleanup, etc.) are trivial #[test] fns once the marker + journal
-    land.
+Crash tests cover each transition:
+  [x] sigkill_before_commit_leaves_pre_state
+      pure stage-without-commit -- no plan, recovery discards.
+  [x] sigkill_after_removes_restores_pre_state
+      mid-commit between rename-out and rename-in -- plan, no marker,
+      recovery restores backups.
+  [x] sigkill_after_fsync_pure_add_rolls_back
+      pure-add post-fsync pre-marker -- plan, no marker, recovery
+      removes the partial add. (This is the case the previous version
+      could not handle.)
+  [x] sigkill_after_marker_keeps_post_state
+      cleanup phase only -- marker, recovery keeps post-state and
+      removes the orphan txn dir.
 
-12 unit + 2 crash + 1 proptest tests all pass.
+Cargo.toml gained serde + toml as direct deps (already in workspace).
+
+12 unit + 4 crash + 1 proptest tests all pass.
 
 Crate scaffolded; State open/list/get/owner_of, Transaction add/remove/
-commit/rollback with atomic rename, in-memory path index from manifests
-on open, fsync of parent dirs on commit, mid-commit hook + remove-side
-recovery on open.
+commit/rollback with atomic rename + plan.toml + applied marker, in-
+memory path index, fsync of parent dirs on commit, end-to-end recovery
+for any mid-commit kill point.
 
 TODO:
-  * applied marker + plan.toml journal -> pure-add rollback + accurate
-    cleanup-vs-rollback discrimination
   * multi-installable handling
   * scale up proptest to >=10000 cases
   * index persistence and cache-rebuild benchmark

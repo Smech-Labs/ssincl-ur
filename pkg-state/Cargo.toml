@@ -18,7 +18,9 @@ bench = false
 
 [dependencies]
 pkg-format = { path = "../pkg-format" }
+serde = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

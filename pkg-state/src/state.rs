@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::Manifest;
 
 use crate::index::PathIndex;
+use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan};
 use crate::transaction::{Transaction, fsync_dir};
 use crate::{Error, INDEX_DIR, INSTALLED_DIR, MANIFEST_FILE, PackageId, STAGING_DIR};
 
@@ -128,14 +129,11 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
 }
 
 // Scan the staging directory for orphan transaction directories (process
-// killed mid-commit, txn-X/ left behind) and restore each to a coherent
-// state. Currently rolls back: restores backed-up package directories
-// from the txn's backup/ tree, removing any partial adds present at the
-// same installed/ paths. Does NOT yet detect "commit fully completed
-// but cleanup didn't run" -- distinguishing that from "commit incomplete"
-// requires an applied marker, which is a followup. Pure-add rollback
-// (removing installed/ entries that have no backup) also requires the
-// followup work since the walk only finds backups.
+// killed mid-commit, txn-X/ left behind) and resolve each to a coherent
+// state. Three-way decision per orphan:
+//   * applied marker present  -> commit fully durable; just clean up
+//   * plan.toml present        -> commit incomplete; roll back per plan
+//   * neither                  -> commit never started; discard
 fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
     let entries = match fs::read_dir(staging) {
         Ok(e) => e,
@@ -162,66 +160,84 @@ fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
         if !name.starts_with("txn-") {
             continue;
         }
-        roll_back_orphan(&path, installed)?;
+        recover_one(&path, installed)?;
     }
     Ok(())
 }
 
-fn roll_back_orphan(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
-    let backup_root = txn_dir.join("backup");
-    if backup_root.is_dir() {
-        let mut pkg_dirs: Vec<PathBuf> = Vec::new();
-        collect_pkg_dirs(&backup_root, &mut pkg_dirs)?;
-        for src in pkg_dirs {
-            let rel = src.strip_prefix(&backup_root).expect("src under backup");
-            let dst = installed.join(rel);
-            if dst.exists() {
-                fs::remove_dir_all(&dst).map_err(|e| Error::Io {
-                    path: dst.clone(),
-                    source: e,
-                })?;
-            }
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|e| Error::Io {
-                    path: parent.to_path_buf(),
-                    source: e,
-                })?;
-            }
-            fs::rename(&src, &dst).map_err(|e| Error::Io {
-                path: src.clone(),
+fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
+    if txn_dir.join(APPLIED_MARKER).exists() {
+        return remove_txn_dir(txn_dir);
+    }
+    let plan_path = txn_dir.join(PLAN_FILE);
+    if !plan_path.is_file() {
+        return remove_txn_dir(txn_dir);
+    }
+    let plan = Plan::read(&plan_path)?;
+    roll_back_per_plan(txn_dir, installed, &plan)?;
+    remove_txn_dir(txn_dir)
+}
+
+fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(), Error> {
+    // Adds may have completed (rename moved staged -> installed) or not.
+    // For each planned add, remove the installed/<name>/<subpkg>/ if it
+    // exists -- whether it's a partial add this txn or it was already
+    // there and an unrelated add overwrote it (impossible given rename
+    // semantics in this design), the rollback semantics are "undo this
+    // txn's adds." If installed/ doesn't have it, no-op.
+    for entry in &plan.adds {
+        let id = entry.id();
+        let target = installed.join(&id.name).join(&id.subpkg);
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| Error::Io {
+                path: target.clone(),
                 source: e,
             })?;
-            if let Some(parent) = dst.parent() {
+            if let Some(parent) = target.parent() {
                 fsync_dir(parent)?;
             }
         }
     }
-    fs::remove_dir_all(txn_dir).map_err(|e| Error::Io {
-        path: txn_dir.to_path_buf(),
-        source: e,
-    })?;
-    Ok(())
-}
-
-fn collect_pkg_dirs(cursor: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
-    if cursor.join(MANIFEST_FILE).is_file() {
-        out.push(cursor.to_path_buf());
-        return Ok(());
-    }
-    for entry in fs::read_dir(cursor).map_err(|e| Error::Io {
-        path: cursor.to_path_buf(),
-        source: e,
-    })? {
-        let entry = entry.map_err(|e| Error::Io {
-            path: cursor.to_path_buf(),
+    // Removes that completed left an entry under backup/<name>/<subpkg>/.
+    // Restore each, removing whatever's at installed/<name>/<subpkg>/
+    // (the rollback above may already have cleared it, or it may be
+    // empty because the rename-out succeeded but the rename-in did not).
+    let backup_root = txn_dir.join("backup");
+    for entry in &plan.removes {
+        let id = entry.id();
+        let backup = backup_root.join(&id.name).join(&id.subpkg);
+        if !backup.is_dir() {
+            continue;
+        }
+        let target = installed.join(&id.name).join(&id.subpkg);
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::Io {
+                path: parent.to_path_buf(),
+                source: e,
+            })?;
+        }
+        fs::rename(&backup, &target).map_err(|e| Error::Io {
+            path: backup.clone(),
             source: e,
         })?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_pkg_dirs(&path, out)?;
+        if let Some(parent) = target.parent() {
+            fsync_dir(parent)?;
         }
     }
     Ok(())
+}
+
+fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
+    fs::remove_dir_all(txn_dir).map_err(|e| Error::Io {
+        path: txn_dir.to_path_buf(),
+        source: e,
+    })
 }
 
 fn walk_subpkgs(

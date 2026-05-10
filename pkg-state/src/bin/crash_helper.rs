@@ -10,6 +10,8 @@
 //        remove-then-commit   -- remove "preinstalled:main", commit;
 //                                expects PKG_STATE_CRASH_AT env to
 //                                trigger the in-commit hook to park
+//        add-then-commit      -- add "crash-test:main", commit; expects
+//                                PKG_STATE_CRASH_AT env to trigger
 //
 // The helper does not call libc::_exit; the parent SIGKILLs it via
 // std::process::Child::kill once it observes the ready marker. This
@@ -92,6 +94,10 @@ fn main() {
         "remove-then-commit" => {
             txn.remove(&PackageId::new("preinstalled", "main"))
                 .expect("remove");
+            txn.commit().expect("commit");
+        }
+        "add-then-commit" => {
+            txn.add(manifest("crash-test", "main")).expect("add");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),
