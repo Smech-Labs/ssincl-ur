@@ -213,6 +213,8 @@ fn expected_substring(kind: Option<&str>) -> Option<&'static str> {
         "unknown-payload-algo" => Some("tar.zst"),
         "relative-path" => Some("path"),
         "bad-utf8" => Some("UTF-8"),
+        "bad-signature-hex-length" => Some("expected"),
+        "bad-signature-hex-chars" => Some("lowercase hex"),
         _ => None,
     }
 }

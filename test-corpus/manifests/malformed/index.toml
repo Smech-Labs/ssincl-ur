@@ -121,3 +121,27 @@ file        = "20-bad-utf8.bin"
 description = "raw bytes that are not valid UTF-8"
 expect      = "error"
 error_kind  = "bad-utf8"
+
+[[vector]]
+file        = "21-bad-pubkey-length.toml"
+description = "signature.public_key is 60 hex chars; ed25519 requires 64"
+expect      = "error"
+error_kind  = "bad-signature-hex-length"
+
+[[vector]]
+file        = "22-bad-value-length.toml"
+description = "signature.value is 100 hex chars; ed25519 requires 128"
+expect      = "error"
+error_kind  = "bad-signature-hex-length"
+
+[[vector]]
+file        = "23-pubkey-uppercase-hex.toml"
+description = "signature.public_key is uppercase hex; lowercase hex required"
+expect      = "error"
+error_kind  = "bad-signature-hex-chars"
+
+[[vector]]
+file        = "24-value-non-hex-chars.toml"
+description = "signature.value contains 'z' (non-hex) repeated to correct length"
+expect      = "error"
+error_kind  = "bad-signature-hex-chars"
