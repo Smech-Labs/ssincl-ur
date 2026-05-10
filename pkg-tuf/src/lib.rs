@@ -19,13 +19,17 @@
 //! ```
 //!
 //! Freshness (expiry against wall-clock) and rollback resistance against a
-//! previously-trusted state are caller responsibilities; they live in
-//! separate, narrower checks rather than baked into `verify_chain`.
+//! previously-trusted state are exposed as separate, narrower primitives in
+//! `expiry` and `rollback` rather than baked into `verify_chain`. The chain
+//! check answers "are these four bytes a self-consistent signed set?"; the
+//! freshness and rollback checks answer "given trusted state plus a clock,
+//! is this set the right one to act on?". Composition is the caller's job.
 
 pub mod canonical_json;
 mod chain;
 mod envelope;
 mod error;
+mod expiry;
 mod keyid;
 mod role;
 mod sign;
@@ -33,6 +37,7 @@ mod sign;
 pub use chain::{Verified, verify_chain};
 pub use envelope::{Sig, Signed};
 pub use error::Error;
+pub use expiry::{check_not_expired, parse_expires};
 pub use keyid::keyid_for;
 pub use role::{
     KEYTYPE_ED25519, Key, KeyVal, MetaFile, Role, RoleEntry, RoleName, Root, SCHEME_ED25519,

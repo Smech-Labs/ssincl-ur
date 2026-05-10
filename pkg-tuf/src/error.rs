@@ -96,4 +96,10 @@ pub enum Error {
 
     #[error("unsupported hash algorithm: {0}")]
     UnsupportedHashAlgorithm(String),
+
+    #[error("role {role} expired at {expires}")]
+    Expired {
+        role: &'static str,
+        expires: String,
+    },
 }

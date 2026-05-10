@@ -6,6 +6,7 @@ use pkg_tuf::{
 };
 use sha2::Digest;
 use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
 pub fn signer_from_seed(seed: u8) -> Signer {
     Signer::new(PrivateKey::from_bytes([seed; 32])).expect("signer")
@@ -13,6 +14,19 @@ pub fn signer_from_seed(seed: u8) -> Signer {
 
 pub fn future_expires() -> String {
     "2099-12-31T23:59:59Z".to_string()
+}
+
+pub fn at(s: &str) -> SystemTime {
+    pkg_tuf::parse_expires(s).expect("test timestamp parses")
+}
+
+pub fn at_offset(s: &str, delta_secs: i64) -> SystemTime {
+    let base = at(s);
+    if delta_secs >= 0 {
+        base + Duration::from_secs(delta_secs as u64)
+    } else {
+        base - Duration::from_secs((-delta_secs) as u64)
+    }
 }
 
 pub fn fresh_root_single_signer(signer: &Signer) -> Root {
