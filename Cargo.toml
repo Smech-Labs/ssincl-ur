@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pkg-format", "pkg-gc", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "triggers-core", "triggers-runner"]
+members = ["pkg-format", "pkg-gc", "pkg-install", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "triggers-core", "triggers-runner"]
 
 [workspace.package]
 version = "0.0.0"

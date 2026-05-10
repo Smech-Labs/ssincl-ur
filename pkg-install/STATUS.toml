@@ -1,9 +1,37 @@
-phase = "design"
+phase = "scaffolding"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-10"
+notes = """
+2026-05-10: Crate scaffolded. Public surface locked in per the spec:
+Engine + open(); plan() returns the resolver Closure plus a FetchSpec
+list (one per Selected on the install/upgrade-new side); apply()
+returns Error::NotImplemented until the fetch / extract / commit /
+triggers wiring lands. Plan, FetchSpec, RemoveBlocker, BlockerReason,
+TxResult, NeedsRestart all defined. Re-exports Goal, PackageSpec,
+Selected, Closure from pkg-resolve and TriggerResult from
+triggers-runner so callers don't need a fan-out of dependencies.
+
+Scaffold tests (tests/scaffold.rs, 4 tests, all green):
+  open_against_fresh_root_succeeds
+  plan_install_emits_one_fetch_per_selected
+  plan_unresolvable_returns_resolve_error
+  apply_is_not_implemented_yet
+
+Side fix in the same session: pkg-payload was scaffolded in 885f8a1
+but never landed in the workspace (members list missing it; tar/zstd
+missing from [workspace.dependencies]). Fixed in a separate commit so
+pkg-install can actually depend on it.
+
+Next: implement apply(). In rough order: pre-flight pkg-gc scan to
+populate Plan.gc_checks; sum Manifest.payload.size into
+estimated_disk; consume payload bytes through pkg-payload's
+PayloadReader::extract_to under a per-transaction staging directory;
+commit via pkg-state Transaction; dispatch triggers via
+triggers-runner Runner. Crash-recovery + needs-restart + --force
+override after that.
+"""
 
 [blockers]
 internal = []

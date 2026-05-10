@@ -1,0 +1,25 @@
+[package]
+name = "pkg-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Transaction engine for urlinux: plan + apply over resolver, payload, state, gc, and triggers."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+pkg-state = { path = "../pkg-state" }
+pkg-resolve = { path = "../pkg-resolve" }
+pkg-gc = { path = "../pkg-gc" }
+pkg-payload = { path = "../pkg-payload" }
+triggers-core = { path = "../triggers-core" }
+triggers-runner = { path = "../triggers-runner" }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

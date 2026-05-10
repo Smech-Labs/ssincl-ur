@@ -1,0 +1,122 @@
+use std::path::{Path, PathBuf};
+
+use pkg_resolve::{Goal, RepoIndex, Resolver, Selected, StateView};
+use pkg_state::State;
+
+use crate::error::Error;
+use crate::plan::{FetchSpec, Plan};
+use crate::result::TxResult;
+
+/// Transaction engine. Holds the live `pkg-state::State`, a borrowed
+/// `RepoIndex`, and the rootfs path used by the (eventual) GC scanner
+/// and triggers runner.
+///
+/// Lifetime `'r` is the borrow of the repo index; the engine is meant
+/// to be opened, used for one transaction, and dropped.
+pub struct Engine<'r> {
+    state: State,
+    repo: &'r RepoIndex,
+    rootfs: PathBuf,
+}
+
+/// Open an engine rooted at `state_root` (the parent of `installed/`,
+/// `installed.staging/`, `index/`) against the given `repo`. Online
+/// install mode -- triggers and GC scans target `/`.
+pub fn open<'r>(state_root: &Path, repo: &'r RepoIndex) -> Result<Engine<'r>, Error> {
+    Engine::open(state_root, repo, PathBuf::from("/"))
+}
+
+impl<'r> Engine<'r> {
+    /// Open with an explicit rootfs (test harnesses use a tmpdir;
+    /// online install passes `/`).
+    pub fn open(
+        state_root: &Path,
+        repo: &'r RepoIndex,
+        rootfs: PathBuf,
+    ) -> Result<Self, Error> {
+        let state = pkg_state::open(state_root).map_err(|e| Error::state(state_root, e))?;
+        Ok(Self {
+            state,
+            repo,
+            rootfs,
+        })
+    }
+
+    /// Compute a `Plan` for the given goals. Pure: nothing on disk
+    /// changes. The returned plan is reviewable and can be passed to
+    /// `apply` (or discarded).
+    ///
+    /// Scaffold scope: closure + fetch list are real; `gc_checks` and
+    /// `estimated_disk` are placeholders pending the full pkg-gc and
+    /// payload-size integration.
+    pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error> {
+        let view = state_view_from(&self.state);
+        let resolver = Resolver::from_both(self.repo, &view);
+        let closure = resolver.resolve(goals)?;
+        let fetches = derive_fetches(self.repo, &closure);
+        Ok(Plan {
+            closure,
+            fetches,
+            gc_checks: Vec::new(),
+            estimated_disk: 0,
+        })
+    }
+
+    /// Apply a plan: fetch, verify, extract, commit metadata, run
+    /// triggers. Not yet implemented in this scaffold -- the public
+    /// surface is locked, the wiring lands in the next pass.
+    pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
+        let _ = (&self.state, &self.rootfs);
+        Err(Error::NotImplemented(
+            plan.closure.install.len() + plan.closure.remove.len() + plan.closure.upgrade.len(),
+        ))
+    }
+
+    /// Borrow the underlying state -- useful for tests asserting that
+    /// `apply` did not mutate disk on the not-implemented path.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+}
+
+fn state_view_from(state: &State) -> StateView {
+    let manifests = state.list().map(|(_, m)| m.clone());
+    StateView::from_manifests(manifests)
+}
+
+/// Walk the closure and emit one `FetchSpec` per Selected that needs
+/// bytes (installs and the new side of upgrades). Removals don't fetch.
+fn derive_fetches(repo: &RepoIndex, closure: &pkg_resolve::Closure) -> Vec<FetchSpec> {
+    let mut fetches = Vec::with_capacity(closure.install.len() + closure.upgrade.len());
+    for sel in &closure.install {
+        if let Some(spec) = fetch_for(repo, sel) {
+            fetches.push(spec);
+        }
+    }
+    for (_, new) in &closure.upgrade {
+        if let Some(spec) = fetch_for(repo, new) {
+            fetches.push(spec);
+        }
+    }
+    fetches
+}
+
+fn fetch_for(repo: &RepoIndex, selected: &Selected) -> Option<FetchSpec> {
+    let manifest = repo
+        .candidates(&selected.id)
+        .iter()
+        .find(|m| m.package.version == selected.version)?;
+    Some(FetchSpec {
+        selected: selected.clone(),
+        meta_sha256: canonical_sha256_hex(manifest),
+        data_sha256: manifest.payload.sha256.clone(),
+        data_size: manifest.payload.size,
+    })
+}
+
+fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
+    use sha2::Digest;
+    let bytes = pkg_format::canonical_bytes(manifest);
+    let digest = sha2::Sha256::digest(&bytes);
+    hex::encode(digest)
+}

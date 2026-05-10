@@ -1,0 +1,52 @@
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+
+use pkg_format::{
+    Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs,
+    Signature,
+};
+
+pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: sub.into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "11".repeat(32),
+            size: payload_size,
+        },
+        deps: Deps {
+            requires: BTreeMap::new(),
+            provides: BTreeMap::new(),
+            conflicts: BTreeMap::new(),
+        },
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+pub fn provide(mut m: Manifest, key: &str) -> Manifest {
+    m.deps.provides.insert(key.into(), ProvideAttrs::default());
+    m
+}
+
+pub fn requires(mut m: Manifest, key: &str, constraint: &str) -> Manifest {
+    m.deps.requires.insert(key.into(), constraint.into());
+    m
+}

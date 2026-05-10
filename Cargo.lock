@@ -451,6 +451,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-install"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "pkg-format",
+ "pkg-gc",
+ "pkg-payload",
+ "pkg-resolve",
+ "pkg-state",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "triggers-core",
+ "triggers-runner",
+]
+
+[[package]]
 name = "pkg-payload"
 version = "0.0.0"
 dependencies = [
