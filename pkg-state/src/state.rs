@@ -77,22 +77,13 @@ impl State {
 }
 
 fn ensure_dir(path: &Path) -> Result<(), Error> {
-    fs::create_dir_all(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })
+    fs::create_dir_all(path).map_err(|e| Error::io(path, e))
 }
 
 fn check_same_filesystem(a: &Path, b: &Path) -> Result<(), Error> {
     use std::os::unix::fs::MetadataExt;
-    let am = fs::metadata(a).map_err(|e| Error::Io {
-        path: a.to_path_buf(),
-        source: e,
-    })?;
-    let bm = fs::metadata(b).map_err(|e| Error::Io {
-        path: b.to_path_buf(),
-        source: e,
-    })?;
+    let am = fs::metadata(a).map_err(|e| Error::io(a, e))?;
+    let bm = fs::metadata(b).map_err(|e| Error::io(b, e))?;
     if am.dev() != bm.dev() {
         return Err(Error::CrossFilesystem {
             staging: b.to_path_buf(),
@@ -107,18 +98,10 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
     let entries = match fs::read_dir(installed) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-        Err(e) => {
-            return Err(Error::Io {
-                path: installed.to_path_buf(),
-                source: e,
-            });
-        }
+        Err(e) => return Err(Error::io(installed, e)),
     };
     for name_entry in entries {
-        let name_entry = name_entry.map_err(|e| Error::Io {
-            path: installed.to_path_buf(),
-            source: e,
-        })?;
+        let name_entry = name_entry.map_err(|e| Error::io(installed, e))?;
         let name_path = name_entry.path();
         if !name_path.is_dir() {
             continue;
@@ -138,18 +121,10 @@ fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
     let entries = match fs::read_dir(staging) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(Error::Io {
-                path: staging.to_path_buf(),
-                source: e,
-            });
-        }
+        Err(e) => return Err(Error::io(staging, e)),
     };
     for entry in entries {
-        let entry = entry.map_err(|e| Error::Io {
-            path: staging.to_path_buf(),
-            source: e,
-        })?;
+        let entry = entry.map_err(|e| Error::io(staging, e))?;
         let path = entry.path();
         if !path.is_dir() {
             continue;
@@ -189,10 +164,7 @@ fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(
         let id = entry.id();
         let target = installed.join(id.relative_path());
         if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| Error::Io {
-                path: target.clone(),
-                source: e,
-            })?;
+            fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
             if let Some(parent) = target.parent() {
                 fsync_dir(parent)?;
             }
@@ -212,21 +184,12 @@ fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(
         }
         let target = installed.join(&rel);
         if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| Error::Io {
-                path: target.clone(),
-                source: e,
-            })?;
+            fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::Io {
-                path: parent.to_path_buf(),
-                source: e,
-            })?;
+            fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-        fs::rename(&backup, &target).map_err(|e| Error::Io {
-            path: backup.clone(),
-            source: e,
-        })?;
+        fs::rename(&backup, &target).map_err(|e| Error::io(&backup, e))?;
         if let Some(parent) = target.parent() {
             fsync_dir(parent)?;
         }
@@ -235,10 +198,28 @@ fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(
 }
 
 fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
-    fs::remove_dir_all(txn_dir).map_err(|e| Error::Io {
-        path: txn_dir.to_path_buf(),
-        source: e,
-    })
+    fs::remove_dir_all(txn_dir).map_err(|e| Error::io(txn_dir, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_all_returns_empty_for_missing_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let result = load_all(&missing).expect("missing dir is treated as empty");
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn recover_orphan_txns_is_noop_for_missing_staging_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let installed = tmp.path().join("installed-stub");
+        recover_orphan_txns(&missing, &installed).expect("missing staging dir is a no-op");
+    }
 }
 
 fn walk_subpkgs(
@@ -248,14 +229,8 @@ fn walk_subpkgs(
 ) -> Result<(), Error> {
     let manifest_path = cursor.join(MANIFEST_FILE);
     if manifest_path.is_file() {
-        let bytes = fs::read(&manifest_path).map_err(|e| Error::Io {
-            path: manifest_path.clone(),
-            source: e,
-        })?;
-        let manifest = pkg_format::parse(&bytes).map_err(|e| Error::Parse {
-            path: manifest_path.clone(),
-            source: e,
-        })?;
+        let bytes = fs::read(&manifest_path).map_err(|e| Error::io(&manifest_path, e))?;
+        let manifest = pkg_format::parse(&bytes).map_err(|e| Error::parse(&manifest_path, e))?;
         let id = PackageId::from_manifest(&manifest);
         out.insert(id, manifest);
         // Don't return: a multi-installable package's variants live in
@@ -264,14 +239,8 @@ fn walk_subpkgs(
         //   kernel/main/6.1.0-1/manifest.toml (variant, deeper)
         // are both valid simultaneously and the walker must find both.
     }
-    for entry in fs::read_dir(cursor).map_err(|e| Error::Io {
-        path: cursor.to_path_buf(),
-        source: e,
-    })? {
-        let entry = entry.map_err(|e| Error::Io {
-            path: cursor.to_path_buf(),
-            source: e,
-        })?;
+    for entry in fs::read_dir(cursor).map_err(|e| Error::io(cursor, e))? {
+        let entry = entry.map_err(|e| Error::io(cursor, e))?;
         let path = entry.path();
         if path.is_dir() {
             walk_subpkgs(name_root, &path, out)?;

@@ -25,10 +25,7 @@ impl<'a> Transaction<'a> {
         let txn_dir = state
             .staging_dir()
             .join(format!("txn-{}-{}", std::process::id(), n));
-        fs::create_dir_all(&txn_dir).map_err(|e| Error::Io {
-            path: txn_dir.clone(),
-            source: e,
-        })?;
+        fs::create_dir_all(&txn_dir).map_err(|e| Error::io(&txn_dir, e))?;
         Ok(Self {
             state,
             txn_dir,
@@ -39,19 +36,14 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn add(&mut self, manifest: Manifest) -> Result<(), Error> {
-        if self.finished {
-            return Err(Error::TransactionFinished);
-        }
         let id = PackageId::from_manifest(&manifest);
         if self.adds.contains_key(&id) {
             return Err(Error::AlreadyStaged(id));
         }
+        self.check_no_mode_conflict(&id)?;
 
         let staged_pkg_dir = self.txn_dir.join("add").join(id.relative_path());
-        fs::create_dir_all(&staged_pkg_dir).map_err(|e| Error::Io {
-            path: staged_pkg_dir.clone(),
-            source: e,
-        })?;
+        fs::create_dir_all(&staged_pkg_dir).map_err(|e| Error::io(&staged_pkg_dir, e))?;
 
         let manifest_path = staged_pkg_dir.join(MANIFEST_FILE);
         let bytes = pkg_format::canonical_bytes(&manifest);
@@ -61,11 +53,35 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    pub fn remove(&mut self, id: &PackageId) -> Result<(), Error> {
-        if self.finished {
-            return Err(Error::TransactionFinished);
+    // A given (name, subpkg) is either always single-instance (variant=None)
+    // or always multi-installable (variant=Some). Per docs/design/install.md
+    // the mode is a per-package property; mixing modes would commit two
+    // manifests at colliding paths and is invalid by design. Reject here
+    // rather than letting commit fail with an opaque rename collision.
+    fn check_no_mode_conflict(&self, id: &PackageId) -> Result<(), Error> {
+        let existing = self
+            .state
+            .list()
+            .map(|(eid, _)| eid)
+            .chain(self.adds.keys())
+            .find(|eid| {
+                eid.name == id.name
+                    && eid.subpkg == id.subpkg
+                    && eid.variant.is_some() != id.variant.is_some()
+            });
+        if let Some(eid) = existing {
+            return Err(Error::ModeConflict {
+                name: id.name.clone(),
+                subpkg: id.subpkg.clone(),
+                existing: mode_label(&eid.variant),
+                attempted: mode_label(&id.variant),
+            });
         }
-        if !self.state.get(id).is_some() {
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &PackageId) -> Result<(), Error> {
+        if self.state.get(id).is_none() {
             return Err(Error::NotInstalled(id.clone()));
         }
         self.removes.insert(id.clone(), ());
@@ -73,9 +89,6 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn commit(mut self) -> Result<(), Error> {
-        if self.finished {
-            return Err(Error::TransactionFinished);
-        }
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
@@ -94,7 +107,7 @@ impl<'a> Transaction<'a> {
         maybe_crash_at("after-plan-write");
 
         let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
+        let record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
             if let Some(parent) = p.parent() {
                 dirs.insert(parent.to_path_buf());
             }
@@ -105,15 +118,9 @@ impl<'a> Transaction<'a> {
             let target = installed.join(id.relative_path());
             let backup = backup_root.join(id.relative_path());
             if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent).map_err(|e| Error::Io {
-                    path: parent.to_path_buf(),
-                    source: e,
-                })?;
+                fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
             }
-            fs::rename(&target, &backup).map_err(|e| Error::Io {
-                path: target.clone(),
-                source: e,
-            })?;
+            fs::rename(&target, &backup).map_err(|e| Error::io(&target, e))?;
             record_parent(&mut dirs_to_fsync, &target);
             record_parent(&mut dirs_to_fsync, &backup);
             applied_removes.push(id.clone());
@@ -126,15 +133,9 @@ impl<'a> Transaction<'a> {
             let staged = self.txn_dir.join("add").join(id.relative_path());
             let target = installed.join(id.relative_path());
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| Error::Io {
-                    path: parent.to_path_buf(),
-                    source: e,
-                })?;
+                fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
             }
-            fs::rename(&staged, &target).map_err(|e| Error::Io {
-                path: target.clone(),
-                source: e,
-            })?;
+            fs::rename(&staged, &target).map_err(|e| Error::io(&target, e))?;
             record_parent(&mut dirs_to_fsync, &staged);
             record_parent(&mut dirs_to_fsync, &target);
             applied_adds.push(id.clone());
@@ -174,13 +175,8 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn rollback(mut self) -> Result<(), Error> {
-        if self.finished {
-            return Err(Error::TransactionFinished);
-        }
-        fs::remove_dir_all(&self.txn_dir).map_err(|e| Error::Io {
-            path: self.txn_dir.clone(),
-            source: e,
-        })?;
+        let txn_dir = self.txn_dir.clone();
+        fs::remove_dir_all(&txn_dir).map_err(|e| Error::io(&txn_dir, e))?;
         self.finished = true;
         Ok(())
     }
@@ -194,31 +190,23 @@ impl Drop for Transaction<'_> {
     }
 }
 
+fn mode_label(variant: &Option<String>) -> String {
+    match variant {
+        Some(v) => format!("multi-installable ({v})"),
+        None => "single-instance".to_string(),
+    }
+}
+
 fn write_file_durably(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut f = File::create(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    f.write_all(bytes).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    f.sync_all().map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let mut f = File::create(path).map_err(|e| Error::io(path, e))?;
+    f.write_all(bytes).map_err(|e| Error::io(path, e))?;
+    f.sync_all().map_err(|e| Error::io(path, e))?;
     Ok(())
 }
 
 pub(crate) fn fsync_dir(path: &Path) -> Result<(), Error> {
-    let f = File::open(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    f.sync_all().map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let f = File::open(path).map_err(|e| Error::io(path, e))?;
+    f.sync_all().map_err(|e| Error::io(path, e))?;
     Ok(())
 }
 

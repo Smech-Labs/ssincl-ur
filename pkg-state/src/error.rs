@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +25,32 @@ pub enum Error {
     #[error("package {0} already staged in this transaction")]
     AlreadyStaged(crate::PackageId),
 
+    #[error(
+        "package {name}/{subpkg} cannot mix single-instance and multi-installable modes (existing variant: {existing}, attempted: {attempted})"
+    )]
+    ModeConflict {
+        name: String,
+        subpkg: String,
+        existing: String,
+        attempted: String,
+    },
+
     #[error("transaction already finished")]
     TransactionFinished,
+}
+
+impl Error {
+    pub(crate) fn io(path: &Path, source: std::io::Error) -> Self {
+        Error::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    pub(crate) fn parse(path: &Path, source: pkg_format::Error) -> Self {
+        Error::Parse {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
 }

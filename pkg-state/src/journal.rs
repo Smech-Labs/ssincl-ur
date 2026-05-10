@@ -47,46 +47,29 @@ impl From<&PackageId> for PlanEntry {
 impl Plan {
     pub(crate) fn write_durably(&self, path: &Path) -> Result<(), Error> {
         let s = toml::to_string(self).expect("plan serialization is total");
-        let mut f = File::create(path).map_err(|e| Error::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        f.write_all(s.as_bytes()).map_err(|e| Error::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        f.sync_all().map_err(|e| Error::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
+        let mut f = File::create(path).map_err(|e| Error::io(path, e))?;
+        f.write_all(s.as_bytes()).map_err(|e| Error::io(path, e))?;
+        f.sync_all().map_err(|e| Error::io(path, e))?;
         Ok(())
     }
 
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
-        let bytes = fs::read(path).map_err(|e| Error::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        let s = std::str::from_utf8(&bytes).map_err(|_| Error::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "plan is not utf-8"),
-        })?;
-        toml::from_str(s).map_err(|_| Error::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "plan is not valid toml"),
-        })
+        let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+        let s = std::str::from_utf8(&bytes).map_err(|_| invalid_data(path, "plan is not utf-8"))?;
+        toml::from_str(s).map_err(|_| invalid_data(path, "plan is not valid toml"))
     }
+}
+
+fn invalid_data(path: &Path, msg: &'static str) -> Error {
+    Error::io(
+        path,
+        std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+    )
 }
 
 pub(crate) fn write_applied_marker(txn_dir: &Path) -> Result<(), Error> {
     let path = txn_dir.join(APPLIED_MARKER);
-    let mut f = File::create(&path).map_err(|e| Error::Io {
-        path: path.clone(),
-        source: e,
-    })?;
-    f.sync_all().map_err(|e| Error::Io {
-        path: path.clone(),
-        source: e,
-    })?;
+    let f = File::create(&path).map_err(|e| Error::io(&path, e))?;
+    f.sync_all().map_err(|e| Error::io(&path, e))?;
     Ok(())
 }
