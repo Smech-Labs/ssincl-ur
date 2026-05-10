@@ -34,12 +34,45 @@ pub enum Goal {
     Hold(PackageId),
 }
 
+pub struct Selected {
+    pub id: PackageId,
+    pub version: String,
+}
+
 pub struct Closure {
-    pub install: Vec<PackageId>,
-    pub remove: Vec<PackageId>,
-    pub upgrade: Vec<(PackageId, PackageId)>,
+    pub install: Vec<Selected>,
+    pub remove: Vec<Selected>,
+    pub upgrade: Vec<(Selected, Selected)>,  // (from, to)
 }
 ```
+
+### Goal semantics for multi-installable packages
+
+A package with `multi_installable.enabled = true` (kernels, gcc, jdk,
+etc.) may have several versions in state at the same time. The
+resolver treats those instances independently:
+
+- `Goal::Install(spec)`: if the selected candidate is multi-installable
+  and a different version is already installed, the candidate is
+  added alongside the existing instance(s). The existing instances are
+  not displaced; the closure reports the new candidate in `install`,
+  not `upgrade`.
+- `Goal::Remove(id)`: removes every installed instance of `id`. For
+  single-installable packages this is at most one; for multi-installable
+  it is all of them. Each removed instance appears in `closure.remove`
+  with its own version. Targeting one specific version of a
+  multi-installable package is a future API extension.
+- `Goal::Upgrade(id)`: installs the highest higher-than-installed
+  candidate. For single-installable packages this replaces the
+  installed version (an `upgrade` entry). For multi-installable
+  packages it adds the new version alongside the existing ones (an
+  `install` entry) -- exactly like an `Install` goal whose constraint
+  selected the same candidate.
+- `Goal::Hold(id)`: pins every installed instance of `id`. No upgrades
+  or removes of any instance may proceed while the hold is in effect.
+
+Closures are deterministic. `install`, `remove`, and `upgrade` are
+sorted by `Selected` (id then version).
 
 ## Key invariants
 
