@@ -47,6 +47,20 @@ pub fn manifest(name: &str, subpkg: &str, files: Vec<FileEntry>) -> Manifest {
     }
 }
 
+pub fn multi_installable_manifest(
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    release: u32,
+    files: Vec<FileEntry>,
+) -> Manifest {
+    let mut m = manifest(name, subpkg, files);
+    m.package.version = version.into();
+    m.package.release = release;
+    m.multi_installable.enabled = true;
+    m
+}
+
 pub fn regular(path: &str) -> FileEntry {
     FileEntry::Regular(RegularFile {
         path: path.into(),

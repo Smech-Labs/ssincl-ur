@@ -187,7 +187,7 @@ fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(
     // txn's adds." If installed/ doesn't have it, no-op.
     for entry in &plan.adds {
         let id = entry.id();
-        let target = installed.join(&id.name).join(&id.subpkg);
+        let target = installed.join(id.relative_path());
         if target.exists() {
             fs::remove_dir_all(&target).map_err(|e| Error::Io {
                 path: target.clone(),
@@ -205,11 +205,12 @@ fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(
     let backup_root = txn_dir.join("backup");
     for entry in &plan.removes {
         let id = entry.id();
-        let backup = backup_root.join(&id.name).join(&id.subpkg);
+        let rel = id.relative_path();
+        let backup = backup_root.join(&rel);
         if !backup.is_dir() {
             continue;
         }
-        let target = installed.join(&id.name).join(&id.subpkg);
+        let target = installed.join(&rel);
         if target.exists() {
             fs::remove_dir_all(&target).map_err(|e| Error::Io {
                 path: target.clone(),
@@ -257,7 +258,11 @@ fn walk_subpkgs(
         })?;
         let id = PackageId::from_manifest(&manifest);
         out.insert(id, manifest);
-        return Ok(());
+        // Don't return: a multi-installable package's variants live in
+        // sibling subdirectories one level deeper, e.g.
+        //   kernel/main/manifest.toml         (single-instance, this entry)
+        //   kernel/main/6.1.0-1/manifest.toml (variant, deeper)
+        // are both valid simultaneously and the walker must find both.
     }
     for entry in fs::read_dir(cursor).map_err(|e| Error::Io {
         path: cursor.to_path_buf(),

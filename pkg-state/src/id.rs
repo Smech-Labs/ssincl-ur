@@ -1,9 +1,15 @@
+use std::path::PathBuf;
+
 use pkg_format::Manifest;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackageId {
     pub name: String,
     pub subpkg: String,
+    // Some("<version>-<release>") for multi-installable packages, None
+    // for single-instance. Discriminates concurrent installs (e.g.
+    // kernel-6.1 vs kernel-6.2) without colliding on the file layout.
+    pub variant: Option<String>,
 }
 
 impl PackageId {
@@ -11,16 +17,54 @@ impl PackageId {
         Self {
             name: name.into(),
             subpkg: subpkg.into(),
+            variant: None,
+        }
+    }
+
+    pub fn with_variant(
+        name: impl Into<String>,
+        subpkg: impl Into<String>,
+        variant: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            variant: Some(variant.into()),
         }
     }
 
     pub fn from_manifest(m: &Manifest) -> Self {
-        Self::new(&m.package.name, &m.package.subpkg)
+        let variant = if m.multi_installable.enabled {
+            Some(format!("{}-{}", m.package.version, m.package.release))
+        } else {
+            None
+        };
+        Self {
+            name: m.package.name.clone(),
+            subpkg: m.package.subpkg.clone(),
+            variant,
+        }
+    }
+
+    // The relative directory path under installed/ (and under
+    // staging/<txn>/add/, staging/<txn>/backup/) where this package's
+    // manifest.toml lives. Single-instance: <name>/<subpkg>.
+    // Multi-installable: <name>/<subpkg>/<variant>.
+    pub(crate) fn relative_path(&self) -> PathBuf {
+        let mut p = PathBuf::from(&self.name);
+        p.push(&self.subpkg);
+        if let Some(v) = &self.variant {
+            p.push(v);
+        }
+        p
     }
 }
 
 impl std::fmt::Display for PackageId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.name, self.subpkg)
+        match &self.variant {
+            Some(v) => write!(f, "{}/{}/{}", self.name, self.subpkg, v),
+            None => write!(f, "{}/{}", self.name, self.subpkg),
+        }
     }
 }

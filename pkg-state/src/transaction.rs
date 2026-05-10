@@ -47,7 +47,7 @@ impl<'a> Transaction<'a> {
             return Err(Error::AlreadyStaged(id));
         }
 
-        let staged_pkg_dir = self.txn_dir.join("add").join(&id.name).join(&id.subpkg);
+        let staged_pkg_dir = self.txn_dir.join("add").join(id.relative_path());
         fs::create_dir_all(&staged_pkg_dir).map_err(|e| Error::Io {
             path: staged_pkg_dir.clone(),
             source: e,
@@ -102,8 +102,8 @@ impl<'a> Transaction<'a> {
 
         let mut applied_removes = Vec::new();
         for id in self.removes.keys() {
-            let target = installed.join(&id.name).join(&id.subpkg);
-            let backup = backup_root.join(&id.name).join(&id.subpkg);
+            let target = installed.join(id.relative_path());
+            let backup = backup_root.join(id.relative_path());
             if let Some(parent) = backup.parent() {
                 fs::create_dir_all(parent).map_err(|e| Error::Io {
                     path: parent.to_path_buf(),
@@ -123,8 +123,8 @@ impl<'a> Transaction<'a> {
 
         let mut applied_adds = Vec::new();
         for id in self.adds.keys() {
-            let staged = self.txn_dir.join("add").join(&id.name).join(&id.subpkg);
-            let target = installed.join(&id.name).join(&id.subpkg);
+            let staged = self.txn_dir.join("add").join(id.relative_path());
+            let target = installed.join(id.relative_path());
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| Error::Io {
                     path: parent.to_path_buf(),

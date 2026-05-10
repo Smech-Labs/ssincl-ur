@@ -1,10 +1,45 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-state.md"
-progress_pct = 70
+progress_pct = 80
 last_updated = "2026-05-10"
 notes = """
-2026-05-10 (latest): MVP perf gate exercised + scaled invariant test.
+2026-05-10 (latest): multi-installable package support.
+
+PackageId gained variant: Option<String>. PackageId::from_manifest
+sets it to \"<version>-<release>\" when the manifest's
+multi_installable.enabled flag is true; None otherwise. New
+PackageId::with_variant constructor; Display formats as
+name/subpkg/variant for multi, name/subpkg for single.
+
+On-disk layout: single-instance packages live at
+installed/<name>/<subpkg>/manifest.toml as before; multi-installable
+variants live at installed/<name>/<subpkg>/<variant>/manifest.toml.
+Two builds of the same name+subpkg can coexist as long as both are
+tagged multi-installable=true and have distinct version-release
+discriminators. transaction.rs and state.rs now use
+PackageId::relative_path() everywhere a path is composed from an id.
+
+Walker change: walk_subpkgs no longer stops at the first manifest.toml
+it finds; it falls through to recurse into siblings so the variants
+under <name>/<subpkg>/<variant>/ are discovered alongside any
+single-instance manifest at <name>/<subpkg>/. This keeps the per-
+PackageId iteration well-defined.
+
+journal.rs PlanEntry gained an optional variant field
+(skip_serializing_if for clean plan.toml on single-instance txns), so
+recovery preserves identity through plan-based rollback.
+
+Out of scope: a single-instance and a multi-installable variant
+sharing the same (name, subpkg) is not supported. Per
+docs/design/install.md, the multi_installable flag is a per-package
+property; mixing modes for one package is invalid. The commit-time
+rename collision that would surface this is documented in
+tests/multi_installable.rs.
+
+12 unit + 4 crash + 4 multi-installable + 1 proptest tests all pass.
+
+2026-05-10: MVP perf gate exercised + scaled invariant test.
 
   * tests/perf.rs::open_5k_packages_under_one_second is a #[ignore]
     benchmark that creates 5000 manifests, commits them, then times
@@ -78,8 +113,11 @@ commit/rollback with atomic rename + plan.toml + applied marker, in-
 memory path index, fsync of parent dirs on commit, end-to-end recovery
 for any mid-commit kill point.
 
-TODO:
-  * multi-installable handling
+TODO (post-MVP):
+  * coverage measurement: cargo llvm-cov to confirm >=90%
+  * cargo-mutants run to confirm >=80% mutation kill rate
+  * detect single + multi mode conflict at txn.add() time and reject
+    with a clear error rather than failing at commit
 """
 
 [blockers]

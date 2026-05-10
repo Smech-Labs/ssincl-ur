@@ -21,11 +21,16 @@ pub(crate) struct Plan {
 pub(crate) struct PlanEntry {
     pub name: String,
     pub subpkg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 impl PlanEntry {
     pub(crate) fn id(&self) -> PackageId {
-        PackageId::new(&self.name, &self.subpkg)
+        match &self.variant {
+            Some(v) => PackageId::with_variant(&self.name, &self.subpkg, v),
+            None => PackageId::new(&self.name, &self.subpkg),
+        }
     }
 }
 
@@ -34,6 +39,7 @@ impl From<&PackageId> for PlanEntry {
         Self {
             name: id.name.clone(),
             subpkg: id.subpkg.clone(),
+            variant: id.variant.clone(),
         }
     }
 }
