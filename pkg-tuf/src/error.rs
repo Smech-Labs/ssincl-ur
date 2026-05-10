@@ -111,4 +111,10 @@ pub enum Error {
         trusted: u64,
         candidate: u64,
     },
+
+    #[error("target length mismatch: declared {expected}, got {got}")]
+    TargetLengthMismatch { expected: u64, got: u64 },
+
+    #[error("target {algorithm} hash mismatch")]
+    TargetHashMismatch { algorithm: String },
 }

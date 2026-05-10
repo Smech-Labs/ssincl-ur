@@ -20,10 +20,9 @@
 
 use std::collections::BTreeMap;
 
-use sha2::Digest;
-
 use crate::Error;
 use crate::envelope::Signed;
+use crate::hashes;
 use crate::role::{MetaFile, Root, Snapshot, Targets, Timestamp};
 use crate::sign::verify_role;
 
@@ -109,10 +108,10 @@ fn check_meta_binding(
         });
     }
 
-    if let Some(hashes) = &entry.hashes {
-        for (alg, expected_hex) in hashes {
-            let actual_hex = compute_hash(alg, child_bytes)?;
-            if !constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes()) {
+    if let Some(hash_map) = &entry.hashes {
+        for (alg, expected_hex) in hash_map {
+            let actual_hex = hashes::compute(alg, child_bytes)?;
+            if !hashes::eq_constant_time(actual_hex.as_bytes(), expected_hex.as_bytes()) {
                 return Err(Error::MetaHashMismatch {
                     role: parent_role,
                     filename: child_filename,
@@ -122,25 +121,4 @@ fn check_meta_binding(
         }
     }
     Ok(())
-}
-
-fn compute_hash(alg: &str, bytes: &[u8]) -> Result<String, Error> {
-    match alg {
-        "sha256" => {
-            let h = sha2::Sha256::digest(bytes);
-            Ok(hex::encode(h))
-        }
-        other => Err(Error::UnsupportedHashAlgorithm(other.to_string())),
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
