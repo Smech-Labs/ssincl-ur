@@ -6,7 +6,7 @@ members = ["autobuilder-classify", "compose-core", "pkg-build", "pkg-format", "p
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-authors = ["Auke Kok <auke@foo-projects.org>"]
+authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 
 [workspace.dependencies]
