@@ -1,62 +1,54 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 30
+progress_pct = 45
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: run() lands as a minimal end-to-end runner.
+2026-05-11: BuildOutput.files now populated by a deterministic staging
+walk; back-to-back byte-compare lands as the seed for the
+reproducibility-as-CI-gate harness.
 
-Public entry point pkg_build::run(plan, staging) -> BuildOutput now
-implemented. Each command phase dispatches through
-pkg_sandbox::spawn_command using a per-phase SandboxSpec; stdout and
-stderr are concatenated into BuildOutput.log behind a "=== phase: N ==="
-banner. Phase::Lua returns Error::LuaUnimplemented (gate stays on
-pkg-lua).
+After all phases complete, run() walks the staging tree and emits
+pkg_format::FileEntry per entry:
+- Regular: path normalized as /<rel>, mode masked to 0o7777, sha256 as
+  64-char lowercase hex over the file contents, size as u64.
+- Symlink: link target captured verbatim via read_link (no following).
+- Directory: path + mode (0o7777-masked); descendants emitted after
+  the directory itself.
 
-Reproducibility-friendly env composition: canonical_base_env() returns
-LANG=C.UTF-8, TZ=UTC, PATH=/usr/bin:/bin. merge_env layers plan.env on
-top with overlay-wins-for-shared-keys semantics. SOURCE_DATE_EPOCH is
-required in plan.env; absence is Error::MissingSourceDateEpoch.
-BuildOutput.env_hash is a SHA-256 over the sorted, NUL-separated
-canonical+plan env -- deterministic and order-independent, proven by
-unit + integration test.
+Walk is deterministic: each directory listing is sorted before
+descent, and the final Vec<FileEntry> is sorted by path. Hardlinks are
+not detected -- pkg-payload deduplicates by sha256 downstream. Special
+files (block/char devices, fifos, sockets) are rejected with
+Error::UnsupportedFileType { path, mode } so a build that accidentally
+produces one fails loudly rather than silently shipping a manifest
+that omits it.
 
-Phase-specific tightening: effective_net_for_phase() clamps Build,
-Check, and Install to NetMode::None regardless of plan.net; Configure
-and Lua get plan.net verbatim (so configure can opt into Loopback for
-the autoconf macros that need it). Install phase additionally gets
-DESTDIR=<staging> injected on top of plan.env -- the staging directory
-is the runner's contract, not the plan's.
+Three new error variants surface walk failures: StagingWalk { path,
+source } wraps the underlying io::Error with the path that produced
+it; StagingEscapedRoot guards strip_prefix; NonUtf8Path rejects paths
+that aren't valid UTF-8 (pkg-format paths are String).
 
-Sandbox profile per phase (today): SyscallProfile::Build, fs_allow =
-[/usr RX, /etc RO, /proc RW, /tmp RW, source_tree RW, staging RW],
-working_dir = source_tree, uid_map = current user -> root inside,
-30-minute per-phase timeout. These defaults are deliberately coarse;
-per-phase tuning (e.g. Check phase RO source tree) is a future
-refinement.
-
-Tests:
-- 28 unit tests (12 plan validation + 9 canonical env / hash + 7
-  run-time guards & per-phase NetMode tightening).
-- 4 real-kernel integration tests in tests/run.rs gated by
-  unprivileged-userns availability (same skip pattern as pkg-sandbox
-  and triggers-runner): /bin/true under Build phase succeeds;
-  /bin/false surfaces PhaseFailed { phase: \"build\", .. }; Install
-  phase observes DESTDIR == staging; env_hash matches across two
-  back-to-back runs with reordered plan.env (the building block for
-  the reproducibility-as-CI-gate harness).
+Tests: 36 unit (8 new for staging walk: empty tree, regular file
+hex-sha256 with KAT 'hello\\n', symlink not followed, directory mode
+masking, sorted output, repeated-run stability, unsupported-file-type
+rejection via UnixListener, regular-file mode masking). 6 real-kernel
+integration tests in tests/run.rs (2 new: Install phase writes
+/usr/bin/greet + symlink hi -> greet and the walk captures all four
+entries with correct mode/sha256/target; two back-to-back Install runs
+produce identical files vectors AND identical env_hash -- the
+N-times-byte-identical contract on a 1-file install).
 
 Not yet:
-- Staging tree walk into BuildOutput.files (regular/symlink/directory
-  FileEntry emission with sha256 over file contents).
-- Full reproducibility-as-CI-gate test: rebuild N times, byte-compare
-  installed staging tree. Currently we only compare env_hash, which is
-  necessary but not sufficient.
+- Full reproducibility-as-CI-gate harness lifted into test-repro
+  (multi-N runs, distinct hosts, CI enforcement). Today the test
+  proves the property holds for N=2 on the dev host.
 - Phase::Lua execution -- blocked on pkg-lua.
 - BuildPlan.validate forbidding plan.env from overriding canonical
-  keys or DESTDIR.
+  keys or DESTDIR (today's rule is overlay-wins, documented).
 - Per-phase profile differentiation (Check RO source, Install drops
   /usr write etc.).
+- Hardlink detection (deferred to pkg-payload).
 """
 
 [blockers]

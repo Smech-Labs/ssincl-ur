@@ -7,6 +7,7 @@ use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_en
 use crate::error::Error;
 use crate::output::{BuildOutput, EnvHash};
 use crate::plan::{BuildPlan, Phase};
+use crate::staging::walk_staging;
 use crate::uid::current_user_to_root;
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -16,9 +17,8 @@ const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Each command phase runs in a fresh sandbox. `Phase::Lua` is rejected
 /// at runtime until `pkg-lua` is implemented. Returns once every phase
 /// has completed successfully; the first failing phase aborts the run.
-///
-/// `BuildOutput.files` is currently empty: the staging-tree walk that
-/// produces it lives in a future commit.
+/// After all phases finish, the staging tree is walked deterministically
+/// and emitted into `BuildOutput.files` for manifest generation.
 pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
     plan.validate()?;
     if !staging.is_absolute() {
@@ -58,9 +58,11 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         }
     }
 
+    let files = walk_staging(staging)?;
+
     Ok(BuildOutput {
         staging: staging.to_path_buf(),
-        files: Vec::new(),
+        files,
         log,
         env_hash: env_h,
     })

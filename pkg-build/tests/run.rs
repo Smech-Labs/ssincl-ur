@@ -50,7 +50,10 @@ fn build_phase_running_true_succeeds() {
     };
     let out = run(plan, &staging).expect("run should succeed");
     assert_eq!(out.staging, staging);
-    assert!(out.files.is_empty(), "staging walk not yet implemented");
+    assert!(
+        out.files.is_empty(),
+        "/usr/bin/true does not populate staging, expected no files"
+    );
     assert_eq!(out.env_hash.0.len(), 32);
     assert_ne!(out.env_hash.0, [0u8; 32]);
     assert!(
@@ -92,6 +95,83 @@ fn nonzero_exit_surfaces_phase_failed() {
         Err(pkg_build::Error::PhaseFailed { phase, .. }) => assert_eq!(phase, "build"),
         other => panic!("expected PhaseFailed(build), got {other:?}"),
     }
+}
+
+#[test]
+fn install_phase_populates_staging_and_walk_captures_it() {
+    skip_unless_userns!();
+    let (_keep, source_tree, staging) = fresh_tree();
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![Phase::Install(
+            Command::new("/usr/bin/sh").arg("-c").arg(
+                "mkdir -p $DESTDIR/usr/bin && \
+                 printf 'hello\\n' > $DESTDIR/usr/bin/greet && \
+                 chmod 0755 $DESTDIR/usr/bin/greet && \
+                 ln -s greet $DESTDIR/usr/bin/hi",
+            ),
+        )],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+    };
+    let out = run(plan, &staging).expect("install should succeed");
+    let paths: Vec<&str> = out.files.iter().map(|e| e.path()).collect();
+    assert_eq!(paths, vec!["/usr", "/usr/bin", "/usr/bin/greet", "/usr/bin/hi"]);
+
+    let greet = out
+        .files
+        .iter()
+        .find_map(|e| match e {
+            pkg_format::FileEntry::Regular(r) if r.path == "/usr/bin/greet" => Some(r),
+            _ => None,
+        })
+        .expect("regular file /usr/bin/greet");
+    assert_eq!(greet.size, 6);
+    assert_eq!(greet.mode, 0o755);
+    assert_eq!(
+        greet.sha256,
+        "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+    );
+
+    let hi = out
+        .files
+        .iter()
+        .find_map(|e| match e {
+            pkg_format::FileEntry::Symlink(s) if s.path == "/usr/bin/hi" => Some(s),
+            _ => None,
+        })
+        .expect("symlink /usr/bin/hi");
+    assert_eq!(hi.target, "greet");
+}
+
+#[test]
+fn back_to_back_install_runs_byte_compare_files_and_env_hash() {
+    skip_unless_userns!();
+    fn run_once() -> pkg_build::BuildOutput {
+        let dir = tempfile::tempdir().unwrap();
+        let source_tree = dir.path().join("src");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&source_tree).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![Phase::Install(
+                Command::new("/usr/bin/sh").arg("-c").arg(
+                    "mkdir -p $DESTDIR/usr/share && \
+                     printf 'fixed bytes\\n' > $DESTDIR/usr/share/data",
+                ),
+            )],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, &staging).unwrap();
+        std::mem::forget(dir);
+        out
+    }
+    let a = run_once();
+    let b = run_once();
+    assert_eq!(a.env_hash, b.env_hash);
+    assert_eq!(a.files, b.files, "files vector must be byte-identical");
 }
 
 #[test]

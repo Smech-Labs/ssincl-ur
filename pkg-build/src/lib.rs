@@ -20,6 +20,7 @@ mod error;
 mod output;
 mod plan;
 mod run;
+mod staging;
 mod uid;
 
 pub use error::Error;

@@ -36,4 +36,18 @@ pub enum Error {
         phase: &'static str,
         status: ExitStatus,
     },
+    #[error("staging walk failed at {path:?}: {source}")]
+    StagingWalk {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("staging entry {entry:?} is not under staging root {root:?}")]
+    StagingEscapedRoot { root: PathBuf, entry: PathBuf },
+    #[error("path is not valid UTF-8: {0:?}")]
+    NonUtf8Path(PathBuf),
+    #[error("symlink {0:?} has an empty target")]
+    EmptySymlinkTarget(PathBuf),
+    #[error("unsupported file type at {path:?} (st_mode = {mode:#o})")]
+    UnsupportedFileType { path: PathBuf, mode: u32 },
 }
