@@ -62,3 +62,13 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_tuf::Signed::<Root>::parse on TUF root metadata bytes (parser only; signature verification is a separate slow path)."
+
+[[harness]]
+id              = "pkg-payload-open"
+crate           = "harnesses/pkg-payload-open"
+target          = "open_payload"
+seed_corpus     = "harnesses/pkg-payload-open/seed_corpus/open_payload"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_payload::open(reader, &manifest).verify_only() over adversarial tar.zst bytes paired with a fixed reference manifest (03-symlink fixture; regular + symlink + symlink). Exercises zstd decode, tar parse, per-file SHA-256 streaming, and path-safety / size-bound rejections."

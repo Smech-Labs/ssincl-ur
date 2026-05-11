@@ -1,9 +1,63 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
-progress_pct = 65
-last_updated = "2026-05-10"
+progress_pct = 75
+last_updated = "2026-05-11"
 notes = """
+2026-05-11: pkg-payload-open harness added. Fifth harness; first one
+that fuzzes a streaming pipeline rather than a single-shot parser.
+
+  harnesses/pkg-payload-open/
+    Cargo.toml                       (path deps on ../../../pkg-payload
+                                      and ../../../pkg-format)
+    src/lib.rs                       (empty)
+    tests/open_payload.rs            (#[test] fn open_payload calling
+                                      pkg_payload::open(cursor, &m).verify_only()
+                                      inside bolero::check!().for_each)
+    fixtures/manifest.toml           (symlink into ../../../../test-corpus/
+                                      manifests/happy/03-symlink.toml --
+                                      include_bytes!()'d at compile time,
+                                      pkg_format::parse'd once at test entry)
+    seed_corpus/open_payload/        (9 symlinks into ../../../../../test-corpus/payloads/
+                                      happy/: 3 vectors -- empty, single-file,
+                                                            multi-file-symlink
+                                      tampered/: 3 vectors -- zst mid-flip,
+                                                              bad magic,
+                                                              content mutation
+                                      truncated/: 3 vectors -- zst, tar, empty)
+
+Why a fixed reference manifest, not fuzzed in tandem: in production the
+manifest arrives via the signed metadata pipeline (pkg-tuf -> pkg-sign ->
+pkg-format), so it is trusted by the time pkg-payload sees it. The
+adversarial surface for pkg-payload is the .pkg-data blob alone. The
+03-symlink fixture pairs three file kinds (regular + two symlinks) so the
+happy path exercises SHA-256 streaming, the symlink target check, and
+the by-path -> manifest correspondence map; mismatched inputs traverse
+the size-mismatch, missing-tar-entry, extra-tar-entry, path-safety, and
+zstd / tar error paths.
+
+Verified end-to-end on this host (Fedora 43, rustup-managed rustc 1.95.0,
+cargo-bolero 0.13.4, AFL++ 2.57b):
+  cargo test open_payload                          1s rng, ok.
+  cargo bolero test open_payload                   libfuzzer-mode replay
+    --corpus-dir seed_corpus/open_payload          + property fuzz,
+    --rustc-bootstrap                              ~667k execs in 120s,
+                                                   0 crashes, cov 501.
+  cargo bolero test open_payload --engine afl      AFL coverage-guided,
+    --rustc-bootstrap                              498k execs / 59 paths /
+    --corpus-dir /tmp/afl-input-pkg-payload        2 queue cycles in ~90s,
+    --engine-args=-m --engine-args=none            0 unique crashes. AFL
+                                                   dropped the 0-byte
+                                                   truncated-03 seed, so 8
+                                                   queue entries from 9
+                                                   seed files.
+
+ci/schedule.toml gets a 24h/week entry for pkg-payload-open, matching the
+sibling parser harness contracts.
+
+pkg-payload comes off the blockers list. Only pkg-tar remains, still in
+design phase per its own STATUS.toml (no scaffold yet).
+
 2026-05-10 (later): pkg-tuf-parse-root harness added. Fourth parser
 entry point. Same shape as the siblings -- empty src/lib.rs, one
 tests/parse_root.rs with bolero::check!().for_each, own [workspace]
@@ -127,17 +181,17 @@ MVP checklist (docs/components/test-fuzz.md):
   [x] harness for pkg-sign::decode_pubkey
   [x] harness for pkg-sign::Signature::from_hex
   [x] harness for pkg-tuf::Signed::<Root>::parse
-  [x] CI schedule entries for all four harnesses, engine = afl
+  [x] harness for pkg-payload::open
+  [x] CI schedule entries for all five harnesses, engine = afl
   [x] stable-rust harness sources; nightly only via --rustc-bootstrap
       escape hatch on coverage-guided runs
   [x] coverage-guided fuzzing verified end-to-end on a rustup host
   [x] bug-triggering-inputs round-trip workflow documented in README
   [ ] 24h no-crash run under AFL++ on a CI runner
-      (clears pkg-format, pkg-sign, and pkg-tuf MVP fuzz blockers)
-  [ ] harness for pkg-payload::open                  -- blocked: pkg-payload
+      (clears pkg-format, pkg-sign, pkg-tuf, and pkg-payload MVP fuzz blockers)
   [ ] harness for pkg-tar::*                         -- blocked: pkg-tar
 """
 
 [blockers]
-internal = ["pkg-payload", "pkg-tar"]
+internal = ["pkg-tar"]
 external = ["rustup-managed stable + cargo-bolero + cargo-afl + AFL++ on CI runners"]

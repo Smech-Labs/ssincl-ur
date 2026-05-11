@@ -128,6 +128,9 @@ cargo-bolero 0.13.4, AFL++ 2.57b):
 - `parse_manifest`: 37 seeds dry-run, ~530 fuzz cases in ~50s, 0 crashes.
   Average exec speed 310 us/case (~3200 exec/sec under instrumentation).
 - `decode_pubkey`: 13 seeds dry-run, 56 fuzz cases in ~25s, 0 crashes.
+- `open_payload`: 8 seeds dry-run (one 0-byte seed dropped by AFL),
+  ~498k execs / 59 paths across 2 queue cycles in ~90s, 0 crashes.
+  Reference manifest pairs the corpus with the 03-symlink fixture.
 
 ## Add a new harness
 
