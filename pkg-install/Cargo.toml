@@ -9,6 +9,13 @@ description = "Transaction engine for urlinux: plan + apply over resolver, paylo
 
 [lib]
 
+[[bin]]
+name = "pkg-install-crash-helper"
+path = "src/bin/crash_helper.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-state = { path = "../pkg-state" }

@@ -180,6 +180,8 @@ impl<'r, 's> Engine<'r, 's> {
                 })?;
         }
 
+        maybe_crash_at("after-extract-before-commit");
+
         let state_root = self.state.root().to_path_buf();
         let mut txn = self
             .state
@@ -218,9 +220,13 @@ impl<'r, 's> Engine<'r, 's> {
 
         txn.commit().map_err(|e| Error::state(&state_root, e))?;
 
+        maybe_crash_at("after-commit-before-unlink");
+
         for (_, manifest) in &to_remove {
             self.unlink_files_for(manifest);
         }
+
+        maybe_crash_at("after-unlink-before-triggers");
 
         let triggers_run = self.dispatch_triggers(&to_remove, &installed);
 
@@ -408,4 +414,25 @@ fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
     let bytes = pkg_format::canonical_bytes(manifest);
     let digest = sha2::Sha256::digest(&bytes);
     hex::encode(digest)
+}
+
+// Test-only fail-point hook. With PKG_INSTALL_CRASH_AT == `point`,
+// writes a "ready" marker (path from PKG_INSTALL_CRASH_READY) and
+// parks indefinitely; the parent process sends SIGKILL to simulate a
+// crash. With neither env var set, this is a single env::var call --
+// nanoseconds -- and a no-op. Same shape as pkg-state's hook so the
+// crash-recovery harness reads the same way.
+fn maybe_crash_at(point: &str) {
+    let Ok(target) = std::env::var("PKG_INSTALL_CRASH_AT") else {
+        return;
+    };
+    if target != point {
+        return;
+    }
+    if let Ok(marker) = std::env::var("PKG_INSTALL_CRASH_READY") {
+        let _ = std::fs::write(marker, b"ready");
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }

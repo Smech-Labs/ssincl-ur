@@ -1,56 +1,68 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 90
+progress_pct = 95
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: --force override lands. Spec doc absorbs the new
-apply_with signature + ApplyOptions struct + TxResult
-overridden_blockers field; code follows.
+2026-05-11: crash-recovery harness lands. apply()'s known
+transition points get pinned with SIGKILL-injection tests in the
+same shape as pkg-state's harness.
 
-Shape: ApplyOptions { force: bool } (default = strict). Two
-methods: apply(plan) is the canonical spec signature, shorthand
-for apply_with(plan, ApplyOptions::default()); apply_with carries
-the knobs. Adding more apply-time knobs later is non-breaking
-(default-initialised struct; existing call sites stay
-source-compatible).
+Three in-apply hooks added (engine.rs, env-driven via
+PKG_INSTALL_CRASH_AT, no-op in production):
+  after-extract-before-commit
+  after-commit-before-unlink
+  after-unlink-before-triggers
 
-Force semantics:
-  - apply_with(plan, opts) gates plan.gc_checks on opts.force.
-  - opts.force=false + non-empty gc_checks: Err(Error::Blocked)
-    (same as strict apply).
-  - opts.force=true + non-empty gc_checks: TxResult
-    .overridden_blockers = plan.gc_checks (recorded, not
-    silenced -- per the design's "no guarantees" caveat,
-    callers must be able to audit what was bypassed).
-  - opts.force=true + empty gc_checks: overridden_blockers = []
-    (force is opt-in, not retroactive).
+Helper bin: src/bin/crash_helper.rs (built as
+pkg-install-crash-helper, test=false doc=false bench=false in
+Cargo.toml so it doesn't accumulate doc-test or benchmark
+overhead). FilesystemStore impl reads payload bytes by sha256
+from a directory the test seeded -- no MapStore allocation
+across the process boundary, no need to serialize Vec<u8> via
+env.
 
-Force does NOT bypass payload verification, hash checks,
-ManifestMissing, or the post-commit unlink-walk's owner_of skip.
-It only bypasses the pre-flight GC refusal.
+Tests now 25 green. crash_recovery suite (4):
 
-Tests now 21 green. install_apply suite +3:
+  sigkill_with_uncommitted_add_leaves_pre_state: helper does a
+    raw txn.add then parks before commit; SIGKILL; reopen state
+    must be empty and installed.staging/ must have been cleaned
+    up by pkg-state's recovery.
 
-  force_overrides_kernel_module_blocker_and_records_it:
-    pre-install nv shipping nvidia.ko + write /proc/modules
-    listing nvidia loaded; plan + apply_with(force=true);
-    assert removal happened (file gone, metadata gone) and
-    TxResult.overridden_blockers has the KernelModuleHolds entry.
+  sigkill_after_extract_before_commit_leaves_files_no_metadata:
+    payload lands at rootfs (pkg-payload commits per-file
+    pre-metadata); apply parks before begin_transaction; SIGKILL.
+    Reopen: state empty, file on rootfs (best-effort orphan --
+    documented in install.md as accepted behaviour for FHS mode).
 
-  apply_with_default_opts_still_refuses_blocked_remove:
-    same setup but apply_with(default opts); assert
-    Err(Error::Blocked) -- belt-and-braces sanity that default
-    behaviour matches strict apply.
+  sigkill_after_commit_before_unlink_keeps_post_state_with_
+    orphan_files: install + remove together; pkg-state commit
+    succeeded; apply parked before the unlink walk; SIGKILL.
+    Reopen: install + remove both visible, new file on rootfs,
+    OLD file also on rootfs (the unlink walk's best-effort
+    nature surfaces here -- restart of apply / next transaction
+    is the cleanup path).
 
-  unblocked_apply_with_force_records_no_overrides:
-    plain install with force=true; assert
-    overridden_blockers is empty (nothing was bypassed).
+  sigkill_after_unlink_before_triggers_keeps_full_post_state:
+    by this hook everything except trigger dispatch happened;
+    state + files match a fully successful apply, only
+    triggers_run is missing (acceptable -- triggers are
+    advisory).
 
-Next: crash-recovery test pass -- SIGKILL injection at each
-transition (post-extract pre-commit, mid-commit, post-commit
-pre-trigger) to verify pkg-state's recovery + pkg-install's
-post-commit best-effort semantics hold under crash.
+Note on pkg-state's own commit-window crashes (after-removes-
+before-adds, after-fsync-before-marker, after-marker): pinned
+in pkg-state/tests/crash_recovery.rs already; this crate trusts
+that recovery and only verifies pkg-install's own transitions.
+
+Note on the workspace "stay in your lane" rule (CLAUDE.md added
+recently): all crash-harness work landed inside pkg-install/
+only. No edits to root Cargo.toml, no edits to docs/, no
+drive-by fixes elsewhere.
+
+Component now MVP-ish at 95%. Remaining for spec acceptance:
+proptest harness for random goal sequences (the install model
+docs reference this for the install path). Ready for downstream
+integration (compose-fhs, pkg-cli) at api_stable = false.
 """
 
 [blockers]
