@@ -6,10 +6,12 @@
 //! [`docs/design/testing.md`](../../docs/design/testing.md) for the
 //! component-class to test-category map that pulls this crate in.
 //!
-//! boot / snapshot / restore / shutdown are wired against the QMP
-//! socket; exec / copy_to / copy_from are still scaffolded and
-//! return [`Error::NotImplemented`] pending the ssh-key-management
-//! decision.
+//! All six Vm methods are wired. boot picks arch from
+//! `TEST_VM_ARCH` (x86_64 default, aarch64 also supported); for
+//! aarch64 the UEFI firmware path comes from `TEST_VM_FIRMWARE`.
+//! The harness ssh key is `TEST_VM_SSH_KEY` or the convention
+//! `~/.ssh/test-vm-id_ed25519`; ssh user defaults to root,
+//! overridable via `TEST_VM_SSH_USER`.
 
 mod error;
 mod qemu;

@@ -1,80 +1,60 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 85
+progress_pct = 92
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: All six Vm methods now wired against the running
-guest. SSH-key auth via env + per-developer convention:
+2026-05-11: aarch64 wiring lands. The spec's multi-arch
+requirement (x86_64 + aarch64) is met for the cmdline + boot
+paths; the remaining gap is the end-to-end integration test
+against a real aarch64 base image, which still depends on the
+base-image fixture workstream.
 
-  TEST_VM_SSH_KEY=<path>      explicit override (CI / one-off)
-  ~/.ssh/test-vm-id_ed25519   per-developer fallback
-  -> SshKeyMissing(<path>)    if neither resolves
+Env-var driven (boot signature stays single-arg per the spec):
 
-Base image must have sshd running and the matching public key in
-the harness user's authorized_keys. User defaults to root, with
-TEST_VM_SSH_USER as an env-var override.
+  TEST_VM_ARCH         x86_64 (default) | aarch64
+  TEST_VM_FIRMWARE     <path>  -- required when arch=aarch64;
+                                  passes through to qemu's -bios
+                                  flag. Common paths:
+                                    /usr/share/edk2/aarch64/QEMU_EFI.fd
+                                      (Fedora)
+                                    /usr/share/AAVMF/AAVMF_CODE.fd
+                                      (Debian)
+  TEST_VM_SSH_KEY      explicit ssh key
+  TEST_VM_SSH_USER     guest user (default root)
 
-boot(base_image) now:
-  - validates base_image exists -> BaseImageMissing
-  - resolves the ssh key + user before spawning anything
-  - spawns qemu + waits for QMP + handshakes (unchanged from
-    previous commit)
-  - loops `ssh true` against the hostfwd port until success or
-    SSH_READY_TIMEOUT (60s) -> SshNotReady { elapsed_ms } on
-    timeout
-  - returns Vm once both channels are alive
+Resolution shape (matches the ssh-key pattern):
 
-exec(cmd) runs `ssh <args> -- <cmd>` via Command::output();
-captures exit_code / stdout / stderr into ExecResult. exit_code
-255 typically means ssh-level failure (the guest never ran the
-command); other codes are guest-side. Diagnostic stays on stderr.
+  resolve_arch_from(env: Option<String>) -> Result<Arch, Error>
+  resolve_firmware_from(arch, env: Option<OsString>)
+       -> Result<Option<PathBuf>, Error>
 
-copy_to / copy_from run `scp` via Command::status(); non-zero
-exit surfaces as Error::CopyFailed { direction, exit_code }
-since scp success is binary.
+Both fail-fast: bad arch -> UnsupportedArch(value), aarch64
+without firmware -> FirmwareMissing, firmware path that does
+not exist -> FirmwareNotFound(path). All three checks run
+before qemu spawns so a misconfigured run does not leak a
+process.
 
-Error.rs gains SshKeyMissing(PathBuf), SshNotReady { elapsed_ms },
-Exec { binary, source: io::Error }, CopyFailed { direction,
-exit_code }. NotImplemented dropped since nothing returns it now.
-
-Internals:
-  - resolve_ssh_key / resolve_ssh_user factored so the resolution
-    logic is testable with explicit env + fallback args (no
-    std::env::set_var, which is unsafe in 2024 edition and
-    blocked by #![forbid(unsafe_code)] anyway).
-  - wait_for_ssh_ready takes a probe closure, deadline, sleep --
-    the policy is unit-tested with synthetic probes that
-    succeed-on-Nth-call or always-fail.
-  - dead_code allows dropped on ssh.rs and qmp_conn.rs (everything
-    reachable from vm.rs now). qmp.rs still allows for the unused
-    parse_stream; qemu_proc.rs still allows for kill() +
-    connect_with_retry (the unit-testable form).
-
-Tests (70 green total).
-  18 qmp::tests (codec)
-  11 qemu::tests (cmdline)
-   7 ssh::tests (cmdline)
-  13 qmp_conn::tests (connection)
-   5 qemu_proc::tests (spawn + retry)
-  14 vm::tests (boot rejects missing image; pick_free_port;
-     hmp success / error / case-insensitive error; ssh-key
-     resolution via env / env-missing / fallback / both-missing;
-     ssh-user default / env override; wait_for_ssh_ready
-     first-shot success / N-retry success / timeout-with-elapsed)
-   2 scaffold integration (boot rejects missing image,
-     ExecResult shape)
+Tests (76 green total). vm::tests gains 8 cases:
+  - resolve_arch_defaults_to_x86_64_when_env_unset
+  - resolve_arch_accepts_x86_64_explicitly
+  - resolve_arch_accepts_aarch64
+  - resolve_arch_rejects_unknown
+  - resolve_firmware_x86_64_ignores_env
+  - resolve_firmware_aarch64_returns_path_when_present
+  - resolve_firmware_aarch64_errors_when_env_unset
+  - resolve_firmware_aarch64_errors_when_path_missing
 
 What is still scaffolded:
-  - aarch64 + firmware path (hard-coded x86_64 for now)
-  - real-image integration test (env-var gated; lands once a
-    base-image build script settles user / key path / sshd setup)
+  - real-image integration test (env-var gated; needs a
+    base-image fixture)
   - dead_code allows on qmp.rs (parse_stream) and qemu_proc.rs
-    (kill / connect_with_retry); strictly correct but the items
-    are test-only or speculative
+    (kill + connect_with_retry). parse_stream is speculative
+    and unused; connect_with_retry is the pure-retry shape that
+    only the unit tests exercise. Worth a focused cleanup pass.
 
-Next pass: aarch64 wiring, or a base-image fixture (a tiny
-Fedora cloud-init blob + key install script) to unlock the
+Next pass: dead_code cleanup, then the base-image fixture
+(probably a small mkosi or virt-builder recipe) to unlock the
 end-to-end integration test.
 """
 

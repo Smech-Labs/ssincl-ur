@@ -57,6 +57,8 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
         return Err(Error::BaseImageMissing(abs));
     }
 
+    let arch = resolve_arch()?;
+    let firmware = resolve_firmware(arch)?;
     let ssh_key = resolve_ssh_key()?;
     let ssh_user = resolve_ssh_user();
 
@@ -71,14 +73,14 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
     })?;
 
     let launch = QemuLaunch {
-        arch: Arch::X86_64,
+        arch,
         base_image: abs.clone(),
         memory_mib: 1024,
         smp: 2,
         qmp_socket,
         ssh_port,
         accel: Accel::KvmOrTcg,
-        firmware: None,
+        firmware,
     };
 
     let mut proc = QemuProcess::spawn(&launch)?;
@@ -255,6 +257,35 @@ fn resolve_ssh_user_from(env: Option<OsString>) -> String {
         .unwrap_or_else(|| "root".to_string())
 }
 
+fn resolve_arch() -> Result<Arch, Error> {
+    resolve_arch_from(std::env::var("TEST_VM_ARCH").ok())
+}
+
+fn resolve_arch_from(env: Option<String>) -> Result<Arch, Error> {
+    match env.as_deref() {
+        None | Some("x86_64") => Ok(Arch::X86_64),
+        Some("aarch64") => Ok(Arch::Aarch64),
+        Some(other) => Err(Error::UnsupportedArch(other.to_string())),
+    }
+}
+
+fn resolve_firmware(arch: Arch) -> Result<Option<PathBuf>, Error> {
+    resolve_firmware_from(arch, std::env::var_os("TEST_VM_FIRMWARE"))
+}
+
+fn resolve_firmware_from(arch: Arch, env: Option<OsString>) -> Result<Option<PathBuf>, Error> {
+    match arch {
+        Arch::X86_64 => Ok(None),
+        Arch::Aarch64 => {
+            let path = env.map(PathBuf::from).ok_or(Error::FirmwareMissing)?;
+            if !path.exists() {
+                return Err(Error::FirmwareNotFound(path));
+            }
+            Ok(Some(path))
+        }
+    }
+}
+
 fn try_ssh_ready(ssh: &SshTarget) -> bool {
     Command::new(SSH_BIN)
         .args(ssh.ssh_argv("true"))
@@ -395,6 +426,63 @@ mod tests {
             resolve_ssh_user_from(Some(OsString::from("ci"))),
             "ci"
         );
+    }
+
+    #[test]
+    fn resolve_arch_defaults_to_x86_64_when_env_unset() {
+        assert_eq!(resolve_arch_from(None).unwrap(), Arch::X86_64);
+    }
+
+    #[test]
+    fn resolve_arch_accepts_x86_64_explicitly() {
+        assert_eq!(
+            resolve_arch_from(Some("x86_64".to_string())).unwrap(),
+            Arch::X86_64
+        );
+    }
+
+    #[test]
+    fn resolve_arch_accepts_aarch64() {
+        assert_eq!(
+            resolve_arch_from(Some("aarch64".to_string())).unwrap(),
+            Arch::Aarch64
+        );
+    }
+
+    #[test]
+    fn resolve_arch_rejects_unknown() {
+        let r = resolve_arch_from(Some("riscv64".to_string()));
+        assert!(matches!(r, Err(Error::UnsupportedArch(_))));
+    }
+
+    #[test]
+    fn resolve_firmware_x86_64_ignores_env() {
+        let r = resolve_firmware_from(Arch::X86_64, Some(OsString::from("/never")));
+        assert_eq!(r.unwrap(), None);
+    }
+
+    #[test]
+    fn resolve_firmware_aarch64_returns_path_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let fw = dir.path().join("QEMU_EFI.fd");
+        std::fs::write(&fw, &[]).unwrap();
+        let r = resolve_firmware_from(Arch::Aarch64, Some(OsString::from(fw.clone())));
+        assert_eq!(r.unwrap(), Some(fw));
+    }
+
+    #[test]
+    fn resolve_firmware_aarch64_errors_when_env_unset() {
+        let r = resolve_firmware_from(Arch::Aarch64, None);
+        assert!(matches!(r, Err(Error::FirmwareMissing)));
+    }
+
+    #[test]
+    fn resolve_firmware_aarch64_errors_when_path_missing() {
+        let r = resolve_firmware_from(
+            Arch::Aarch64,
+            Some(OsString::from("/definitely/not/here.fd")),
+        );
+        assert!(matches!(r, Err(Error::FirmwareNotFound(_))));
     }
 
     #[test]

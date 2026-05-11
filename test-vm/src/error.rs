@@ -5,6 +5,15 @@ pub enum Error {
     #[error("base image not found: {0}")]
     BaseImageMissing(PathBuf),
 
+    #[error("unsupported TEST_VM_ARCH={0:?}; expected x86_64 or aarch64")]
+    UnsupportedArch(String),
+
+    #[error("aarch64 needs TEST_VM_FIRMWARE pointing at the UEFI blob")]
+    FirmwareMissing,
+
+    #[error("UEFI firmware not found at {0}")]
+    FirmwareNotFound(PathBuf),
+
     #[error(
         "ssh key not found at {0}; set TEST_VM_SSH_KEY or drop a key at \
         ~/.ssh/test-vm-id_ed25519"
