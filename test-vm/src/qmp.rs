@@ -6,11 +6,6 @@
 //! module so the protocol logic can be unit-tested in isolation
 //! from any actual qemu process.
 
-// vm.rs wires these into boot/snapshot/restore/shutdown in the
-// next pass; the codec lands first so the wire format is exercised
-// independently of process spawning.
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -111,19 +106,6 @@ pub(crate) enum EncodeError {
 
 pub(crate) fn parse_message(json: &str) -> Result<Message, ParseError> {
     classify(serde_json::from_str(json)?)
-}
-
-/// Parse a contiguous span containing one or more JSON values
-/// (concatenated and/or newline-delimited, as QEMU emits them on the
-/// QMP socket). Returns one result per value, in stream order.
-pub(crate) fn parse_stream(json: &str) -> Vec<Result<Message, ParseError>> {
-    serde_json::Deserializer::from_str(json)
-        .into_iter::<Value>()
-        .map(|v| match v {
-            Ok(v) => classify(v),
-            Err(e) => Err(ParseError::Json(e)),
-        })
-        .collect()
 }
 
 pub(crate) fn encode_execute(cmd: &Execute) -> Result<String, EncodeError> {
@@ -328,36 +310,4 @@ mod tests {
         assert_eq!(s, r#"{"execute":"qmp_capabilities"}"#);
     }
 
-    #[test]
-    fn parses_concatenated_stream() {
-        let raw = r#"{"QMP":{"version":{},"capabilities":[]}}{"event":"STOP","timestamp":{"seconds":1,"microseconds":2}}"#;
-        let messages = parse_stream(raw);
-        assert_eq!(messages.len(), 2);
-        assert!(matches!(messages[0], Ok(Message::Greeting(_))));
-        assert!(matches!(messages[1], Ok(Message::Event(_))));
-    }
-
-    #[test]
-    fn parses_newline_delimited_stream() {
-        let raw = "{\"return\":{},\"id\":1}\n{\"return\":{},\"id\":2}\n";
-        let messages = parse_stream(raw);
-        assert_eq!(messages.len(), 2);
-        let ids: Vec<_> = messages
-            .into_iter()
-            .map(|m| match m.unwrap() {
-                Message::Response(r) => r.id,
-                _ => panic!(),
-            })
-            .collect();
-        assert_eq!(ids, vec![Some(1), Some(2)]);
-    }
-
-    #[test]
-    fn stream_surfaces_per_message_errors() {
-        let raw = r#"{"return":{}}{ malformed }"#;
-        let messages = parse_stream(raw);
-        assert_eq!(messages.len(), 2);
-        assert!(messages[0].is_ok());
-        assert!(matches!(messages[1], Err(ParseError::Json(_))));
-    }
 }

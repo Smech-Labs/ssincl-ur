@@ -6,8 +6,6 @@
 //! every iteration so a misconfigured qemu that exits immediately
 //! fails fast instead of running out the timeout.
 
-#![allow(dead_code)]
-
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -78,36 +76,16 @@ impl QemuProcess {
         &mut self,
         policy: ConnectPolicy,
     ) -> Result<UnixStream, ProcError> {
-        let deadline = Instant::now() + policy.timeout;
-        loop {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                return Err(ProcError::EarlyExit {
+        let Self { child, qmp_socket } = self;
+        connect_with_retry_until(qmp_socket, policy, || {
+            if let Ok(Some(status)) = child.try_wait() {
+                Some(ProcError::EarlyExit {
                     code: status.code(),
-                });
+                })
+            } else {
+                None
             }
-            match UnixStream::connect(&self.qmp_socket) {
-                Ok(s) => return Ok(s),
-                Err(e) if is_not_ready(&e) => {
-                    if Instant::now() >= deadline {
-                        return Err(ProcError::QmpTimeout {
-                            socket: self.qmp_socket.clone(),
-                            timeout_ms: policy.timeout.as_millis(),
-                        });
-                    }
-                    std::thread::sleep(policy.sleep);
-                }
-                Err(source) => {
-                    return Err(ProcError::Io {
-                        socket: self.qmp_socket.clone(),
-                        source,
-                    });
-                }
-            }
-        }
-    }
-
-    pub(crate) fn kill(&mut self) -> std::io::Result<()> {
-        self.child.kill()
+        })
     }
 
     pub(crate) fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
@@ -122,15 +100,24 @@ impl Drop for QemuProcess {
     }
 }
 
-/// Pure retry loop for a unix socket connect, factored out of
-/// `wait_for_qmp` so the timing / error-mapping logic can be
-/// unit-tested without a real qemu process.
-pub(crate) fn connect_with_retry(
+/// Retry-loop core, shared by `QemuProcess::wait_for_qmp` (which
+/// passes a `try_wait`-based abort closure to bail on early child
+/// exit) and `connect_with_retry` (which passes a no-op so the
+/// pure timing / error-mapping logic can be unit-tested without
+/// a Child).
+pub(crate) fn connect_with_retry_until<F>(
     socket: &Path,
     policy: ConnectPolicy,
-) -> Result<UnixStream, ProcError> {
+    mut should_abort: F,
+) -> Result<UnixStream, ProcError>
+where
+    F: FnMut() -> Option<ProcError>,
+{
     let deadline = Instant::now() + policy.timeout;
     loop {
+        if let Some(e) = should_abort() {
+            return Err(e);
+        }
         match UnixStream::connect(socket) {
             Ok(s) => return Ok(s),
             Err(e) if is_not_ready(&e) => {
@@ -188,7 +175,7 @@ mod tests {
         let socket = dir.path().join("qmp.sock");
         let _listener = UnixListener::bind(&socket).unwrap();
 
-        let stream = connect_with_retry(&socket, fast_policy(500)).unwrap();
+        let stream = connect_with_retry_until(&socket, fast_policy(500), || None).unwrap();
         assert!(stream.peer_addr().is_ok());
     }
 
@@ -203,7 +190,7 @@ mod tests {
             UnixListener::bind(&socket_clone).unwrap()
         });
 
-        let stream = connect_with_retry(&socket, fast_policy(2000)).unwrap();
+        let stream = connect_with_retry_until(&socket, fast_policy(2000), || None).unwrap();
         let _listener = handle.join().unwrap();
         assert!(stream.peer_addr().is_ok());
     }
@@ -214,7 +201,7 @@ mod tests {
         let socket = dir.path().join("never");
 
         let start = Instant::now();
-        let err = connect_with_retry(&socket, fast_policy(80)).unwrap_err();
+        let err = connect_with_retry_until(&socket, fast_policy(80), || None).unwrap_err();
         let elapsed = start.elapsed();
         match err {
             ProcError::QmpTimeout { socket: s, timeout_ms } => {
@@ -227,6 +214,24 @@ mod tests {
         assert!(
             elapsed < Duration::from_millis(500),
             "timeout overran the budget"
+        );
+    }
+
+    #[test]
+    fn abort_callback_short_circuits_the_retry_loop() {
+        // Simulates the early-exit path: should_abort returns Some
+        // on the first iteration, so no UnixStream::connect attempt
+        // is made and no time is spent waiting on the deadline.
+        let socket = PathBuf::from("/definitely/not/here");
+        let start = Instant::now();
+        let err = connect_with_retry_until(&socket, fast_policy(5000), || {
+            Some(ProcError::EarlyExit { code: Some(1) })
+        })
+        .unwrap_err();
+        assert!(matches!(err, ProcError::EarlyExit { code: Some(1) }));
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "abort_callback should short-circuit before any sleep"
         );
     }
 

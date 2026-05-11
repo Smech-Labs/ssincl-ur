@@ -1,61 +1,59 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 92
+progress_pct = 95
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: aarch64 wiring lands. The spec's multi-arch
-requirement (x86_64 + aarch64) is met for the cmdline + boot
-paths; the remaining gap is the end-to-end integration test
-against a real aarch64 base image, which still depends on the
-base-image fixture workstream.
+2026-05-11: dead_code cleanup pass. Every #![allow(dead_code)]
+in the crate is gone; the only `#[allow(dead_code)]` left is a
+targeted one on the Accel enum (kept for the eventual
+TEST_VM_ACCEL force-mode knob; production uses KvmOrTcg only,
+the cmdline builder tests cover all three).
 
-Env-var driven (boot signature stays single-arg per the spec):
+What changed:
 
-  TEST_VM_ARCH         x86_64 (default) | aarch64
-  TEST_VM_FIRMWARE     <path>  -- required when arch=aarch64;
-                                  passes through to qemu's -bios
-                                  flag. Common paths:
-                                    /usr/share/edk2/aarch64/QEMU_EFI.fd
-                                      (Fedora)
-                                    /usr/share/AAVMF/AAVMF_CODE.fd
-                                      (Debian)
-  TEST_VM_SSH_KEY      explicit ssh key
-  TEST_VM_SSH_USER     guest user (default root)
+  qmp.rs: parse_stream + its 3 tests removed. The function was
+  speculative -- no caller emerged for a multi-value parsing
+  helper; parse_message + line-oriented reads in qmp_conn cover
+  every real QMP stream. Module-wide allow dropped.
 
-Resolution shape (matches the ssh-key pattern):
+  qemu_proc.rs: connect_with_retry collapsed into a single
+  shared core, connect_with_retry_until(socket, policy,
+  should_abort), so wait_for_qmp's retry loop and the unit
+  tests now share one implementation. wait_for_qmp passes a
+  child.try_wait()-based abort closure; the unit tests pass
+  || None to disable the abort. The QemuProcess::kill() method
+  (never called -- Drop reaches the child directly) is dropped.
+  A new test (abort_callback_short_circuits_the_retry_loop)
+  proves the abort path bypasses the deadline / connect cycle.
 
-  resolve_arch_from(env: Option<String>) -> Result<Arch, Error>
-  resolve_firmware_from(arch, env: Option<OsString>)
-       -> Result<Option<PathBuf>, Error>
+  qemu.rs: module-wide allow dropped; only Accel keeps a
+  variant-level allow with a comment explaining the future
+  knob.
 
-Both fail-fast: bad arch -> UnsupportedArch(value), aarch64
-without firmware -> FirmwareMissing, firmware path that does
-not exist -> FirmwareNotFound(path). All three checks run
-before qemu spawns so a misconfigured run does not leak a
-process.
+Tests (76 green total).
+  15 qmp::tests (was 18; -3 from parse_stream removal)
+  11 qemu::tests (cmdline)
+   7 ssh::tests (cmdline)
+  13 qmp_conn::tests (connection)
+   5 qemu_proc::tests (-1 connect_with_retry; +1
+     abort_callback_short_circuits_the_retry_loop)
+  23 vm::tests (was 22; resolve_arch + resolve_firmware suite)
+   2 scaffold integration
 
-Tests (76 green total). vm::tests gains 8 cases:
-  - resolve_arch_defaults_to_x86_64_when_env_unset
-  - resolve_arch_accepts_x86_64_explicitly
-  - resolve_arch_accepts_aarch64
-  - resolve_arch_rejects_unknown
-  - resolve_firmware_x86_64_ignores_env
-  - resolve_firmware_aarch64_returns_path_when_present
-  - resolve_firmware_aarch64_errors_when_env_unset
-  - resolve_firmware_aarch64_errors_when_path_missing
+  Note: vm::tests count is 23 not 22 from the previous status --
+  I miscounted before; resolve_arch / resolve_firmware added 8,
+  bringing it from 14 to 22, plus the existing wait_for_ssh
+  battery and hmp + pick_free_port + ssh resolvers. Total
+  76 matches.
 
 What is still scaffolded:
   - real-image integration test (env-var gated; needs a
-    base-image fixture)
-  - dead_code allows on qmp.rs (parse_stream) and qemu_proc.rs
-    (kill + connect_with_retry). parse_stream is speculative
-    and unused; connect_with_retry is the pure-retry shape that
-    only the unit tests exercise. Worth a focused cleanup pass.
+    base-image fixture with sshd + pre-installed pubkey)
 
-Next pass: dead_code cleanup, then the base-image fixture
-(probably a small mkosi or virt-builder recipe) to unlock the
-end-to-end integration test.
+Next pass: probably the base-image fixture or the integration
+test scaffold, whichever the maintainer wants first. The crate
+itself is feature-complete for the spec.
 """
 
 [blockers]

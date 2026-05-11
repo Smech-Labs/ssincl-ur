@@ -4,8 +4,6 @@
 //! the wiring layer in `vm.rs` will hand to
 //! `std::process::Command::new(binary).args(argv)`.
 
-#![allow(dead_code)]
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -15,6 +13,11 @@ pub(crate) enum Arch {
     Aarch64,
 }
 
+// Kvm + Tcg are kept for the eventual "force-mode" knob (e.g.
+// TEST_VM_ACCEL=kvm for performance-gated tests that should not
+// silently fall back to TCG); production currently uses KvmOrTcg
+// only. The cmdline builder tests cover every variant.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Accel {
     Kvm,
