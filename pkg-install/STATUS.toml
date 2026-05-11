@@ -1,54 +1,66 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 55
+progress_pct = 65
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: apply() removal path now lands. Closures with installs +
-removes go through end-to-end; only upgrades remain rejected via
-UpgradeNotYetImplemented (next chunk).
+2026-05-11: apply() upgrade path now lands. The closure now flows
+end-to-end -- install + remove + upgrade all reach disk + state.
 
-apply() flow update:
-  - Pre-flight: snapshot every removed package's manifest from the
-    live state (state.get(id)) before any mutation, since after
-    commit the state no longer holds them and we still need the
-    file list for unlinking.
-  - Extract installs (unchanged from previous chunk).
-  - Open Transaction; txn.add every install; txn.remove every
-    remove-side id; commit. Single atomic metadata boundary for
-    the whole closure.
-  - Post-commit: walk each snapshotted removed manifest deepest-
-    path first; unlink regulars + symlinks, rmdir directories
-    (errors swallowed -- "not empty" is the rmdir contract for
-    shared dirs). Skip any path now owned by a still-installed
-    package via state.owner_of -- handles install-vs-remove
-    collisions where the new bytes win and the old removal walk
-    must not wipe them.
+Upgrades are folded into the install / remove machinery rather
+than getting their own code path: closure.upgrade.new joins the
+install set (extracted via the store, txn.add at commit), and
+closure.upgrade.old joins the remove set (manifest snapshot
+pre-commit, txn.remove at commit, post-commit unlink walk).
+This works because:
+  - pkg-state's commit applies removes before adds, so single-
+    installable upgrade (where old.PackageId == new.PackageId)
+    works without a name collision -- old's metadata renames
+    out of the way before new's renames in.
+  - pkg-payload's per-file atomic rename + the unlink walk's
+    state.owner_of skip mean an upgrade where new and old share
+    a path (like /usr/bin/hello) end up holding the new bytes:
+    pkg-payload renames new on top of old during extract, then
+    the old's unlink walk sees state.owner_of(/usr/bin/hello) =
+    Some(new_id) and skips.
+  - Files dropped by the new version (in old.files but not in
+    new.files) get unlinked because state.owner_of returns None
+    for those paths post-commit.
 
-Error::RemoveNotYetImplemented removed (was a placeholder).
+Error::UpgradeNotYetImplemented removed.
 
-Tests now 14 green. install_apply suite gains 3:
-  remove_unlinks_files_and_drops_state_metadata: pre-install a
-    package, plan + apply Goal::Remove, assert file gone from
-    rootfs and manifest gone from state.
-  remove_blocks_when_gc_check_present: pre-install a package
-    shipping nvidia.ko, write /proc/modules listing nvidia as
-    loaded, plan + apply, assert Error::Blocked and that both
-    file and metadata are still present (apply refused before
-    any mutation).
-  install_plus_remove_in_same_transaction_preserves_collision:
-    old shipper owns /usr/bin/tool, new shipper-v2 lays the same
-    path; one transaction installs new + removes old. After:
-    /usr/bin/tool holds the new bytes, old metadata gone, new
-    metadata committed. Verifies the owner_of skip in the
-    unlink walk.
+Plan-side upgrade GC accounting is still skipped: scan_remove_
+blockers only walks closure.remove. The correct check would
+model the post-state (new installed, old removed) and ask pkg-gc
+"is anything dependent on a soname that no longer exists?" --
+expensive to compute and not worth it until the wider issue
+of upgrade-time soname compatibility gets a proper design pass.
+For now, upgrade-old gets a free pass on GC blockers; surface
+trouble at runtime via needs-restart instead.
 
-Next: upgrade() in apply(). Closure.upgrade is Vec<(old, new)> --
-treat new as install + old as remove with the same flow. The real
-work is in plan-side upgrade GC (does the new version still
-satisfy the old's dependents' DT_NEEDED?) which the current
-gc_checks pass intentionally skipped. Then triggers via
-triggers-runner, then needs-restart, then --force.
+Tests now 16 green. install_apply suite +2:
+
+  upgrade_replaces_payload_bytes_and_state_metadata: pre-install
+    hello 1.0.0 with /usr/bin/hello = "v1"; build a payload for
+    2.0.0 with "v2"; plan + apply Goal::Upgrade. Verify file =
+    "v2", manifest in state contains "2.0.0" not "1.0.0", and
+    TxResult.installed[0] == TxResult.removed[0] (single-
+    installable upgrade reuses the PackageId on both sides).
+
+  upgrade_unlinks_files_dropped_by_new_version: pre-install
+    herd 1.0.0 shipping /usr/bin/herd + /usr/share/herd/old-only;
+    upgrade to 2.0.0 which only ships /usr/bin/herd. Verify the
+    executable holds the new bytes and the dropped file is gone
+    from the rootfs.
+
+Next: triggers-runner integration. After commit, scan the union
+of installed manifests' file paths against the trigger ruleset
+(triggers_core::affected_rules), dispatch through Runner::run,
+record outcomes in TxResult.triggers_run. Failures stay
+warnings -- the transaction has already committed.
+
+Then: needs-restart via pkg-gc::needs_restart. Then --force
+override.
 """
 
 [blockers]

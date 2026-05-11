@@ -89,48 +89,53 @@ impl<'r, 's> Engine<'r, 's> {
         })
     }
 
-    /// Apply a plan. Install + remove are wired up; upgrade is the
-    /// next chunk.
+    /// Apply a plan. Install, remove, and upgrade are all wired up.
     ///
-    /// 1. Reject upgrades up front (next chunk of work). Reject if
-    ///    any GC blockers are present -- `--force` lives in a future
-    ///    chunk; for now we refuse defensively.
-    /// 2. Pre-flight removals: snapshot each removed-package's
-    ///    manifest from the live state (`State::get`). We need it
-    ///    after commit to walk the file list when unlinking, and
-    ///    after commit it is gone from the state.
-    /// 3. For each install `FetchSpec`, ask the store for a
-    ///    streaming `Read` and drive `pkg_payload::PayloadReader`
-    ///    to extract onto the rootfs. Per-file hash verification +
-    ///    atomic per-file rename live in pkg-payload, so a tampered
-    ///    or truncated payload aborts before any committed file
-    ///    lands.
-    /// 4. Open a `pkg-state` `Transaction`, stage every
-    ///    install-side manifest, stage every remove-side id, then
-    ///    commit. The metadata commit is the transaction's
-    ///    atomicity boundary.
+    /// Upgrades are folded into the install / remove machinery: the
+    /// new side joins the install set (fetched + extracted via the
+    /// store, txn.add at commit) and the old side joins the remove
+    /// set (manifest snapshot pre-commit, txn.remove at commit,
+    /// post-commit unlink walk). pkg-state's commit applies removes
+    /// before adds, so the rename target is free by the time the
+    /// new manifest moves into place even when single-installable
+    /// upgrades reuse the same PackageId for both sides.
+    ///
+    /// 1. Reject if any GC blockers are present -- `--force` lives
+    ///    in a future chunk; for now we refuse defensively. (Plan
+    ///    only computes blockers for the explicit-remove side
+    ///    today; upgrade-old gets a free pass on GC checking until
+    ///    plan() learns the post-state model.)
+    /// 2. Pre-flight removals + upgrade-olds: snapshot each
+    ///    removed-package's manifest from the live state.
+    /// 3. For each install `FetchSpec` (covers fresh installs and
+    ///    upgrade-news), ask the store for a streaming `Read` and
+    ///    drive `pkg_payload::PayloadReader` to extract onto the
+    ///    rootfs.
+    /// 4. Open a `pkg-state` `Transaction`, stage adds + removes
+    ///    (both sides for upgrades), commit.
     /// 5. Walk the snapshotted removed manifests, deepest-path
     ///    first, and unlink files / try `rmdir` on directories.
-    ///    Skip any path that is now owned by a still-installed
-    ///    package (handles install-vs-remove path collisions: the
-    ///    fresh bytes win, the old removal walk leaves them
-    ///    alone). Per-file errors are best-effort -- the
-    ///    metadata commit already happened, and "file gone" is
-    ///    not a transaction-failure scenario.
+    ///    Skip paths now owned by a still-installed package -- the
+    ///    upgrade-new bytes are owned by the new manifest after
+    ///    commit, so this is what keeps an upgrade from wiping
+    ///    its own shipped files.
     /// 6. Triggers and needs-restart are not wired yet; `TxResult`
-    ///    carries install + remove ids and empty trigger / restart
-    ///    vectors.
+    ///    carries install + remove ids (upgrade-new ends up under
+    ///    `installed`, upgrade-old under `removed`) and empty
+    ///    trigger / restart vectors.
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
-        if !plan.closure.upgrade.is_empty() {
-            return Err(Error::UpgradeNotYetImplemented(plan.closure.upgrade.len()));
-        }
         if !plan.gc_checks.is_empty() {
             return Err(Error::Blocked(plan.gc_checks));
         }
 
         let mut to_remove: Vec<(pkg_state::PackageId, Manifest)> =
-            Vec::with_capacity(plan.closure.remove.len());
-        for sel in &plan.closure.remove {
+            Vec::with_capacity(plan.closure.remove.len() + plan.closure.upgrade.len());
+        for sel in plan
+            .closure
+            .remove
+            .iter()
+            .chain(plan.closure.upgrade.iter().map(|(old, _)| old))
+        {
             let id = state_id_for(&self.state, sel)
                 .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
             let manifest = self
@@ -165,19 +170,28 @@ impl<'r, 's> Engine<'r, 's> {
             .state
             .begin_transaction()
             .map_err(|e| Error::state(&state_root, e))?;
-        let mut installed = Vec::with_capacity(plan.closure.install.len());
-        for sel in &plan.closure.install {
+
+        let mut removed = Vec::with_capacity(to_remove.len());
+        for (id, _) in &to_remove {
+            txn.remove(id).map_err(|e| Error::state(&state_root, e))?;
+            removed.push(id.clone());
+        }
+
+        let mut installed =
+            Vec::with_capacity(plan.closure.install.len() + plan.closure.upgrade.len());
+        for sel in plan
+            .closure
+            .install
+            .iter()
+            .chain(plan.closure.upgrade.iter().map(|(_, new)| new))
+        {
             let manifest = repo_manifest(self.repo, sel)
                 .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
             installed.push(pkg_state::PackageId::from_manifest(manifest));
             txn.add(manifest.clone())
                 .map_err(|e| Error::state(&state_root, e))?;
         }
-        let mut removed = Vec::with_capacity(to_remove.len());
-        for (id, _) in &to_remove {
-            txn.remove(id).map_err(|e| Error::state(&state_root, e))?;
-            removed.push(id.clone());
-        }
+
         txn.commit().map_err(|e| Error::state(&state_root, e))?;
 
         for (_, manifest) in &to_remove {

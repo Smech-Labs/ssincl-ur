@@ -324,6 +324,126 @@ fn remove_blocks_when_gc_check_present() {
 }
 
 #[test]
+fn upgrade_replaces_payload_bytes_and_state_metadata() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let v1_content = b"hello v1\n";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/hello",
+        v1_content,
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", v1_content),
+    );
+
+    let v2_content = b"hello v2\n";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("hello", "2.0.0", "/usr/bin/hello", v2_content),
+        "/usr/bin/hello",
+        v2_content,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+
+    let repo = RepoIndex::from_manifests([v2_manifest.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Upgrade(PackageId::new("hello", "main"))])
+        .unwrap();
+    assert_eq!(plan.closure.upgrade.len(), 1);
+    assert!(plan.closure.install.is_empty());
+    assert!(plan.closure.remove.is_empty());
+    let result = engine.apply(plan).unwrap();
+
+    // File now reflects v2 bytes (the new payload won the rename race
+    // because pkg-state commits removes before adds and pkg-payload
+    // does its own atomic per-file rename).
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/hello")).unwrap(),
+        v2_content
+    );
+
+    // State manifest reflects v2.
+    let installed_meta = std::fs::read_to_string(
+        state_root.path().join("installed/hello/main/manifest.toml"),
+    )
+    .unwrap();
+    assert!(installed_meta.contains("2.0.0"), "got:\n{installed_meta}");
+    assert!(!installed_meta.contains("1.0.0"));
+
+    // Both ids map to the same single-installable PackageId, so they
+    // collide in TxResult -- accurate but worth pinning.
+    assert_eq!(result.installed.len(), 1);
+    assert_eq!(result.removed.len(), 1);
+    assert_eq!(result.installed[0], result.removed[0]);
+    assert_eq!(result.installed[0].name, "hello");
+}
+
+#[test]
+fn upgrade_unlinks_files_dropped_by_new_version() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let exe = b"old exe";
+    let extra = b"old extra";
+
+    // v1 ships two files.
+    let mut v1 = manifest_with_one_file("herd", "1.0.0", "/usr/bin/herd", exe);
+    v1.files.push(pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+        path: "/usr/share/herd/old-only".into(),
+        mode: 0o644,
+        sha256: sha256_hex(extra),
+        size: extra.len() as u64,
+    }));
+    pre_install(state_root.path(), rootfs.path(), "/usr/bin/herd", exe, v1.clone());
+    // pre_install only laid the /usr/bin/herd file; lay the second file too.
+    let extra_dest = rootfs.path().join("usr/share/herd/old-only");
+    std::fs::create_dir_all(extra_dest.parent().unwrap()).unwrap();
+    std::fs::write(&extra_dest, extra).unwrap();
+    assert!(extra_dest.exists());
+
+    // v2 ships only the executable.
+    let new_exe = b"new exe";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("herd", "2.0.0", "/usr/bin/herd", new_exe),
+        "/usr/bin/herd",
+        new_exe,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let repo = RepoIndex::from_manifests([v2_manifest.clone()]);
+
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Upgrade(PackageId::new("herd", "main"))])
+        .unwrap();
+    engine.apply(plan).unwrap();
+
+    // /usr/bin/herd: now v2 bytes (path overlaps both, owner_of skip
+    // protects the new bytes during the unlink walk).
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/herd")).unwrap(),
+        new_exe
+    );
+    // /usr/share/herd/old-only: gone (no longer in any installed
+    // manifest after commit, so owner_of returns None and the unlink
+    // walk removes it).
+    assert!(!extra_dest.exists());
+}
+
+#[test]
 fn install_plus_remove_in_same_transaction_preserves_collision() {
     // Old "shipper" owns /usr/bin/tool. New "shipper-v2" (different
     // package name) also lays /usr/bin/tool. After the transaction:
