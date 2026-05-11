@@ -158,7 +158,7 @@ const HOOK_INSTRUCTIONS_PER_FIRE: c_int = 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("memory cap reached during sandbox creation")]
+    #[error("memory cap reached during sandbox setup")]
     Memory,
     #[error("memory cap reached during execution")]
     MemoryDuringRun,
@@ -251,36 +251,19 @@ impl LuaSandbox {
     /// either order; the host-API names don't collide with stdlib
     /// names.
     pub fn open_safe_stdlib(&mut self) -> Result<(), Error> {
+        // luaL_requiref allocates heavily (opening each lib builds
+        // its function table); lua_setglobal can also allocate when
+        // the globals table grows. Wrap the whole sequence in
+        // `lua_pcall` so a memory-cap failure does not fall through
+        // to lua's default panic handler (which calls `abort()`).
         let l = self.state.as_ptr();
-        unsafe {
-            for &(modname, openf) in &[
-                (c"_G".as_ptr(), sys::luaopen_base as sys::lua_CFunction),
-                (c"coroutine".as_ptr(), sys::luaopen_coroutine as sys::lua_CFunction),
-                (c"math".as_ptr(), sys::luaopen_math as sys::lua_CFunction),
-                (c"string".as_ptr(), sys::luaopen_string as sys::lua_CFunction),
-                (c"table".as_ptr(), sys::luaopen_table as sys::lua_CFunction),
-                (c"utf8".as_ptr(), sys::luaopen_utf8 as sys::lua_CFunction),
-            ] {
-                // luaL_requiref opens the lib, installs it in
-                // _LOADED[modname] (registry table; works without
-                // package lib because _LOADED is core), and -- since
-                // glb=1 -- binds it to the global modname. It leaves
-                // the module on the stack; pop after each call.
-                sys::luaL_requiref(l, modname, openf, 1);
-                sys::lua_pop(l, 1);
-            }
-
-            for &name in &[
-                c"load".as_ptr(),
-                c"loadfile".as_ptr(),
-                c"dofile".as_ptr(),
-                c"pcall".as_ptr(),
-                c"xpcall".as_ptr(),
-                c"print".as_ptr(),
-            ] {
-                sys::lua_pushnil(l);
-                sys::lua_setglobal(l, name);
-            }
+        let status = unsafe {
+            sys::lua_pushcfunction(l, open_safe_stdlib_bootstrap);
+            sys::lua_pcall(l, 0, 0, 0)
+        };
+        if status != sys::LUA_OK {
+            unsafe { sys::lua_pop(l, 1) };
+            return Err(translate_setup_status(status));
         }
         Ok(())
     }
@@ -311,10 +294,31 @@ impl LuaSandbox {
             closure: Box::new(f),
         }));
 
-        unsafe {
-            sys::lua_pushlightuserdata(self.state.as_ptr(), registered as *mut c_void);
-            sys::lua_pushcclosure(self.state.as_ptr(), trampoline, 1);
-            sys::lua_setglobal(self.state.as_ptr(), cname.as_ptr());
+        // Wire the closure into a global behind `lua_pcall`: a
+        // memory-cap failure during `lua_pushcclosure(n=1)` or
+        // `lua_setglobal` (both allocate) would otherwise fire lua's
+        // default panic handler -- which calls `abort()` -- because
+        // these calls happen outside any protected environment.
+        //
+        // The bootstrap reads its two inputs (Registered pointer and
+        // cname) as lightuserdata args; the three pushes that set up
+        // the pcall are themselves allocation-free
+        // (`lua_pushcfunction` with `n=0` and `lua_pushlightuserdata`),
+        // so the protection cannot recurse into the same hazard.
+        let l = self.state.as_ptr();
+        let status = unsafe {
+            sys::lua_pushcfunction(l, register_bootstrap);
+            sys::lua_pushlightuserdata(l, registered as *mut c_void);
+            sys::lua_pushlightuserdata(l, cname.as_ptr() as *mut c_void);
+            sys::lua_pcall(l, 2, 0, 0)
+        };
+
+        if status != sys::LUA_OK {
+            unsafe {
+                sys::lua_pop(l, 1); // error object
+                drop(Box::from_raw(registered));
+            }
+            return Err(translate_setup_status(status));
         }
 
         self.registered.push(registered);
@@ -373,6 +377,70 @@ impl Drop for LuaSandbox {
             }
         }
     }
+}
+
+/// Translate a `lua_pcall` status from a setup call into a typed
+/// [`Error`]. The error object on lua's stack is the caller's
+/// responsibility to pop before calling this.
+fn translate_setup_status(status: c_int) -> Error {
+    match status {
+        sys::LUA_ERRMEM => Error::Memory,
+        sys::LUA_ERRRUN => Error::Runtime,
+        other => Error::Internal(other),
+    }
+}
+
+/// Bootstrap for [`LuaSandbox::register`], called via `lua_pcall` from
+/// the outer Rust shim. Reads two lightuserdata arguments:
+/// arg 1 is a `*mut Registered`, arg 2 is a `*const c_char` cname
+/// pointer (cast to `*mut c_void` only because lua's lightuserdata
+/// signature is `*mut`; the pointee is still read-only). Performs the
+/// two allocating operations (`lua_pushcclosure(n=1)` and
+/// `lua_setglobal`) that need protection.
+unsafe extern "C" fn register_bootstrap(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        let registered = sys::lua_touserdata(l, 1) as *mut Registered;
+        let cname = sys::lua_touserdata(l, 2) as *const std::ffi::c_char;
+        sys::lua_pushlightuserdata(l, registered as *mut c_void);
+        sys::lua_pushcclosure(l, trampoline, 1);
+        sys::lua_setglobal(l, cname);
+    }
+    0
+}
+
+/// Bootstrap for [`LuaSandbox::open_safe_stdlib`], called via
+/// `lua_pcall` from the outer Rust shim. Opens the six safe libs via
+/// `luaL_requiref` then nils out the denylist (`load`, `loadfile`,
+/// `dofile`, `pcall`, `xpcall`, `print`). Allocation failures along
+/// the way surface to the surrounding pcall as `LUA_ERRMEM` rather
+/// than firing lua's default panic handler.
+unsafe extern "C" fn open_safe_stdlib_bootstrap(l: *mut sys::lua_State) -> c_int {
+    unsafe {
+        for &(modname, openf) in &[
+            (c"_G".as_ptr(), sys::luaopen_base as sys::lua_CFunction),
+            (c"coroutine".as_ptr(), sys::luaopen_coroutine as sys::lua_CFunction),
+            (c"math".as_ptr(), sys::luaopen_math as sys::lua_CFunction),
+            (c"string".as_ptr(), sys::luaopen_string as sys::lua_CFunction),
+            (c"table".as_ptr(), sys::luaopen_table as sys::lua_CFunction),
+            (c"utf8".as_ptr(), sys::luaopen_utf8 as sys::lua_CFunction),
+        ] {
+            sys::luaL_requiref(l, modname, openf, 1);
+            sys::lua_pop(l, 1);
+        }
+
+        for &name in &[
+            c"load".as_ptr(),
+            c"loadfile".as_ptr(),
+            c"dofile".as_ptr(),
+            c"pcall".as_ptr(),
+            c"xpcall".as_ptr(),
+            c"print".as_ptr(),
+        ] {
+            sys::lua_pushnil(l);
+            sys::lua_setglobal(l, name);
+        }
+    }
+    0
 }
 
 /// Single C entry point shared by every registered closure. Reads its
@@ -715,6 +783,47 @@ mod tests {
         sb.run("if got_string({}) ~= false then (nil)() end").unwrap();
         // True string: Some.
         sb.run("if got_string('hi') ~= true then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn register_under_memory_pressure_returns_error_rather_than_aborting() {
+        // Drain almost all of the memory cap, then call register.
+        // Without the pcall-protected bootstrap, the lua_setglobal
+        // allocation inside register would fire lua's default panic
+        // handler (abort()) once the cap was hit. With it, register
+        // returns Err cleanly. The load-bearing assertion is that
+        // this test simply RUNS TO COMPLETION (no SIGABRT) -- the
+        // exact pressure point varies with lua's heap layout, so we
+        // accept any reasonable terminating outcome.
+        let mut sb = LuaSandbox::create(32 * 1024, ONE_BILLION).expect("create");
+        // Run a script that allocates a big string to consume most of
+        // the cap. Whatever survives in lua's heap after settop is
+        // the leftover budget.
+        let _ = sb.run(
+            "local big = string.rep and string.rep('x', 20000) \
+                              or ('x'):rep(20000) \
+                              or ('xxxxxxxxxx'):rep(2000)",
+        );
+        // string isn't open by default, so above falls back to nil
+        // calls; the script errors out. That itself proves no abort.
+        // Now hammer register until the cap fires or we cap out at a
+        // high count.
+        let mut ok = 0usize;
+        let mut last_err: Option<Error> = None;
+        for i in 0..2000 {
+            let name = format!("f{i}");
+            match sb.register(&name, |_ctx| 0) {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        // Either every register succeeded (the cap was not tight
+        // enough) or some Err appeared -- both are fine; what
+        // matters is no SIGABRT.
+        eprintln!("registered {ok} closures, terminating err = {last_err:?}");
     }
 
     #[test]

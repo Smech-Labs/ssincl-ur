@@ -184,6 +184,28 @@ fn string_format_and_assert_actually_work() {
 }
 
 #[test]
+fn open_safe_stdlib_with_a_tight_cap_returns_error_rather_than_aborting() {
+    // Without the pcall-protected bootstrap, an allocation failure
+    // inside luaL_requiref or lua_setglobal would fire lua's default
+    // panic handler -- which calls `abort()` and takes the host
+    // process down (SIGABRT). The protection turns it into a typed
+    // Error::Memory. The load-bearing observation here is that this
+    // test simply COMPLETES (no SIGABRT); the exact result variant
+    // depends on how far open_safe_stdlib gets before tripping the
+    // cap, but Memory is the typical outcome.
+    let mut sb = LuaSandbox::create(8 * 1024, ONE_BILLION).expect("create with 8 KiB");
+    let result = sb.open_safe_stdlib();
+    assert!(
+        result.is_err(),
+        "8 KiB shouldn't be enough for the safe stdlib; got {result:?}",
+    );
+    assert!(
+        matches!(result, Err(Error::Memory)),
+        "memory cap during setup should map to Error::Memory; got {result:?}",
+    );
+}
+
+#[test]
 fn opening_the_stdlib_is_idempotent_within_a_sandbox() {
     // Calling twice should be harmless: luaL_requiref short-circuits
     // when _LOADED[modname] is present, and re-nilling already-nil

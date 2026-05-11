@@ -85,6 +85,18 @@ pub const fn lua_upvalueindex(i: c_int) -> c_int {
     LUA_REGISTRYINDEX - i
 }
 
+/// Replicates lua's `lua_pushcfunction(L, f) = lua_pushcclosure(L, f, 0)`
+/// macro. With `n = 0` the closure has no upvalues, so lua's source path
+/// is `setfvalue(s2v(L->top), fn); api_incr_top(L);` -- a tagged-pointer
+/// write with NO heap allocation. That allocation-free property is what
+/// makes this the right primitive for setting up a `lua_pcall` from
+/// outside a protected environment: the push itself cannot trip the
+/// memory cap and call lua's panic handler.
+#[inline]
+pub unsafe fn lua_pushcfunction(L: *mut lua_State, f: lua_CFunction) {
+    unsafe { lua_pushcclosure(L, f, 0) };
+}
+
 unsafe extern "C" {
     pub fn lua_newstate(alloc_fn: lua_Alloc, ud: *mut c_void) -> *mut lua_State;
     pub fn lua_close(L: *mut lua_State);
