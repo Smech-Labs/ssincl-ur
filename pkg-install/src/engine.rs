@@ -193,6 +193,15 @@ impl<'r, 's> Engine<'r, 's> {
                 .map_err(|e| Error::state(&state_root, e))?;
         }
 
+        // needs_restart is the pre-commit /proc/<pid>/maps scan: which
+        // running processes have files mapped that this transaction
+        // touched (added or removed)? pkg-gc walks the staged adds +
+        // removes off the live transaction, so this must run before
+        // commit consumes it.
+        let needs_restart =
+            pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone())
+                .needs_restart(&txn);
+
         txn.commit().map_err(|e| Error::state(&state_root, e))?;
 
         for (_, manifest) in &to_remove {
@@ -205,7 +214,7 @@ impl<'r, 's> Engine<'r, 's> {
             installed,
             removed,
             triggers_run,
-            needs_restart: Vec::new(),
+            needs_restart,
         })
     }
 

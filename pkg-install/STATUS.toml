@@ -1,41 +1,37 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 75
+progress_pct = 80
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: triggers-runner integration lands. After commit, apply()
-walks the union of removed-side and post-commit installed-side file
-paths, asks triggers_core::affected_rules which entries in the
-default ruleset they touch, and dispatches them through
-triggers_runner::Runner. Each TriggerResult lands on
-TxResult.triggers_run.
+2026-05-11: needs_restart now lands in TxResult. apply() runs the
+pkg-gc /proc/<pid>/maps scan against the live transaction just
+before commit -- the transaction is consumed at commit, so the
+scan has to happen first.
 
-Mode selection: rootfs == "/" -> Online, otherwise Prebake. Both
-modes go through the same path-translation rule
-(root.join(stripped)); the label distinguishes "live system" from
-"staging tree under tmpdir". For tests the latter applies; the
-trigger binary path becomes /tmp/.../usr/sbin/ldconfig (which
-doesn't exist), so the spawn surfaces an exec failure on the
-TriggerResult -- not a transaction failure, since trigger failures
-are warnings per the design.
+pkg_gc::Scanner::needs_restart walks staged_adds + staged_removes
+to derive the set of touched file paths, then checks every
+process's /proc/<pid>/maps for mappings that intersect that set.
+Any pid with at least one stale mapping shows up in the result.
 
-Trigger failures are surfaced, not propagated: apply() returns Ok
-even when every trigger fails. Callers (pkg-cli) can scan
-triggers_run for non-success statuses to warn the operator.
+NeedsRestart in pkg-install is now a re-export of
+pkg_gc::NeedsRestart (the hand-written shape was less precise --
+single stale_library String vs. Vec<PathBuf> stale_mappings, and
+the field name `process` clashed with pkg-gc's `command`).
 
-Tests now 17 green. install_apply suite +1:
-  install_of_lib_path_matches_ldconfig_rule_and_records_result:
-    install /usr/lib/libfoo.so.1 (matches the default ldconfig
-    glob); the trigger spawn itself fails because /usr/sbin/
-    ldconfig doesn't exist under our tmpdir rootfs, but the
-    integration still produced a TriggerResult with rule_name =
-    "ldconfig" and the install metadata committed regardless.
-    Real "trigger fires and exits 0" is VM-test territory.
+Tests now 18 green. install_apply suite +1:
 
-Next: needs-restart via pkg-gc::needs_restart. Then --force
-override for closure.gc_checks. Then crash-recovery test pass --
-SIGKILL injection at each transition point.
+  upgrade_surfaces_needs_restart_for_pinned_processes:
+    pre-install foo 1.0.0 with /usr/lib/libfoo.so.1; write a
+    fake /proc/123/{comm,maps} with that path mapped; upgrade to
+    foo 2.0.0; assert TxResult.needs_restart names pid 123,
+    command "longrunner", stale_mappings = [lib_path].
+
+Next: --force override for closure.gc_checks. Plan's gc_checks
+gate currently refuses unconditionally; --force becomes an apply-
+side knob that records the blockers on TxResult instead of
+rejecting. Then crash-recovery tests (SIGKILL injection at each
+transition).
 """
 
 [blockers]

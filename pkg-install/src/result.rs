@@ -5,8 +5,9 @@ use triggers_runner::TriggerResult;
 ///
 /// `installed` / `removed` are post-commit; `triggers_run` records the
 /// (advisory) trigger outcomes -- failures here are warnings, not
-/// rollbacks; `needs_restart` is the upgrade-time scan answering
-/// "which running processes still map a now-replaced library?"
+/// rollbacks; `needs_restart` is the pre-commit DT_NEEDED /
+/// `/proc/<pid>/maps` scan that names processes pinned to a now-stale
+/// library.
 #[derive(Debug, Default)]
 pub struct TxResult {
     pub installed: Vec<PackageId>,
@@ -15,12 +16,8 @@ pub struct TxResult {
     pub needs_restart: Vec<NeedsRestart>,
 }
 
-/// One running process pinned to an old library version after upgrade.
-/// Surfaced from the same DT_NEEDED / `/proc/<pid>/maps` scan that
-/// powers GC.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NeedsRestart {
-    pub pid: u32,
-    pub process: String,
-    pub stale_library: String,
-}
+/// Re-export of `pkg_gc::NeedsRestart`. Each entry names a process
+/// (`pid` + `command`) and the list of files it had mapped that the
+/// transaction touched. The same `/proc/<pid>/maps` scan that
+/// powers `pkg_gc::check_removable` powers this.
+pub use pkg_gc::NeedsRestart;

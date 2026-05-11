@@ -504,6 +504,72 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
 }
 
 #[test]
+fn upgrade_surfaces_needs_restart_for_pinned_processes() {
+    // Pre-install foo 1.0.0 with /usr/lib/libfoo.so.1; write a fake
+    // /proc/123/maps that shows pid 123 mapping that library.
+    // Upgrade to 2.0.0 and verify TxResult.needs_restart names pid
+    // 123 with the stale mapping.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
+    let lib_path = "/usr/lib/libfoo.so.1";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        v1_bytes,
+        manifest_with_one_file("foo", "1.0.0", lib_path, v1_bytes),
+    );
+
+    // Fake /proc/123 with libfoo.so.1 mapped.
+    let pid_dir = proc_dir.path().join("123");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), "longrunner\n").unwrap();
+    std::fs::write(
+        pid_dir.join("maps"),
+        format!(
+            "7f0000000000-7f0000001000 r-xp 00000000 fd:00 1000 {}\n",
+            lib_path
+        ),
+    )
+    .unwrap();
+
+    // Build a v2 payload to drive the upgrade.
+    let v2_bytes = b"\x7fELF\x02\x01\x01\x00mock-v2";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("foo", "2.0.0", lib_path, v2_bytes),
+        lib_path,
+        v2_bytes,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let repo = RepoIndex::from_manifests([v2_manifest]);
+
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Upgrade(PackageId::new("foo", "main"))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    assert_eq!(
+        result.needs_restart.len(),
+        1,
+        "got: {:?}",
+        result.needs_restart
+    );
+    let nr = &result.needs_restart[0];
+    assert_eq!(nr.pid, 123);
+    assert_eq!(nr.command, "longrunner");
+    assert_eq!(nr.stale_mappings, vec![std::path::PathBuf::from(lib_path)]);
+}
+
+#[test]
 fn install_plus_remove_in_same_transaction_preserves_collision() {
     // Old "shipper" owns /usr/bin/tool. New "shipper-v2" (different
     // package name) also lays /usr/bin/tool. After the transaction:
