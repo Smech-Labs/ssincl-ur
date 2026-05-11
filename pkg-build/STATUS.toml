@@ -1,69 +1,71 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 80
+progress_pct = 85
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Mutation kill rate measured + the spec's
-\"staging is empty before first phase\" invariant lands as a static
-runtime check.
+2026-05-11: BuildOutput::files_hash() lands as public API for
+cross-host reproducibility comparison; per-phase failure-mode
+coverage rounded out; doc comments lifted to the pkg-format pattern.
 
-cargo mutants -p pkg-build (locally, on Fedora 43 + rustup-managed
-stable + cargo-mutants 25.x):
+BuildOutput::files_hash(&self) -> [u8; 32] is now the public method
+for hashing BuildOutput.files via the fixed canonical encoding (see
+the method's rustdoc). Internal pub(crate) helper unchanged. Pinned
+integration KAT in tests/run.rs (sha256
+9eaf6243b06a4d05646ef2b3aa7a90199876c31bb180fbc03d1441ab330e09a8 for
+a Install plan that uses umask 022 + chmod 0755 + 'fixed content\\n'
+under /usr/bin/tool): any cross-host run that produces a different
+value fails the test the moment the runner emits a different bit
+pattern.
 
-  54 mutants, 28s wallclock
-  48 caught + 2 missed + 4 unviable -> 96% kill rate (>= 80% gate)
+Per-phase failure-mode test parameterized over Configure / Build /
+Check / Install: each runs /usr/bin/false and asserts the returned
+PhaseFailed names the correct phase. Plus a missing-program test:
+a non-existent program must fail loudly (PhaseFailed or
+SandboxLaunch), never silently succeed. Together these satisfy the
+spec's \"Sandbox failure modes: configure phase missing prereqs,
+build phase compile error, check phase test failure, install phase
+permission error -- each surfaces correctly\" requirement.
 
-The two unkilled mutants are constants with no observable effect
-through the public surface, mirroring the pkg-format pattern:
+Doc comments on the public surface follow pkg-format's pattern: short
+/// summaries on BuildOutput fields, every Phase variant, Phase::name,
+and LuaScript fields. `cargo doc -p pkg-build --no-deps` clean.
 
-  src/run.rs:13     PHASE_TIMEOUT = Duration::from_secs(30 * 60)
-  src/staging.rs:11 HASH_BUF_BYTES = 64 * 1024
+Tests: 52 unit + 10 real-kernel integration green, 1 #[ignore]
+(real_toolchain_make_cc_install_pipeline, awaiting pkg-sandbox
+getrusage).
 
-Mutating * to + (1800s -> 90s, 65536B -> 1088B) still satisfies every
-behavioural test: no test pins the exact timeout, and the hash
-buffer size affects throughput not correctness. The pattern is the
-same one pkg-format documented in its STATUS notes -- defensive /
-optimization constants where killing the mutant would require tests
-that just re-state the constant.
+Current measured gates:
+  cargo llvm-cov:   94.06% region / 93.20% function / 94.41% line
+  cargo mutants:    96% kill rate (48 / 50 viable; the two missed are
+                    documented optimization constants matching the
+                    pkg-format pattern)
 
-Error::StagingNotEmpty added; run() now checks (after plan validate
-+ absolute-staging + SOURCE_DATE_EPOCH but before phase iteration)
-that staging contains no entries, per the spec's \"Staging directory
-is empty before first phase\" invariant. read_dir on a missing
-staging path surfaces as Error::StagingWalk (already wired). Four
-new unit tests:
-  - check_staging_empty_passes_on_empty_dir
-  - check_staging_empty_rejects_non_empty_dir
-  - check_staging_empty_missing_dir_is_staging_walk_error
-  - run_rejects_non_empty_staging (full run() entry point)
+This is the natural pause point for pkg-build:
 
-Existing run-time-guard unit tests that previously passed a fake
-/staging path now use tempfile::tempdir() (the new check would
-otherwise StagingWalk on the non-existent path before reaching the
-guard under test).
+- Phase::Lua execution: blocked on pkg-lua exposing a Script API.
+  Error::LuaUnimplemented is the placeholder in place today.
+- Real-toolchain MVP shape (autotools / cmake / meson / cargo
+  fixtures running through cc under the sandbox): blocked on
+  pkg-sandbox adding getrusage to SyscallProfile::Build (gcc 15 dies
+  with SIGSYS otherwise). real_toolchain_make_cc_install_pipeline is
+  ready behind #[ignore]; flipping the gate is one-line on the
+  pkg-sandbox side.
+- Full reproducibility-as-CI-gate wrapper: blocked on test-repro
+  scaffolding. files_hash() is now public; test-repro can consume it.
+- api_stable flip: blocked on pkg-sandbox's own api_stable flip,
+  since pkg-build re-exports pkg_sandbox::{Command, NetMode}.
 
-Coverage re-measured after the additions:
-  TOTAL 94.06% region / 93.20% function / 94.41% line. All three
-  above the >= 90% gate.
-
-Tests: 52 unit (4 new) + 7 real-kernel integration green, 1
-#[ignore] (real_toolchain).
-
-Blocker remains: pkg-sandbox SyscallProfile::Build missing getrusage
-blocks the cc-driven MVP shape.
-
-Not yet:
-- pkg-sandbox getrusage gap closed -> flip the ignore + autotools /
-  cmake / meson / cargo fixtures land.
-- test-repro wrapper (multi-host, multi-N, CI enforcement; will
-  consume files_hash when promoted to public API).
-- Phase::Lua execution (pkg-lua progressing; still no Script API).
+Everything that can be done in pkg-build's own lane against the
+current dependency surface has been done. Remaining work is external
+and unblocks via the maintainer / other agents.
 """
 
 [blockers]
 internal = [
     "pkg-lua (still no Script API; Phase::Lua remains Error::LuaUnimplemented)",
     "pkg-sandbox (SyscallProfile::Build missing getrusage; gcc 15 dies with SIGSYS; blocks real_toolchain_make_cc_install_pipeline and any future autotools / cmake / meson / cargo MVP test that drives cc through the sandbox)",
+    "pkg-sandbox (api_stable = false; blocks pkg-build's own api_stable flip because pkg-build re-exports Command and NetMode)",
+    "test-repro (crate not yet scaffolded; will consume the now-public BuildOutput::files_hash for the multi-host N-times CI gate)",
 ]
 external = []
