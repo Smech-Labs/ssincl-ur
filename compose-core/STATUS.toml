@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-core.md"
-progress_pct = 45
+progress_pct = 55
 last_updated = "2026-05-11"
 notes = """
 2026-05-11: Signature-verification phase (pipeline step 1) wired.
@@ -49,7 +49,7 @@ Design choice (call this out for the backend authors):
     dry-run shapes) on its own. compose-core trusts an
     `extract_to(Ok)` as the per-file verification signal.
 
-Tests (tests/pipeline.rs + tests/fixtures/mod.rs, 20 cases, all green):
+Tests (tests/pipeline.rs + tests/fixtures/mod.rs, 19 cases, all green):
 
   - Happy path: documented method order, end-to-end compose() with a
     signed manifest in a trusted repo.
@@ -68,33 +68,61 @@ Tests (tests/pipeline.rs + tests/fixtures/mod.rs, 20 cases, all green):
     run_triggers return.
   - Display shape of every Error variant.
 
-Coverage (cargo llvm-cov -p compose-core):
-  region 99.06% (>= 90% gate)
-  line   100.00%
-  fn     100.00%
+Test gates (measured locally on this host):
+
+  cargo llvm-cov -p compose-core
+    region 99.06% (>= 90% gate)
+    line   100.00%
+    fn     100.00%
+
+  cargo mutants -p compose-core
+    10 mutants explored; 6 viable caught, 0 missed, 4 unviable.
+    100% kill rate on viable mutants (>= 80% gate).
+
+The 4 unviable mutants are auto-generated `Default::default()`
+substitutions against public types that intentionally do not
+implement `Default` (CompositionOutput, decode_trusted_key's
+PublicKey return, repo_manifest's Manifest return, install_side's
+Selected iterator item) -- standard cargo-mutants behavior on a crate
+whose vocabulary types live in other crates.
+
+Doc / drift cleanup (2026-05-11):
+
+  - Crate-level `//!` rewritten now that verify is no longer "not
+    yet wired" -- it documents the manifest-sig vs per-file-hash
+    split instead.
+  - `Composer::write_files` doc no longer claims compose-core
+    verifies per-file content hashes (it does not; the impl does
+    via pkg-payload).
+  - Trait invariant says "the mode the caller passed to compose"
+    rather than "the mode the pipeline picks".
+  - Removed the now-dead `Error::NotImplemented` variant: it was
+    a scaffold placeholder for the unwired verify phase and has
+    no remaining call site.
 
 Deferred:
 
-  - cargo-mutants run for compose-core (still blocked by the
-    workspace's general test-fuzz / cargo-bolero CI scaffolding;
-    local kill rate to be measured before flipping api_stable).
   - Re-export of `pkg_sign::PublicKey` from the crate root if backend
     authors find threading the pkg-sign import noisy. Holding off
     until at least one backend asks.
   - api_stable flip waits for the first backend (compose-fhs) to
     consume the API and report back.
+  - Workspace-level test-fuzz / cargo-bolero CI runner (general
+    workspace blocker tracked under pkg-format and pkg-payload;
+    compose-core has no fuzz harness of its own and probably will
+    not -- the surface is too small for cargo-fuzz to add value
+    over coverage + mutation gates).
 
-Dependencies in this chunk: added pkg-sign. Full dep set is now
-pkg-format, pkg-resolve, pkg-sign, triggers-runner, thiserror. All
-api_stable on the format/sign side; pkg-resolve still
-api_stable = false (95% MVP) -- compose-core's use is limited to
-`Closure`, `RepoIndex`, `Selected`, `PackageId`, so the instability
-surface stays narrow.
+Dependencies: pkg-format, pkg-resolve, pkg-sign, triggers-runner,
+thiserror. pkg-format and pkg-sign are api_stable; pkg-resolve is
+still api_stable = false (95% MVP) -- compose-core's use is limited
+to `Closure`, `RepoIndex`, `Selected`, `PackageId`, so the
+instability surface stays narrow.
 
 Acceptance criteria from docs/components/compose-core.md:
   [ ] All four composition backends implement the trait correctly.
   [x] Pipeline catches verification failures before mutation.
-  [ ] Coverage >=90% (met locally for compose-core's own surface; the
+  [x] Coverage >=90% (met locally for compose-core's own surface; the
       overall backend test load lives in the four compose-* crates).
 """
 
