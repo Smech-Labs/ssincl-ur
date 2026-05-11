@@ -31,6 +31,11 @@ pub struct lua_State {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+pub struct lua_Debug {
+    _private: [u8; 0],
+}
+
 pub type lua_Integer = c_longlong;
 pub type lua_KContext = isize;
 
@@ -47,8 +52,16 @@ pub type lua_Alloc = unsafe extern "C" fn(
     nsize: usize,
 ) -> *mut c_void;
 
+pub type lua_Hook = unsafe extern "C" fn(L: *mut lua_State, ar: *mut lua_Debug);
+
 pub const LUA_OK: c_int = 0;
+pub const LUA_ERRRUN: c_int = 2;
+pub const LUA_ERRSYNTAX: c_int = 3;
+pub const LUA_ERRMEM: c_int = 4;
 pub const LUA_MULTRET: c_int = -1;
+
+// `lua_sethook` mask bits. LUA_MASKCOUNT = (1 << LUA_HOOKCOUNT) = (1 << 3).
+pub const LUA_MASKCOUNT: c_int = 1 << 3;
 
 unsafe extern "C" {
     pub fn lua_newstate(alloc_fn: lua_Alloc, ud: *mut c_void) -> *mut lua_State;
@@ -68,6 +81,23 @@ unsafe extern "C" {
     ) -> c_int;
 
     pub fn luaL_loadstring(L: *mut lua_State, s: *const c_char) -> c_int;
+
+    pub fn lua_sethook(L: *mut lua_State, func: lua_Hook, mask: c_int, count: c_int);
+    pub fn lua_pushlstring(L: *mut lua_State, s: *const c_char, len: usize) -> *const c_char;
+    pub fn lua_error(L: *mut lua_State) -> c_int;
+}
+
+/// Rust replica of lua-5.4's `lua_getextraspace(L)` macro:
+/// `((void *)((char *)(L) - LUA_EXTRASPACE))`. With our build (no
+/// `LUA_EXTRASPACE` override in `luaconf.h`), the extraspace is
+/// `sizeof(void *)` bytes immediately before the `lua_State *`.
+/// This is lua's officially supported extension hook for stashing
+/// per-state pointers retrievable from any callback that gets `L`.
+#[inline]
+pub unsafe fn lua_getextraspace(L: *mut lua_State) -> *mut c_void {
+    unsafe {
+        (L as *mut u8).sub(std::mem::size_of::<*mut c_void>()) as *mut c_void
+    }
 }
 
 #[inline]

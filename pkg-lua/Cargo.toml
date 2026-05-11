@@ -10,5 +10,8 @@ links = "lua"
 
 [lib]
 
+[dependencies]
+thiserror = { workspace = true }
+
 [build-dependencies]
 cc = "1"

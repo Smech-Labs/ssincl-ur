@@ -1,64 +1,95 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 25
+progress_pct = 45
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Hand-written sys module for the lua-5.4 C ABI.
+2026-05-11: LuaSandbox::create lands with both caps enforced.
 
-`src/sys.rs` declares the FFI surface the upcoming safe wrappers will
-sit on top of. Module-level policy: unsafe is locally re-allowed
-here (crate root stays `#![deny(unsafe_code)]`), naming lints are
-relaxed to keep C identifiers verbatim for grep/audit, and a
-`#[allow(dead_code)]` covers the lint artifact where items are only
-reachable from the `#[cfg(test)]` smoke test and from soon-to-land
-safe wrappers (so they look dead in the non-test lib build).
+Public surface:
 
-Surface declared (and exhaustively exercised by the smoke test --
-no speculative entries):
+  pub struct LuaSandbox { /* opaque */ }
+  pub enum Error { Memory, MemoryDuringRun, InstructionLimit,
+                   Syntax, Runtime, SourceContainsNul, Internal(i32) }
+  impl LuaSandbox {
+      pub fn create(memory_cap: usize, instruction_cap: u64)
+                   -> Result<LuaSandbox, Error>;
+      pub fn run(&mut self, source: &str) -> Result<(), Error>;
+  }
 
-  Types:    lua_State (opaque), lua_Integer, lua_KContext,
-            lua_KFunction, lua_Alloc
-  Consts:   LUA_OK, LUA_MULTRET
-  FFI:      lua_newstate, lua_close, lua_gettop, lua_settop,
-            lua_tointegerx, lua_pcallk, luaL_loadstring
-  Helpers:  lua_pcall (wraps lua_pcallk with NULL continuation),
-            lua_pop (wraps lua_settop with negative index)
+`LuaSandbox` is !Send + !Sync (raw lua_State pointer). `Drop`
+calls lua_close and reclaims the heap-allocated SandboxState.
 
-Types selected to match luaconf.h defaults under our build flags
-(no LUA_32BITS / LUA_C89_NUMBERS / LUA_USE_WINDOWS): lua_Integer =
-long long (i64), lua_KContext = intptr_t (isize), lua_Number =
-double (not yet declared; arrives when needed).
+The sandbox starts EMPTY: zero `luaopen_*` calls, `_G` is bare,
+scripts get the lua language itself (numbers/strings/tables/control
+flow) and nothing else. `print`, `io`, `os`, `debug`, `package`,
+`require`, `loadfile`, `dofile`, `load` are all nil at startup --
+not just compile-time-unlinkable but also runtime-unreachable from
+script code. Empirical proof of unreachability is the escape suite's
+job (next commit).
 
-Smoke test `sys_smoke::newstate_loadstring_pcall_close_roundtrip`:
+Cap mechanics:
 
-  - allocates a per-test `Tracker { live_bytes, calls }` on the
-    heap, hands its pointer to `lua_newstate` as the alloc `ud`
-  - `tracking_alloc` adapts the lua_Alloc contract onto Rust's
-    std::alloc with a fixed 16-byte alignment and a layout helper
-    that rounds zero-size requests up to 1 (zero-size Layouts are
-    invalid in std::alloc); honors all three lua paths (free,
-    fresh alloc, realloc) and keeps the running live-bytes total
-  - asserts the allocator was called at least once during
-    lua_newstate and live_bytes > 0 after create
-  - luaL_loadstring + lua_pcall execute `return 1 + 41`,
-    lua_tointegerx reads the result, lua_pop pops it,
-    lua_gettop verifies the stack is empty
-  - lua_close runs lua's teardown; the post-close assertion
-    `live_bytes == 0` proves the C-side teardown returned every
-    byte through our allocator (the audit-relevant fact: lua
-    will use our cap-tracking alloc for 100% of its memory)
-  - the leaked Tracker is reclaimed via Box::from_raw before the
-    test ends so future miri/valgrind runs stay clean
+- Memory cap (sandbox-wide). `capping_alloc` adapts the lua_Alloc
+  contract onto std::alloc with a fixed 16-byte alignment.
+  `SandboxState.live_bytes` (a `Cell<usize>`) tracks the running
+  total; the allocator computes `(live - osize) + nsize` and returns
+  NULL if that would exceed `memory_cap`. lua surfaces NULL as
+  LUA_ERRMEM through its internal mechanism; `run` maps it to
+  `Error::MemoryDuringRun`. Long-lived globals from one run count
+  against the cap for subsequent runs -- this is the intended
+  semantics, not a bug.
 
-Phase bumped to \"implementing\": there is now production crate
-code (the FFI surface), not just stubs.
+- Instruction cap (per-run). `instruction_hook` is installed via
+  `lua_sethook(L, hook, LUA_MASKCOUNT, 1000)`; it fires every 1000
+  VM instructions, bumps `SandboxState.instructions`, and trips
+  abort if the per-run cap is exceeded. Granularity is 1000
+  instructions -- cap slippage is <0.1% on caps >= 1e6 and the
+  hook's per-call overhead is invisible for normal scripts. On
+  abort, the hook sets `instruction_limit_exceeded` BEFORE calling
+  `lua_pushlstring` + `lua_error` (a longjmp out); `run` checks
+  the flag so the cause is unambiguous even if the pushlstring
+  itself trips the memory cap.
 
-Next: `LuaSandbox::create(memory_cap, instruction_cap) ->
-Result<LuaSandbox, Error>` -- the first safe wrapper, with
-memory-cap enforcement in the allocator and instruction-cap
-enforcement via lua_sethook. lua_sethook + lua_setallocf join the
-sys module then. The escape suite follows.
+State sharing: a single Box<SandboxState> is leaked at create()
+and reclaimed by Drop. lua sees the pointer two ways -- as the
+allocator's `ud`, and (written into `lua_getextraspace(L)` after
+newstate) as a pointer the hook recovers from L alone via the
+lua-5.4 macro `((char *)L - sizeof(void*))`, replicated as the
+inline Rust fn `sys::lua_getextraspace`. All mutable state lives
+in `Cell<>`s, not `&mut` -- the allocator and hook can be on the
+same call stack (lua_pushlstring inside the hook re-enters the
+allocator), and `Cell::set` / `Cell::get` are aliasing-safe under
+single-threaded use.
+
+sys module growth this commit: added lua_Hook, lua_Debug (opaque),
+LUA_ERRRUN/LUA_ERRSYNTAX/LUA_ERRMEM, LUA_MASKCOUNT,
+lua_sethook/lua_pushlstring/lua_error, and the inline
+lua_getextraspace replica. Still strictly used-by-someone.
+
+Dependency growth this commit: `thiserror = { workspace = true }`
+for the Error derive. Workspace dep, no version drift.
+
+Tests in `src/sandbox.rs::tests` (8, all green in <10ms total):
+  - create_and_drop
+  - run_a_trivial_script
+  - stack_is_empty_after_a_successful_run
+  - syntax_error_surfaces_as_syntax
+  - embedded_nul_in_source_is_rejected_locally
+  - memory_cap_blocks_runaway_concat (cap 64 KiB, doubling concat)
+  - instruction_cap_aborts_infinite_loop (cap 10k, while-true)
+  - instruction_counter_resets_between_runs (two busy runs, 200k cap)
+
+The link_smoke / sys_smoke probes from earlier commits are gone --
+their coverage is subsumed by the sandbox tests, which exercise
+every declared sys symbol through the safe surface.
+
+Next: real-kernel sandbox-escape suite. Scripts that try `io.*`,
+`os.*`, `debug.*`, `package.*`, `require`, `loadfile`, `dofile`,
+`load`, plus probe attempts against any name that might be in `_G`,
+must either return cleanly without effect (name == nil) or hit a
+runtime error from the script -- never a real filesystem/process
+access. After that: register() / HostApi marshalling.
 """
 
 [blockers]
