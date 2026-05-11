@@ -82,18 +82,51 @@ fn install_phase_sees_destdir_pointing_at_staging() {
 }
 
 #[test]
-fn nonzero_exit_surfaces_phase_failed() {
+fn nonzero_exit_surfaces_phase_failed_for_every_command_phase() {
+    skip_unless_userns!();
+    for (ctor, expected_name) in [
+        (Phase::Configure as fn(Command) -> Phase, "configure"),
+        (Phase::Build, "build"),
+        (Phase::Check, "check"),
+        (Phase::Install, "install"),
+    ] {
+        let (_keep, source_tree, staging) = fresh_tree();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![ctor(Command::new("/usr/bin/false"))],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, &staging) {
+            Err(pkg_build::Error::PhaseFailed { phase, .. }) => {
+                assert_eq!(phase, expected_name, "wrong phase name in PhaseFailed");
+            }
+            other => panic!("expected PhaseFailed({expected_name}), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn missing_program_surfaces_sandbox_launch_error() {
     skip_unless_userns!();
     let (_keep, source_tree, staging) = fresh_tree();
     let plan = BuildPlan {
         source_tree,
-        phases: vec![Phase::Build(Command::new("/usr/bin/false"))],
+        phases: vec![Phase::Configure(Command::new(
+            "/usr/bin/does-not-exist-here",
+        ))],
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
     };
+    // A non-existent program either surfaces as PhaseFailed (with the
+    // exec failure in the log) or SandboxLaunch (if pkg-sandbox catches
+    // it pre-clone). Both are acceptable; we only require that the
+    // failure is named and the launch doesn't silently succeed.
     match run(plan, &staging) {
-        Err(pkg_build::Error::PhaseFailed { phase, .. }) => assert_eq!(phase, "build"),
-        other => panic!("expected PhaseFailed(build), got {other:?}"),
+        Ok(_) => panic!("missing program must not silently succeed"),
+        Err(pkg_build::Error::PhaseFailed { .. })
+        | Err(pkg_build::Error::SandboxLaunch(_)) => {}
+        other => panic!("expected PhaseFailed or SandboxLaunch, got {other:?}"),
     }
 }
 
