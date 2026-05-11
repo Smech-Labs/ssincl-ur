@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use pkg_format::{FileEntry, Manifest};
 use pkg_resolve::{Closure, Goal, RepoIndex, Resolver, Selected, StateView};
 use pkg_state::State;
 
@@ -88,35 +89,56 @@ impl<'r, 's> Engine<'r, 's> {
         })
     }
 
-    /// Apply a plan. Install-only happy path is wired up:
+    /// Apply a plan. Install + remove are wired up; upgrade is the
+    /// next chunk.
     ///
-    /// 1. Reject removes / upgrades up front (next chunk of work).
-    /// 2. Reject if any GC blockers are present (the override knob
-    ///    lives in `--force`-style call sites which haven't landed
-    ///    yet; refuse defensively for now).
-    /// 3. For each `FetchSpec`, ask the store for a streaming
-    ///    `Read`, then drive `pkg_payload::PayloadReader` to extract
-    ///    bytes onto the rootfs. `extract_to` does its own per-file
-    ///    hash verification before each rename, so a tampered or
-    ///    truncated payload aborts before any committed file lands.
-    /// 4. After every payload is on disk, open a `pkg-state`
-    ///    `Transaction`, stage every install-side manifest, and
-    ///    commit. The metadata commit is what actually marks the
-    ///    transaction as done; a crash before commit leaves the
-    ///    payload bytes on disk but no metadata, and pkg-state's
-    ///    recovery handles the next-open cleanup.
-    /// 5. Triggers and needs-restart are not wired yet; the
-    ///    `TxResult` carries the install IDs and empty trigger /
-    ///    restart vectors.
+    /// 1. Reject upgrades up front (next chunk of work). Reject if
+    ///    any GC blockers are present -- `--force` lives in a future
+    ///    chunk; for now we refuse defensively.
+    /// 2. Pre-flight removals: snapshot each removed-package's
+    ///    manifest from the live state (`State::get`). We need it
+    ///    after commit to walk the file list when unlinking, and
+    ///    after commit it is gone from the state.
+    /// 3. For each install `FetchSpec`, ask the store for a
+    ///    streaming `Read` and drive `pkg_payload::PayloadReader`
+    ///    to extract onto the rootfs. Per-file hash verification +
+    ///    atomic per-file rename live in pkg-payload, so a tampered
+    ///    or truncated payload aborts before any committed file
+    ///    lands.
+    /// 4. Open a `pkg-state` `Transaction`, stage every
+    ///    install-side manifest, stage every remove-side id, then
+    ///    commit. The metadata commit is the transaction's
+    ///    atomicity boundary.
+    /// 5. Walk the snapshotted removed manifests, deepest-path
+    ///    first, and unlink files / try `rmdir` on directories.
+    ///    Skip any path that is now owned by a still-installed
+    ///    package (handles install-vs-remove path collisions: the
+    ///    fresh bytes win, the old removal walk leaves them
+    ///    alone). Per-file errors are best-effort -- the
+    ///    metadata commit already happened, and "file gone" is
+    ///    not a transaction-failure scenario.
+    /// 6. Triggers and needs-restart are not wired yet; `TxResult`
+    ///    carries install + remove ids and empty trigger / restart
+    ///    vectors.
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
-        if !plan.closure.remove.is_empty() {
-            return Err(Error::RemoveNotYetImplemented(plan.closure.remove.len()));
-        }
         if !plan.closure.upgrade.is_empty() {
             return Err(Error::UpgradeNotYetImplemented(plan.closure.upgrade.len()));
         }
         if !plan.gc_checks.is_empty() {
             return Err(Error::Blocked(plan.gc_checks));
+        }
+
+        let mut to_remove: Vec<(pkg_state::PackageId, Manifest)> =
+            Vec::with_capacity(plan.closure.remove.len());
+        for sel in &plan.closure.remove {
+            let id = state_id_for(&self.state, sel)
+                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
+            let manifest = self
+                .state
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
+            to_remove.push((id, manifest));
         }
 
         for fetch in &plan.fetches {
@@ -151,14 +173,53 @@ impl<'r, 's> Engine<'r, 's> {
             txn.add(manifest.clone())
                 .map_err(|e| Error::state(&state_root, e))?;
         }
+        let mut removed = Vec::with_capacity(to_remove.len());
+        for (id, _) in &to_remove {
+            txn.remove(id).map_err(|e| Error::state(&state_root, e))?;
+            removed.push(id.clone());
+        }
         txn.commit().map_err(|e| Error::state(&state_root, e))?;
+
+        for (_, manifest) in &to_remove {
+            self.unlink_files_for(manifest);
+        }
 
         Ok(TxResult {
             installed,
-            removed: Vec::new(),
+            removed,
             triggers_run: Vec::new(),
             needs_restart: Vec::new(),
         })
+    }
+
+    /// Walk `manifest.files` deepest-first and unlink each path on
+    /// the rootfs. Skip paths that another installed package owns
+    /// after the commit (install-vs-remove collisions, or shared
+    /// directories like `/usr/bin`). Errors are swallowed -- we are
+    /// post-commit, the package is gone from the state, and a
+    /// failed unlink leaves an orphan file but does not break the
+    /// transaction's invariants.
+    fn unlink_files_for(&self, manifest: &Manifest) {
+        let mut entries: Vec<&FileEntry> = manifest.files.iter().collect();
+        // Reverse path sort = deepest-first, so directories empty
+        // out before we attempt rmdir on them.
+        entries.sort_by(|a, b| b.path().cmp(a.path()));
+
+        for fe in entries {
+            let manifest_path = Path::new(fe.path());
+            if self.state.owner_of(manifest_path).is_some() {
+                continue;
+            }
+            let abs = self.rootfs.join(fe.path().trim_start_matches('/'));
+            match fe {
+                FileEntry::Regular(_) | FileEntry::Symlink(_) => {
+                    let _ = std::fs::remove_file(&abs);
+                }
+                FileEntry::Directory(_) => {
+                    let _ = std::fs::remove_dir(&abs);
+                }
+            }
+        }
     }
 
     /// Borrow the underlying state -- useful for tests asserting that

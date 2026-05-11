@@ -215,10 +215,34 @@ fn install_aborts_when_payload_bytes_tampered() {
     );
 }
 
+/// Pre-install bytes onto rootfs (mimics what apply() would have
+/// done if this package had been installed via apply earlier) and
+/// register the manifest in state. Lets us exercise pure-remove
+/// transactions without first running an install.
+fn pre_install(state_root: &Path, rootfs: &Path, abs_path: &str, content: &[u8], m: Manifest) {
+    let dest = rootfs.join(abs_path.trim_start_matches('/'));
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&dest, content).unwrap();
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+}
+
 #[test]
-fn apply_refuses_remove_until_implemented() {
+fn remove_unlinks_files_and_drops_state_metadata() {
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
-    install_into_state(state_root.path(), manifest_with_one_file("x", "1.0.0", "/x", b""));
+    let content = b"old binary";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/legacy",
+        content,
+        manifest_with_one_file("legacy", "1.0.0", "/usr/bin/legacy", content),
+    );
+    assert!(rootfs.path().join("usr/bin/legacy").exists());
 
     let repo = RepoIndex::new();
     let store = MapStore::new();
@@ -232,15 +256,136 @@ fn apply_refuses_remove_until_implemented() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("x", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("legacy", "main"))])
         .unwrap();
-    let err = engine.apply(plan).unwrap_err();
-    assert!(matches!(err, Error::RemoveNotYetImplemented(1)));
+    let result = engine.apply(plan).unwrap();
+
+    assert!(!rootfs.path().join("usr/bin/legacy").exists());
+    assert!(
+        !state_root
+            .path()
+            .join("installed/legacy/main/manifest.toml")
+            .exists()
+    );
+    assert!(result.installed.is_empty());
+    assert_eq!(result.removed.len(), 1);
+    assert_eq!(result.removed[0].name, "legacy");
 }
 
-fn install_into_state(state_root: &Path, m: Manifest) {
-    let mut state = pkg_state::open(state_root).unwrap();
-    let mut txn = state.begin_transaction().unwrap();
-    txn.add(m).unwrap();
-    txn.commit().unwrap();
+#[test]
+fn remove_blocks_when_gc_check_present() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let mut module_manifest =
+        manifest_with_one_file("nv", "1.0.0", "/usr/lib/modules/6.0.0/nvidia.ko", b"");
+    if let pkg_format::FileEntry::Regular(r) = &mut module_manifest.files[0] {
+        r.path = "/usr/lib/modules/6.0.0/nvidia.ko".into();
+    }
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/lib/modules/6.0.0/nvidia.ko",
+        b"",
+        module_manifest,
+    );
+    // Mark the kernel module as loaded -- pkg-gc will surface this as
+    // a KernelModuleHolds blocker, and apply() must refuse.
+    std::fs::write(proc_dir.path().join("modules"), "nvidia 16384 0 - Live 0xff\n").unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
+        .unwrap();
+    assert_eq!(plan.gc_checks.len(), 1);
+    let err = engine.apply(plan).unwrap_err();
+    let blockers = match err {
+        Error::Blocked(b) => b,
+        other => panic!("expected Error::Blocked, got {other:?}"),
+    };
+    assert_eq!(blockers.len(), 1);
+
+    // Files + metadata both untouched.
+    assert!(rootfs.path().join("usr/lib/modules/6.0.0/nvidia.ko").exists());
+    assert!(
+        state_root
+            .path()
+            .join("installed/nv/main/manifest.toml")
+            .exists()
+    );
+}
+
+#[test]
+fn install_plus_remove_in_same_transaction_preserves_collision() {
+    // Old "shipper" owns /usr/bin/tool. New "shipper-v2" (different
+    // package name) also lays /usr/bin/tool. After the transaction:
+    // /usr/bin/tool exists (from the new package) and the new
+    // package's metadata + bytes are committed; the old package's
+    // metadata is gone but its file isn't unlinked because the
+    // path is now owned by the new package.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let old_content = b"old tool";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/tool",
+        old_content,
+        manifest_with_one_file("shipper", "1.0.0", "/usr/bin/tool", old_content),
+    );
+
+    let new_content = b"new tool";
+    let (new_manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("shipper-v2", "1.0.0", "/usr/bin/tool", new_content),
+        "/usr/bin/tool",
+        new_content,
+    );
+    let store = MapStore::new();
+    store.insert(new_manifest.payload.sha256.clone(), payload_bytes);
+
+    let repo = RepoIndex::from_manifests([new_manifest.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[
+            Goal::Install(PackageSpec::any(PackageId::new("shipper-v2", "main"))),
+            Goal::Remove(PackageId::new("shipper", "main")),
+        ])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    // Disk: the new bytes win.
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/tool")).unwrap(),
+        new_content
+    );
+    // Metadata: old gone, new committed.
+    assert!(
+        !state_root
+            .path()
+            .join("installed/shipper/main/manifest.toml")
+            .exists()
+    );
+    assert!(
+        state_root
+            .path()
+            .join("installed/shipper-v2/main/manifest.toml")
+            .exists()
+    );
+    assert_eq!(result.installed.len(), 1);
+    assert_eq!(result.removed.len(), 1);
 }

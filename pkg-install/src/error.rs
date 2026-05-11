@@ -38,9 +38,6 @@ pub enum Error {
     #[error("{} removal(s) are blocked; use --force to override", _0.len())]
     Blocked(Vec<RemoveBlocker>),
 
-    #[error("removing packages is not yet implemented in this scaffold ({0} in plan)")]
-    RemoveNotYetImplemented(usize),
-
     #[error("upgrading packages is not yet implemented in this scaffold ({0} in plan)")]
     UpgradeNotYetImplemented(usize),
 }
