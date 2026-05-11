@@ -1,0 +1,121 @@
+//! Path-glob -> subpackage classifier for the urlinux autobuilder.
+//!
+//! Given a slice of `pkg_format::FileEntry`, produces a deterministic map from
+//! subpackage name to file lists. Rules are matched in declared order with the
+//! first match winning; empty buckets are not emitted.
+
+use std::collections::BTreeMap;
+
+use pkg_format::FileEntry;
+
+mod glob;
+
+pub use glob::Pattern;
+
+/// What a matching rule produces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A fixed subpackage name, e.g. `"libs"` or `"devel"`.
+    Fixed(String),
+    /// A subpackage name built from the captured `<L>` segment, e.g. the
+    /// `lang` prefix yields `lang/<L>` per the spec.
+    Locale(String),
+}
+
+/// One classification rule: a compiled path pattern plus its target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub pattern: Pattern,
+    pub target: Target,
+}
+
+impl Rule {
+    /// Build a rule from a glob string and a fixed subpackage name.
+    pub fn fixed(pattern: &str, name: &str) -> Self {
+        Self {
+            pattern: Pattern::compile(pattern),
+            target: Target::Fixed(name.to_string()),
+        }
+    }
+
+    /// Build a rule from a glob string that captures `<L>` and a locale prefix.
+    pub fn locale(pattern: &str, prefix: &str) -> Self {
+        Self {
+            pattern: Pattern::compile(pattern),
+            target: Target::Locale(prefix.to_string()),
+        }
+    }
+}
+
+/// A compiled classifier: an ordered list of rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Classifier {
+    pub rules: Vec<Rule>,
+}
+
+/// Per-package overrides. Rules in `prepend` are evaluated before the defaults,
+/// so they win on first-match-wins.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClassifyOverrides {
+    pub prepend: Vec<Rule>,
+}
+
+/// The built-in ruleset from the component spec.
+pub fn default_classifier() -> Classifier {
+    Classifier {
+        rules: vec![
+            Rule::fixed("/usr/lib*/lib*.so.*", "libs"),
+            Rule::fixed("/usr/include/**", "devel"),
+            Rule::fixed("/usr/lib*/lib*.a", "static"),
+            Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
+            Rule::fixed("/usr/share/man/**", "doc"),
+            Rule::fixed("/usr/share/doc/**", "doc"),
+            Rule::locale("/usr/share/locale/<L>/**", "lang"),
+            Rule::fixed("/usr/bin/**", "main"),
+            Rule::fixed("/usr/sbin/**", "main"),
+            Rule::fixed("**", "main"),
+        ],
+    }
+}
+
+/// Compose a classifier from a baseline plus per-package overrides.
+///
+/// Override rules are prepended, so they preempt defaults on first-match-wins.
+pub fn from_overrides(default: &Classifier, overrides: &ClassifyOverrides) -> Classifier {
+    let mut rules = Vec::with_capacity(overrides.prepend.len() + default.rules.len());
+    rules.extend(overrides.prepend.iter().cloned());
+    rules.extend(default.rules.iter().cloned());
+    Classifier { rules }
+}
+
+impl Classifier {
+    /// Classify each `FileEntry` into a subpackage bucket.
+    ///
+    /// Iteration over the result is deterministic (`BTreeMap`). Subpackages
+    /// with no matching files are not present in the result.
+    pub fn classify(&self, files: &[FileEntry]) -> BTreeMap<String, Vec<FileEntry>> {
+        let mut out: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        for f in files {
+            let path = f.path();
+            if let Some(name) = self.assign(path) {
+                out.entry(name).or_default().push(f.clone());
+            }
+        }
+        out
+    }
+
+    fn assign(&self, path: &str) -> Option<String> {
+        for r in &self.rules {
+            if let Some(capture) = r.pattern.matches(path) {
+                return Some(match &r.target {
+                    Target::Fixed(name) => name.clone(),
+                    Target::Locale(prefix) => match capture {
+                        Some(l) => format!("{prefix}/{l}"),
+                        None => prefix.clone(),
+                    },
+                });
+            }
+        }
+        None
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "autobuilder-classify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Path-glob -> subpackage classifier for the urlinux autobuilder: default ruleset (libs/devel/static/doc/lang/main) plus per-package overrides."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+
+[dev-dependencies]
+proptest = "1"
+
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
