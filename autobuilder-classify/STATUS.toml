@@ -1,9 +1,34 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: Implementation started. Scaffolding the crate (Cargo.toml,
+src/lib.rs, src/glob.rs, tests/, CLAUDE.md) with a temporary
+[workspace] block in the crate's own Cargo.toml so it builds in
+isolation without touching the root manifest. Once unit, property,
+and real-world fixture tests are green locally, an isolated commit
+will add the crate to the workspace members.
+
+Design notes (drafted in this session, recorded here so a future
+agent has the why):
+  - Glob matcher: hand-rolled token-walker, no globset dep. The
+    pattern alphabet is small (`*` intra-segment, `**` any-segments,
+    `<L>` single-segment locale capture, literals). The spec rule
+    /usr/share/locale/<L>/** captures one segment, which no popular
+    glob crate supports natively; rolling our own keeps the dep
+    surface tight and the `<L>` semantics first-class.
+  - ClassifyOverrides: prepend-only.
+        pub struct ClassifyOverrides { pub prepend: Vec<Rule> }
+    Per-package overrides win because first-match-wins + prepend.
+    Full-replacement overrides are deferred; adding a `replace`
+    field later is purely additive, no API break.
+  - No serde dep here. Override TOML deserialization is
+    autobuilder-core's concern; this crate exposes plain Rust types.
+  - Classifier::classify returns BTreeMap<String, Vec<FileEntry>>
+    so iteration is deterministic across runs.
+"""
 
 [blockers]
 internal = []
