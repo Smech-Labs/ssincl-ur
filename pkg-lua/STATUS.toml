@@ -1,95 +1,78 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 45
+progress_pct = 65
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: LuaSandbox::create lands with both caps enforced.
+2026-05-11: Real-VM sandbox-escape suite (tests/escape.rs).
 
-Public surface:
+Pattern: each script binds the candidate name to a local and crashes
+itself via `(nil)()` (the VM raises LUA_ERRRUN with no stdlib needed)
+if the local is non-nil. A passing test means the global was nil
+from script land; a failure would indicate a real escape route. The
+suite runs against a real lua-5.4 VM via the public `LuaSandbox`
+API; the test pattern uses only lua language features (no stdlib
+calls), so it works against the bare globals table.
 
-  pub struct LuaSandbox { /* opaque */ }
-  pub enum Error { Memory, MemoryDuringRun, InstructionLimit,
-                   Syntax, Runtime, SourceContainsNul, Internal(i32) }
-  impl LuaSandbox {
-      pub fn create(memory_cap: usize, instruction_cap: u64)
-                   -> Result<LuaSandbox, Error>;
-      pub fn run(&mut self, source: &str) -> Result<(), Error>;
-  }
+Categories covered (38+ names probed total, 9 tests):
 
-`LuaSandbox` is !Send + !Sync (raw lua_State pointer). `Drop`
-calls lua_close and reclaims the heap-allocated SandboxState.
+- `spec_named_escape_routes_are_unreachable` -- io, os, debug,
+  package, require, loadfile, dofile, load (the spec's invariants
+  list)
+- `lua_5_1_compat_names_are_unreachable` -- loadstring, getfenv,
+  setfenv, module (5.1 globals that 5.4 dropped; verify no opened
+  lib smuggles them back)
+- `compiled_but_not_opened_stdlibs_are_unreachable` -- string,
+  math, table, utf8, coroutine. build.rs compiles these so
+  luaopen_string / luaopen_math / etc. are linkable, but
+  LuaSandbox::create never calls them, so the globals are nil.
+- `base_library_helpers_are_unreachable` -- print, error, assert,
+  pcall, xpcall, select, tostring, tonumber, type, rawget, rawset,
+  rawequal, rawlen, setmetatable, getmetatable, pairs, ipairs,
+  next, collectgarbage. lbaselib is unopened so none are reachable.
+- `globals_table_alias_underscore_g_is_nil` -- _G is normally set
+  by lbaselib openlib; without that, no script-side handle exists
+  to walk the globals table.
+- `string_metatable_is_not_installed` -- ("abc"):upper() raises
+  LUA_ERRRUN ("attempt to index a string value") rather than
+  dispatching through a smuggled string.upper. The metatable is
+  installed only by luaopen_string.
+- `env_upvalue_holds_only_lua_side_state` -- _ENV is a language-
+  level upvalue (not a global) so it IS reachable by design;
+  writes to it land in lua-side state, and reads of host-relevant
+  names through it (io, os, debug, package, require, loadfile,
+  dofile, load, print, _G) all return nil. This is the positive
+  proof that _ENV is just the empty globals table, not a fall-back
+  path.
+- `each_sandbox_starts_with_a_fresh_globals_table` -- writes to
+  one sandbox's _ENV are gone in the next sandbox's _ENV (proves
+  no static lua state leaks across LuaSandbox instances).
+- `bytecode_loader_global_is_not_present` -- redundant with the
+  spec-names test but called out separately, because a non-nil
+  `load` is the single highest-impact escape (it would let a
+  script run any other script).
 
-The sandbox starts EMPTY: zero `luaopen_*` calls, `_G` is bare,
-scripts get the lua language itself (numbers/strings/tables/control
-flow) and nothing else. `print`, `io`, `os`, `debug`, `package`,
-`require`, `loadfile`, `dofile`, `load` are all nil at startup --
-not just compile-time-unlinkable but also runtime-unreachable from
-script code. Empirical proof of unreachability is the escape suite's
-job (next commit).
+What is NOT in this suite yet (deferred to later commits):
 
-Cap mechanics:
+- Resource-exhaustion robustness (deep recursion, integer overflow,
+  long-string interning) -- not strictly escape; pkg-lua's MVP
+  acceptance criteria call out memory + instruction caps, not
+  C-stack-overflow recovery.
+- HostApi callback safety. When register() lands, every callback
+  needs panic-catching at the FFI boundary (a Rust panic across
+  an extern \"C\" frame is UB); the escape suite will gain probes
+  that try to provoke callbacks into UB. Tracked for the
+  register() commit.
 
-- Memory cap (sandbox-wide). `capping_alloc` adapts the lua_Alloc
-  contract onto std::alloc with a fixed 16-byte alignment.
-  `SandboxState.live_bytes` (a `Cell<usize>`) tracks the running
-  total; the allocator computes `(live - osize) + nsize` and returns
-  NULL if that would exceed `memory_cap`. lua surfaces NULL as
-  LUA_ERRMEM through its internal mechanism; `run` maps it to
-  `Error::MemoryDuringRun`. Long-lived globals from one run count
-  against the cap for subsequent runs -- this is the intended
-  semantics, not a bug.
+Tests: 17 total in pkg-lua (8 sandbox unit + 9 escape integration),
+all green, <20 ms wall time combined.
 
-- Instruction cap (per-run). `instruction_hook` is installed via
-  `lua_sethook(L, hook, LUA_MASKCOUNT, 1000)`; it fires every 1000
-  VM instructions, bumps `SandboxState.instructions`, and trips
-  abort if the per-run cap is exceeded. Granularity is 1000
-  instructions -- cap slippage is <0.1% on caps >= 1e6 and the
-  hook's per-call overhead is invisible for normal scripts. On
-  abort, the hook sets `instruction_limit_exceeded` BEFORE calling
-  `lua_pushlstring` + `lua_error` (a longjmp out); `run` checks
-  the flag so the cause is unambiguous even if the pushlstring
-  itself trips the memory cap.
-
-State sharing: a single Box<SandboxState> is leaked at create()
-and reclaimed by Drop. lua sees the pointer two ways -- as the
-allocator's `ud`, and (written into `lua_getextraspace(L)` after
-newstate) as a pointer the hook recovers from L alone via the
-lua-5.4 macro `((char *)L - sizeof(void*))`, replicated as the
-inline Rust fn `sys::lua_getextraspace`. All mutable state lives
-in `Cell<>`s, not `&mut` -- the allocator and hook can be on the
-same call stack (lua_pushlstring inside the hook re-enters the
-allocator), and `Cell::set` / `Cell::get` are aliasing-safe under
-single-threaded use.
-
-sys module growth this commit: added lua_Hook, lua_Debug (opaque),
-LUA_ERRRUN/LUA_ERRSYNTAX/LUA_ERRMEM, LUA_MASKCOUNT,
-lua_sethook/lua_pushlstring/lua_error, and the inline
-lua_getextraspace replica. Still strictly used-by-someone.
-
-Dependency growth this commit: `thiserror = { workspace = true }`
-for the Error derive. Workspace dep, no version drift.
-
-Tests in `src/sandbox.rs::tests` (8, all green in <10ms total):
-  - create_and_drop
-  - run_a_trivial_script
-  - stack_is_empty_after_a_successful_run
-  - syntax_error_surfaces_as_syntax
-  - embedded_nul_in_source_is_rejected_locally
-  - memory_cap_blocks_runaway_concat (cap 64 KiB, doubling concat)
-  - instruction_cap_aborts_infinite_loop (cap 10k, while-true)
-  - instruction_counter_resets_between_runs (two busy runs, 200k cap)
-
-The link_smoke / sys_smoke probes from earlier commits are gone --
-their coverage is subsumed by the sandbox tests, which exercise
-every declared sys symbol through the safe surface.
-
-Next: real-kernel sandbox-escape suite. Scripts that try `io.*`,
-`os.*`, `debug.*`, `package.*`, `require`, `loadfile`, `dofile`,
-`load`, plus probe attempts against any name that might be in `_G`,
-must either return cleanly without effect (name == nil) or hit a
-runtime error from the script -- never a real filesystem/process
-access. After that: register() / HostApi marshalling.
+Progress 65%. Next: `register()` and `HostApi` marshalling. The
+acceptance-criteria boxes [Lua sandbox supports the full HostApi
+surface] and [Memory + instruction caps enforced] are the gates
+that flip when register() lands and we wire emit_package /
+emit_warning / emit_license / source_tree / detected_systems
+through.
 """
 
 [blockers]
