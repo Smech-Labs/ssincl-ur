@@ -247,6 +247,35 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_subdir_surfaces_as_staging_walk_error() {
+        let d = td();
+        let unreadable = d.path().join("unreadable");
+        fs::create_dir(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = walk_staging(d.path());
+        // Restore perms so tempdir cleanup can recurse in.
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755));
+        match result {
+            Err(Error::StagingWalk { path, .. }) => assert_eq!(path, unreadable),
+            other => panic!("expected StagingWalk on unreadable dir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_utf8_filename_rejected_as_non_utf8_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let d = td();
+        let bad_name = OsStr::from_bytes(b"name-\xFF\xFE-not-utf8");
+        let bad_path = d.path().join(bad_name);
+        write_file(&bad_path, b"x");
+        match walk_staging(d.path()) {
+            Err(Error::NonUtf8Path(_)) => {}
+            other => panic!("expected NonUtf8Path, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn regular_file_mode_is_masked_to_perm_bits() {
         let d = td();
         let f = d.path().join("script");
