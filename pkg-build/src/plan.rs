@@ -37,14 +37,24 @@ pub struct BuildPlan {
 /// script type.
 #[derive(Debug, Clone)]
 pub enum Phase {
+    /// Configure-style phase. May use `NetMode::Loopback` if the plan asks.
     Configure(Command),
+    /// Compile phase. Network is forced off regardless of plan.net.
     Build(Command),
+    /// Test phase. Network is forced off regardless of plan.net.
     Check(Command),
+    /// Install phase. Network is forced off; the phase env gets
+    /// `DESTDIR=<staging>` overlaid on top of the canonical+plan env.
     Install(Command),
+    /// Lua escape hatch. Not implemented yet -- runs return
+    /// `Error::LuaUnimplemented` until `pkg-lua` exposes a Script API.
     Lua(LuaScript),
 }
 
 impl Phase {
+    /// Lowercase phase name: `"configure"`, `"build"`, `"check"`,
+    /// `"install"`, or `"lua"`. Used in log banners and error
+    /// messages.
     pub fn name(&self) -> &'static str {
         match self {
             Phase::Configure(_) => "configure",
@@ -59,10 +69,12 @@ impl Phase {
 /// Placeholder for a Lua phase script.
 ///
 /// Will be replaced by a re-export from `pkg-lua` once that crate
-/// exists.
+/// exposes a Script API.
 #[derive(Debug, Clone)]
 pub struct LuaScript {
+    /// Human-readable script name; appears in log banners.
     pub name: String,
+    /// Lua source code to execute.
     pub source: String,
 }
 
