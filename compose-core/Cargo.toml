@@ -12,5 +12,6 @@ description = "Shared composition pipeline and `Composer` trait for urlinux: FHS
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-resolve = { path = "../pkg-resolve" }
+pkg-sign = { path = "../pkg-sign" }
 triggers-runner = { path = "../triggers-runner" }
 thiserror = "1"

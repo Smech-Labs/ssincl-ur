@@ -17,11 +17,12 @@
 
 mod error;
 mod pipeline;
+mod verify;
 
 pub use error::Error;
 pub use pipeline::compose;
 
-pub use pkg_resolve::{Closure, Selected};
+pub use pkg_resolve::{Closure, RepoIndex, Selected};
 pub use triggers_runner::TriggerResult;
 
 /// When triggers fire relative to the materialized tree.

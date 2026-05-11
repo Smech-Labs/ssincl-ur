@@ -1,23 +1,37 @@
+use pkg_resolve::Selected;
 use thiserror::Error;
 
 /// Composition-pipeline errors.
 ///
-/// `compose-core` reports verification failures (pipeline-level) and
-/// surfaces backend errors verbatim via `Backend`. Each backend keeps
-/// its own typed error and adapts it through `Backend(Box<dyn Error>)`
-/// so the pipeline never has to know about backend-specific failure
-/// modes.
-///
-/// `Verify` is the catch-all for the verification phase (manifest
-/// signature, per-file hash) until the dedicated verifier lands; once
-/// fetch / sig-verify / payload-verify are wired the variant set
-/// expands.
+/// Two layers: pipeline-level verification failures
+/// (`ManifestMissing`, `SignatureUntrusted`, `SignatureInvalid`) and
+/// backend failures (`Backend`). Verification failures abort before
+/// any composer method runs, preserving the "no partial composition
+/// leaks" invariant.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Verification failed before any state mutation. The pipeline
-    /// guarantees this aborts before `write_files` is called.
-    #[error("verification failed: {0}")]
-    Verify(String),
+    /// The closure names a `Selected` that the `RepoIndex` does not
+    /// hold a manifest for. Either the closure was produced against a
+    /// different index, or the index has been pruned since
+    /// resolution.
+    #[error("manifest missing for {0}")]
+    ManifestMissing(Selected),
+
+    /// The manifest's signing key is not in the trust anchor passed
+    /// to `compose`. The signature might check out cryptographically,
+    /// but we refuse to trust the key.
+    #[error("signature on {0} is from an untrusted key")]
+    SignatureUntrusted(Selected),
+
+    /// The manifest's signature failed to verify (bad hex, wrong
+    /// length, key doesn't match the signed bytes, ...). Wraps the
+    /// underlying `pkg-sign` error.
+    #[error("signature verification failed for {selected}: {source}")]
+    SignatureInvalid {
+        selected: Selected,
+        #[source]
+        source: pkg_sign::Error,
+    },
 
     /// The backend's own error path. Boxed because each backend
     /// carries a different concrete type (compose-fhs touches the
@@ -27,8 +41,7 @@ pub enum Error {
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     /// Returned by parts of the pipeline that the scaffold has not
-    /// yet wired up. Replaced as fetch / sig-verify / payload-verify
-    /// land. Never returned from a backend.
+    /// yet wired up. Never returned from a backend.
     #[error("compose-core: {0} not yet implemented")]
     NotImplemented(&'static str),
 }
