@@ -1,58 +1,83 @@
-phase = "scaffolding"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 55
+progress_pct = 70
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Process supervision + connect-with-retry land
-(src/qemu_proc.rs, pub(crate)).
+2026-05-11: boot / snapshot / restore / shutdown wired against
+QMP. Phase advances from scaffolding to mvp.
 
-  QemuProcess::spawn(launch) wraps Command::new(launch.binary())
-  .args(launch.argv()) and redirects stdio to /dev/null. Drop
-  kills + reaps the child so a panicking caller does not leak a
-  qemu process.
+  boot(base_image)
+    - validate base_image exists -> BaseImageMissing
+    - allocate scratch tempdir for the QMP unix socket
+    - pick a free TCP port via bind-to-0 for the eventual ssh
+      hostfwd
+    - spawn qemu (Arch::X86_64 + Accel::KvmOrTcg, 1 GiB / 2 vcpu
+      defaults; aarch64 + firmware plumbing waits on a base-image
+      decision)
+    - wait_for_qmp with the default policy (30s / 50ms)
+    - try_clone the UnixStream into a BufReader, hand to QmpConn
+    - run the qmp_capabilities handshake
+    - return Vm; the tempdir is owned by VmInner so the socket
+      survives until shutdown drops the handle
 
-  ConnectPolicy { timeout, sleep } -- the wait_for_qmp budget.
-  default() is 30s total / 50ms between retries.
+  snapshot(name) / restore(name) wrap HMP savevm / loadvm via
+  the human-monitor-command QMP wrapper. HMP returns its
+  result as a string inside `return: "..."`, so success vs
+  failure is parsed from the response prefix; a case-insensitive
+  \"error\" prefix surfaces as Error::QmpHmp(message). The
+  snapshot_name field tracks the latest tag.
 
-  connect_with_retry(socket, policy) is the pure piece:
-  UnixStream::connect in a loop, sleeping on NotFound or
-  ConnectionRefused, returning ProcError::QmpTimeout when the
-  deadline passes, and surfacing any other io error as Io.
+  shutdown(self) sends QMP `quit`, waits for the child to exit,
+  and drops self. If quit fails, the Drop impl on QemuProcess
+  still kills + reaps the child so a half-shut-down qemu never
+  leaks onto the host.
 
-  QemuProcess::wait_for_qmp(policy) wraps connect_with_retry with
-  an early-exit check: every iteration calls child.try_wait(),
-  so a misconfigured qemu that bails on bad args fails fast
-  instead of waiting out the full timeout.
+  exec / copy_to / copy_from still return NotImplemented. They
+  need a guest-side sshd + an ssh key plumbed through the
+  harness, which is a base-image-preparation concern as much as
+  a code one. Next pass.
 
-  ProcError covers Spawn (Command::spawn failure), EarlyExit
-  (process gone before QMP), QmpTimeout, and Io.
+Error.rs gains BaseImageMissing(PathBuf), Setup { stage, source
+  io::Error }, Process(String) (wraps qemu_proc::ProcError via
+  From), Qmp(String) (wraps qmp_conn::ConnError via From), and
+  QmpHmp(String). NotImplemented stays for the still-unwired
+  methods. ProcError + ConnError are pub(crate); wrapping their
+  Display into String keeps them out of the public surface
+  while preserving the diagnostic.
 
-Tests (qemu_proc::tests, 5 green): connect when socket exists
-at start, connect when listener appears after a 50ms delay,
-timeout when socket never appears (with elapsed-time bounds to
-catch a busy loop), spawn_command returns a live child that
-waits successfully (/bin/true), Drop kills a long-running child
-(/bin/sleep 60) without hanging the harness.
+tempfile promoted from dev-dep to dep -- VmInner owns a TempDir
+for the qmp socket scratch path.
 
-Integration tests against a real qemu base image stay
-unscaffolded -- they will land env-var-gated once vm.rs wires
-everything up.
-
-Tests across the crate: 57 green total.
+Tests (61 green total).
   18 qmp::tests (codec)
   11 qemu::tests (cmdline)
    7 ssh::tests (cmdline)
   13 qmp_conn::tests (connection)
    5 qemu_proc::tests (spawn + retry)
-   3 scaffold (Vm API shape)
+   5 vm::tests (boot rejects missing image, pick_free_port
+     returns a usable port, hmp success / error / case-insensitive
+     error parsing)
+   2 scaffold integration (boot rejects missing image,
+     ExecResult shape)
 
-tempfile dev-dep added for the socket-path scratch directories.
+What is still scaffolded:
 
-Next pass: wire boot / shutdown / snapshot / restore / exec /
-copy_to / copy_from on Vm. This is the integration chunk that
-ties qmp_conn + qemu_proc + qemu cmdline + ssh cmdline together.
-Sub-second snapshot restore is the performance bar.
+  - exec / copy_to / copy_from
+  - aarch64 + firmware
+  - per-arch ssh user / key plumbing
+  - end-to-end integration test against a real qemu image
+    (will land env-var gated once the base-image and ssh-key
+    workflow is decided)
+  - dead_code allows on qmp.rs / qmp_conn.rs / qemu.rs /
+    qemu_proc.rs / ssh.rs: most items are reachable from vm.rs
+    now, but parse_stream + connect_with_retry + SshTarget are
+    still test-only; cleanup is a follow-up
+
+Next pass: ssh-key-management decision (env var? convention?
+explicit boot parameter?), then wire exec / copy_to / copy_from
+through the existing ssh cmdline builder + wait-for-ssh
+readiness loop after handshake completes.
 """
 
 [blockers]

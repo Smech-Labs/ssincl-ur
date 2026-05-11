@@ -6,9 +6,10 @@
 //! [`docs/design/testing.md`](../../docs/design/testing.md) for the
 //! component-class to test-category map that pulls this crate in.
 //!
-//! This is the scaffold. The public surface from the spec is locked
-//! in; every method that would touch qemu, qmp, or ssh returns
-//! [`Error::NotImplemented`] until the wiring lands.
+//! boot / snapshot / restore / shutdown are wired against the QMP
+//! socket; exec / copy_to / copy_from are still scaffolded and
+//! return [`Error::NotImplemented`] pending the ssh-key-management
+//! decision.
 
 mod error;
 mod qemu;
