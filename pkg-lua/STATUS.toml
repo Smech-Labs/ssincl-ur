@@ -1,9 +1,32 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: Crate scaffolded. src/lib.rs is a documentation stub; no
+public types or functions yet. Crate-level safety policy declared
+(`#![deny(unsafe_code)]`; the eventual `sys` FFI module will locally
+allow it).
+
+Design forks resolved (recorded here so follow-up commits don't
+re-litigate):
+- lua-5.4 source acquisition: vendor verbatim into
+  `pkg-lua/vendor/lua-5.4.x/` and compile via `build.rs` + `cc`.
+  Matches `docs/dependency-graph.md` ('vendored C library') and the
+  spec's 'single fixed Lua version'. No `lua-src` crate, no system
+  liblua5.4 link.
+- FFI style: hand-written `extern \"C\"` declarations in a `sys`
+  submodule, scoped to the ~30-50 lua-5.4 symbols we actually call.
+  No `bindgen`; the spec explicitly calls out 'lower API surface to
+  audit for trust-path purposes'.
+- v0 commit sequence: scaffold -> vendor + build.rs compile ->
+  hand-written sys module -> `LuaSandbox::create` with empty env,
+  memory cap, instruction cap -> real sandbox-escape suite (tests
+  for `io`, `os`, `debug`, `package`, `require`, `loadfile`, spawn
+  attempts all empirically blocked). `HostApi` trait + `register`
+  callback marshalling lands after the escape suite is green.
+"""
 
 [blockers]
 internal = []
