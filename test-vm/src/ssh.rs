@@ -8,8 +8,6 @@
 //! just produce false positives. `BatchMode=yes` makes auth
 //! failures fail fast instead of waiting on a tty prompt.
 
-#![allow(dead_code)]
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 

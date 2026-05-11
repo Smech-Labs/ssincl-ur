@@ -5,8 +5,6 @@
 //! around a single `UnixStream` -- a `BufReader` over the reading
 //! half and a `try_clone()` for the writing half.
 
-#![allow(dead_code)]
-
 use std::io::{BufRead, Write};
 
 use serde_json::Value;

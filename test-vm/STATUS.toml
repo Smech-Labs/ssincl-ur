@@ -1,83 +1,81 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 70
+progress_pct = 85
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: boot / snapshot / restore / shutdown wired against
-QMP. Phase advances from scaffolding to mvp.
+2026-05-11: All six Vm methods now wired against the running
+guest. SSH-key auth via env + per-developer convention:
 
-  boot(base_image)
-    - validate base_image exists -> BaseImageMissing
-    - allocate scratch tempdir for the QMP unix socket
-    - pick a free TCP port via bind-to-0 for the eventual ssh
-      hostfwd
-    - spawn qemu (Arch::X86_64 + Accel::KvmOrTcg, 1 GiB / 2 vcpu
-      defaults; aarch64 + firmware plumbing waits on a base-image
-      decision)
-    - wait_for_qmp with the default policy (30s / 50ms)
-    - try_clone the UnixStream into a BufReader, hand to QmpConn
-    - run the qmp_capabilities handshake
-    - return Vm; the tempdir is owned by VmInner so the socket
-      survives until shutdown drops the handle
+  TEST_VM_SSH_KEY=<path>      explicit override (CI / one-off)
+  ~/.ssh/test-vm-id_ed25519   per-developer fallback
+  -> SshKeyMissing(<path>)    if neither resolves
 
-  snapshot(name) / restore(name) wrap HMP savevm / loadvm via
-  the human-monitor-command QMP wrapper. HMP returns its
-  result as a string inside `return: "..."`, so success vs
-  failure is parsed from the response prefix; a case-insensitive
-  \"error\" prefix surfaces as Error::QmpHmp(message). The
-  snapshot_name field tracks the latest tag.
+Base image must have sshd running and the matching public key in
+the harness user's authorized_keys. User defaults to root, with
+TEST_VM_SSH_USER as an env-var override.
 
-  shutdown(self) sends QMP `quit`, waits for the child to exit,
-  and drops self. If quit fails, the Drop impl on QemuProcess
-  still kills + reaps the child so a half-shut-down qemu never
-  leaks onto the host.
+boot(base_image) now:
+  - validates base_image exists -> BaseImageMissing
+  - resolves the ssh key + user before spawning anything
+  - spawns qemu + waits for QMP + handshakes (unchanged from
+    previous commit)
+  - loops `ssh true` against the hostfwd port until success or
+    SSH_READY_TIMEOUT (60s) -> SshNotReady { elapsed_ms } on
+    timeout
+  - returns Vm once both channels are alive
 
-  exec / copy_to / copy_from still return NotImplemented. They
-  need a guest-side sshd + an ssh key plumbed through the
-  harness, which is a base-image-preparation concern as much as
-  a code one. Next pass.
+exec(cmd) runs `ssh <args> -- <cmd>` via Command::output();
+captures exit_code / stdout / stderr into ExecResult. exit_code
+255 typically means ssh-level failure (the guest never ran the
+command); other codes are guest-side. Diagnostic stays on stderr.
 
-Error.rs gains BaseImageMissing(PathBuf), Setup { stage, source
-  io::Error }, Process(String) (wraps qemu_proc::ProcError via
-  From), Qmp(String) (wraps qmp_conn::ConnError via From), and
-  QmpHmp(String). NotImplemented stays for the still-unwired
-  methods. ProcError + ConnError are pub(crate); wrapping their
-  Display into String keeps them out of the public surface
-  while preserving the diagnostic.
+copy_to / copy_from run `scp` via Command::status(); non-zero
+exit surfaces as Error::CopyFailed { direction, exit_code }
+since scp success is binary.
 
-tempfile promoted from dev-dep to dep -- VmInner owns a TempDir
-for the qmp socket scratch path.
+Error.rs gains SshKeyMissing(PathBuf), SshNotReady { elapsed_ms },
+Exec { binary, source: io::Error }, CopyFailed { direction,
+exit_code }. NotImplemented dropped since nothing returns it now.
 
-Tests (61 green total).
+Internals:
+  - resolve_ssh_key / resolve_ssh_user factored so the resolution
+    logic is testable with explicit env + fallback args (no
+    std::env::set_var, which is unsafe in 2024 edition and
+    blocked by #![forbid(unsafe_code)] anyway).
+  - wait_for_ssh_ready takes a probe closure, deadline, sleep --
+    the policy is unit-tested with synthetic probes that
+    succeed-on-Nth-call or always-fail.
+  - dead_code allows dropped on ssh.rs and qmp_conn.rs (everything
+    reachable from vm.rs now). qmp.rs still allows for the unused
+    parse_stream; qemu_proc.rs still allows for kill() +
+    connect_with_retry (the unit-testable form).
+
+Tests (70 green total).
   18 qmp::tests (codec)
   11 qemu::tests (cmdline)
    7 ssh::tests (cmdline)
   13 qmp_conn::tests (connection)
    5 qemu_proc::tests (spawn + retry)
-   5 vm::tests (boot rejects missing image, pick_free_port
-     returns a usable port, hmp success / error / case-insensitive
-     error parsing)
+  14 vm::tests (boot rejects missing image; pick_free_port;
+     hmp success / error / case-insensitive error; ssh-key
+     resolution via env / env-missing / fallback / both-missing;
+     ssh-user default / env override; wait_for_ssh_ready
+     first-shot success / N-retry success / timeout-with-elapsed)
    2 scaffold integration (boot rejects missing image,
      ExecResult shape)
 
 What is still scaffolded:
+  - aarch64 + firmware path (hard-coded x86_64 for now)
+  - real-image integration test (env-var gated; lands once a
+    base-image build script settles user / key path / sshd setup)
+  - dead_code allows on qmp.rs (parse_stream) and qemu_proc.rs
+    (kill / connect_with_retry); strictly correct but the items
+    are test-only or speculative
 
-  - exec / copy_to / copy_from
-  - aarch64 + firmware
-  - per-arch ssh user / key plumbing
-  - end-to-end integration test against a real qemu image
-    (will land env-var gated once the base-image and ssh-key
-    workflow is decided)
-  - dead_code allows on qmp.rs / qmp_conn.rs / qemu.rs /
-    qemu_proc.rs / ssh.rs: most items are reachable from vm.rs
-    now, but parse_stream + connect_with_retry + SshTarget are
-    still test-only; cleanup is a follow-up
-
-Next pass: ssh-key-management decision (env var? convention?
-explicit boot parameter?), then wire exec / copy_to / copy_from
-through the existing ssh cmdline builder + wait-for-ssh
-readiness loop after handshake completes.
+Next pass: aarch64 wiring, or a base-image fixture (a tiny
+Fedora cloud-init blob + key install script) to unlock the
+end-to-end integration test.
 """
 
 [blockers]

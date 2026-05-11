@@ -5,11 +5,33 @@ pub enum Error {
     #[error("base image not found: {0}")]
     BaseImageMissing(PathBuf),
 
+    #[error(
+        "ssh key not found at {0}; set TEST_VM_SSH_KEY or drop a key at \
+        ~/.ssh/test-vm-id_ed25519"
+    )]
+    SshKeyMissing(PathBuf),
+
+    #[error("guest sshd did not become reachable within {elapsed_ms} ms")]
+    SshNotReady { elapsed_ms: u128 },
+
     #[error("test-vm setup failed ({stage}): {source}")]
     Setup {
         stage: &'static str,
         #[source]
         source: std::io::Error,
+    },
+
+    #[error("failed to spawn {binary}: {source}")]
+    Exec {
+        binary: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("scp {direction} failed (exit code {exit_code:?})")]
+    CopyFailed {
+        direction: &'static str,
+        exit_code: Option<i32>,
     },
 
     #[error("qemu process: {0}")]
@@ -20,9 +42,6 @@ pub enum Error {
 
     #[error("HMP reported: {0}")]
     QmpHmp(String),
-
-    #[error("test-vm scaffold: {0} is not yet wired")]
-    NotImplemented(&'static str),
 }
 
 impl From<crate::qemu_proc::ProcError> for Error {

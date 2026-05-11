@@ -1,7 +1,10 @@
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -9,11 +12,15 @@ use crate::error::Error;
 use crate::qemu::{Accel, Arch, QemuLaunch};
 use crate::qemu_proc::{ConnectPolicy, QemuProcess};
 use crate::qmp_conn::QmpConn;
+use crate::ssh::{SCP_BIN, SSH_BIN, SshTarget};
+
+const SSH_READY_TIMEOUT: Duration = Duration::from_secs(60);
+const SSH_READY_SLEEP: Duration = Duration::from_millis(500);
 
 /// Handle to a running qemu VM. `base_image` and `snapshot_name`
 /// are public per the spec; the private `inner` holds the qemu
-/// process, the QMP connection, and the scratch directory that
-/// backs the unix socket (RAII: drops with the Vm).
+/// process, the QMP connection, the ssh target for guest commands,
+/// and the scratch directory that backs the unix socket.
 pub struct Vm {
     pub base_image: PathBuf,
     pub snapshot_name: String,
@@ -23,11 +30,14 @@ pub struct Vm {
 struct VmInner {
     proc: QemuProcess,
     qmp: QmpConn<BufReader<UnixStream>, UnixStream>,
+    ssh: SshTarget,
     _runtime: tempfile::TempDir,
 }
 
 /// Result of a single command run inside the VM via [`Vm::exec`].
 /// Byte-oriented because some guest commands emit non-UTF-8.
+/// `exit_code` of 255 typically means ssh-level failure (the guest
+/// command never ran); other codes come from the guest itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecResult {
     pub exit_code: i32,
@@ -35,16 +45,20 @@ pub struct ExecResult {
     pub stderr: Vec<u8>,
 }
 
-/// Boot a qemu VM from `base_image` and return once QMP is up.
-/// Note: this returns when the qemu monitor is reachable, not
-/// when the guest has finished booting. exec/copy_to/copy_from
-/// (which depend on a live sshd inside the guest) are still
-/// scaffolded and return `NotImplemented`.
+/// Boot a qemu VM from `base_image` and return once both QMP and
+/// sshd inside the guest are reachable. The base image must have
+/// sshd running and the public half of the harness key in
+/// `~/<ssh_user>/.ssh/authorized_keys`. The private key is taken
+/// from `$TEST_VM_SSH_KEY` if set, else from
+/// `~/.ssh/test-vm-id_ed25519`.
 pub fn boot(base_image: &Path) -> Result<Vm, Error> {
     let abs = base_image.to_path_buf();
     if !abs.exists() {
         return Err(Error::BaseImageMissing(abs));
     }
+
+    let ssh_key = resolve_ssh_key()?;
+    let ssh_user = resolve_ssh_user();
 
     let runtime = tempfile::tempdir().map_err(|source| Error::Setup {
         stage: "scratch dir",
@@ -76,12 +90,26 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
     let mut qmp = QmpConn::new(reader, writer);
     qmp.handshake()?;
 
+    let ssh = SshTarget {
+        user: ssh_user,
+        host: "127.0.0.1".to_string(),
+        port: ssh_port,
+        key_path: ssh_key,
+    };
+
+    wait_for_ssh_ready(
+        || try_ssh_ready(&ssh),
+        Instant::now() + SSH_READY_TIMEOUT,
+        SSH_READY_SLEEP,
+    )?;
+
     Ok(Vm {
         base_image: abs,
         snapshot_name: String::new(),
         inner: VmInner {
             proc,
             qmp,
+            ssh,
             _runtime: runtime,
         },
     })
@@ -105,16 +133,34 @@ impl Vm {
         Ok(())
     }
 
-    pub fn exec(&mut self, _cmd: &str) -> Result<ExecResult, Error> {
-        Err(Error::NotImplemented("exec"))
+    /// Run `cmd` inside the guest via ssh, returning the captured
+    /// exit code, stdout, and stderr. ssh-level failures show up
+    /// as `exit_code = 255` with the diagnostic on `stderr`;
+    /// guest-level failures carry the command's own exit code.
+    pub fn exec(&mut self, cmd: &str) -> Result<ExecResult, Error> {
+        let output = Command::new(SSH_BIN)
+            .args(self.inner.ssh.ssh_argv(cmd))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|source| Error::Exec {
+                binary: SSH_BIN.to_string(),
+                source,
+            })?;
+        Ok(ExecResult {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
     }
 
-    pub fn copy_to(&mut self, _src: &Path, _dest: &Path) -> Result<(), Error> {
-        Err(Error::NotImplemented("copy_to"))
+    /// Copy a host file to the guest via scp.
+    pub fn copy_to(&mut self, src: &Path, dest: &Path) -> Result<(), Error> {
+        run_scp(self.inner.ssh.scp_to_argv(src, dest), "to")
     }
 
-    pub fn copy_from(&mut self, _src: &Path, _dest: &Path) -> Result<(), Error> {
-        Err(Error::NotImplemented("copy_from"))
+    /// Copy a guest file to the host via scp.
+    pub fn copy_from(&mut self, src: &Path, dest: &Path) -> Result<(), Error> {
+        run_scp(self.inner.ssh.scp_from_argv(src, dest), "from")
     }
 
     /// Send QMP `quit` and wait for the qemu process to exit. The
@@ -131,9 +177,8 @@ impl Vm {
 
 /// Wrap an HMP command in `human-monitor-command`. QMP returns the
 /// raw monitor output as a string; HMP signals failure inside that
-/// string (the JSON layer always says `return: "..."`), so we
-/// inspect the prefix to map common failures back into our own
-/// error type.
+/// string, so we inspect the prefix to map common failures back
+/// into our own error type.
 fn hmp<R: BufRead, W: Write>(qmp: &mut QmpConn<R, W>, cmd: &str) -> Result<(), Error> {
     let args = json!({ "command-line": cmd });
     let resp = qmp.execute("human-monitor-command", Some(args))?;
@@ -146,21 +191,106 @@ fn hmp<R: BufRead, W: Write>(qmp: &mut QmpConn<R, W>, cmd: &str) -> Result<(), E
     Ok(())
 }
 
+fn run_scp(argv: Vec<OsString>, direction: &'static str) -> Result<(), Error> {
+    let status = Command::new(SCP_BIN)
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|source| Error::Exec {
+            binary: SCP_BIN.to_string(),
+            source,
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::CopyFailed {
+            direction,
+            exit_code: status.code(),
+        })
+    }
+}
+
 fn pick_free_port() -> std::io::Result<u16> {
     // Bind to port 0 lets the kernel pick. There is a small race
     // between dropping the listener and qemu binding the same port,
-    // but the harness owns the lifetime end-to-end so the window is
-    // tight in practice.
+    // but the harness owns the lifetime end-to-end so the window
+    // is tight in practice.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     drop(listener);
     Ok(port)
 }
 
+fn resolve_ssh_key() -> Result<PathBuf, Error> {
+    let env = std::env::var_os("TEST_VM_SSH_KEY");
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let fallback = home.join(".ssh").join("test-vm-id_ed25519");
+    resolve_ssh_key_with(env, fallback)
+}
+
+fn resolve_ssh_key_with(env: Option<OsString>, fallback: PathBuf) -> Result<PathBuf, Error> {
+    if let Some(p) = env {
+        let p = PathBuf::from(p);
+        if !p.exists() {
+            return Err(Error::SshKeyMissing(p));
+        }
+        return Ok(p);
+    }
+    if !fallback.exists() {
+        return Err(Error::SshKeyMissing(fallback));
+    }
+    Ok(fallback)
+}
+
+fn resolve_ssh_user() -> String {
+    resolve_ssh_user_from(std::env::var_os("TEST_VM_SSH_USER"))
+}
+
+fn resolve_ssh_user_from(env: Option<OsString>) -> String {
+    env.and_then(|s| s.into_string().ok())
+        .unwrap_or_else(|| "root".to_string())
+}
+
+fn try_ssh_ready(ssh: &SshTarget) -> bool {
+    Command::new(SSH_BIN)
+        .args(ssh.ssh_argv("true"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Loop a probe until it succeeds, the deadline passes, or the
+/// system clock catches up. Factored out so the policy is
+/// testable without running ssh against anything.
+fn wait_for_ssh_ready<F>(mut probe: F, deadline: Instant, sleep: Duration) -> Result<(), Error>
+where
+    F: FnMut() -> bool,
+{
+    let started = Instant::now();
+    loop {
+        if probe() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::SshNotReady {
+                elapsed_ms: started.elapsed().as_millis(),
+            });
+        }
+        std::thread::sleep(sleep);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufReader, Cursor};
+    use std::io::Cursor;
 
     type MockConn = QmpConn<BufReader<Cursor<Vec<u8>>>, Vec<u8>>;
 
@@ -210,10 +340,105 @@ mod tests {
 
     #[test]
     fn hmp_is_case_insensitive_on_error_prefix() {
-        let server = format!("{GREETING_PLUS_CAPS}{{\"return\":\"error: bad command\",\"id\":1}}\n");
+        let server =
+            format!("{GREETING_PLUS_CAPS}{{\"return\":\"error: bad command\",\"id\":1}}\n");
         let mut c = mock_conn(&server);
         c.handshake().unwrap();
         let err = hmp(&mut c, "bogus").unwrap_err();
         assert!(matches!(err, Error::QmpHmp(_)));
+    }
+
+    #[test]
+    fn resolve_ssh_key_uses_env_path_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("k");
+        std::fs::write(&key, "x").unwrap();
+        let result = resolve_ssh_key_with(
+            Some(OsString::from(key.clone())),
+            PathBuf::from("/never"),
+        );
+        assert_eq!(result.unwrap(), key);
+    }
+
+    #[test]
+    fn resolve_ssh_key_errors_when_env_path_missing() {
+        let result = resolve_ssh_key_with(
+            Some(OsString::from("/definitely/not/here")),
+            PathBuf::from("/never"),
+        );
+        assert!(matches!(result, Err(Error::SshKeyMissing(_))));
+    }
+
+    #[test]
+    fn resolve_ssh_key_falls_back_when_env_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("fallback");
+        std::fs::write(&key, "x").unwrap();
+        let result = resolve_ssh_key_with(None, key.clone());
+        assert_eq!(result.unwrap(), key);
+    }
+
+    #[test]
+    fn resolve_ssh_key_errors_when_both_missing() {
+        let result = resolve_ssh_key_with(None, PathBuf::from("/definitely/not/here"));
+        assert!(matches!(result, Err(Error::SshKeyMissing(_))));
+    }
+
+    #[test]
+    fn resolve_ssh_user_defaults_to_root() {
+        assert_eq!(resolve_ssh_user_from(None), "root");
+    }
+
+    #[test]
+    fn resolve_ssh_user_honours_env_override() {
+        assert_eq!(
+            resolve_ssh_user_from(Some(OsString::from("ci"))),
+            "ci"
+        );
+    }
+
+    #[test]
+    fn wait_for_ssh_ready_returns_immediately_on_first_success() {
+        let mut calls = 0;
+        let r = wait_for_ssh_ready(
+            || {
+                calls += 1;
+                true
+            },
+            Instant::now() + Duration::from_secs(1),
+            Duration::from_millis(1),
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn wait_for_ssh_ready_succeeds_after_n_retries() {
+        let mut calls = 0;
+        let r = wait_for_ssh_ready(
+            || {
+                calls += 1;
+                calls >= 3
+            },
+            Instant::now() + Duration::from_secs(1),
+            Duration::from_millis(1),
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn wait_for_ssh_ready_times_out_with_elapsed_payload() {
+        let r = wait_for_ssh_ready(
+            || false,
+            Instant::now() + Duration::from_millis(40),
+            Duration::from_millis(5),
+        );
+        match r {
+            Err(Error::SshNotReady { elapsed_ms }) => {
+                assert!(elapsed_ms >= 40, "elapsed_ms = {elapsed_ms}");
+            }
+            other => panic!("expected SshNotReady, got {other:?}"),
+        }
     }
 }
