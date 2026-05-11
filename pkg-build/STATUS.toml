@@ -1,54 +1,51 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 55
+progress_pct = 60
 last_updated = "2026-05-11"
 notes = """
+2026-05-11: Per-phase fs_allow differentiation lands.
+
+fs_allow_for_phase(phase, source_tree, staging) is the new per-phase
+landlock allowlist builder. Configure/Build/Check get the standard
+set ([/usr RX, /etc RO, /proc RW, /tmp RW, source_tree RW]); Install
+additionally gets a staging RW rule. Configure/Build/Check have no
+business writing into the staging tree -- the staging directory is
+the runner's contract for the Install phase only.
+
+Caveat (recorded in the doc comment on fs_allow_for_phase): when
+staging is a descendant of an already allowed path, landlock's
+descendant inheritance makes the differentiation moot. In tests,
+tempfile::tempdir places staging under /tmp which is already RW, so
+the differentiation is provable at spec-construction level only
+(unit tests). In production, staging lives under a dedicated worker
+workdir (e.g. /var/lib/urlinux/build/<job-id>/staging) that is NOT
+in fs_allow, so the differentiation is enforced by landlock at
+runtime.
+
+Tests: 41 unit (3 new: install_phase_fs_allow_includes_staging,
+non_install_phases_fs_allow_excludes_staging covering
+Configure/Build/Check, fs_allow_always_grants_source_tree_rw across
+all four command phases) + 7 real-kernel integration green. 1
+#[ignore] still: real_toolchain_make_cc_install_pipeline.
+
 2026-05-11: Error::PhaseFailed now carries the captured log so a
-failing phase surfaces both its ExitStatus AND the stdout/stderr that
-preceded the failure. Without this the only signal callers had was
-the exit code, which is useless for diagnosing a SIGSYS or a missing
-toolchain. Existing nonzero_exit_surfaces_phase_failed test still
-matches via `{ phase, .. }` -- additive struct field, no breakage at
-the pattern site.
+failing phase surfaces both its ExitStatus AND the stdout/stderr
+that preceded the failure. Existing pattern sites unaffected
+(additive struct field).
 
-2026-05-11: Real-toolchain integration scaffold landed but is
-#[ignore]'d pending pkg-sandbox. The test writes a minimal main.c +
-Makefile into source_tree, runs Build (`make`) and Install (`make
-install`), and asserts BuildOutput.files contains /usr/bin/hello at
-mode 0o755 plus the expected /usr + /usr/bin directories. It is the
-shape the autotools / cmake / meson / cargo MVP tests will share.
-
-External (intra-workspace) blocker on this test: gcc 15 calls
-getrusage ~38 times during compilation (strace -c confirms) and
-pkg-sandbox's SyscallProfile::Build does not include getrusage in
-MINIMAL or BUILD_EXTRA. The kernel SECCOMP_RET_KILL_PROCESS fires on
-the first call, cc1 / as / ld dies with SIGSYS, gcc surfaces it as
-"internal compiler error: Bad system call". The test's #[ignore]
-message names the gap; once pkg-sandbox adds getrusage the test will
-pass with `cargo test -- --ignored`.
-
-Stay-in-lane: pkg-sandbox is another component's responsibility, so
-no fix to its profile here -- gap surfaced via this STATUS plus the
-ignore message. The cleanest pkg-sandbox-side fix is one line in
-BUILD_EXTRA + the matching arm of resolve_name; the workspace-wide
-seccomp escape suite already verifies the kill behaviour generally,
-so adding getrusage to the allowlist has no impact on the existing
-escape proofs.
-
-Tests now: 38 unit + 7 real-kernel integration green, 1 #[ignore]
-(real_toolchain_make_cc_install_pipeline). Coverage stays >= the
-spec's 90% bar by construction (every public function and every error
-variant exercised by tests).
+Blocker remains: gcc 15 calls getrusage during compilation; not in
+pkg-sandbox SyscallProfile::Build. cc dies with SIGSYS. Once
+pkg-sandbox adds getrusage, the real-toolchain test flips off
+#[ignore] and becomes the shape of the autotools / cmake / meson /
+cargo MVP tests.
 
 Not yet:
-- pkg-sandbox getrusage gap closed -> flip the ignore.
+- pkg-sandbox getrusage gap closed -> flip the ignore + autotools /
+  cmake / meson / cargo fixtures land.
 - test-repro wrapper (multi-host, multi-N, CI enforcement).
-- Phase::Lua execution (pkg-lua now implementing-phase; still no
-  public Script API to consume).
-- Per-phase profile differentiation.
-- Pinned KAT sha256 over a canonical encoding of BuildOutput.files
-  for cross-host drift detection.
+- Phase::Lua execution (pkg-lua progressing; still no Script API).
+- Pinned KAT sha256 over a canonical encoding of BuildOutput.files.
 """
 
 [blockers]
