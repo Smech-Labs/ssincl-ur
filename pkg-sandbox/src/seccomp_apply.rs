@@ -141,6 +141,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "pselect6" => libc::SYS_pselect6,
         "futex" => libc::SYS_futex,
         "sched_yield" => libc::SYS_sched_yield,
+        "sched_getaffinity" => libc::SYS_sched_getaffinity,
         "uname" => libc::SYS_uname,
         "sysinfo" => libc::SYS_sysinfo,
         "tgkill" => libc::SYS_tgkill,
@@ -278,7 +279,7 @@ const MINIMAL: &[&str] = &[
 
     // time / scheduling
     "clock_gettime", "clock_nanosleep", "nanosleep", "gettimeofday",
-    "sched_yield", "futex",
+    "sched_yield", "sched_getaffinity", "futex",
 
     // misc startup
     "getrandom", "uname", "sysinfo",

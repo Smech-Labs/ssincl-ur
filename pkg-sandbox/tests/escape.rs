@@ -135,3 +135,97 @@ fn netmode_none_blocks_localhost_even_with_socket_allowed() {
         "expected lo DOWN to make 127.0.0.1 unreachable, got: {s:?}",
     );
 }
+
+#[cfg(target_arch = "x86_64")]
+fn probe_dangerous_syscall_must_die(name: &str) {
+    if !userns_available() {
+        eprintln!("skipping {name}: unprivileged userns not available");
+        return;
+    }
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = build_spec();
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    // The probe must reach the marker line: that proves stdlib startup
+    // didn't itself hit an unallowed syscall. If this fails, the test
+    // result is ambiguous -- we'd be seeing SIGSYS for an unrelated
+    // syscall, not for the dangerous one we wanted to probe.
+    assert!(
+        stdout.contains(&format!("probe_start={name}")),
+        "probe({name}) never reached the syscall site; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    // probe_returned would mean seccomp let the syscall through and the
+    // kernel returned EPERM/EINVAL from the actual handler. That is the
+    // failure we are guarding against.
+    assert!(
+        !stdout.contains("probe_returned"),
+        "probe({name}) returned from the dangerous syscall -- seccomp did not kill it; stdout={stdout:?}",
+    );
+    assert_eq!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "probe({name}) did not die with SIGSYS; status={:?} stdout={stdout:?} stderr={stderr:?}",
+        o.status,
+    );
+    assert_eq!(
+        o.status.code, None,
+        "probe({name}) somehow exited normally; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn kexec_load_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("kexec_load");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn reboot_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("reboot");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn init_module_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("init_module");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn finit_module_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("finit_module");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn bpf_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("bpf");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn ptrace_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("ptrace");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn swapon_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("swapon");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn pivot_root_under_build_is_killed_by_seccomp() {
+    probe_dangerous_syscall_must_die("pivot_root");
+}

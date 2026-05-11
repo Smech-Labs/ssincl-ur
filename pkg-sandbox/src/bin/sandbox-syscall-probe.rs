@@ -1,0 +1,57 @@
+// Test helper for the escape suite. Invokes one named syscall with zeroed
+// args and reports back via stdout. The escape tests run this under
+// SyscallProfile::Build (which does not include any of these calls) and
+// assert that seccomp kills the probe with SIGSYS before "probe_returned"
+// ever reaches stdout. Built into target/<profile>/sandbox-syscall-probe
+// by Cargo's automatic src/bin/ discovery; tests find it via
+// env!("CARGO_BIN_EXE_sandbox-syscall-probe").
+
+#[cfg(target_arch = "x86_64")]
+fn main() -> std::process::ExitCode {
+    use std::io::Write;
+
+    let syscall = match std::env::args().nth(1) {
+        Some(s) => s,
+        None => {
+            let _ = writeln!(std::io::stderr(), "usage: sandbox-syscall-probe <syscall>");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let nr: libc::c_long = match syscall.as_str() {
+        "kexec_load" => libc::SYS_kexec_load,
+        "reboot" => libc::SYS_reboot,
+        "init_module" => libc::SYS_init_module,
+        "finit_module" => libc::SYS_finit_module,
+        "delete_module" => libc::SYS_delete_module,
+        "bpf" => libc::SYS_bpf,
+        "ptrace" => libc::SYS_ptrace,
+        "swapon" => libc::SYS_swapon,
+        "pivot_root" => libc::SYS_pivot_root,
+        other => {
+            let _ = writeln!(std::io::stderr(), "unknown syscall: {other}");
+            return std::process::ExitCode::from(3);
+        }
+    };
+
+    // Marker line: proves the probe survived stdlib init and made it to the
+    // invocation site. If seccomp killed an earlier syscall during startup,
+    // this never reaches stdout and the test will catch that mismatch.
+    println!("probe_start={syscall}");
+    let _ = std::io::stdout().flush();
+
+    let ret = unsafe { libc::syscall(nr, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64) };
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+
+    // Reaching this line means seccomp let the dangerous syscall through.
+    // The kernel's own capability check would then return EPERM/EINVAL --
+    // useful detail, but the test treats any "probe_returned" output as
+    // failure.
+    println!("probe_returned ret={ret} errno={errno}");
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn main() {
+    eprintln!("sandbox-syscall-probe is x86_64-only for now");
+    std::process::exit(99);
+}
