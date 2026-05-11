@@ -1,9 +1,98 @@
-phase = "design"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-patch.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 100
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: MVP gates met locally; ready to join the workspace.
+
+Public API matches the spec:
+  PatchSeries { patches: Vec<PatchEntry> }
+  PatchEntry  { file, stage, strip }
+  PatchStage  { PreProbe, Build, PostBuild }  -- Default = Build
+  parse_series(&Path) -> Result<PatchSeries, Error>
+  apply_stage(&PatchSeries, PatchStage, &Path) -> Result<(), Error>
+
+Series-file format (TOML, machine-emittable, round-trips through
+toml::to_string + parse_series):
+
+  [[patches]]
+  file = "0001-foo.patch"
+  # stage = \"build\"        (default)
+  # strip = 1                (default)
+
+  [[patches]]
+  file = "0002-bar.patch"
+  stage = \"pre-probe\"
+  strip = 0
+
+  [[patches]]
+  file = "0003-baz.patch"
+  stage = \"post-build\"
+
+Relative patch paths are resolved against the series file's parent at
+parse time; absolute paths are left alone. apply_stage does no further
+path arithmetic.
+
+Apply discipline:
+  - Filter by stage; preserve TOML array order within stage.
+  - Per patch: spawn /usr/bin/patch with --batch
+    --no-backup-if-mismatch --reject-file=- so the tree stays clean
+    of .orig / .rej droppings.
+  - On the first failure, reverse-apply (`patch -R`) every patch
+    already applied in this call, in reverse order, then return
+    Error::PatchFailed { file, code, stderr }. The stderr field
+    carries patch(1)'s diagnostic verbatim, which already includes
+    hunk/line context -- this satisfies the spec's \"surface
+    clearly with file/line\" gate.
+
+Error variants:
+  Read     -- series file unreadable
+  Parse    -- TOML / unknown stage variant
+  Spawn    -- /usr/bin/patch not on PATH (io::ErrorKind::NotFound)
+  PatchFailed -- patch returned non-zero
+
+Tests (21 total, all green):
+  tests/parse.rs (12) -- default stage / default strip / all three
+    stages parse / absolute and relative file paths / missing file /
+    invalid TOML / empty patches table / explicit strip / strip = 0 /
+    unknown stage rejected / PatchStage::default() == Build /
+    Serialize round-trip through toml::to_string.
+  tests/apply.rs (8) -- single build-patch / stage filter / pre-probe
+    and post-build stages each isolate / failing patch rolls back the
+    previously-applied one / series order preserved / empty stage
+    no-op / strip argument respected / missing patch file surfaces
+    PatchFailed.
+  tests/spawn_error.rs (1) -- isolated test binary because it
+    mutates PATH; verifies Error::Spawn fires when /usr/bin/patch
+    is absent.
+
+Coverage (cargo llvm-cov):
+  apply.rs   region 98.41%  line 98.08%
+  lib.rs     region 100%    line 100%
+  series.rs  region 96.88%  line 94.74%
+  TOTAL      region 98.02%  line 97.40%  fn 100%
+All above the >= 95% gate.
+
+Mutation testing not run -- autobuilder class doesn't require it per
+docs/design/testing.md.
+
+Design choice: reverse-apply rollback, not source-tree snapshot. The
+spec invariant \"partial application doesn't leak\" is met without
+copying the tree; if a future patch class ever defeats `patch -R`
+(add-then-delete, mode-change, etc.) the snapshot approach is the
+fallback. CLAUDE.md captures the rationale.
+
+Workspace-join sequencing: this crate's Cargo.toml carries a
+temporary [workspace] block so it builds in isolation; that block
+is removed in a separate commit immediately before the single
+isolated commit that adds the crate's directory to the root
+workspace members array.
+
+api_stable remains false. autobuilder-core has not yet consumed
+this surface; flip after first integration with autobuilder-core
+exercises PatchSeries / apply_stage.
+"""
 
 [blockers]
 internal = []

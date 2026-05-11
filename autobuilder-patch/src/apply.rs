@@ -1,0 +1,60 @@
+use std::path::Path;
+use std::process::Command;
+
+use crate::{Error, PatchEntry, PatchSeries, PatchStage};
+
+pub fn apply_stage(
+    series: &PatchSeries,
+    stage: PatchStage,
+    source_tree: &Path,
+) -> Result<(), Error> {
+    let to_apply: Vec<&PatchEntry> = series
+        .patches
+        .iter()
+        .filter(|p| p.stage == stage)
+        .collect();
+    let mut applied: Vec<&PatchEntry> = Vec::new();
+    for entry in &to_apply {
+        match run_patch(entry, source_tree, false) {
+            Ok(()) => applied.push(entry),
+            Err(e) => {
+                for back in applied.iter().rev() {
+                    let _ = run_patch(back, source_tree, true);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_patch(entry: &PatchEntry, source_tree: &Path, reverse: bool) -> Result<(), Error> {
+    let mut cmd = Command::new("patch");
+    cmd.arg(format!("-p{}", entry.strip))
+        .arg("--directory")
+        .arg(source_tree)
+        .arg("--input")
+        .arg(&entry.file)
+        .arg("--batch")
+        .arg("--no-backup-if-mismatch")
+        .arg("--reject-file=-");
+    if reverse {
+        cmd.arg("--reverse");
+    }
+    let output = cmd.output().map_err(Error::Spawn)?;
+    if !output.status.success() {
+        let mut diag = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.stdout.is_empty() {
+            if !diag.is_empty() {
+                diag.push('\n');
+            }
+            diag.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        return Err(Error::PatchFailed {
+            file: entry.file.clone(),
+            code: output.status.code(),
+            stderr: diag,
+        });
+    }
+    Ok(())
+}

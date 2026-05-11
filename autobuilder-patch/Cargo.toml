@@ -1,0 +1,36 @@
+[package]
+name = "autobuilder-patch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Patch staging via series file for the urlinux autobuilder: stages (pre-probe / build / post-build) applied deterministically with reverse-apply rollback on failure."
+
+[lib]
+
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Scaffolding: temporary [workspace] block so this crate builds in isolation
+# before it is added to the root workspace's members array. Removed in the
+# commit immediately preceding the workspace-members commit.
+
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
