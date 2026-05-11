@@ -125,6 +125,23 @@ fn emit_package_round_trips_name_files_and_full_deps() {
 }
 
 #[test]
+fn emit_package_treats_omitted_deps_as_empty() {
+    // Lua does not enforce arity: `emit_package('foo', {})` calls into
+    // the closure with two args; arg 3 is LUA_TNONE, distinct from
+    // nil. Both must short-circuit to an empty Deps -- mixing them up
+    // would either drop a real deps arg silently or reject an
+    // omitted one.
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run("emit_package('foo', {'/usr/bin/foo'})").unwrap();
+    let h = host.borrow();
+    let (_, _, deps) = &h.packages[0];
+    assert!(deps.requires.is_empty());
+    assert!(deps.provides.is_empty());
+    assert!(deps.conflicts.is_empty());
+}
+
+#[test]
 fn emit_package_treats_nil_deps_as_empty() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
@@ -166,6 +183,45 @@ fn detected_systems_returns_a_sequence_of_strings() {
          if s[1] ~= 'autotools' or s[2] ~= 'cmake' or s[3] ~= 'pkgconfig' then (nil)() end",
     )
     .expect("script should validate detected_systems shape");
+}
+
+#[test]
+fn source_tree_marshals_each_variant_under_a_nonempty_call_stack() {
+    // Calling `source_tree` with extra args pushes them onto the
+    // closure's incoming stack BEFORE we build the outer table.
+    // That dislodges absolute index 2 from being "the inner record
+    // table" -- making the `set_field(-2, ...)` and
+    // `raw_seti(-2, ...)` math actually depend on the negative
+    // sign rather than coinciding with whatever ends up at idx 2.
+    let host = Rc::new(RefCell::new(RecordingHost {
+        fixture_tree: vec![
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/foo".into(),
+                mode: 0o755,
+                sha256: "abcd".repeat(16),
+                size: 4096,
+            }),
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/bin/foo-alias".into(),
+                target: "foo".into(),
+            }),
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr/share/foo".into(),
+                mode: 0o755,
+            }),
+        ],
+        ..Default::default()
+    }));
+    let mut sb = fresh_sandbox(host.clone());
+
+    sb.run(
+        "local t = source_tree(99, 100, 'three', {})\n\
+         if #t ~= 3 then (nil)() end\n\
+         if t[1].type ~= 'regular' or t[1].path ~= '/usr/bin/foo' then (nil)() end\n\
+         if t[2].type ~= 'symlink' or t[2].target ~= 'foo' then (nil)() end\n\
+         if t[3].type ~= 'directory' or t[3].mode ~= 493 then (nil)() end",
+    )
+    .expect("script should validate source_tree shape under extra-arg stack");
 }
 
 #[test]
@@ -237,6 +293,61 @@ fn emit_package_rejects_non_string_element_in_files() {
     let err = sb.run("emit_package('foo', {'/a', 42, '/b'}, nil)").unwrap_err();
     assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn emit_package_rejects_non_table_non_nil_deps() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb.run("emit_package('foo', {}, 42)").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn emit_package_rejects_non_table_requires_subtable() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb
+        .run("emit_package('foo', {}, { requires = 'not-a-table' })")
+        .unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn emit_package_rejects_non_table_conflicts_subtable() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb
+        .run("emit_package('foo', {}, { conflicts = 42 })")
+        .unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn emit_package_rejects_non_table_provides_subtable() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb
+        .run("emit_package('foo', {}, { provides = 'no good' })")
+        .unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn emit_license_rejects_non_utf8_bytes_in_files() {
+    // lua strings are 8-bit-clean; '\xff' is a single byte that is
+    // not the start of a valid UTF-8 sequence. The marshalling
+    // boundary rejects it instead of silently producing a String
+    // with replacement characters or invalid UTF-8.
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb.run("emit_license('MIT', { '\\255bad' })").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().licenses.is_empty());
 }
 
 #[test]

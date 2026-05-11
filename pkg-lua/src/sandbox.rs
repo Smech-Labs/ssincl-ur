@@ -607,6 +607,74 @@ mod tests {
     }
 
     #[test]
+    fn registered_function_can_push_boolean() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("yes", |ctx| {
+            ctx.push_boolean(true);
+            1
+        })
+        .unwrap();
+        sb.register("no", |ctx| {
+            ctx.push_boolean(false);
+            1
+        })
+        .unwrap();
+        sb.run(
+            "if yes() ~= true then (nil)() end\n\
+             if no() ~= false then (nil)() end",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn arg_string_returns_none_for_a_non_string_arg() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("got_string", |ctx| {
+            ctx.push_boolean(ctx.arg_string(1).is_some());
+            1
+        })
+        .unwrap();
+        // Table arg: not a string, not coercible -- None.
+        sb.run("if got_string({}) ~= false then (nil)() end").unwrap();
+        // True string: Some.
+        sb.run("if got_string('hi') ~= true then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn drop_releases_registered_closure_storage() {
+        // Catches a Drop::drop body that is silently a no-op: if
+        // `LuaSandbox::drop` ever stops walking `self.registered`
+        // and reclaiming each Box<Registered>, the captured
+        // DropFlag below never sets, the assertion fires.
+        use std::rc::Rc;
+        struct DropFlag(Rc<Cell<bool>>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        let flag = Rc::new(Cell::new(false));
+        {
+            let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+            let captured = DropFlag(flag.clone());
+            sb.register("hold", move |_ctx| {
+                // The closure owns `captured`; the existence of this
+                // reference inside the captured environment keeps
+                // DropFlag alive until the closure is freed.
+                let _ = &captured;
+                0
+            })
+            .unwrap();
+            // sb drops here
+        }
+        assert!(
+            flag.get(),
+            "LuaSandbox::drop must drop the boxed registered closure",
+        );
+    }
+
+    #[test]
     fn captured_state_persists_across_calls() {
         use std::cell::Cell;
         use std::rc::Rc;

@@ -234,9 +234,13 @@ fn read_string_map_field(
     field: &std::ffi::CStr,
 ) -> Option<BTreeMap<String, String>> {
     let state = ctx.state_ptr();
-    let abs = abs_index(state, table_idx);
     unsafe {
-        let ty = sys::lua_getfield(state, abs, field.as_ptr());
+        // `lua_getfield` reads from `table_idx` and pushes the result
+        // onto the top of the stack; from there the iteration math
+        // (`-2` for the subtable, `pop_n(1)` to drop it) is relative
+        // to the new top, so `table_idx`'s absolute-vs-relative form
+        // is immaterial.
+        let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
             return None;
@@ -280,9 +284,11 @@ fn read_provide_map_field(
     field: &std::ffi::CStr,
 ) -> Option<BTreeMap<String, ProvideAttrs>> {
     let state = ctx.state_ptr();
-    let abs = abs_index(state, table_idx);
     unsafe {
-        let ty = sys::lua_getfield(state, abs, field.as_ptr());
+        // See `read_string_map_field` for why `table_idx` is passed
+        // directly: `lua_getfield` is index-agnostic and the
+        // subsequent iteration is purely top-relative.
+        let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
             return None;
@@ -336,14 +342,6 @@ fn require_utf8_at(ctx: &LuaContext<'_>, idx: i32, caller_hint: &str) -> String 
 
 fn is_table_at(ctx: &LuaContext<'_>, idx: i32) -> bool {
     unsafe { sys::lua_type(ctx.state_ptr(), idx) == sys::LUA_TTABLE }
-}
-
-fn abs_index(l: *mut sys::lua_State, idx: c_int) -> c_int {
-    if idx > 0 || idx <= sys::LUA_REGISTRYINDEX {
-        idx
-    } else {
-        unsafe { sys::lua_gettop(l) + idx + 1 }
-    }
 }
 
 /// Pop `n` slots off the top of the stack via `lua_settop`.

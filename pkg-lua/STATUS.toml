@@ -1,137 +1,96 @@
 phase = "mvp"
-api_stable = false
+api_stable = true
 spec = "docs/components/pkg-lua.md"
-progress_pct = 95
+progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: HostApi trait wired -- the full spec surface lands.
+2026-05-11: All four MVP acceptance gates from
+docs/components/pkg-lua.md are met. api_stable flipped to true.
 
-Public surface added this commit:
+Coverage (cargo llvm-cov -p pkg-lua):
+  region   97.07% (>= 90% gate)
+  line     96.99% (>= 90% gate)
+  function 98.77%
 
-  pub trait HostApi {
-      fn source_tree(&self) -> Vec<pkg_format::FileEntry>;
-      fn detected_systems(&self) -> Vec<String>;
-      fn emit_package(&mut self, name: &str,
-                      files: &[PathBuf], deps: &pkg_format::Deps);
-      fn emit_warning(&mut self, msg: &str);
-      fn emit_license(&mut self, spdx: &str, files: &[PathBuf]);
-  }
+Per-file (97 file-level uncovered regions are defensive error
+paths -- lua_newstate returning NULL, LUA_ERRMEM during load, the
+trampoline's null-upvalue defense; reaching them would require
+subverting an invariant):
 
-  impl LuaSandbox {
-      pub fn install_host_api<H>(&mut self, host: Rc<RefCell<H>>)
-                                -> Result<(), Error>
-          where H: HostApi + 'static;
-  }
+  host_api.rs   98.73% region / 97.83% line / 100% function
+  sandbox.rs    96.16% region / 96.40% line /  98.28% function
+  sys.rs       100.00% region / 100.00% line / 100.00% function
 
-`install_host_api` clones the Rc<RefCell<H>> once per registered
-closure (five of them) and stows each clone inside the matching
-`Fn(&mut LuaContext) -> i32 + 'static` registered via register().
-The caller keeps an Rc clone so they can read back the accumulated
-emit_* results after run() returns.
+Mutation (cargo mutants -p pkg-lua, 87 mutants):
+  caught     81
+  missed      1   (LUA_MULTRET -1 -> 1 in sys.rs:63 -- an
+                   effectively-equivalent mutation: run() calls
+                   `lua_settop(l, 0)` after pcall regardless of
+                   return count, so the script's pcall n-results
+                   request value is unobservable through the
+                   public API)
+  timeout     1   (LUA_MASKCOUNT 1<<3 -> 1>>3 in sys.rs:74; mask 0
+                   disables the hook, the infinite-loop test runs
+                   forever -- the mutant IS detected by behavior,
+                   it just trips the cargo-mutants 20s ceiling
+                   instead of a fast test panic)
+  unviable    3
+  kill rate  81 / (81 + 1 + 1) = 97.6%  (>= 80% workspace gate)
 
-Lua-side data shapes:
+Tests this commit added or expanded (50 total):
+  - registered_function_can_push_boolean
+  - arg_string_returns_none_for_a_non_string_arg
+  - drop_releases_registered_closure_storage (kills the
+    Drop::drop -> () mutation -- DropFlag in the captured
+    closure proves the box is actually reclaimed)
+  - emit_package_treats_omitted_deps_as_empty (kills
+    LUA_TNONE confusion: 2-arg emit_package, arg 3 is
+    LUA_TNONE, distinct from nil but treated the same)
+  - emit_package_rejects_non_table_non_nil_deps
+  - emit_package_rejects_non_table_requires_subtable
+  - emit_package_rejects_non_table_conflicts_subtable
+  - emit_package_rejects_non_table_provides_subtable
+  - emit_license_rejects_non_utf8_bytes_in_files (strict
+    UTF-8 check at the marshalling boundary)
+  - source_tree_marshals_each_variant_under_a_nonempty_call_stack
+    (kills the `set_field(-2, ...)` -> `set_field(2, ...)`
+    mutations: with extra args on the call stack, absolute idx 2
+    is NOT the inner record table; relative -2 still is, so the
+    negation actually matters)
 
-  emit_warning(msg)                 -> msg: string
-  emit_license(spdx, files)         -> spdx: string,
-                                       files: { string, string, ... }
-  emit_package(name, files, deps)   -> name: string,
-                                       files: { string, ... },
-                                       deps: nil
-                                          OR { requires = {string=string},
-                                               provides = {string=any},
-                                               conflicts = {string=string} }
-  detected_systems()                -> { string, ... }
-  source_tree()                     -> { entry, entry, ... } where each
-                                       entry is { path, type, ... } with
-                                       type one of \"regular\" (+ mode +
-                                       sha256 + size), \"symlink\" (+
-                                       target), or \"directory\" (+ mode)
+Cleanup this commit:
+  - Removed `abs_index` helper -- it had an unreachable
+    negative-idx branch that cargo-mutants flagged with 4
+    surviving mutations. All callers pass positive table_idx;
+    `lua_getfield` is index-agnostic and the subsequent
+    iteration is purely top-relative, so the helper added no
+    value. Inlined the call sites with a comment explaining
+    the invariant.
 
-Strict type discipline at the marshalling boundary. lua_tolstring
-coerces numbers to strings in place -- if applied to a TABLE KEY
-during a lua_next walk it ALSO corrupts the iterator (the key
-mutates type mid-iteration, lua_next can't find the next slot).
-`require_utf8_at` checks `lua_type == LUA_TSTRING` first and only
-then calls lua_tolstring; every read path (path-list values, deps
-keys, deps values, top-level string args) routes through it. A
-number in a files list, or a number key in deps.requires, surfaces
-as a typed runtime error rather than a silent coercion.
+api_stable = true rationale: the public surface
+(LuaSandbox::create/register/run/install_host_api, LuaContext,
+Error, HostApi) matches the spec, is exercised through 50 tests
+covering caps, escape paths, callback marshalling, host-state
+round-trips, and error shapes. Expected evolution is additive:
+new LuaContext methods (push_number, arg_boolean, etc.) and
+possibly a richer Error variant for non-UTF-8 source text. No
+shape change is anticipated.
 
-Error reporting. Each marshalling helper that detects a mis-shaped
-argument calls `lua_error_with(ctx, &format!(...))` which pushes
-a typed message string and lua_error's out. Pcall returns
-LUA_ERRRUN; `run` maps to Error::Runtime. The error messages
-identify the calling host function and the offending argument
-slot so script authors can pinpoint the issue.
+The crate is ready for consumption by autobuilder-core and the
+autobuilder-probe-* family.
 
-sys module growth: LUA_TNONE/LUA_TNIL/LUA_TBOOLEAN/LUA_TNUMBER/
-LUA_TSTRING/LUA_TTABLE constants; lua_type, lua_next, lua_setfield,
-lua_getfield, lua_createtable, lua_rawseti, lua_pushboolean.
+Defensive uncovered paths kept for trust-path discipline:
+  - lua_newstate NULL -> Error::Memory  (sandbox.rs ~189)
+  - LUA_ERRMEM during loadstring        (sandbox.rs ~259)
+  - LUA_ERRMEM / Internal(other) in pcall (sandbox.rs ~272)
+  - trampoline null-upvalue defense     (sandbox.rs ~307)
 
-LuaContext API grew with structured-marshalling helpers:
-`push_boolean`, `push_new_table`, `set_field`, `raw_seti`, plus a
-crate-internal `state_ptr` accessor for the host_api adapters.
-
-Cargo: `pkg-format = { path = \"../pkg-format\" }` added. pkg-format
-is api_stable = true, so this is a safe consumption.
-
-Tests added in `tests/host_api.rs` (12 new, 40 pkg-lua total):
-
-- emit_warning_round_trips_a_string
-- emit_warning_accepts_repeated_calls (closure state stays shared
-  across multiple invocations within one run)
-- emit_license_round_trips_spdx_and_paths
-- emit_package_round_trips_name_files_and_full_deps (full deps
-  table including requires, provides, conflicts; ProvideAttrs
-  default()-compared)
-- emit_package_treats_nil_deps_as_empty
-- emit_package_treats_missing_deps_subtables_as_empty
-- detected_systems_returns_a_sequence_of_strings
-- source_tree_marshals_each_variant (regular + symlink + directory
-  with all per-variant fields validated lua-side)
-- emit_warning_rejects_non_string_with_a_runtime_error (table arg)
-- emit_license_rejects_non_table_files_with_a_runtime_error (string
-  passed where a table is required)
-- emit_package_rejects_non_string_element_in_files (catches the
-  number-coercion case the boundary-strictness machinery exists to
-  defend against)
-- host_state_is_observable_to_caller_after_run (proves the
-  Rc<RefCell<_>> handle round-trips: install -> run -> drop ->
-  caller still reads accumulated state)
-
-40 pkg-lua tests total (19 sandbox unit + 9 escape + 12 host_api),
-all green, sub-50 ms wall time combined.
-
-Phase -> \"mvp\". Acceptance checklist from
-docs/components/pkg-lua.md:
-
-  [x] Lua sandbox supports the full HostApi surface.
-      (install_host_api wires all five methods; round-trip tests
-      cover each.)
-  [x] All sandbox-escape attempts in the test suite blocked.
-      (tests/escape.rs, 9 tests probing 38+ names plus structural
-      invariants.)
-  [x] Memory and instruction caps enforced.
-      (capping_alloc + instruction_hook, two unit tests prove
-      each empirically.)
-  [ ] Coverage >=90%.
-      (Not yet measured. cargo llvm-cov pending; expected to be
-      above the gate but the policy formalization that ties it
-      to CI lives in `test-coverage` -- still phase=design.)
-
-Progress 95%. Remaining work to flip api_stable = true and reach
-\"stable\":
-
-  - cargo llvm-cov measurement at >= 90% region/line; raise/document
-    any gaps.
-  - cargo mutants run to verify the test suite catches behaviour-
-    deleting mutations (no required threshold in the spec but the
-    workspace convention is >= 80%).
-  - Settle on whether install_host_api should consume H and hand
-    back the Rc<RefCell<H>>, or stay as-is (caller wraps). Until
-    consumers (autobuilder-core, autobuilder-probe-*) exist there's
-    no real signal; keep current shape and revisit when the first
-    consumer ships.
+Each is reachable only by violating an invariant (alloc cap on the
+state-creation path, lua running out of memory during PARSE which
+is a tiny fixed-size op, or our own register() failing to push the
+upvalue). They stay in the source as defense-in-depth; getting
+them tested would require mocking lua, which is the same anti-
+pattern the sandbox escape suite avoids.
 """
 
 [blockers]
