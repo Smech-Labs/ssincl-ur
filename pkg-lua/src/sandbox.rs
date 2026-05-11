@@ -35,11 +35,79 @@
 use crate::sys;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void, CString};
+use std::marker::PhantomData;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 
 pub struct LuaSandbox {
     state: NonNull<sys::lua_State>,
     sandbox_state: NonNull<SandboxState>,
+    registered: Vec<*mut Registered>,
+}
+
+struct Registered {
+    closure: Box<dyn Fn(&mut LuaContext<'_>) -> i32 + 'static>,
+}
+
+/// Per-call view of a host function's stack frame.
+///
+/// Handed to closures registered via [`LuaSandbox::register`]. The
+/// reading methods (`arg_count`, `arg_integer`, `arg_string`) borrow
+/// `&self`; the pushing methods (`push_*`) borrow `&mut self`, so the
+/// borrow checker prevents reading an argument that a subsequent
+/// `push` could invalidate.
+pub struct LuaContext<'a> {
+    state: *mut sys::lua_State,
+    _phantom: PhantomData<&'a mut sys::lua_State>,
+}
+
+impl<'a> LuaContext<'a> {
+    /// Number of arguments the script passed in this call.
+    pub fn arg_count(&self) -> i32 {
+        unsafe { sys::lua_gettop(self.state) }
+    }
+
+    /// Read the `idx`-th argument (1-indexed, lua convention) as a
+    /// signed 64-bit integer. Returns `None` if the slot is absent,
+    /// nil, or not coercible to an integer.
+    pub fn arg_integer(&self, idx: i32) -> Option<i64> {
+        let mut isnum: c_int = 0;
+        let v = unsafe { sys::lua_tointegerx(self.state, idx, &mut isnum) };
+        if isnum != 0 { Some(v) } else { None }
+    }
+
+    /// Read the `idx`-th argument as a byte slice (lua strings are
+    /// 8-bit-clean and may contain non-UTF-8 bytes). The returned
+    /// slice borrows from lua's stack; the borrow checker keeps it
+    /// alive only until the next `push_*` call on this context.
+    /// Returns `None` if the slot is absent or not a string-coercible
+    /// value.
+    pub fn arg_string(&self, idx: i32) -> Option<&[u8]> {
+        let mut len: usize = 0;
+        let p = unsafe { sys::lua_tolstring(self.state, idx, &mut len) };
+        if p.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(p as *const u8, len) })
+        }
+    }
+
+    /// Push an integer return value.
+    pub fn push_integer(&mut self, n: i64) {
+        unsafe { sys::lua_pushinteger(self.state, n) };
+    }
+
+    /// Push a byte-string return value.
+    pub fn push_string(&mut self, s: &[u8]) {
+        unsafe {
+            sys::lua_pushlstring(self.state, s.as_ptr() as *const _, s.len());
+        }
+    }
+
+    /// Push a nil return value.
+    pub fn push_nil(&mut self) {
+        unsafe { sys::lua_pushnil(self.state) };
+    }
 }
 
 struct SandboxState {
@@ -104,7 +172,44 @@ impl LuaSandbox {
         Ok(Self {
             state,
             sandbox_state: unsafe { NonNull::new_unchecked(state_ptr) },
+            registered: Vec::new(),
         })
+    }
+
+    /// Bind `f` to the global name `name` in this sandbox. The closure
+    /// receives a [`LuaContext`] for argument access and return-value
+    /// pushing; its return value is the number of values pushed onto
+    /// the lua stack.
+    ///
+    /// Panics in `f` are caught at the FFI boundary and surfaced as a
+    /// lua runtime error -- never as undefined behavior across the
+    /// `extern "C"` frame.
+    ///
+    /// The closure is `'static` and `Fn` (not `FnMut`); host state
+    /// that needs mutation should be threaded through interior-
+    /// mutability primitives (`Rc<RefCell<_>>`, `Arc<Mutex<_>>`) the
+    /// closure clones.
+    ///
+    /// Re-registering an existing name overwrites the global; the
+    /// old closure's storage stays alive until the sandbox is
+    /// dropped.
+    pub fn register<F>(&mut self, name: &str, f: F) -> Result<(), Error>
+    where
+        F: Fn(&mut LuaContext<'_>) -> i32 + 'static,
+    {
+        let cname = CString::new(name).map_err(|_| Error::SourceContainsNul)?;
+        let registered = Box::into_raw(Box::new(Registered {
+            closure: Box::new(f),
+        }));
+
+        unsafe {
+            sys::lua_pushlightuserdata(self.state.as_ptr(), registered as *mut c_void);
+            sys::lua_pushcclosure(self.state.as_ptr(), trampoline, 1);
+            sys::lua_setglobal(self.state.as_ptr(), cname.as_ptr());
+        }
+
+        self.registered.push(registered);
+        Ok(())
     }
 
     pub fn run(&mut self, source: &str) -> Result<(), Error> {
@@ -145,8 +250,58 @@ impl LuaSandbox {
 impl Drop for LuaSandbox {
     fn drop(&mut self) {
         unsafe {
+            // lua_close routes its teardown allocations through
+            // capping_alloc, which reads SandboxState; the state must
+            // stay alive until lua is gone.
             sys::lua_close(self.state.as_ptr());
             drop(Box::from_raw(self.sandbox_state.as_ptr()));
+            // After lua_close, every lightuserdata referencing one of
+            // our Registered pointers is unreachable from C; reclaim
+            // each Box. Re-registered names accumulate stale entries
+            // here; they all drop on sandbox teardown.
+            for raw in self.registered.drain(..) {
+                drop(Box::from_raw(raw));
+            }
+        }
+    }
+}
+
+/// Single C entry point shared by every registered closure. Reads its
+/// upvalue (a lightuserdata pointing at the `Registered`) and dispatches
+/// to the Rust `Fn`, catching panics so an unwinding closure never
+/// crosses the `extern "C"` frame.
+unsafe extern "C" fn trampoline(l: *mut sys::lua_State) -> c_int {
+    let ud = unsafe { sys::lua_touserdata(l, sys::lua_upvalueindex(1)) };
+    if ud.is_null() {
+        let msg = b"host function setup error: missing upvalue";
+        unsafe {
+            sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
+            sys::lua_error(l);
+        }
+        return 0;
+    }
+    let registered = unsafe { &*(ud as *const Registered) };
+
+    let mut ctx = LuaContext {
+        state: l,
+        _phantom: PhantomData,
+    };
+
+    let result = catch_unwind(AssertUnwindSafe(|| (registered.closure)(&mut ctx)));
+    match result {
+        Ok(n) => n,
+        Err(_) => {
+            // The closure panicked. The panic message is already
+            // formatted to stderr by the default panic hook; we surface
+            // an opaque "panicked" message to lua and abort the pcall
+            // via lua_error rather than letting unwinding cross the FFI
+            // frame.
+            let msg = b"host function panicked";
+            unsafe {
+                sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
+                sys::lua_error(l);
+            }
+            0
         }
     }
 }
@@ -289,5 +444,152 @@ mod tests {
         "#;
         sb.run(busy).expect("first run within cap");
         sb.run(busy).expect("second run also within cap (counter reset)");
+    }
+
+    #[test]
+    fn registered_function_is_callable_and_returns_one_value() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("answer", |ctx| {
+            ctx.push_integer(42);
+            1
+        })
+        .unwrap();
+        sb.run("if answer() ~= 42 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn registered_function_reads_integer_args() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("add", |ctx| {
+            let a = ctx.arg_integer(1).unwrap_or(0);
+            let b = ctx.arg_integer(2).unwrap_or(0);
+            ctx.push_integer(a + b);
+            1
+        })
+        .unwrap();
+        sb.run("if add(40, 2) ~= 42 then (nil)() end").unwrap();
+        sb.run("if add(-5, 5) ~= 0 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn registered_function_reads_and_returns_byte_strings() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("echo", |ctx| {
+            let owned = ctx.arg_string(1).unwrap_or(b"").to_vec();
+            ctx.push_string(&owned);
+            1
+        })
+        .unwrap();
+        sb.run("if echo('hello') ~= 'hello' then (nil)() end").unwrap();
+        sb.run("if echo('') ~= '' then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn registered_function_can_return_multiple_values() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("triple", |ctx| {
+            ctx.push_integer(1);
+            ctx.push_integer(2);
+            ctx.push_integer(3);
+            3
+        })
+        .unwrap();
+        sb.run(
+            "local a, b, c = triple()\n\
+             if a ~= 1 or b ~= 2 or c ~= 3 then (nil)() end",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn registered_function_can_return_zero_values() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("nothing", |_ctx| 0).unwrap();
+        sb.run("local x = nothing(); if x ~= nil then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn registered_function_can_push_nil() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("give_nil", |ctx| {
+            ctx.push_nil();
+            1
+        })
+        .unwrap();
+        sb.run("if give_nil() ~= nil then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn arg_count_reports_extra_arguments() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("argc", |ctx| {
+            ctx.push_integer(ctx.arg_count() as i64);
+            1
+        })
+        .unwrap();
+        sb.run("if argc() ~= 0 then (nil)() end").unwrap();
+        sb.run("if argc(1, 2, 3, 4, 5) ~= 5 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn arg_integer_returns_none_for_a_non_numeric_arg() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("isint", |ctx| {
+            ctx.push_integer(if ctx.arg_integer(1).is_some() { 1 } else { 0 });
+            1
+        })
+        .unwrap();
+        // A table arg can't coerce to integer.
+        sb.run("if isint({}) ~= 0 then (nil)() end").unwrap();
+        sb.run("if isint(42) ~= 1 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn host_panic_is_caught_and_surfaced_as_lua_error() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("explode", |_ctx| -> i32 {
+            panic!("synthetic panic to test the FFI panic-catch")
+        })
+        .unwrap();
+        let err = sb.run("explode()").unwrap_err();
+        assert!(
+            matches!(err, Error::Runtime),
+            "panic should surface as Error::Runtime, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn sandbox_is_still_usable_after_a_host_panic() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("explode", |_ctx| -> i32 { panic!("nope") }).unwrap();
+        sb.register("ok", |ctx| {
+            ctx.push_integer(7);
+            1
+        })
+        .unwrap();
+        let _ = sb.run("explode()"); // expected to error
+        // Sandbox state must still be sane: a different registered
+        // function is callable and the run completes cleanly.
+        sb.run("if ok() ~= 7 then (nil)() end")
+            .expect("sandbox unusable after a caught host panic");
+    }
+
+    #[test]
+    fn captured_state_persists_across_calls() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        let counter = Rc::new(Cell::new(0_i64));
+        let counter_for_closure = counter.clone();
+        sb.register("inc", move |ctx| {
+            counter_for_closure.set(counter_for_closure.get() + 1);
+            ctx.push_integer(counter_for_closure.get());
+            1
+        })
+        .unwrap();
+        sb.run("if inc() ~= 1 then (nil)() end").unwrap();
+        sb.run("if inc() ~= 2 then (nil)() end").unwrap();
+        sb.run("if inc() ~= 3 then (nil)() end").unwrap();
+        assert_eq!(counter.get(), 3, "host-side counter mismatched");
     }
 }

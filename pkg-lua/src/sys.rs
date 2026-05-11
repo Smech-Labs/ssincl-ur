@@ -39,6 +39,8 @@ pub struct lua_Debug {
 pub type lua_Integer = c_longlong;
 pub type lua_KContext = isize;
 
+pub type lua_CFunction = unsafe extern "C" fn(L: *mut lua_State) -> c_int;
+
 pub type lua_KFunction = unsafe extern "C" fn(
     L: *mut lua_State,
     status: c_int,
@@ -63,6 +65,18 @@ pub const LUA_MULTRET: c_int = -1;
 // `lua_sethook` mask bits. LUA_MASKCOUNT = (1 << LUA_HOOKCOUNT) = (1 << 3).
 pub const LUA_MASKCOUNT: c_int = 1 << 3;
 
+// luaconf.h: LUAI_MAXSTACK = 1_000_000 on the LUA_INT_LONGLONG branch
+// (default for 64-bit). LUA_REGISTRYINDEX = -LUAI_MAXSTACK - 1000.
+pub const LUAI_MAXSTACK: c_int = 1_000_000;
+pub const LUA_REGISTRYINDEX: c_int = -LUAI_MAXSTACK - 1000;
+
+/// Replicates the C macro `lua_upvalueindex(i) = LUA_REGISTRYINDEX - i`.
+/// Pseudo-index that a C closure can use to read its i-th upvalue.
+#[inline]
+pub const fn lua_upvalueindex(i: c_int) -> c_int {
+    LUA_REGISTRYINDEX - i
+}
+
 unsafe extern "C" {
     pub fn lua_newstate(alloc_fn: lua_Alloc, ud: *mut c_void) -> *mut lua_State;
     pub fn lua_close(L: *mut lua_State);
@@ -70,6 +84,8 @@ unsafe extern "C" {
     pub fn lua_gettop(L: *mut lua_State) -> c_int;
     pub fn lua_settop(L: *mut lua_State, idx: c_int);
     pub fn lua_tointegerx(L: *mut lua_State, idx: c_int, isnum: *mut c_int) -> lua_Integer;
+    pub fn lua_tolstring(L: *mut lua_State, idx: c_int, len: *mut usize) -> *const c_char;
+    pub fn lua_touserdata(L: *mut lua_State, idx: c_int) -> *mut c_void;
 
     pub fn lua_pcallk(
         L: *mut lua_State,
@@ -83,7 +99,12 @@ unsafe extern "C" {
     pub fn luaL_loadstring(L: *mut lua_State, s: *const c_char) -> c_int;
 
     pub fn lua_sethook(L: *mut lua_State, func: lua_Hook, mask: c_int, count: c_int);
+    pub fn lua_pushnil(L: *mut lua_State);
+    pub fn lua_pushinteger(L: *mut lua_State, n: lua_Integer);
     pub fn lua_pushlstring(L: *mut lua_State, s: *const c_char, len: usize) -> *const c_char;
+    pub fn lua_pushlightuserdata(L: *mut lua_State, p: *mut c_void);
+    pub fn lua_pushcclosure(L: *mut lua_State, fn_: lua_CFunction, n: c_int);
+    pub fn lua_setglobal(L: *mut lua_State, name: *const c_char);
     pub fn lua_error(L: *mut lua_State) -> c_int;
 }
 

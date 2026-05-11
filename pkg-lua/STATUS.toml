@@ -1,78 +1,94 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 65
+progress_pct = 80
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Real-VM sandbox-escape suite (tests/escape.rs).
+2026-05-11: register() + LuaContext -- the primitive layer beneath
+the eventual HostApi trait.
 
-Pattern: each script binds the candidate name to a local and crashes
-itself via `(nil)()` (the VM raises LUA_ERRRUN with no stdlib needed)
-if the local is non-nil. A passing test means the global was nil
-from script land; a failure would indicate a real escape route. The
-suite runs against a real lua-5.4 VM via the public `LuaSandbox`
-API; the test pattern uses only lua language features (no stdlib
-calls), so it works against the bare globals table.
+Public surface added this commit:
 
-Categories covered (38+ names probed total, 9 tests):
+  pub struct LuaContext<'a> { /* opaque */ }
 
-- `spec_named_escape_routes_are_unreachable` -- io, os, debug,
-  package, require, loadfile, dofile, load (the spec's invariants
-  list)
-- `lua_5_1_compat_names_are_unreachable` -- loadstring, getfenv,
-  setfenv, module (5.1 globals that 5.4 dropped; verify no opened
-  lib smuggles them back)
-- `compiled_but_not_opened_stdlibs_are_unreachable` -- string,
-  math, table, utf8, coroutine. build.rs compiles these so
-  luaopen_string / luaopen_math / etc. are linkable, but
-  LuaSandbox::create never calls them, so the globals are nil.
-- `base_library_helpers_are_unreachable` -- print, error, assert,
-  pcall, xpcall, select, tostring, tonumber, type, rawget, rawset,
-  rawequal, rawlen, setmetatable, getmetatable, pairs, ipairs,
-  next, collectgarbage. lbaselib is unopened so none are reachable.
-- `globals_table_alias_underscore_g_is_nil` -- _G is normally set
-  by lbaselib openlib; without that, no script-side handle exists
-  to walk the globals table.
-- `string_metatable_is_not_installed` -- ("abc"):upper() raises
-  LUA_ERRRUN ("attempt to index a string value") rather than
-  dispatching through a smuggled string.upper. The metatable is
-  installed only by luaopen_string.
-- `env_upvalue_holds_only_lua_side_state` -- _ENV is a language-
-  level upvalue (not a global) so it IS reachable by design;
-  writes to it land in lua-side state, and reads of host-relevant
-  names through it (io, os, debug, package, require, loadfile,
-  dofile, load, print, _G) all return nil. This is the positive
-  proof that _ENV is just the empty globals table, not a fall-back
-  path.
-- `each_sandbox_starts_with_a_fresh_globals_table` -- writes to
-  one sandbox's _ENV are gone in the next sandbox's _ENV (proves
-  no static lua state leaks across LuaSandbox instances).
-- `bytecode_loader_global_is_not_present` -- redundant with the
-  spec-names test but called out separately, because a non-nil
-  `load` is the single highest-impact escape (it would let a
-  script run any other script).
+  impl LuaSandbox {
+      pub fn register<F>(&mut self, name: &str, f: F) -> Result<(), Error>
+      where F: Fn(&mut LuaContext<'_>) -> i32 + 'static;
+  }
 
-What is NOT in this suite yet (deferred to later commits):
+  impl LuaContext<'_> {
+      pub fn arg_count(&self) -> i32;
+      pub fn arg_integer(&self, idx: i32) -> Option<i64>;
+      pub fn arg_string(&self, idx: i32) -> Option<&[u8]>;
+      pub fn push_integer(&mut self, n: i64);
+      pub fn push_string(&mut self, s: &[u8]);
+      pub fn push_nil(&mut self);
+  }
 
-- Resource-exhaustion robustness (deep recursion, integer overflow,
-  long-string interning) -- not strictly escape; pkg-lua's MVP
-  acceptance criteria call out memory + instruction caps, not
-  C-stack-overflow recovery.
-- HostApi callback safety. When register() lands, every callback
-  needs panic-catching at the FFI boundary (a Rust panic across
-  an extern \"C\" frame is UB); the escape suite will gain probes
-  that try to provoke callbacks into UB. Tracked for the
-  register() commit.
+LuaContext borrow split: `arg_*` take `&self`, `push_*` take
+`&mut self`. The borrow checker enforces \"no push while holding a
+stack borrow\" -- pushing onto the stack can reallocate it, which
+would invalidate any `&[u8]` returned by `arg_string`.
 
-Tests: 17 total in pkg-lua (8 sandbox unit + 9 escape integration),
-all green, <20 ms wall time combined.
+Closure storage: each registered closure is Box-allocated as
+`Registered { closure: Box<dyn Fn(&mut LuaContext) -> i32> }` and
+Box::into_raw'd to a thin `*mut Registered`. The raw pointer is
+pushed as a lightuserdata upvalue, then `lua_pushcclosure` glues
+it to a shared C trampoline. The crate retains the raw pointer in
+`LuaSandbox.registered: Vec<*mut Registered>` so Drop can reclaim
+the Box for each entry (after lua_close). Re-registering a name
+overwrites the global; the old Registered stays alive in the Vec
+until Drop -- a small steady-state leak in pathological reregister
+loops, fine for the autobuilder usage pattern.
 
-Progress 65%. Next: `register()` and `HostApi` marshalling. The
-acceptance-criteria boxes [Lua sandbox supports the full HostApi
-surface] and [Memory + instruction caps enforced] are the gates
-that flip when register() lands and we wire emit_package /
-emit_warning / emit_license / source_tree / detected_systems
-through.
+Trampoline. A single `unsafe extern \"C\" fn trampoline(L) -> c_int`
+is the C-side entry for every registered closure:
+
+  1. Reads its single upvalue (lightuserdata pointing at Registered).
+     If the upvalue is missing (corruption / setup bug),
+     lua_pushlstring + lua_error abort with a typed message.
+  2. Constructs a LuaContext bound to L.
+  3. Invokes the closure under std::panic::catch_unwind +
+     AssertUnwindSafe. A Rust panic unwinding through this frame
+     would be UB; catch_unwind turns the panic into a clean
+     lua_error (\"host function panicked\") and the pcall surfaces
+     as Error::Runtime.
+
+Tests added in `src/sandbox.rs::tests` (11 new, 19 total):
+
+- registered_function_is_callable_and_returns_one_value
+- registered_function_reads_integer_args
+- registered_function_reads_and_returns_byte_strings
+- registered_function_can_return_multiple_values (push 3 ints,
+  return 3; lua destructures `local a, b, c = triple()`)
+- registered_function_can_return_zero_values
+- registered_function_can_push_nil
+- arg_count_reports_extra_arguments (0 args and 5 args)
+- arg_integer_returns_none_for_a_non_numeric_arg (table arg)
+- host_panic_is_caught_and_surfaced_as_lua_error
+- sandbox_is_still_usable_after_a_host_panic (second register/run
+  succeeds; the C stack and lua state are not corrupted by the
+  caught unwind)
+- captured_state_persists_across_calls (Rc<Cell<i64>> counter
+  cloned into the closure, observed by both script and host)
+
+sys module growth this commit: lua_CFunction type;
+LUA_REGISTRYINDEX (-1_001_000) and LUAI_MAXSTACK (1_000_000)
+mirroring luaconf.h; inline lua_upvalueindex helper; FFI for
+lua_tolstring, lua_touserdata, lua_pushnil, lua_pushinteger,
+lua_pushlightuserdata, lua_pushcclosure, lua_setglobal. Surface
+remains strictly used-by-someone.
+
+28 pkg-lua tests total (19 sandbox unit + 9 escape integration),
+all green, sub-30 ms wall time combined.
+
+Progress 80%. Next: the HostApi trait wired on top of register().
+Six methods (source_tree, detected_systems, emit_package,
+emit_warning, emit_license); only emit_package needs a list type
+(files: &[PathBuf]) and a struct type (deps: &Deps from
+pkg-format). Adding a pkg-format dep is fine: pkg-format is
+api_stable = true. Acceptance criteria gate \"Lua sandbox supports
+the full HostApi surface\" flips when that lands.
 """
 
 [blockers]
