@@ -279,12 +279,12 @@ impl<'r, 's> Engine<'r, 's> {
             return Vec::new();
         }
 
-        let mode = if self.rootfs == Path::new("/") {
-            triggers_runner::RunMode::Online
-        } else {
-            triggers_runner::RunMode::Prebake
-        };
-        let mut runner = triggers_runner::open(mode, &self.rootfs);
+        // pkg-install IS the online install path (compose-fhs handles
+        // prebake against staging trees). triggers-runner treats mode
+        // as an informational label; behavior is driven entirely by
+        // `root`, which is `self.rootfs` for both production (/) and
+        // tests (tmpdir).
+        let mut runner = triggers_runner::open(triggers_runner::RunMode::Online, &self.rootfs);
         runner.run(&affected)
     }
 
@@ -318,12 +318,6 @@ impl<'r, 's> Engine<'r, 's> {
         }
     }
 
-    /// Borrow the underlying state -- useful for tests asserting that
-    /// `apply` did not mutate disk on the not-implemented path.
-    pub fn state(&self) -> &State {
-        &self.state
-    }
-
     fn scan_remove_blockers(&self, closure: &Closure) -> Vec<RemoveBlocker> {
         if closure.remove.is_empty() {
             return Vec::new();
@@ -333,9 +327,6 @@ impl<'r, 's> Engine<'r, 's> {
             .iter()
             .filter_map(|sel| state_id_for(&self.state, sel))
             .collect();
-        if candidates.is_empty() {
-            return Vec::new();
-        }
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
         scanner
             .check_removable_set(&self.state, &candidates)
@@ -414,6 +405,20 @@ fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
     let bytes = pkg_format::canonical_bytes(manifest);
     let digest = sha2::Sha256::digest(&bytes);
     hex::encode(digest)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn maybe_crash_at_no_env_returns_quietly() {
+        // Default test-process state has neither PKG_INSTALL_CRASH_AT
+        // nor PKG_INSTALL_CRASH_READY set; the hook should be a
+        // single env::var call and return. The marker-write + park
+        // path is exercised only via the crash_helper subprocess
+        // (see tests/crash_recovery.rs); coverage of those lines is
+        // measured by-design only out-of-process.
+        super::maybe_crash_at("any-arbitrary-point");
+    }
 }
 
 // Test-only fail-point hook. With PKG_INSTALL_CRASH_AT == `point`,

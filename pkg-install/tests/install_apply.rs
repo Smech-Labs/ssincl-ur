@@ -694,6 +694,82 @@ fn unblocked_apply_with_force_records_no_overrides() {
 }
 
 #[test]
+fn remove_unlinks_directory_entries_via_rmdir() {
+    // Manifest with a Directory entry; pre-install lays an empty dir
+    // there, then remove. The unlink walk must hit the
+    // FileEntry::Directory arm and rmdir it (best-effort: rmdir
+    // tolerates not-empty by leaving the dir in place; here it IS
+    // empty, so it should disappear).
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let mut m = manifest_with_one_file(
+        "dirpkg",
+        "1.0.0",
+        "/usr/share/dirpkg/marker",
+        b"keep",
+    );
+    m.files.push(pkg_format::FileEntry::Directory(
+        pkg_format::DirectoryEntry {
+            path: "/usr/share/dirpkg".into(),
+            mode: 0o755,
+        },
+    ));
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/share/dirpkg/marker",
+        b"keep",
+        m,
+    );
+    // Rootfs setup: pre_install lays the marker file inside dirpkg/;
+    // the Directory entry's rootfs path needs to exist for rmdir to
+    // be a meaningful operation.
+    let dir_path = rootfs.path().join("usr/share/dirpkg");
+    assert!(dir_path.is_dir());
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("dirpkg", "main"))])
+        .unwrap();
+    engine.apply(plan).unwrap();
+
+    // Both the file and the (now-empty) directory should be gone.
+    assert!(!rootfs.path().join("usr/share/dirpkg/marker").exists());
+    assert!(!dir_path.exists());
+}
+
+#[test]
+fn open_against_nondirectory_state_root_surfaces_state_error() {
+    // pkg-install::open delegates to pkg_state::open(state_root); a
+    // state root that points at an existing regular file (not a
+    // directory) makes pkg-state's ensure_dir fail. The Error::State
+    // helper wraps that into pkg_install::Error::State { path, source }.
+    // This is the only path that exercises the helper, since every
+    // other engine entry point hits Error::state via .map_err on a
+    // pkg-state operation that succeeds in test conditions.
+    let workdir = tempfile::tempdir().unwrap();
+    let bogus_root = workdir.path().join("not-a-dir");
+    std::fs::write(&bogus_root, b"this is a file, not a directory").unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let result = pkg_install::open(&bogus_root, &repo, &store);
+    match result {
+        Err(Error::State { path, .. }) => assert_eq!(path, bogus_root),
+        Err(other) => panic!("expected Error::State, got {other:?}"),
+        Ok(_) => panic!("expected open to fail against a non-directory state root"),
+    }
+}
+
+#[test]
 fn install_plus_remove_in_same_transaction_preserves_collision() {
     // Old "shipper" owns /usr/bin/tool. New "shipper-v2" (different
     // package name) also lays /usr/bin/tool. After the transaction:

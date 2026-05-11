@@ -4,60 +4,82 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: proptest harness lands; component reaches MVP.
+2026-05-11: coverage + mutation gates measured locally. Both met.
 
-tests/proptest_goal_sequences.rs (4 properties at 32 cases each
-by default; the cases knob is local to the file so it's easy to
-ramp for nightly / extended runs):
+cargo llvm-cov -p pkg-install --ignore-filename-regex 'bin/crash_helper'
+  region 90.38% (>= 90% gate)
+  line   93.57% (>= 90% gate)
+  fn     77.78%
 
-  pure_installs_match_model: N installs of distinct packages ->
-    state lists exactly those names and every shipped file
-    exists at its rootfs path.
+cargo mutants -p pkg-install --in-place
+  38 mutants generated
+  26 caught, 12 unviable, 0 missed
+  kill rate 100% (>= 80% gate)
 
-  install_then_remove_pairs_clean_up: every install paired with
-    its own remove leaves state empty AND singly-owned files
-    gone from rootfs (each test id ships exactly one
-    name-unique path so the unlink walk's owner_of skip never
-    fires; pure removal semantics).
+bin/crash_helper.rs excluded from coverage measurement: it is
+spawned as a subprocess by tests/crash_recovery.rs, so cargo
+test never enters the binary's main(). Same exclusion pattern
+pkg-state uses for its own crash_helper.
 
-  duplicate_installs_are_idempotent: installing the same
-    package N times leaves state holding it once.
+Source changes to hit the gates:
 
-  mixed_sequence_state_matches_model: arbitrary
-    Install/Remove sequence over a small id space; final
-    state.list() ids match the in-test model. The model
-    updates only when apply succeeded (resolver rejections
-    leave the model unchanged), so the assertion remains
-    consistent even when the sequence is nonsensical.
+  Dropped `pub fn Engine::state(&self) -> &State` -- a leftover
+  scaffold accessor with no callers. cargo-mutants flagged it
+  as unkilled (no test asserted on it) and llvm-cov as
+  uncovered.
 
-Each step opens a fresh Engine (mirrors production: one engine,
-one transaction, drop), shares one MapStore + one RepoIndex
-across the sequence (the repo accumulates as new packages get
-their payloads built).
+  Dropped the `if candidates.is_empty() { return Vec::new(); }`
+  defensive early-return in scan_remove_blockers. pkg_gc::
+  Scanner::check_removable_set already returns an empty map
+  for an empty input, so the branch was dead code. Mutation
+  flagged it; coverage missed it.
 
-Test totals (29 across 5 suites):
+  Dropped the `if self.rootfs == Path::new(\"/\") { Online }
+  else { Prebake }` mode selector in dispatch_triggers.
+  triggers-runner treats mode as an informational label;
+  behavior is driven entirely by `root` (which is always
+  self.rootfs). cargo-mutants couldn't kill the `==` -> `!=`
+  mutation because both branches produced equivalent
+  observable behavior. pkg-install IS the online install path
+  (compose-fhs handles prebake against staging trees), so
+  always passing Online is the honest spec mapping.
+
+Test additions to hit the gates:
+
+  remove_unlinks_directory_entries_via_rmdir:
+  exercises the FileEntry::Directory arm of unlink_files_for.
+
+  open_against_nondirectory_state_root_surfaces_state_error:
+  exercises the Error::state(path, source) helper by handing
+  pkg-install::open a state-root path that is a regular file;
+  pkg-state's ensure_dir fails, the helper wraps it.
+
+  src/engine.rs::tests::maybe_crash_at_no_env_returns_quietly:
+  inline #[cfg(test)] unit test covering the no-env-var early
+  return of the fail-point hook (the marker-write + park path
+  is only reachable via the crash_helper subprocess, which
+  llvm-cov does not enter).
+
+Test totals: 33 across 6 suites
   scaffold (3)
   plan_enrichment (5)
-  install_apply (13)
+  install_apply (15)
   crash_recovery (4)
   proptest_goal_sequences (4)
+  inline lib unit tests (1)
 
-Component is feature-complete to the spec. Open items for
-follow-up (not MVP-blocking):
-  - Plan-side upgrade GC accounting (does the new version
-    still satisfy the old's dependents?). Currently
-    upgrade-old gets a free pass on gc_checks. Surface
-    issues at runtime via needs_restart.
-  - Coverage + mutation gates measured locally to validate
-    the >=90% line / >=80% kill targets per docs/design/
-    testing.md.
-  - VM-integration suite (test-vm/) tests that fire real
-    triggers and exercise install/remove against a Fedora
-    VM with hand-rolled artefacts.
+Documented coverage gaps (acceptable):
+  engine.rs:266 -- defensive `continue` in dispatch_triggers
+    when state.get(id) returns None for an id we just
+    inserted into the transaction (impossible by
+    construction).
+  engine.rs:434-442 -- maybe_crash_at marker-write + park
+    body (only reachable via crash_helper subprocess which is
+    excluded from coverage).
 
-api_stable = false stays put -- ApplyOptions is freshly
-landed and may sprout more knobs (skip_triggers, etc.) before
-locking; downstream consumers should expect that.
+api_stable stays false; ApplyOptions may sprout more knobs
+(skip_triggers, etc.) before locking. Downstream consumers
+should expect that.
 """
 
 [blockers]
