@@ -1,43 +1,64 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 15
+progress_pct = 25
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Vendor lua-5.4.7 and compile it via build.rs.
+2026-05-11: Hand-written sys module for the lua-5.4 C ABI.
 
-lua-5.4.7 tarball from https://www.lua.org/ftp/lua-5.4.7.tar.gz
-(sha256 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30,
-verified locally and cross-checked against the upstream checksum
-table) extracted verbatim into `vendor/lua-5.4.7/`. Provenance pin
-in `vendor/VENDOR.toml`.
+`src/sys.rs` declares the FFI surface the upcoming safe wrappers will
+sit on top of. Module-level policy: unsafe is locally re-allowed
+here (crate root stays `#![deny(unsafe_code)]`), naming lints are
+relaxed to keep C identifiers verbatim for grep/audit, and a
+`#[allow(dead_code)]` covers the lint artifact where items are only
+reachable from the `#[cfg(test)]` smoke test and from soon-to-land
+safe wrappers (so they look dead in the non-test lib build).
 
-`build.rs` compiles the lua core (lapi/lcode/lctype/ldebug/ldo/ldump/
-lfunc/lgc/llex/lmem/lobject/lopcodes/lparser/lstate/lstring/ltable/
-ltm/lundump/lvm/lzio), the auxiliary helper (lauxlib), and a curated
-safe-by-default stdlib subset (lbaselib, lcorolib, lmathlib, lstrlib,
-ltablib, lutf8lib) into a static `liblua.a` consumed by the crate
-via `links = \"lua\"`. Deliberately excluded translation units:
-ldblib.c, liolib.c, loadlib.c, loslib.c, linit.c, lua.c, luac.c.
-Compile-time exclusion means a stray future `luaopen_io` /
-`luaopen_os` / `luaopen_package` / `luaopen_debug` /
-`luaL_openlibs` call from the Rust glue would be a link error, not
-a runtime sandbox hole.
+Surface declared (and exhaustively exercised by the smoke test --
+no speculative entries):
 
-Smoke test (in-lib `#[cfg(test)] mod link_smoke`): unsafe extern
-declares `lua_version(L) -> lua_Number`, calls it with a NULL state,
-and asserts the result is 504.0. Confirms (a) the static archive
-linked into the lib crate's link context, (b) the lua-5.4 ABI for
-a by-value `lua_Number` return resolves correctly. Note that
-lua-5.4 `lua_version` returns `lua_Number` by value (in 5.3 it was
-`lua_Number *`); the new sys module in the next commit will reflect
-that.
+  Types:    lua_State (opaque), lua_Integer, lua_KContext,
+            lua_KFunction, lua_Alloc
+  Consts:   LUA_OK, LUA_MULTRET
+  FFI:      lua_newstate, lua_close, lua_gettop, lua_settop,
+            lua_tointegerx, lua_pcallk, luaL_loadstring
+  Helpers:  lua_pcall (wraps lua_pcallk with NULL continuation),
+            lua_pop (wraps lua_settop with negative index)
 
-`cargo build --workspace` and `cargo test -p pkg-lua` green.
+Types selected to match luaconf.h defaults under our build flags
+(no LUA_32BITS / LUA_C89_NUMBERS / LUA_USE_WINDOWS): lua_Integer =
+long long (i64), lua_KContext = intptr_t (isize), lua_Number =
+double (not yet declared; arrives when needed).
 
-Cargo build-dependency: `cc = \"1\"` (per-crate, not via
-workspace.dependencies, to avoid touching the shared workspace
-Cargo.toml for a single-crate need).
+Smoke test `sys_smoke::newstate_loadstring_pcall_close_roundtrip`:
+
+  - allocates a per-test `Tracker { live_bytes, calls }` on the
+    heap, hands its pointer to `lua_newstate` as the alloc `ud`
+  - `tracking_alloc` adapts the lua_Alloc contract onto Rust's
+    std::alloc with a fixed 16-byte alignment and a layout helper
+    that rounds zero-size requests up to 1 (zero-size Layouts are
+    invalid in std::alloc); honors all three lua paths (free,
+    fresh alloc, realloc) and keeps the running live-bytes total
+  - asserts the allocator was called at least once during
+    lua_newstate and live_bytes > 0 after create
+  - luaL_loadstring + lua_pcall execute `return 1 + 41`,
+    lua_tointegerx reads the result, lua_pop pops it,
+    lua_gettop verifies the stack is empty
+  - lua_close runs lua's teardown; the post-close assertion
+    `live_bytes == 0` proves the C-side teardown returned every
+    byte through our allocator (the audit-relevant fact: lua
+    will use our cap-tracking alloc for 100% of its memory)
+  - the leaked Tracker is reclaimed via Box::from_raw before the
+    test ends so future miri/valgrind runs stay clean
+
+Phase bumped to \"implementing\": there is now production crate
+code (the FFI surface), not just stubs.
+
+Next: `LuaSandbox::create(memory_cap, instruction_cap) ->
+Result<LuaSandbox, Error>` -- the first safe wrapper, with
+memory-cap enforcement in the allocator and instruction-cap
+enforcement via lua_sethook. lua_sethook + lua_setallocf join the
+sys module then. The escape suite follows.
 """
 
 [blockers]
