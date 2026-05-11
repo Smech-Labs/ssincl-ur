@@ -39,9 +39,4 @@ pub enum Error {
     /// owns partitioning) and the pipeline does not classify them.
     #[error("backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
-
-    /// Returned by parts of the pipeline that the scaffold has not
-    /// yet wired up. Never returned from a backend.
-    #[error("compose-core: {0} not yet implemented")]
-    NotImplemented(&'static str),
 }

@@ -439,14 +439,6 @@ fn trigger_mode_equality_and_copy() {
 }
 
 #[test]
-fn error_not_implemented_renders_marker_phrase() {
-    let e = Error::NotImplemented("fetch+verify");
-    let rendered = format!("{e}");
-    assert!(rendered.contains("not yet implemented"));
-    assert!(rendered.contains("fetch+verify"));
-}
-
-#[test]
 fn error_manifest_missing_renders_with_selected() {
     let sel = Selected::new(
         pkg_resolve::PackageId {

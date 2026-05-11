@@ -9,11 +9,17 @@
 //! for the spec and [`docs/design/composition.md`](../../docs/design/composition.md)
 //! for the pipeline rationale.
 //!
-//! Scaffold scope: the trait surface, the public types, and the
-//! pipeline order are locked in. Fetch / signature / per-file payload
-//! verification are not yet wired -- they land once at least one
-//! backend (compose-fhs first) needs them and we know exactly which
-//! seam shape the materializers want.
+//! Verification split:
+//!
+//! - **Manifest signature** (step 1 of the spec pipeline) is verified
+//!   by `compose-core` itself against a caller-supplied trust anchor
+//!   before any composer method runs. Implementation lives in
+//!   `verify::verify_install_side`.
+//! - **Per-file payload hashes** (step 2) are verified by the backend
+//!   implementation's own use of `pkg-payload::PayloadReader`
+//!   (`extract_to` / `verify_only`) during `write_files`. The trait
+//!   keeps the single-argument `write_files(&Closure)` shape; an
+//!   `extract_to(Ok)` is the per-file verification signal.
 
 mod error;
 mod pipeline;
@@ -80,16 +86,17 @@ pub struct CompositionOutput {
 ///   verified inputs, the produced tree is deterministic byte-for-byte
 ///   (per backend).
 /// - Triggers run after `apply_drops` and before `finalize`, in the
-///   mode the pipeline picks.
+///   mode the caller passed to `compose`.
 /// - `finalize` consumes the composer; no further mutation is
 ///   possible.
 pub trait Composer {
     /// Write the closure's payload bytes onto the backend's target
     /// (live `/`, staged tree under a tmpdir, OCI layer builder,
-    /// disk-image partition, ...). Per-file content hashes have
-    /// already been verified by `compose-core` before this is called;
-    /// the implementation is free to assume the bytes match the
-    /// manifest entries.
+    /// disk-image partition, ...). Manifest signatures have already
+    /// been verified by `compose-core`; the implementation is
+    /// responsible for per-file payload hash verification, typically
+    /// via `pkg_payload::PayloadReader::extract_to` (or `verify_only`
+    /// for dry-run shapes).
     fn write_files(&mut self, closure: &Closure) -> Result<(), Error>;
 
     /// Apply the declared drops -- sysusers.d, tmpfiles.d,
