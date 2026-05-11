@@ -1,76 +1,60 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 35
-last_updated = "2026-05-10"
+progress_pct = 45
+last_updated = "2026-05-11"
 notes = """
-2026-05-10: Crate scaffolded and wired into the workspace. Public
-surface from docs/components/test-vm.md is locked in:
+2026-05-11: QMP connection layer lands (src/qmp_conn.rs,
+pub(crate)). Generic over BufRead + Write so it unit-tests against
+Cursor / Vec<u8> mocks; production will wrap it around a
+UnixStream (BufReader over the reading half + try_clone for the
+writing half).
 
-  pub fn boot(base_image: &Path) -> Result<Vm, Error>;
+  QmpConn::new(reader, writer) -> handshake() -> execute(name, args)
+                                              -> execute(...)
+                                              -> ...
 
-  pub struct Vm { pub base_image: PathBuf, pub snapshot_name: String }
-  impl Vm {
-      fn snapshot, restore, exec, copy_to, copy_from, shutdown
-  }
+  handshake() reads the greeting, sends qmp_capabilities, and
+  consumes the response. Loops over intervening events so a
+  chatty greeter does not derail the negotiation. Rejects an
+  event-or-anything-not-greeting as the first message.
 
-  pub struct ExecResult { exit_code: i32, stdout: Vec<u8>, stderr: Vec<u8> }
+  execute() attaches a monotonically-increasing id, awaits the
+  id-correlated response, and discards everything else along the
+  way (events, no-id stragglers, the impossible second greeting).
+  Surfaces server-side QMP errors as ConnError::Server { class,
+  desc } so callers can translate to user-friendly errors.
 
-Every method that would touch qemu / qmp / ssh returns
-Error::NotImplemented(<method-name>) so callers see a recognisable
-failure mode while the wiring catches up. ExecResult is byte-oriented
-because some guest commands emit non-UTF-8.
+  ConnError covers: socket I/O, wire parse, encode (via the qmp
+  codec's own errors), server-reported error, missing greeting,
+  and unexpected EOF.
 
-QMP codec (src/qmp.rs, pub(crate)): Greeting / Execute / Response /
-Event / Timestamp / Message types per the QMP spec, plus
-parse_message, parse_stream (concatenated + newline-delimited),
-encode_execute, and a negotiate_capabilities helper for the
-mandatory post-greeting handshake.
+Tests (qmp_conn::tests, 13 green): greeting + capabilities
+happy path, capabilities response with intervening event,
+event-first rejection, server-error on capabilities, EOF
+before greeting, execute happy path, execute drains events,
+execute surfaces server error, id correlation discards stale
+(id=99) response, execute serialises args + id, ids increase
+monotonically, parse error on a garbled line, EOF mid-command.
 
-Qemu cmdline builder (src/qemu.rs, pub(crate)): QemuLaunch + Arch
-{X86_64, Aarch64} + Accel {Kvm, Tcg, KvmOrTcg}. argv() emits the
-flags vm.rs will hand to std::process::Command:
+What's still scaffolded:
 
-  -machine type=q35  (x86_64) | type=virt,gic-version=max  (aarch64)
-  -accel kvm | tcg | kvm:tcg
-  -cpu host (under kvm) | max (under tcg / kvm:tcg)
-  -m <mib>M -smp <n>
-  -drive file=<base>,if=virtio,format=qcow2,snapshot=on
-  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:<port>-:22
-  -qmp unix:<sock>,server=on,wait=off
-  -nographic -serial null -monitor none
-  [-bios <fw>]  # only when firmware is set
+  - vm.rs methods still return NotImplemented; the connection
+    layer is ready but no Vm method routes through it yet.
+  - Process spawning + connect-with-retry (qemu may not have
+    created the socket yet) is the next chunk.
 
-snapshot=on always set: writes go to a temp overlay so the base
-image stays byte-identical across runs (CI determinism).
+Tests across the crate: 52 green total.
+  18 qmp::tests (codec)
+  11 qemu::tests (cmdline)
+   7 ssh::tests (cmdline)
+  13 qmp_conn::tests (connection)
+   3 scaffold (Vm API shape)
 
-SSH/SCP cmdline builder (src/ssh.rs, pub(crate)): SshTarget
-+ ssh_argv(cmd) / scp_to_argv(src, dest) / scp_from_argv(src, dest).
-Common options force a non-interactive, non-host-key-checking,
-non-prompting shape -- each VM boot regenerates host keys, so
-persistent host-key tracking is just noise; BatchMode=yes makes
-auth failures fail fast instead of waiting on a tty prompt.
-
-  -p <port>  (ssh)  | -P <port>  (scp; capital)
-  -i <key_path>
-  -o StrictHostKeyChecking=no
-  -o UserKnownHostsFile=/dev/null
-  -o LogLevel=ERROR
-  -o BatchMode=yes
-  -o ConnectTimeout=5
-
-ssh inserts -- before the command so a future command starting
-with - is not misparsed as an ssh option. SSH_BIN / SCP_BIN are
-the binary-name constants vm.rs will hand to Command::new.
-
-Tests (39 green total): 18 qmp::tests + 11 qemu::tests + 7
-ssh::tests (port + key + target + command shape, -- guard, common
-options, scp_to/from direction, scp common options match ssh,
-binary names) + 3 scaffold (boot/Vm/ExecResult shape).
-
-Next pass: spawn / connect / handshake layer that ties qmp.rs +
-qemu.rs + ssh.rs together and wires boot/shutdown/snapshot/restore
-on Vm. Sub-second snapshot restore is the performance bar.
+Next pass: QemuProcess + connect-with-retry, then wire boot /
+shutdown / snapshot / restore / exec / copy_to / copy_from on Vm.
+Integration tests against a real qemu base image get gated by an
+env var since CI may not have qemu installed.
 """
 
 [blockers]

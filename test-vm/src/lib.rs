@@ -13,6 +13,7 @@
 mod error;
 mod qemu;
 mod qmp;
+mod qmp_conn;
 mod ssh;
 mod vm;
 
