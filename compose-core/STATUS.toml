@@ -1,9 +1,74 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-core.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: Crate scaffolded.
+
+Layout: src/lib.rs (public surface), src/error.rs, src/pipeline.rs;
+tests/pipeline.rs (10 tests, all green).
+
+Public API matches docs/components/compose-core.md:
+
+  pub trait Composer {
+      fn write_files(&mut self, closure: &Closure) -> Result<(), Error>;
+      fn apply_drops(&mut self, closure: &Closure) -> Result<(), Error>;
+      fn run_triggers(&mut self, mode: TriggerMode) -> Result<TriggerResults, Error>;
+      fn finalize(self) -> Result<CompositionOutput, Error>;
+  }
+  pub enum TriggerMode { Online, Prebake }
+  pub struct TriggerResults { pub results: Vec<TriggerResult> }
+  pub struct CompositionOutput { pub artifact: PathBuf, pub triggers: TriggerResults }
+  pub enum Error { Verify(String), Backend(Box<dyn ... >), NotImplemented(&'static str) }
+  pub fn compose<C: Composer>(c: C, closure: Closure, mode: TriggerMode) -> Result<CompositionOutput, Error>;
+
+Re-exports pkg_resolve::{Closure, Selected} and
+triggers_runner::TriggerResult so backends see one vocabulary.
+
+Pipeline today:
+
+  composer.write_files(&closure)
+   -> composer.apply_drops(&closure)
+   -> composer.run_triggers(mode)
+   -> composer.finalize()
+
+Tests cover: documented method order on success, abort-before-mutation
+on each error point (write/drops/triggers/finalize), TriggerMode
+threaded into run_triggers verbatim for both modes, Error Display
+shapes (Verify, Backend, NotImplemented), TriggerMode Copy/Eq.
+
+Deferred to the next chunk (not in this scaffold):
+
+  - fetch + verify each .pkg-meta signature -- the pipeline reserves
+    step 1 for this. Needs a RepoIndex or similar handle and pkg-sign
+    plumbing. Today the caller is responsible for handing the
+    composer a pre-verified Closure.
+  - pull .pkg-data by hash, verify per-file hashes -- step 2 reserved
+    likewise; will route through pkg-payload once the seam is real.
+  - shape of the seam: leaning toward `compose(composer, closure,
+    mode, repo: &RepoIndex, store: &dyn PayloadStore)` mirroring
+    pkg-install. Final shape lands with compose-fhs (the first
+    backend) so we have a concrete consumer driving the choice.
+  - Error variant set expands as the verify phase wires up
+    (SignatureInvalid, PayloadMismatch, etc.).
+
+Dependencies in this scaffold: pkg-format, pkg-resolve, triggers-runner,
+thiserror. Both pkg-payload (api_stable = false, 92%) and pkg-resolve
+(api_stable = false, 95%) will be touched once verify lands; that is
+the accepted instability surface for compose-core per the workspace
+parallel-agents protocol.
+
+Acceptance criteria from docs/components/compose-core.md (still open):
+  [ ] All four composition backends implement the trait correctly.
+  [ ] Pipeline catches verification failures before mutation.
+  [ ] Coverage >=90%.
+
+Coverage gate is intentionally deferred until at least one backend
+exists; today the trait body is only meaningful when something
+implements it, and the scaffold's test composer exercises every
+public surface but does not stand in for backend coverage.
+"""
 
 [blockers]
 internal = []
