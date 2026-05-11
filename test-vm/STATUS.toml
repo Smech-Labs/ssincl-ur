@@ -1,60 +1,58 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/test-vm.md"
-progress_pct = 45
+progress_pct = 55
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: QMP connection layer lands (src/qmp_conn.rs,
-pub(crate)). Generic over BufRead + Write so it unit-tests against
-Cursor / Vec<u8> mocks; production will wrap it around a
-UnixStream (BufReader over the reading half + try_clone for the
-writing half).
+2026-05-11: Process supervision + connect-with-retry land
+(src/qemu_proc.rs, pub(crate)).
 
-  QmpConn::new(reader, writer) -> handshake() -> execute(name, args)
-                                              -> execute(...)
-                                              -> ...
+  QemuProcess::spawn(launch) wraps Command::new(launch.binary())
+  .args(launch.argv()) and redirects stdio to /dev/null. Drop
+  kills + reaps the child so a panicking caller does not leak a
+  qemu process.
 
-  handshake() reads the greeting, sends qmp_capabilities, and
-  consumes the response. Loops over intervening events so a
-  chatty greeter does not derail the negotiation. Rejects an
-  event-or-anything-not-greeting as the first message.
+  ConnectPolicy { timeout, sleep } -- the wait_for_qmp budget.
+  default() is 30s total / 50ms between retries.
 
-  execute() attaches a monotonically-increasing id, awaits the
-  id-correlated response, and discards everything else along the
-  way (events, no-id stragglers, the impossible second greeting).
-  Surfaces server-side QMP errors as ConnError::Server { class,
-  desc } so callers can translate to user-friendly errors.
+  connect_with_retry(socket, policy) is the pure piece:
+  UnixStream::connect in a loop, sleeping on NotFound or
+  ConnectionRefused, returning ProcError::QmpTimeout when the
+  deadline passes, and surfacing any other io error as Io.
 
-  ConnError covers: socket I/O, wire parse, encode (via the qmp
-  codec's own errors), server-reported error, missing greeting,
-  and unexpected EOF.
+  QemuProcess::wait_for_qmp(policy) wraps connect_with_retry with
+  an early-exit check: every iteration calls child.try_wait(),
+  so a misconfigured qemu that bails on bad args fails fast
+  instead of waiting out the full timeout.
 
-Tests (qmp_conn::tests, 13 green): greeting + capabilities
-happy path, capabilities response with intervening event,
-event-first rejection, server-error on capabilities, EOF
-before greeting, execute happy path, execute drains events,
-execute surfaces server error, id correlation discards stale
-(id=99) response, execute serialises args + id, ids increase
-monotonically, parse error on a garbled line, EOF mid-command.
+  ProcError covers Spawn (Command::spawn failure), EarlyExit
+  (process gone before QMP), QmpTimeout, and Io.
 
-What's still scaffolded:
+Tests (qemu_proc::tests, 5 green): connect when socket exists
+at start, connect when listener appears after a 50ms delay,
+timeout when socket never appears (with elapsed-time bounds to
+catch a busy loop), spawn_command returns a live child that
+waits successfully (/bin/true), Drop kills a long-running child
+(/bin/sleep 60) without hanging the harness.
 
-  - vm.rs methods still return NotImplemented; the connection
-    layer is ready but no Vm method routes through it yet.
-  - Process spawning + connect-with-retry (qemu may not have
-    created the socket yet) is the next chunk.
+Integration tests against a real qemu base image stay
+unscaffolded -- they will land env-var-gated once vm.rs wires
+everything up.
 
-Tests across the crate: 52 green total.
+Tests across the crate: 57 green total.
   18 qmp::tests (codec)
   11 qemu::tests (cmdline)
    7 ssh::tests (cmdline)
   13 qmp_conn::tests (connection)
+   5 qemu_proc::tests (spawn + retry)
    3 scaffold (Vm API shape)
 
-Next pass: QemuProcess + connect-with-retry, then wire boot /
-shutdown / snapshot / restore / exec / copy_to / copy_from on Vm.
-Integration tests against a real qemu base image get gated by an
-env var since CI may not have qemu installed.
+tempfile dev-dep added for the socket-path scratch directories.
+
+Next pass: wire boot / shutdown / snapshot / restore / exec /
+copy_to / copy_from on Vm. This is the integration chunk that
+ties qmp_conn + qemu_proc + qemu cmdline + ssh cmdline together.
+Sub-second snapshot restore is the performance bar.
 """
 
 [blockers]

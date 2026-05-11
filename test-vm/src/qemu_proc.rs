@@ -1,0 +1,265 @@
+//! qemu-system process supervision + connect-with-retry for QMP.
+//!
+//! Spawn returns as soon as the child is forked, but qemu has to
+//! bind its QMP unix socket before we can connect -- the retry
+//! loop absorbs that race. `wait_for_qmp` also calls `try_wait` on
+//! every iteration so a misconfigured qemu that exits immediately
+//! fails fast instead of running out the timeout.
+
+#![allow(dead_code)]
+
+use std::io::ErrorKind;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::qemu::QemuLaunch;
+
+pub(crate) struct QemuProcess {
+    child: Child,
+    qmp_socket: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConnectPolicy {
+    pub(crate) timeout: Duration,
+    pub(crate) sleep: Duration,
+}
+
+impl ConnectPolicy {
+    pub(crate) const fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            sleep: Duration::from_millis(50),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProcError {
+    #[error("failed to spawn {binary}: {source}")]
+    Spawn {
+        binary: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("qemu exited before QMP came up (exit code {code:?})")]
+    EarlyExit { code: Option<i32> },
+
+    #[error("QMP socket {socket} not connectable within {timeout_ms} ms")]
+    QmpTimeout { socket: PathBuf, timeout_ms: u128 },
+
+    #[error("io error connecting to {socket}: {source}")]
+    Io {
+        socket: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl QemuProcess {
+    pub(crate) fn spawn(launch: &QemuLaunch) -> Result<Self, ProcError> {
+        let child =
+            spawn_command(launch.binary(), launch.argv()).map_err(|source| ProcError::Spawn {
+                binary: launch.binary().to_string(),
+                source,
+            })?;
+        Ok(Self {
+            child,
+            qmp_socket: launch.qmp_socket.clone(),
+        })
+    }
+
+    /// Block until the QMP socket is connectable, `policy.timeout`
+    /// elapses, or qemu exits early -- whichever happens first.
+    pub(crate) fn wait_for_qmp(
+        &mut self,
+        policy: ConnectPolicy,
+    ) -> Result<UnixStream, ProcError> {
+        let deadline = Instant::now() + policy.timeout;
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Err(ProcError::EarlyExit {
+                    code: status.code(),
+                });
+            }
+            match UnixStream::connect(&self.qmp_socket) {
+                Ok(s) => return Ok(s),
+                Err(e) if is_not_ready(&e) => {
+                    if Instant::now() >= deadline {
+                        return Err(ProcError::QmpTimeout {
+                            socket: self.qmp_socket.clone(),
+                            timeout_ms: policy.timeout.as_millis(),
+                        });
+                    }
+                    std::thread::sleep(policy.sleep);
+                }
+                Err(source) => {
+                    return Err(ProcError::Io {
+                        socket: self.qmp_socket.clone(),
+                        source,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill()
+    }
+
+    pub(crate) fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait()
+    }
+}
+
+impl Drop for QemuProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Pure retry loop for a unix socket connect, factored out of
+/// `wait_for_qmp` so the timing / error-mapping logic can be
+/// unit-tested without a real qemu process.
+pub(crate) fn connect_with_retry(
+    socket: &Path,
+    policy: ConnectPolicy,
+) -> Result<UnixStream, ProcError> {
+    let deadline = Instant::now() + policy.timeout;
+    loop {
+        match UnixStream::connect(socket) {
+            Ok(s) => return Ok(s),
+            Err(e) if is_not_ready(&e) => {
+                if Instant::now() >= deadline {
+                    return Err(ProcError::QmpTimeout {
+                        socket: socket.to_path_buf(),
+                        timeout_ms: policy.timeout.as_millis(),
+                    });
+                }
+                std::thread::sleep(policy.sleep);
+            }
+            Err(source) => {
+                return Err(ProcError::Io {
+                    socket: socket.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+}
+
+fn is_not_ready(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+}
+
+fn spawn_command<I, S>(binary: &str, args: I) -> std::io::Result<Child>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    Command::new(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    fn fast_policy(timeout_ms: u64) -> ConnectPolicy {
+        ConnectPolicy {
+            timeout: Duration::from_millis(timeout_ms),
+            sleep: Duration::from_millis(2),
+        }
+    }
+
+    #[test]
+    fn connects_when_socket_exists_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("qmp.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+
+        let stream = connect_with_retry(&socket, fast_policy(500)).unwrap();
+        assert!(stream.peer_addr().is_ok());
+    }
+
+    #[test]
+    fn connects_when_socket_appears_after_a_delay() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("qmp.sock");
+        let socket_clone = socket.clone();
+
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            UnixListener::bind(&socket_clone).unwrap()
+        });
+
+        let stream = connect_with_retry(&socket, fast_policy(2000)).unwrap();
+        let _listener = handle.join().unwrap();
+        assert!(stream.peer_addr().is_ok());
+    }
+
+    #[test]
+    fn times_out_when_socket_never_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("never");
+
+        let start = Instant::now();
+        let err = connect_with_retry(&socket, fast_policy(80)).unwrap_err();
+        let elapsed = start.elapsed();
+        match err {
+            ProcError::QmpTimeout { socket: s, timeout_ms } => {
+                assert_eq!(s, socket);
+                assert_eq!(timeout_ms, 80);
+            }
+            other => panic!("expected timeout, got {other:?}"),
+        }
+        assert!(elapsed >= Duration::from_millis(80));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "timeout overran the budget"
+        );
+    }
+
+    #[test]
+    fn spawn_command_returns_a_live_child() {
+        let mut child = spawn_command("/bin/true", std::iter::empty::<&str>()).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn drop_reaps_a_long_running_child() {
+        // QemuProcess wraps an arbitrary child for this test; the
+        // path is fake and never connected to. The point is to
+        // prove Drop terminates the child instead of letting it
+        // outlive the harness.
+        let child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let proc = QemuProcess {
+            child,
+            qmp_socket: PathBuf::from("/nonexistent"),
+        };
+
+        let start = Instant::now();
+        drop(proc);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Drop hung waiting for the sleep child"
+        );
+    }
+}
