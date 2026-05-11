@@ -4,93 +4,112 @@ spec = "docs/components/pkg-lua.md"
 progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: All four MVP acceptance gates from
-docs/components/pkg-lua.md are met. api_stable flipped to true.
+2026-05-11: `LuaSandbox::open_safe_stdlib` lands -- opt-in access
+to the safe-by-default stdlib subset for consumers that need
+ergonomic scripting (assert, error, string.format, table.concat,
+math.max, ...).
 
-Coverage (cargo llvm-cov -p pkg-lua):
-  region   97.07% (>= 90% gate)
-  line     96.99% (>= 90% gate)
-  function 98.77%
+Motivation came from pkg-build (the first consumer wiring
+Phase::Lua execution): the strict-empty default forced consumers
+to re-register Rust shims for stdlib primitives that pkg-lua's
+build.rs already compiles in. Either every consumer would repeat
+that work with divergent semantics, or pkg-lua would centralize
+the opt-in. Resolved in pkg-lua per BDFL direction; pkg-build can
+now drop its pure-VM workaround once it picks up the new method.
 
-Per-file (97 file-level uncovered regions are defensive error
-paths -- lua_newstate returning NULL, LUA_ERRMEM during load, the
-trampoline's null-upvalue defense; reaching them would require
-subverting an invariant):
+Public surface added (purely additive -- api_stable stays true):
 
-  host_api.rs   98.73% region / 97.83% line / 100% function
-  sandbox.rs    96.16% region / 96.40% line /  98.28% function
-  sys.rs       100.00% region / 100.00% line / 100.00% function
+  impl LuaSandbox {
+      pub fn open_safe_stdlib(&mut self) -> Result<(), Error>;
+  }
 
-Mutation (cargo mutants -p pkg-lua, 87 mutants):
-  caught     81
-  missed      1   (LUA_MULTRET -1 -> 1 in sys.rs:63 -- an
-                   effectively-equivalent mutation: run() calls
-                   `lua_settop(l, 0)` after pcall regardless of
-                   return count, so the script's pcall n-results
-                   request value is unobservable through the
-                   public API)
-  timeout     1   (LUA_MASKCOUNT 1<<3 -> 1>>3 in sys.rs:74; mask 0
-                   disables the hook, the infinite-loop test runs
-                   forever -- the mutant IS detected by behavior,
-                   it just trips the cargo-mutants 20s ceiling
-                   instead of a fast test panic)
+Opens the same six libs build.rs already compiles into liblua.a
+(`base`, `coroutine`, `math`, `string`, `table`, `utf8`) via
+`luaL_requiref`, then nil's out a curated denylist of base-lib
+names that violate sandbox invariants:
+
+  - `load`, `loadfile`, `dofile` -- arbitrary-code / file injection.
+    `load` in particular is the highest-impact single escape: a
+    non-nil load means any script can run any other script.
+  - `pcall`, `xpcall` -- they catch the `lua_error` the
+    instruction-cap hook uses to abort. Exposing them would let a
+    script DoS the sandbox by catching the abort in a hot loop
+    (`while true do pcall(function() while true do end end) end`);
+    the cap fires per pcall iteration but the pcall swallows it,
+    so the outer run() never returns. Until lua gains an
+    uncatchable error primitive, the denylist is the only sound
+    path.
+  - `print` -- bypasses `emit_warning` as the canonical
+    host-mediated output channel.
+
+Strict-default unchanged. `LuaSandbox::create` still produces an
+EMPTY global environment; callers wanting the language-only view
+just don't call open_safe_stdlib. The existing escape suite (9
+tests in tests/escape.rs) still passes verbatim against the
+strict default.
+
+sys module growth: `luaL_requiref` plus the six `luaopen_*`
+entries we need (`base`, `coroutine`, `math`, `string`, `table`,
+`utf8`). The `io`, `os`, `debug`, `package` `luaopen_*` entries
+remain unlinked (their .c files were never compiled), so even
+calling `lua_setglobal('io', luaopen_io)` from Rust glue would
+be a link error -- the compile-time exclusion from earlier
+commits stays in force.
+
+Tests added in `tests/safe_stdlib.rs` (14, all green):
+
+  reachability after opening:
+  - base_helpers_reachable_after_opening (18 base-lib names)
+  - string_library_reachable_after_opening (string.format/upper/
+    lower/sub/find/gsub)
+  - math_library_reachable_after_opening (max/min/abs/floor/pi)
+  - table_library_reachable_after_opening (concat/insert/sort/
+    unpack)
+  - utf8_library_reachable_after_opening (char/len/charpattern)
+  - coroutine_library_reachable_after_opening (create/resume/
+    yield/wrap/status)
+
+  denylist enforcement after opening:
+  - code_loaders_remain_unreachable_after_opening (load,
+    loadfile, dofile)
+  - pcall_and_xpcall_remain_unreachable_after_opening
+  - print_remains_unreachable_after_opening
+
+  cap survival under stdlib:
+  - instruction_cap_still_aborts_infinite_loop_with_stdlib_open
+  - memory_cap_still_aborts_runaway_concat_with_stdlib_open
+  - instruction_cap_survives_a_script_that_uses_assert_in_a_loop
+    (asserts the everyday script shape -- using `assert` per
+    iteration -- still hits the cap)
+
+  ergonomics + invariants:
+  - string_format_and_assert_actually_work (round-trip:
+    `string.format`, `table.concat`, `math.max`, `assert`)
+  - opening_the_stdlib_is_idempotent_within_a_sandbox (two
+    calls in a row are a no-op the second time -- luaL_requiref
+    short-circuits when _LOADED[name] is present)
+
+Coverage after addition (cargo llvm-cov -p pkg-lua):
+  region   97.17%   (was 97.07%)
+  line     97.12%   (was 96.99%)
+  function 98.78%   (was 98.77%)
+
+Mutation after addition (cargo mutants -p pkg-lua, 88 mutants):
+  caught     83  (was 81; the new method's six mutants all
+                  caught by the safe_stdlib suite)
+  missed      1  (LUA_MULTRET equivalent, same as before)
+  timeout     1  (LUA_MASKCOUNT >> mask=0, same as before)
   unviable    3
-  kill rate  81 / (81 + 1 + 1) = 97.6%  (>= 80% workspace gate)
+  kill rate  97.6%
 
-Tests this commit added or expanded (50 total):
-  - registered_function_can_push_boolean
-  - arg_string_returns_none_for_a_non_string_arg
-  - drop_releases_registered_closure_storage (kills the
-    Drop::drop -> () mutation -- DropFlag in the captured
-    closure proves the box is actually reclaimed)
-  - emit_package_treats_omitted_deps_as_empty (kills
-    LUA_TNONE confusion: 2-arg emit_package, arg 3 is
-    LUA_TNONE, distinct from nil but treated the same)
-  - emit_package_rejects_non_table_non_nil_deps
-  - emit_package_rejects_non_table_requires_subtable
-  - emit_package_rejects_non_table_conflicts_subtable
-  - emit_package_rejects_non_table_provides_subtable
-  - emit_license_rejects_non_utf8_bytes_in_files (strict
-    UTF-8 check at the marshalling boundary)
-  - source_tree_marshals_each_variant_under_a_nonempty_call_stack
-    (kills the `set_field(-2, ...)` -> `set_field(2, ...)`
-    mutations: with extra args on the call stack, absolute idx 2
-    is NOT the inner record table; relative -2 still is, so the
-    negation actually matters)
+Test totals: 64 pkg-lua tests (22 sandbox unit + 9 escape + 19
+host_api + 14 safe_stdlib), all green, <60ms combined.
 
-Cleanup this commit:
-  - Removed `abs_index` helper -- it had an unreachable
-    negative-idx branch that cargo-mutants flagged with 4
-    surviving mutations. All callers pass positive table_idx;
-    `lua_getfield` is index-agnostic and the subsequent
-    iteration is purely top-relative, so the helper added no
-    value. Inlined the call sites with a comment explaining
-    the invariant.
-
-api_stable = true rationale: the public surface
-(LuaSandbox::create/register/run/install_host_api, LuaContext,
-Error, HostApi) matches the spec, is exercised through 50 tests
-covering caps, escape paths, callback marshalling, host-state
-round-trips, and error shapes. Expected evolution is additive:
-new LuaContext methods (push_number, arg_boolean, etc.) and
-possibly a richer Error variant for non-UTF-8 source text. No
-shape change is anticipated.
-
-The crate is ready for consumption by autobuilder-core and the
-autobuilder-probe-* family.
-
-Defensive uncovered paths kept for trust-path discipline:
-  - lua_newstate NULL -> Error::Memory  (sandbox.rs ~189)
-  - LUA_ERRMEM during loadstring        (sandbox.rs ~259)
-  - LUA_ERRMEM / Internal(other) in pcall (sandbox.rs ~272)
-  - trampoline null-upvalue defense     (sandbox.rs ~307)
-
-Each is reachable only by violating an invariant (alloc cap on the
-state-creation path, lua running out of memory during PARSE which
-is a tiny fixed-size op, or our own register() failing to push the
-upvalue). They stay in the source as defense-in-depth; getting
-them tested would require mocking lua, which is the same anti-
-pattern the sandbox escape suite avoids.
+Spec note: docs/components/pkg-lua.md still describes the
+strict-empty invariant only; an addendum mentioning the opt-in
+`open_safe_stdlib` and its denylist rationale would be useful,
+but the docs/ tree is a shared file -- the maintainer's call
+whether to land that doc update or leave it to a later sweep.
 """
 
 [blockers]

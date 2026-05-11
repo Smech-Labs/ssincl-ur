@@ -175,6 +175,15 @@ pub enum Error {
 }
 
 impl LuaSandbox {
+    /// Build a fresh sandbox with the two caps and an EMPTY global
+    /// environment: zero `luaopen_*` calls, `_G` not even set.
+    /// Scripts see the lua language itself (numbers, strings, tables,
+    /// control flow) and nothing else; even `assert` and `error` are
+    /// nil. Use [`open_safe_stdlib`](Self::open_safe_stdlib) to opt
+    /// in to the safe-by-default stdlib subset, and
+    /// [`register`](Self::register) /
+    /// [`install_host_api`](Self::install_host_api) to expose host
+    /// functions.
     pub fn create(memory_cap: usize, instruction_cap: u64) -> Result<Self, Error> {
         let state_ptr = Box::into_raw(Box::new(SandboxState {
             live_bytes: Cell::new(0),
@@ -206,6 +215,74 @@ impl LuaSandbox {
             sandbox_state: unsafe { NonNull::new_unchecked(state_ptr) },
             registered: Vec::new(),
         })
+    }
+
+    /// Open the safe-by-default subset of lua's standard library so
+    /// scripts can use `assert`, `error`, `string.format`,
+    /// `table.concat`, `math.max`, and similar pure-CPU primitives
+    /// without every consumer registering their own Rust shims.
+    ///
+    /// Opt-in: a fresh `LuaSandbox::create` still starts with an
+    /// empty global environment; callers wanting the language-only
+    /// view pass on this method. The existing escape suite verifies
+    /// that strict-default behavior unchanged.
+    ///
+    /// Libraries opened (the same curated set `build.rs` compiles
+    /// into `liblua.a`): `lbaselib`, `lcorolib`, `lmathlib`,
+    /// `lstrlib`, `ltablib`, `lutf8lib`.
+    ///
+    /// After opening lbaselib, six names are nil'd back out:
+    ///
+    /// - `load`, `loadfile`, `dofile` -- arbitrary code / file
+    ///   loading is the highest-impact escape route; bytecode
+    ///   injection in particular would let one script run any
+    ///   other script.
+    /// - `pcall`, `xpcall` -- they catch the `lua_error` the
+    ///   instruction-cap hook uses to abort. Exposing them would
+    ///   let a script DoS the sandbox by catching the abort in a
+    ///   hot loop (`while true do pcall(function() while true do
+    ///   end end) end`). The cap fires per pcall iteration, the
+    ///   pcall swallows it, the script never exits.
+    /// - `print` -- bypasses `emit_warning` as the canonical
+    ///   host-mediated output channel.
+    ///
+    /// Order: open the stdlib before the first `run` if you want it
+    /// visible to that run. Mixing with `install_host_api` is fine in
+    /// either order; the host-API names don't collide with stdlib
+    /// names.
+    pub fn open_safe_stdlib(&mut self) -> Result<(), Error> {
+        let l = self.state.as_ptr();
+        unsafe {
+            for &(modname, openf) in &[
+                (c"_G".as_ptr(), sys::luaopen_base as sys::lua_CFunction),
+                (c"coroutine".as_ptr(), sys::luaopen_coroutine as sys::lua_CFunction),
+                (c"math".as_ptr(), sys::luaopen_math as sys::lua_CFunction),
+                (c"string".as_ptr(), sys::luaopen_string as sys::lua_CFunction),
+                (c"table".as_ptr(), sys::luaopen_table as sys::lua_CFunction),
+                (c"utf8".as_ptr(), sys::luaopen_utf8 as sys::lua_CFunction),
+            ] {
+                // luaL_requiref opens the lib, installs it in
+                // _LOADED[modname] (registry table; works without
+                // package lib because _LOADED is core), and -- since
+                // glb=1 -- binds it to the global modname. It leaves
+                // the module on the stack; pop after each call.
+                sys::luaL_requiref(l, modname, openf, 1);
+                sys::lua_pop(l, 1);
+            }
+
+            for &name in &[
+                c"load".as_ptr(),
+                c"loadfile".as_ptr(),
+                c"dofile".as_ptr(),
+                c"pcall".as_ptr(),
+                c"xpcall".as_ptr(),
+                c"print".as_ptr(),
+            ] {
+                sys::lua_pushnil(l);
+                sys::lua_setglobal(l, name);
+            }
+        }
+        Ok(())
     }
 
     /// Bind `f` to the global name `name` in this sandbox. The closure
