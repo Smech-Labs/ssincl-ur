@@ -1,16 +1,22 @@
 //! Per-file license discovery for the urlinux autobuilder.
 //!
-//! Given a source tree, [`detect`] walks the files, runs each plausible
-//! license-text candidate through [`askalono`], and assembles a
-//! [`LicenseReport`]: a per-file SPDX map, a conservative aggregate, and
-//! flagged low-confidence cases for human review.
+//! Given a source tree, [`detect`] walks the files, identifies plausible
+//! license-text candidates by filename, runs each through [`askalono`]
+//! against the bundled SPDX template store, and assembles a
+//! [`LicenseReport`]: a per-file SPDX map, a conservative aggregate
+//! (`<A> AND <B>` for distinct licenses), known-conflict pairs, and a list
+//! of low-confidence matches for human review.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+mod aggregate;
 mod corpus;
+mod detect;
 mod store;
 
+pub use aggregate::{aggregate_spdx, find_conflicts};
+pub use detect::{HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, detect, detect_with_store};
 pub use store::{Store, builtin_store};
 
 /// An SPDX license expression. Wraps a validated SPDX string so downstream
@@ -32,7 +38,7 @@ impl SpdxExpression {
 }
 
 /// A conflict surfaced by the aggregator: two licenses present in the tree
-/// that may have known compatibility issues.
+/// whose combination warrants explicit maintainer review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub a: SpdxExpression,
@@ -45,16 +51,18 @@ pub struct Conflict {
 pub struct LicenseReport {
     /// Conservative SPDX expression covering every detected license in the
     /// tree. When multiple distinct licenses are found, they are joined with
-    /// `AND` -- the consumer is meant to look at this and decide whether the
-    /// combination is actually a problem.
+    /// `AND` alphabetically -- the consumer is meant to look at this and
+    /// decide whether the combination is actually a problem.
     pub aggregate: SpdxExpression,
-    /// Per-file high-confidence matches.
+    /// Per-file high-confidence matches. Paths are relative to the
+    /// `source_tree` argument passed to [`detect`].
     pub per_file: HashMap<PathBuf, SpdxExpression>,
     /// Pairs of licenses whose combination warrants explicit review.
     pub conflicts: Vec<Conflict>,
-    /// Files with a license-shaped text whose best match scored below the
-    /// confidence threshold. The maintainer is expected to review these by
-    /// hand and either add a per-package override or improve the templates.
+    /// Files with a license-shaped text whose best match scored between
+    /// [`LOW_CONFIDENCE`] and [`HIGH_CONFIDENCE`]. The maintainer is expected
+    /// to review these by hand and either add a per-package override or
+    /// improve the templates.
     pub low_confidence: Vec<PathBuf>,
 }
 
@@ -69,19 +77,4 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-}
-
-/// Detect licenses across a source tree.
-///
-/// Walks `source_tree`, identifies plausible license-text candidates, matches
-/// them against the built-in template store, and returns a [`LicenseReport`].
-pub fn detect(source_tree: &std::path::Path) -> Result<LicenseReport, Error> {
-    let _ = source_tree;
-    // Stub: implementation lands in a follow-up commit.
-    Ok(LicenseReport {
-        aggregate: SpdxExpression::parse("NOASSERTION")?,
-        per_file: HashMap::new(),
-        conflicts: Vec::new(),
-        low_confidence: Vec::new(),
-    })
 }
