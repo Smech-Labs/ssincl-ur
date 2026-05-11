@@ -1,66 +1,41 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 65
+progress_pct = 75
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: apply() upgrade path now lands. The closure now flows
-end-to-end -- install + remove + upgrade all reach disk + state.
+2026-05-11: triggers-runner integration lands. After commit, apply()
+walks the union of removed-side and post-commit installed-side file
+paths, asks triggers_core::affected_rules which entries in the
+default ruleset they touch, and dispatches them through
+triggers_runner::Runner. Each TriggerResult lands on
+TxResult.triggers_run.
 
-Upgrades are folded into the install / remove machinery rather
-than getting their own code path: closure.upgrade.new joins the
-install set (extracted via the store, txn.add at commit), and
-closure.upgrade.old joins the remove set (manifest snapshot
-pre-commit, txn.remove at commit, post-commit unlink walk).
-This works because:
-  - pkg-state's commit applies removes before adds, so single-
-    installable upgrade (where old.PackageId == new.PackageId)
-    works without a name collision -- old's metadata renames
-    out of the way before new's renames in.
-  - pkg-payload's per-file atomic rename + the unlink walk's
-    state.owner_of skip mean an upgrade where new and old share
-    a path (like /usr/bin/hello) end up holding the new bytes:
-    pkg-payload renames new on top of old during extract, then
-    the old's unlink walk sees state.owner_of(/usr/bin/hello) =
-    Some(new_id) and skips.
-  - Files dropped by the new version (in old.files but not in
-    new.files) get unlinked because state.owner_of returns None
-    for those paths post-commit.
+Mode selection: rootfs == "/" -> Online, otherwise Prebake. Both
+modes go through the same path-translation rule
+(root.join(stripped)); the label distinguishes "live system" from
+"staging tree under tmpdir". For tests the latter applies; the
+trigger binary path becomes /tmp/.../usr/sbin/ldconfig (which
+doesn't exist), so the spawn surfaces an exec failure on the
+TriggerResult -- not a transaction failure, since trigger failures
+are warnings per the design.
 
-Error::UpgradeNotYetImplemented removed.
+Trigger failures are surfaced, not propagated: apply() returns Ok
+even when every trigger fails. Callers (pkg-cli) can scan
+triggers_run for non-success statuses to warn the operator.
 
-Plan-side upgrade GC accounting is still skipped: scan_remove_
-blockers only walks closure.remove. The correct check would
-model the post-state (new installed, old removed) and ask pkg-gc
-"is anything dependent on a soname that no longer exists?" --
-expensive to compute and not worth it until the wider issue
-of upgrade-time soname compatibility gets a proper design pass.
-For now, upgrade-old gets a free pass on GC blockers; surface
-trouble at runtime via needs-restart instead.
+Tests now 17 green. install_apply suite +1:
+  install_of_lib_path_matches_ldconfig_rule_and_records_result:
+    install /usr/lib/libfoo.so.1 (matches the default ldconfig
+    glob); the trigger spawn itself fails because /usr/sbin/
+    ldconfig doesn't exist under our tmpdir rootfs, but the
+    integration still produced a TriggerResult with rule_name =
+    "ldconfig" and the install metadata committed regardless.
+    Real "trigger fires and exits 0" is VM-test territory.
 
-Tests now 16 green. install_apply suite +2:
-
-  upgrade_replaces_payload_bytes_and_state_metadata: pre-install
-    hello 1.0.0 with /usr/bin/hello = "v1"; build a payload for
-    2.0.0 with "v2"; plan + apply Goal::Upgrade. Verify file =
-    "v2", manifest in state contains "2.0.0" not "1.0.0", and
-    TxResult.installed[0] == TxResult.removed[0] (single-
-    installable upgrade reuses the PackageId on both sides).
-
-  upgrade_unlinks_files_dropped_by_new_version: pre-install
-    herd 1.0.0 shipping /usr/bin/herd + /usr/share/herd/old-only;
-    upgrade to 2.0.0 which only ships /usr/bin/herd. Verify the
-    executable holds the new bytes and the dropped file is gone
-    from the rootfs.
-
-Next: triggers-runner integration. After commit, scan the union
-of installed manifests' file paths against the trigger ruleset
-(triggers_core::affected_rules), dispatch through Runner::run,
-record outcomes in TxResult.triggers_run. Failures stay
-warnings -- the transaction has already committed.
-
-Then: needs-restart via pkg-gc::needs_restart. Then --force
-override.
+Next: needs-restart via pkg-gc::needs_restart. Then --force
+override for closure.gc_checks. Then crash-recovery test pass --
+SIGKILL injection at each transition point.
 """
 
 [blockers]

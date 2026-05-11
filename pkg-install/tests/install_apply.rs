@@ -444,6 +444,66 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
 }
 
 #[test]
+fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
+    // Install /usr/lib/libfoo.so.1 -- matches the default ldconfig
+    // rule. The trigger dispatch will attempt to spawn ldconfig
+    // under our tmpdir rootfs (which has no /usr/sbin/ldconfig);
+    // we don't care whether the spawn succeeds, only that the
+    // integration computed the affected rule and recorded *some*
+    // result for it. Real trigger execution is VM-test territory.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_bytes = b"\x7fELF\x02\x01\x01\x00mock";
+    let lib_path = "/usr/lib/libfoo.so.1";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("foo", "1.0.0", lib_path, lib_bytes),
+        lib_path,
+        lib_bytes,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "main")))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    // Metadata committed regardless of trigger outcome.
+    assert!(
+        state_root
+            .path()
+            .join("installed/foo/main/manifest.toml")
+            .exists()
+    );
+
+    // ldconfig rule was identified and dispatched. Status may be any
+    // exec failure (program-not-found, sandbox-denied, etc.) -- the
+    // important property is that the integration recorded a result
+    // for the rule. Trigger failures are warnings, not transaction
+    // failures, so apply() returned Ok regardless.
+    let ldconfig_results: Vec<_> = result
+        .triggers_run
+        .iter()
+        .filter(|r| r.rule_name == "ldconfig")
+        .collect();
+    assert_eq!(
+        ldconfig_results.len(),
+        1,
+        "expected one ldconfig result, got: {:?}",
+        result.triggers_run
+    );
+}
+
+#[test]
 fn install_plus_remove_in_same_transaction_preserves_collision() {
     // Old "shipper" owns /usr/bin/tool. New "shipper-v2" (different
     // package name) also lays /usr/bin/tool. After the transaction:

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::{FileEntry, Manifest};
 use pkg_resolve::{Closure, Goal, RepoIndex, Resolver, Selected, StateView};
 use pkg_state::State;
+use triggers_runner::TriggerResult;
 
 use crate::error::Error;
 use crate::plan::{FetchSpec, Plan, RemoveBlocker};
@@ -198,12 +199,63 @@ impl<'r, 's> Engine<'r, 's> {
             self.unlink_files_for(manifest);
         }
 
+        let triggers_run = self.dispatch_triggers(&to_remove, &installed);
+
         Ok(TxResult {
             installed,
             removed,
-            triggers_run: Vec::new(),
+            triggers_run,
             needs_restart: Vec::new(),
         })
+    }
+
+    /// Compute the set of changed paths for this transaction (union
+    /// of removed-side files and post-commit installed-side files),
+    /// look up the default trigger ruleset's affected rules via
+    /// `triggers_core::affected_rules`, and dispatch them through
+    /// `triggers_runner::Runner` against `self.rootfs`.
+    ///
+    /// Trigger failures are warnings, not transaction failures --
+    /// the metadata commit is already durable. Each `TriggerResult`
+    /// carries its own status so the caller (pkg-cli) can surface
+    /// them. An empty return means no rule matched any changed
+    /// path; `apply` does not have to spawn a sandbox in that case.
+    fn dispatch_triggers(
+        &self,
+        removed: &[(pkg_state::PackageId, Manifest)],
+        installed_ids: &[pkg_state::PackageId],
+    ) -> Vec<TriggerResult> {
+        let mut changed_paths: Vec<PathBuf> = Vec::new();
+        for (_, manifest) in removed {
+            for fe in &manifest.files {
+                changed_paths.push(PathBuf::from(fe.path()));
+            }
+        }
+        for id in installed_ids {
+            let Some(manifest) = self.state.get(id) else {
+                continue;
+            };
+            for fe in &manifest.files {
+                changed_paths.push(PathBuf::from(fe.path()));
+            }
+        }
+        if changed_paths.is_empty() {
+            return Vec::new();
+        }
+
+        let ruleset = triggers_core::default_ruleset();
+        let affected = triggers_core::affected_rules(&ruleset, &changed_paths);
+        if affected.is_empty() {
+            return Vec::new();
+        }
+
+        let mode = if self.rootfs == Path::new("/") {
+            triggers_runner::RunMode::Online
+        } else {
+            triggers_runner::RunMode::Prebake
+        };
+        let mut runner = triggers_runner::open(mode, &self.rootfs);
+        runner.run(&affected)
     }
 
     /// Walk `manifest.files` deepest-first and unlink each path on
