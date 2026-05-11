@@ -1,101 +1,96 @@
-phase = "mvp"
+phase = "stable"
 api_stable = true
 spec = "docs/components/pkg-lua.md"
 progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Setup-time lua errors no longer take down the host
-process. `register` and `open_safe_stdlib` now wrap their
-allocating operations in `lua_pcall`; the previous bug was that
-a memory-cap failure during pushcclosure/setglobal/luaL_requiref
-fired lua's default panic handler -- which calls `abort()` --
-because those calls happened outside any protected environment.
+2026-05-11: Phase bumped to \"stable\". The crate has
 
-Reproducer (before the fix):
-  LuaSandbox::create(8192, ...)?  // succeeds; lua_newstate has
-                                  // its own NULL-on-fail path
-  sandbox.open_safe_stdlib()?     // luaL_requiref allocates past
-                                  // the cap, raises lua_error
-                                  // outside pcall, default panic
-                                  // handler calls abort()
-  // test process -> SIGABRT
+  - all four MVP acceptance gates from docs/components/pkg-lua.md
+    met (HostApi surface, escape suite, caps enforced,
+    coverage >= 90%)
+  - api_stable = true since the HostApi-wiring commit; the public
+    surface (LuaSandbox, LuaContext, HostApi, Error,
+    open_safe_stdlib) has not shifted shape across the last three
+    commits and the most recent additions (open_safe_stdlib,
+    setup-time pcall protection) were purely additive
+  - the pre-existing setup-time SIGABRT hazard closed: register,
+    install_host_api, and open_safe_stdlib now route their
+    allocating operations through `lua_pcall` so a memory-cap hit
+    during setup returns Err(Error::Memory) instead of falling
+    through to lua's default panic handler
+  - a regression-guard performance suite (tests/perf.rs, 4 tests)
+    pinning create+drop, create+open_safe_stdlib+drop, per-call
+    trampoline overhead, and 100k-instruction-script hook cost
+    against ~20x-headroom budgets
+  - the first downstream consumer (pkg-build, wiring Phase::Lua
+    execution) confirmed the API shape works for real use; the
+    open_safe_stdlib opt-in addition came from exactly that
+    feedback round
 
-After the fix:
-  sandbox.open_safe_stdlib()?     // -> Err(Error::Memory)
-  // sandbox stays in a partially-set-up state, caller drops it
-  // via Drop, host stays alive
+Test totals: 70 pkg-lua tests
+  - 23 sandbox unit
+  -  9 escape integration
+  - 19 host_api integration
+  - 15 safe_stdlib integration
+  -  4 perf integration
 
-Mechanism. lua's `lua_pushcfunction(L, f) = lua_pushcclosure(L, f,
-0)` -- with `n = 0` no CClosure is allocated, only a tagged-pointer
-write, so the push itself is allocation-free. Combined with
-`lua_pushlightuserdata` (also allocation-free), the three pushes
-that set up `lua_pcall` cannot themselves trip the cap. Inside the
-pcall, the bootstrap performs the operations that DO allocate:
-the actual `lua_pushcclosure(n=1)` + `lua_setglobal` for register,
-and the six `luaL_requiref` + six nil-out setglobals for
-open_safe_stdlib. Any failure surfaces to the surrounding pcall
-as LUA_ERRMEM -> Error::Memory, with the host stack cleanly
-unwound and the Box<Registered> reclaimed.
-
-Error message broadened: `Error::Memory` now reads "memory cap
-reached during sandbox setup" instead of "during sandbox
-creation" -- it covers create, register, install_host_api, and
-open_safe_stdlib all the same. Variant name unchanged so this is
-api_stable-compatible (the Display string is documentation, not
-contract).
-
-Code shape. Two new private extern \"C\" bootstrap functions in
-sandbox.rs:
-
-  unsafe extern \"C\" fn register_bootstrap(L) -> c_int
-    // reads (Registered *, *const c_char) from lightuserdata args
-    // does lua_pushcclosure(L, trampoline, 1) + lua_setglobal
-
-  unsafe extern \"C\" fn open_safe_stdlib_bootstrap(L) -> c_int
-    // luaL_requiref each safe lib, nil-out each denylisted name
-
-Plus a `translate_setup_status(c_int) -> Error` helper that maps
-LUA_ERRMEM/LUA_ERRRUN/other consistently across both call sites.
-
-sys module growth: `lua_pushcfunction` inline helper (replicates
-the C macro; n=0 is allocation-free, the load-bearing property).
-
-Tests added (2 new, 66 pkg-lua total):
-
-- src/sandbox.rs::register_under_memory_pressure_returns_error_rather_than_aborting
-  Drains memory then hammers register() up to 2k times. Pre-fix:
-  SIGABRT once the cap was hit. Post-fix: register either keeps
-  succeeding or returns Err cleanly; test completes either way.
-
-- tests/safe_stdlib.rs::open_safe_stdlib_with_a_tight_cap_returns_error_rather_than_aborting
-  create(8 KiB), then open_safe_stdlib(). Pre-fix: SIGABRT during
-  the first luaL_requiref. Post-fix: Err(Error::Memory). Test
-  COMPLETING is the load-bearing observation; matches!(err,
-  Error::Memory) is a sanity check on top.
-
-Local measurements:
+Local measurements (regenerated this commit):
   cargo llvm-cov -p pkg-lua
     region 97.11% / line 97.05% / function 98.85%
   cargo mutants -p pkg-lua (91 mutants)
-    85 caught, 1 missed (LUA_MULTRET equivalent, unchanged),
-    1 timeout (LUA_MASKCOUNT >> mask=0, unchanged), 4 unviable
+    85 caught, 1 missed (LUA_MULTRET equivalent), 1 timeout, 4 unviable
     kill rate 97.7%
 
-api_stable stays true (the changes are purely additive at the
-call-site level and the error variant set is unchanged), phase
-stays \"mvp\".
+Performance medians (dev box, debug build):
+  create + drop:                          ~24us
+  create + open_safe_stdlib + drop:       ~120us
+  trampoline call cost (1k per script):   ~36ns each
+  100k-instruction script (hook armed):   ~300us
 
-What is NOT yet protected (but documented as accepted risk):
-  - `install_host_api` calls `register` five times. Each register
-    is now individually protected, so failure mid-flight returns
-    Err on the failing call. The first 0..N closures stay
-    registered until Drop, but the lua state itself is consistent
-    and the host stays up.
-  - `LuaSandbox::create` itself relies on `lua_newstate`'s
-    documented NULL-on-failure behaviour rather than pcall
-    (there is no state yet to pcall ON). The `lua_sethook` call
-    after `lua_newstate` does not allocate per lua's source --
-    it just writes to the state struct's hook fields. Safe.
+Public surface (frozen as of this commit):
+
+  LuaSandbox::create(memory_cap, instruction_cap) -> Result<_>
+  LuaSandbox::run(&mut self, &str) -> Result<()>
+  LuaSandbox::register<F>(&mut self, &str, F) -> Result<()>
+      where F: Fn(&mut LuaContext) -> i32 + 'static
+  LuaSandbox::open_safe_stdlib(&mut self) -> Result<()>
+  LuaSandbox::install_host_api<H>(&mut self, Rc<RefCell<H>>) -> Result<()>
+      where H: HostApi + 'static
+
+  LuaContext methods:
+    arg_count, arg_integer, arg_string,
+    push_integer, push_string, push_nil, push_boolean,
+    push_new_table, set_field, raw_seti
+
+  Error variants:
+    Memory, MemoryDuringRun, InstructionLimit, Syntax, Runtime,
+    SourceContainsNul, Internal(i32)
+
+  HostApi trait: source_tree, detected_systems,
+                 emit_package, emit_warning, emit_license
+
+Known equivalent-mutation and accepted-risk items (carried
+forward, will not be addressed without a real signal):
+
+  - LUA_MULTRET -1 -> 1 is observationally equivalent: run()
+    settops the stack regardless of return count, so the script's
+    nresults-request value is unobservable through the public API.
+  - The LUA_MASKCOUNT 1<<3 -> 1>>3 mutant is a behavioural
+    catch (infinite loop is detected), but cargo-mutants reports
+    it as TIMEOUT because the test hits the 20s per-mutant
+    ceiling rather than a fast panic. Not a real escape.
+  - install_host_api leaves a partial registration if it fails
+    mid-flight; contract is \"on Err, drop the sandbox.\" Adding
+    rollback would complicate the code for marginal benefit;
+    re-evaluate when a consumer actually needs retry semantics.
+  - lua_newstate's NULL-on-fail path and the trampoline's
+    null-upvalue defense are unreached by tests; reaching them
+    requires subverting an invariant.
+
+Spec doc (docs/components/pkg-lua.md) addendum for
+open_safe_stdlib's denylist rationale is still pending the
+maintainer's decision (docs/ is a shared file).
 """
 
 [blockers]
