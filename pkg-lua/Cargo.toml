@@ -6,5 +6,9 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 description = "Hand-bound lua-5.4 sandbox for urlinux: vendored Lua, sealed environment, memory and instruction caps."
+links = "lua"
 
 [lib]
+
+[build-dependencies]
+cc = "1"

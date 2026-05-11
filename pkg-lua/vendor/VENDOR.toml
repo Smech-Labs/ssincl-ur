@@ -1,0 +1,19 @@
+# Provenance for third-party sources vendored under pkg-lua/vendor/.
+#
+# Each [[source]] entry pins an upstream artifact by URL and SHA-256.
+# The directory under `extracted_path` is a verbatim extraction of
+# the upstream tarball -- not cherry-picked. Files outside `src/`
+# (doc/, Makefile, README) are kept so the tree matches what
+# `sha256sum lua-5.4.7.tar.gz` would have unpacked, simplifying
+# trust-path audit.
+
+[[source]]
+name = "lua-5.4.7"
+upstream_url = "https://www.lua.org/ftp/lua-5.4.7.tar.gz"
+upstream_sha256 = "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30"
+upstream_size_bytes = 374097
+upstream_verified_at = "https://www.lua.org/ftp/ (checksum table)"
+license = "MIT"
+license_reference = "vendor/lua-5.4.7/doc/readme.html ('Lua License' section); https://www.lua.org/license.html"
+extracted_path = "vendor/lua-5.4.7"
+compiled_by = "build.rs"

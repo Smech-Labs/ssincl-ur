@@ -480,6 +480,9 @@ dependencies = [
 [[package]]
 name = "pkg-lua"
 version = "0.0.0"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "pkg-payload"

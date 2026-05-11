@@ -1,31 +1,43 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-lua.md"
-progress_pct = 5
+progress_pct = 15
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Crate scaffolded. src/lib.rs is a documentation stub; no
-public types or functions yet. Crate-level safety policy declared
-(`#![deny(unsafe_code)]`; the eventual `sys` FFI module will locally
-allow it).
+2026-05-11: Vendor lua-5.4.7 and compile it via build.rs.
 
-Design forks resolved (recorded here so follow-up commits don't
-re-litigate):
-- lua-5.4 source acquisition: vendor verbatim into
-  `pkg-lua/vendor/lua-5.4.x/` and compile via `build.rs` + `cc`.
-  Matches `docs/dependency-graph.md` ('vendored C library') and the
-  spec's 'single fixed Lua version'. No `lua-src` crate, no system
-  liblua5.4 link.
-- FFI style: hand-written `extern \"C\"` declarations in a `sys`
-  submodule, scoped to the ~30-50 lua-5.4 symbols we actually call.
-  No `bindgen`; the spec explicitly calls out 'lower API surface to
-  audit for trust-path purposes'.
-- v0 commit sequence: scaffold -> vendor + build.rs compile ->
-  hand-written sys module -> `LuaSandbox::create` with empty env,
-  memory cap, instruction cap -> real sandbox-escape suite (tests
-  for `io`, `os`, `debug`, `package`, `require`, `loadfile`, spawn
-  attempts all empirically blocked). `HostApi` trait + `register`
-  callback marshalling lands after the escape suite is green.
+lua-5.4.7 tarball from https://www.lua.org/ftp/lua-5.4.7.tar.gz
+(sha256 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30,
+verified locally and cross-checked against the upstream checksum
+table) extracted verbatim into `vendor/lua-5.4.7/`. Provenance pin
+in `vendor/VENDOR.toml`.
+
+`build.rs` compiles the lua core (lapi/lcode/lctype/ldebug/ldo/ldump/
+lfunc/lgc/llex/lmem/lobject/lopcodes/lparser/lstate/lstring/ltable/
+ltm/lundump/lvm/lzio), the auxiliary helper (lauxlib), and a curated
+safe-by-default stdlib subset (lbaselib, lcorolib, lmathlib, lstrlib,
+ltablib, lutf8lib) into a static `liblua.a` consumed by the crate
+via `links = \"lua\"`. Deliberately excluded translation units:
+ldblib.c, liolib.c, loadlib.c, loslib.c, linit.c, lua.c, luac.c.
+Compile-time exclusion means a stray future `luaopen_io` /
+`luaopen_os` / `luaopen_package` / `luaopen_debug` /
+`luaL_openlibs` call from the Rust glue would be a link error, not
+a runtime sandbox hole.
+
+Smoke test (in-lib `#[cfg(test)] mod link_smoke`): unsafe extern
+declares `lua_version(L) -> lua_Number`, calls it with a NULL state,
+and asserts the result is 504.0. Confirms (a) the static archive
+linked into the lib crate's link context, (b) the lua-5.4 ABI for
+a by-value `lua_Number` return resolves correctly. Note that
+lua-5.4 `lua_version` returns `lua_Number` by value (in 5.3 it was
+`lua_Number *`); the new sys module in the next commit will reflect
+that.
+
+`cargo build --workspace` and `cargo test -p pkg-lua` green.
+
+Cargo build-dependency: `cc = \"1\"` (per-crate, not via
+workspace.dependencies, to avoid touching the shared workspace
+Cargo.toml for a single-crate need).
 """
 
 [blockers]
