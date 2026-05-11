@@ -1,0 +1,21 @@
+phase = "design"
+api_stable = false
+spec = "test-vm/BASE_IMAGE_FIXTURE_BRIEF.md"
+progress_pct = 0
+last_updated = "2026-05-11"
+notes = """
+Scaffolded as the first build-asset component in the workspace. Generic
+shape and lifecycle live in docs/design/build-assets.md; the concrete
+consumer contract for this component lives in
+test-vm/BASE_IMAGE_FIXTURE_BRIEF.md.
+
+First milestone: x86_64 fedora qcow2 driving the env-var-gated
+integration test in test-vm/tests/integration.rs to green. Aarch64
+is the second milestone.
+
+Awaiting an agent. No recipes, scripts, or pinned hashes yet.
+"""
+
+[blockers]
+internal = []
+external = []

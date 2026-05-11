@@ -1,0 +1,17 @@
+# Build outputs are not committed; only recipes and hashes are.
+out/
+*.qcow2
+*.qcow2.tmp
+*.iso
+*.img
+
+# Build caches
+.mkosi-cache/
+.buildah-cache/
+.repos-cache/
+
+# Editor / OS noise
+*.swp
+*.swo
+*~
+.DS_Store

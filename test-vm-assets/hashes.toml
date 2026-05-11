@@ -1,0 +1,14 @@
+# Pinned sha256 + size + recipe pointer for each artifact this
+# component produces. Populated by ./scripts/build.sh on first
+# successful reproducible generation; verified by ./scripts/verify.sh
+# thereafter.
+#
+# See ../docs/design/build-assets.md for the lifecycle.
+
+# Example (uncomment and fill in when the first artifact is built):
+#
+# [fedora-x86_64-qcow2]
+# sha256       = "<64-hex lowercase>"
+# size_bytes   = <integer>
+# recipe       = "recipes/fedora-x86_64.mkosi"
+# generated_by = "scripts/build.sh"
