@@ -28,4 +28,4 @@ mod resolver;
 mod runner;
 mod uid;
 
-pub use runner::{ExecStatus, RunMode, Runner, TriggerResult, open};
+pub use runner::{ExecError, ExecStatus, RunMode, Runner, TriggerResult, open};

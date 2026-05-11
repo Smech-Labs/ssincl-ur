@@ -61,7 +61,7 @@ pub enum ExecStatus {
     NonZero(i32),
     Signaled(i32),
     TimedOut,
-    Error(String),
+    Error(ExecError),
 }
 
 impl ExecStatus {
@@ -69,6 +69,31 @@ impl ExecStatus {
         matches!(self, ExecStatus::Success)
     }
 }
+
+/// Why a trigger fire produced no exit verdict. Two cases:
+/// `Spawn` is the sandbox launcher failing before or while running the
+/// child (spec validation, userns/landlock setup, exec, wait); the
+/// wrapped string is `pkg_sandbox::Error`'s `Display` output, retained
+/// for diagnostic logging only -- consumers should match on the variant
+/// rather than parse the message. `NoExitInfo` is the unusual case
+/// where `waitpid` returns a child status with neither an exit code nor
+/// a signal; not reachable on Linux in practice, kept for completeness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecError {
+    Spawn(String),
+    NoExitInfo,
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecError::Spawn(s) => write!(f, "sandbox spawn failed: {s}"),
+            ExecError::NoExitInfo => f.write_str("process exited with no code or signal"),
+        }
+    }
+}
+
+impl std::error::Error for ExecError {}
 
 #[derive(Debug, Clone)]
 pub struct TriggerResult {
@@ -134,7 +159,11 @@ impl Runner {
                 let SbOutput { status, stdout, stderr } = o;
                 (classify(status), stdout, stderr)
             }
-            Err(e) => (ExecStatus::Error(e.to_string()), Vec::new(), Vec::new()),
+            Err(e) => (
+                ExecStatus::Error(ExecError::Spawn(e.to_string())),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         TriggerResult {
             rule_name: result_name(&rule.name, inv),
@@ -225,7 +254,7 @@ fn classify(s: pkg_sandbox::ExitStatus) -> ExecStatus {
     match s.code {
         Some(0) => ExecStatus::Success,
         Some(c) => ExecStatus::NonZero(c),
-        None => ExecStatus::Error("process exited with no code or signal".into()),
+        None => ExecStatus::Error(ExecError::NoExitInfo),
     }
 }
 
@@ -306,10 +335,22 @@ mod tests {
             classify(pkg_sandbox::ExitStatus { code: None, signal: Some(9), timed_out: true }),
             ExecStatus::TimedOut
         );
-        match classify(pkg_sandbox::ExitStatus { code: None, signal: None, timed_out: false }) {
-            ExecStatus::Error(_) => {}
-            other => panic!("expected Error, got {other:?}"),
-        }
+        assert_eq!(
+            classify(pkg_sandbox::ExitStatus { code: None, signal: None, timed_out: false }),
+            ExecStatus::Error(ExecError::NoExitInfo)
+        );
+    }
+
+    #[test]
+    fn exec_error_display_distinguishes_variants() {
+        assert_eq!(
+            ExecError::Spawn("clone3 EPERM".to_string()).to_string(),
+            "sandbox spawn failed: clone3 EPERM"
+        );
+        assert_eq!(
+            ExecError::NoExitInfo.to_string(),
+            "process exited with no code or signal"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
-use triggers_runner::{ExecStatus, RunMode, TriggerResult, open};
+use triggers_runner::{ExecError, ExecStatus, RunMode, TriggerResult, open};
 
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
@@ -113,8 +113,8 @@ fn online_missing_binary_is_an_error() {
     let mut runner = open(RunMode::Online, Path::new("/"));
     let r = rule_for("/no/such/binary/here", &[], Duration::from_secs(5));
     match &results_first(&mut runner, &r).status {
-        ExecStatus::Error(_) => {}
-        other => panic!("expected Error, got {other:?}"),
+        ExecStatus::Error(ExecError::Spawn(_)) => {}
+        other => panic!("expected Error(Spawn), got {other:?}"),
     }
 }
 
@@ -324,8 +324,8 @@ fn prebake_translates_parameterized_args_under_root() {
     // assembled the correct translated args without panicking.
     assert_eq!(results.len(), 1);
     match &results[0].status {
-        ExecStatus::Error(_) => {}
-        other => panic!("expected Error in prebake with bare stage dir, got {other:?}"),
+        ExecStatus::Error(ExecError::Spawn(_)) => {}
+        other => panic!("expected Error(Spawn) in prebake with bare stage dir, got {other:?}"),
     }
     // rule_name reflects the canonical matched path, not the
     // post-translation kernel path -- it identifies the logical fire,
