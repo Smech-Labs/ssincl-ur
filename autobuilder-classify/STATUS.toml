@@ -1,33 +1,82 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
-progress_pct = 5
+progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Implementation started. Scaffolding the crate (Cargo.toml,
-src/lib.rs, src/glob.rs, tests/, CLAUDE.md) with a temporary
-[workspace] block in the crate's own Cargo.toml so it builds in
-isolation without touching the root manifest. Once unit, property,
-and real-world fixture tests are green locally, an isolated commit
-will add the crate to the workspace members.
+2026-05-11: MVP gates met locally; ready to join the workspace.
 
-Design notes (drafted in this session, recorded here so a future
-agent has the why):
-  - Glob matcher: hand-rolled token-walker, no globset dep. The
-    pattern alphabet is small (`*` intra-segment, `**` any-segments,
-    `<L>` single-segment locale capture, literals). The spec rule
-    /usr/share/locale/<L>/** captures one segment, which no popular
-    glob crate supports natively; rolling our own keeps the dep
-    surface tight and the `<L>` semantics first-class.
-  - ClassifyOverrides: prepend-only.
-        pub struct ClassifyOverrides { pub prepend: Vec<Rule> }
-    Per-package overrides win because first-match-wins + prepend.
-    Full-replacement overrides are deferred; adding a `replace`
-    field later is purely additive, no API break.
-  - No serde dep here. Override TOML deserialization is
-    autobuilder-core's concern; this crate exposes plain Rust types.
-  - Classifier::classify returns BTreeMap<String, Vec<FileEntry>>
-    so iteration is deterministic across runs.
+Public API: Classifier, Rule, Target { Fixed, Locale }, Pattern,
+ClassifyOverrides, default_classifier, from_overrides,
+Classifier::classify -> BTreeMap<String, Vec<FileEntry>>.
+
+Default ruleset implemented exactly as the spec lists (libs / devel
+via headers and pkgconfig / static / doc via man and docdir /
+lang/<L> via single-segment locale capture / /usr/bin and
+/usr/sbin to main / catchall ** to main). First-match-wins; empty
+buckets are not emitted.
+
+Glob matcher (src/glob.rs) is hand-rolled, no new workspace dep --
+the spec's <L> locale capture is not supported natively by
+globset/glob, so wrapping either would still need custom code and
+the matcher is ~120 LoC. Alphabet: * (zero or more chars within a
+segment), ** (whole-segment any-number-of-segments), <L> (one
+non-empty segment, captured), literals.
+
+Override schema is intentionally minimal:
+    pub struct ClassifyOverrides { pub prepend: Vec<Rule> }
+Prepend-only because per-package rules need to win, and prepend +
+first-match-wins gives that for free. Full-replacement overrides
+are deferred -- adding a `replace` field later is purely additive,
+no API break.
+
+Tests (31 total, all green):
+  src/glob.rs (10 unit) -- literal / intra-segment-star /
+    double-star tail / double-star catchall / versioned .so /
+    locale capture / pkgconfig and man and doc paths /
+    glob_segment_match zero-or-more / empty pattern matches empty.
+  tests/defaults.rs (11) -- one per spec rule path plus
+    empty-buckets-not-emitted, first-match-wins for pkgconfig
+    before libs, mixed-tree split sanity, FileEntry variant
+    coverage (Regular, Symlink, Directory).
+  tests/overrides.rs (6) -- prepend promotes unversioned .so to
+    devel / new /opt subpackage / locale redirected to main /
+    locale rerouted to custom prefix / empty overrides equal
+    baseline / from_overrides doesn't mutate the baseline.
+  tests/properties.rs (4 proptests) -- total file count
+    invariant / no empty buckets / per-path multiplicity preserved
+    / prepended /opt rule captures every /opt path with no leakage.
+  tests/real_world.rs (10 fixtures) -- zlib, openssl, gettext,
+    coreutils, systemd-mini, python3-foo, node-foo, cmake-foo,
+    meson-foo, cargo-foo.
+
+Coverage measured locally with cargo llvm-cov:
+  region 97.93% (>= 95% gate)
+  line   96.72% (>= 95% gate)
+  fn    100.00%
+
+Mutation testing not run yet -- not an MVP gate for this component
+class per docs/design/testing.md (autobuilder probes table row).
+The spec acceptance criteria are met.
+
+Real-world gaps surfaced by the fixture suite (not code bugs --
+the spec ruleset is authoritative; these are spec-evolution and/or
+override topics for the maintainer):
+  - unversioned /usr/lib*/lib*.so devel-symlinks fall to main;
+  - /usr/lib*/cmake/<name>/*.cmake export files fall to main;
+  - /usr/lib/systemd/system/*.{service,socket,...} fall to main;
+  - /usr/lib/python3.X/site-packages/** falls to main;
+  - /usr/lib/node_modules/** falls to main.
+
+Workspace-join sequencing: this crate's Cargo.toml carries a
+temporary [workspace] block so it builds in isolation; that block
+is removed in a separate commit immediately before the single
+isolated commit that adds the crate's directory to the root
+workspace members array.
+
+api_stable remains false. autobuilder-core has not yet consumed
+this surface; flip after first integration with autobuilder-core
+exercises Classifier and ClassifyOverrides.
 """
 
 [blockers]
