@@ -110,6 +110,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "rseq" => libc::SYS_rseq,
         "prlimit64" => libc::SYS_prlimit64,
         "getrlimit" => libc::SYS_getrlimit,
+        "getrusage" => libc::SYS_getrusage,
         "getrandom" => libc::SYS_getrandom,
         "getpid" => libc::SYS_getpid,
         "getppid" => libc::SYS_getppid,
@@ -186,6 +187,20 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "recvfrom" => libc::SYS_recvfrom,
         "sendmsg" => libc::SYS_sendmsg,
         "recvmsg" => libc::SYS_recvmsg,
+        "copy_file_range" => libc::SYS_copy_file_range,
+        "sendfile" => libc::SYS_sendfile,
+        "fsetxattr" => libc::SYS_fsetxattr,
+        "fgetxattr" => libc::SYS_fgetxattr,
+        "flistxattr" => libc::SYS_flistxattr,
+        "fremovexattr" => libc::SYS_fremovexattr,
+        "setxattr" => libc::SYS_setxattr,
+        "lsetxattr" => libc::SYS_lsetxattr,
+        "getxattr" => libc::SYS_getxattr,
+        "lgetxattr" => libc::SYS_lgetxattr,
+        "listxattr" => libc::SYS_listxattr,
+        "llistxattr" => libc::SYS_llistxattr,
+        "removexattr" => libc::SYS_removexattr,
+        "lremovexattr" => libc::SYS_lremovexattr,
 
         // Arch-specific legacy syscalls (present on x86_64, absent on
         // aarch64 / riscv64 which dropped them in favor of the *at forms).
@@ -327,6 +342,25 @@ const BUILD_EXTRA: &[&str] = &[
     // event loops used by cargo, ninja, make's jobserver, etc.
     "epoll_create1", "epoll_ctl", "epoll_pwait", "ppoll", "pselect6",
     "eventfd2",
+
+    // resource accounting. gcc 15 calls getrusage during compilation
+    // (for `-ftime-report` and internal accounting); without it the
+    // compiler dies with SIGSYS before producing any object code.
+    "getrusage",
+
+    // large-file copy primitives used by GNU coreutils install/cp.
+    // copy_file_range is the modern path (kernel chooses per-fs);
+    // sendfile is the legacy fallback that some older glibcs still
+    // emit. Build pipelines hit these during `make install`.
+    "copy_file_range", "sendfile",
+
+    // xattr family. coreutils install(1) preserves xattrs by default
+    // (calling fsetxattr after the data copy); tar/cp/rsync used in
+    // build steps reach for the rest. All metadata-only -- the
+    // landlock layer still gates which files are touched.
+    "fsetxattr", "fgetxattr", "flistxattr", "fremovexattr",
+    "setxattr", "lsetxattr", "getxattr", "lgetxattr",
+    "listxattr", "llistxattr", "removexattr", "lremovexattr",
 
     // socket family. Defense-in-depth still applies: NetMode::None blocks
     // even localhost; NetMode::Loopback exposes only lo; only NetMode::Full

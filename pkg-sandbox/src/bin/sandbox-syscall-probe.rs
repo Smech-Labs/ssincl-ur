@@ -27,6 +27,7 @@ fn main() -> std::process::ExitCode {
         "ptrace" => libc::SYS_ptrace,
         "swapon" => libc::SYS_swapon,
         "pivot_root" => libc::SYS_pivot_root,
+        "getrusage" => libc::SYS_getrusage,
         other => {
             let _ = writeln!(std::io::stderr(), "unknown syscall: {other}");
             return std::process::ExitCode::from(3);

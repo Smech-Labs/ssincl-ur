@@ -140,6 +140,45 @@ fn unknown_syscall_name_in_custom_is_a_typed_error() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn build_profile_allows_getrusage_so_gcc_can_run() {
+    // gcc 15 calls getrusage(2) during compilation; until this landed,
+    // SyscallProfile::Build killed it with SIGSYS. The probe invokes
+    // the syscall with NULL usage -- the kernel returns EFAULT, which is
+    // fine: what matters is that seccomp lets the syscall reach the
+    // kernel at all (probe_returned appears in stdout) rather than
+    // terminating the process with SIGSYS.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("getrusage")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=getrusage"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let getrusage through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "getrusage must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
 #[test]
 fn duplicate_names_in_custom_are_deduplicated() {
     // Repeating a name must compile fine -- the kernel allowlist is a set,
