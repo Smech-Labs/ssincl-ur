@@ -42,6 +42,7 @@ First-class infrastructure components, not optional:
 - Reproducibility-as-gate from week 1 of `pkg-build`.
 - Real-kernel escape tests for sandbox.
 - qemu-boot for `compose-disk`.
+- Reproducibility-as-gate for **build-asset recipes** too (test-vm-assets, future pkg-build-assets, etc.). Same N-times-byte-identical CI check; see [`build-assets.md`](build-assets.md).
 
 These prevent classes of bugs that are nearly unfixable retroactively.
 
