@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use pkg_sandbox::{Command, NetMode};
 
+use crate::canonical::is_reserved_env_key;
 use crate::error::Error;
 
 /// A declared, sandbox-runnable build recipe.
@@ -104,6 +105,9 @@ impl BuildPlan {
             }
             if !seen.insert(k.clone()) {
                 return Err(Error::EnvDuplicate { key: k.clone() });
+            }
+            if is_reserved_env_key(k) {
+                return Err(Error::EnvOverridesReserved { key: k.clone() });
             }
         }
         Ok(())
@@ -240,6 +244,29 @@ mod tests {
             .name(),
             "lua"
         );
+    }
+
+    #[test]
+    fn reserved_env_keys_are_rejected() {
+        for key in ["LANG", "TZ", "PATH", "DESTDIR"] {
+            let mut p = minimal_plan();
+            p.env = vec![(key.into(), "x".into())];
+            match p.validate() {
+                Err(Error::EnvOverridesReserved { key: got }) => assert_eq!(got, key),
+                other => panic!("expected EnvOverridesReserved for {key}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn non_reserved_env_keys_are_accepted() {
+        let mut p = minimal_plan();
+        p.env = vec![
+            ("CFLAGS".into(), "-O2".into()),
+            ("SOURCE_DATE_EPOCH".into(), "0".into()),
+            ("CC".into(), "clang".into()),
+        ];
+        p.validate().unwrap();
     }
 
     #[test]

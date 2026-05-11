@@ -1,56 +1,50 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 45
+progress_pct = 50
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: BuildOutput.files now populated by a deterministic staging
-walk; back-to-back byte-compare lands as the seed for the
-reproducibility-as-CI-gate harness.
+2026-05-11: Reproducibility envelope tightened on two fronts.
 
-After all phases complete, run() walks the staging tree and emits
-pkg_format::FileEntry per entry:
-- Regular: path normalized as /<rel>, mode masked to 0o7777, sha256 as
-  64-char lowercase hex over the file contents, size as u64.
-- Symlink: link target captured verbatim via read_link (no following).
-- Directory: path + mode (0o7777-masked); descendants emitted after
-  the directory itself.
+Plan validation now rejects plan.env entries that override
+runner-owned keys. canonical::is_reserved_env_key returns true for
+LANG / TZ / PATH (the canonical_base_env keys, set to fixed
+reproducibility values by the runner) and DESTDIR (injected by run()
+for the Install phase). plan.env may carry any other key, including
+SOURCE_DATE_EPOCH (still required) and build-system conventions like
+CFLAGS / CC / RUSTFLAGS.
 
-Walk is deterministic: each directory listing is sorted before
-descent, and the final Vec<FileEntry> is sorted by path. Hardlinks are
-not detected -- pkg-payload deduplicates by sha256 downstream. Special
-files (block/char devices, fifos, sockets) are rejected with
-Error::UnsupportedFileType { path, mode } so a build that accidentally
-produces one fails loudly rather than silently shipping a manifest
-that omits it.
+Error::EnvOverridesReserved { key } fires at BuildPlan::validate, i.e.
+before any phase runs. Authors who would otherwise quietly produce an
+unreproducible build by setting LANG=en_US.UTF-8 get a hard,
+named-failure at plan submission time. Two new unit tests cover the
+rejection and the happy path for unreserved keys (CFLAGS, CC,
+SOURCE_DATE_EPOCH still accepted).
 
-Three new error variants surface walk failures: StagingWalk { path,
-source } wraps the underlying io::Error with the path that produced
-it; StagingEscapedRoot guards strip_prefix; NonUtf8Path rejects paths
-that aren't valid UTF-8 (pkg-format paths are String).
+N=3 reproducibility integration test landed. Runs the same Install
+plan three times in fresh temp dirs with `umask 022` baked into the
+shell command (so host-umask drift would surface), produces a
+deterministic /usr/bin/tool + /usr/share/doc/README + symlink, and
+asserts a.files == b.files == c.files plus a.env_hash == b.env_hash
+== c.env_hash. Files vector path order is pinned as a snapshot:
+/usr -> /usr/bin -> /usr/bin/tool -> /usr/bin/tool-link -> /usr/share
+-> /usr/share/doc -> /usr/share/doc/README.
 
-Tests: 36 unit (8 new for staging walk: empty tree, regular file
-hex-sha256 with KAT 'hello\\n', symlink not followed, directory mode
-masking, sorted output, repeated-run stability, unsupported-file-type
-rejection via UnixListener, regular-file mode masking). 6 real-kernel
-integration tests in tests/run.rs (2 new: Install phase writes
-/usr/bin/greet + symlink hi -> greet and the walk captures all four
-entries with correct mode/sha256/target; two back-to-back Install runs
-produce identical files vectors AND identical env_hash -- the
-N-times-byte-identical contract on a 1-file install).
+Tests now: 38 unit (2 new) + 7 real-kernel integration (1 new). All
+green on the dev host. The N=3 check together with the N=2 from the
+prior chunk gives the in-crate reproducibility safety net; the
+cross-host CI gate via test-repro is still future work.
 
 Not yet:
-- Full reproducibility-as-CI-gate harness lifted into test-repro
-  (multi-N runs, distinct hosts, CI enforcement). Today the test
-  proves the property holds for N=2 on the dev host.
-- Phase::Lua execution -- blocked on pkg-lua.
-- BuildPlan.validate forbidding plan.env from overriding canonical
-  keys or DESTDIR (today's rule is overlay-wins, documented).
+- test-repro wrapper (multi-host, multi-N, CI enforcement).
+- Phase::Lua execution (pkg-lua now in implementing phase with sys
+  module landed; still no public Script API to consume).
 - Per-phase profile differentiation (Check RO source, Install drops
   /usr write etc.).
-- Hardlink detection (deferred to pkg-payload).
+- Pinned KAT sha256 over a canonical encoding of BuildOutput.files
+  for cross-host drift detection.
 """
 
 [blockers]
-internal = ["pkg-lua (needed before Phase::Lua escape hatch can run; Error::LuaUnimplemented placeholder in place)"]
+internal = ["pkg-lua (still no Script API; Phase::Lua remains Error::LuaUnimplemented)"]
 external = []

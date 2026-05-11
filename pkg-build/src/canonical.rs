@@ -10,6 +10,13 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
     ]
 }
 
+/// Env keys the runner owns. `plan.env` is rejected at validation time
+/// if it tries to set any of these. LANG / TZ / PATH are the canonical
+/// base env; DESTDIR is injected by `run` for the Install phase.
+pub fn is_reserved_env_key(key: &str) -> bool {
+    matches!(key, "LANG" | "TZ" | "PATH" | "DESTDIR")
+}
+
 pub fn merge_env(
     base: &[(String, String)],
     overlay: &[(String, String)],

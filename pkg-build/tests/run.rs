@@ -145,6 +145,60 @@ fn install_phase_populates_staging_and_walk_captures_it() {
 }
 
 #[test]
+fn reproducibility_gate_n_3_with_explicit_umask() {
+    skip_unless_userns!();
+
+    fn run_once() -> pkg_build::BuildOutput {
+        let dir = tempfile::tempdir().unwrap();
+        let source_tree = dir.path().join("src");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&source_tree).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![Phase::Install(Command::new("/usr/bin/sh").arg("-c").arg(
+                "umask 022 && \
+                 mkdir -p $DESTDIR/usr/bin && \
+                 mkdir -p $DESTDIR/usr/share/doc && \
+                 printf 'fixed content\\n' > $DESTDIR/usr/bin/tool && \
+                 chmod 0755 $DESTDIR/usr/bin/tool && \
+                 printf 'README\\n' > $DESTDIR/usr/share/doc/README && \
+                 chmod 0644 $DESTDIR/usr/share/doc/README && \
+                 ln -s tool $DESTDIR/usr/bin/tool-link",
+            ))],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, &staging).unwrap();
+        std::mem::forget(dir);
+        out
+    }
+
+    let a = run_once();
+    let b = run_once();
+    let c = run_once();
+
+    assert_eq!(a.files, b.files, "files differ between run 1 and run 2");
+    assert_eq!(b.files, c.files, "files differ between run 2 and run 3");
+    assert_eq!(a.env_hash, b.env_hash);
+    assert_eq!(b.env_hash, c.env_hash);
+
+    let paths: Vec<&str> = a.files.iter().map(|e| e.path()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "/usr",
+            "/usr/bin",
+            "/usr/bin/tool",
+            "/usr/bin/tool-link",
+            "/usr/share",
+            "/usr/share/doc",
+            "/usr/share/doc/README",
+        ]
+    );
+}
+
+#[test]
 fn back_to_back_install_runs_byte_compare_files_and_env_hash() {
     skip_unless_userns!();
     fn run_once() -> pkg_build::BuildOutput {

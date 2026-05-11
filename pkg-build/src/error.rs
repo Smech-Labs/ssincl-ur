@@ -25,6 +25,8 @@ pub enum Error {
     EnvValueInvalid { key: String },
     #[error("env key {key:?} appears more than once")]
     EnvDuplicate { key: String },
+    #[error("env key {key:?} is owned by the runner; plan.env may not set it")]
+    EnvOverridesReserved { key: String },
     #[error("plan.env must define SOURCE_DATE_EPOCH (reproducibility invariant)")]
     MissingSourceDateEpoch,
     #[error("Phase::Lua is not implemented yet (pkg-lua is not ready)")]
