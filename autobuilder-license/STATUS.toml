@@ -1,9 +1,26 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: Crate scaffolded. Cargo.toml carries a temporary [workspace]
+block so it builds in isolation; the block is removed in a separate commit
+before this crate joins the root workspace members array.
+
+Public API stubbed: detect(source_tree) -> Result<LicenseReport, Error>;
+LicenseReport { aggregate, per_file, conflicts, low_confidence };
+SpdxExpression(String) wrapping the validated SPDX form;
+Conflict { a, b, reason }; Store + builtin_store(). detect() currently
+returns a NOASSERTION aggregate placeholder.
+
+Dependencies: askalono 0.5 (with `spdx` feature), spdx 0.13 (EmbarkStudios)
+for expression parse/validate, walkdir for tree traversal, thiserror via
+workspace.
+
+License-template corpus is plain text under licenses/<spdx-id>.txt --
+not committed yet; lands with the detect() implementation.
+"""
 
 [blockers]
 internal = []
