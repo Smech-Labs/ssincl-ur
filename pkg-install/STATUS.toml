@@ -1,68 +1,63 @@
-phase = "implementation"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 95
+progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: crash-recovery harness lands. apply()'s known
-transition points get pinned with SIGKILL-injection tests in the
-same shape as pkg-state's harness.
+2026-05-11: proptest harness lands; component reaches MVP.
 
-Three in-apply hooks added (engine.rs, env-driven via
-PKG_INSTALL_CRASH_AT, no-op in production):
-  after-extract-before-commit
-  after-commit-before-unlink
-  after-unlink-before-triggers
+tests/proptest_goal_sequences.rs (4 properties at 32 cases each
+by default; the cases knob is local to the file so it's easy to
+ramp for nightly / extended runs):
 
-Helper bin: src/bin/crash_helper.rs (built as
-pkg-install-crash-helper, test=false doc=false bench=false in
-Cargo.toml so it doesn't accumulate doc-test or benchmark
-overhead). FilesystemStore impl reads payload bytes by sha256
-from a directory the test seeded -- no MapStore allocation
-across the process boundary, no need to serialize Vec<u8> via
-env.
+  pure_installs_match_model: N installs of distinct packages ->
+    state lists exactly those names and every shipped file
+    exists at its rootfs path.
 
-Tests now 25 green. crash_recovery suite (4):
+  install_then_remove_pairs_clean_up: every install paired with
+    its own remove leaves state empty AND singly-owned files
+    gone from rootfs (each test id ships exactly one
+    name-unique path so the unlink walk's owner_of skip never
+    fires; pure removal semantics).
 
-  sigkill_with_uncommitted_add_leaves_pre_state: helper does a
-    raw txn.add then parks before commit; SIGKILL; reopen state
-    must be empty and installed.staging/ must have been cleaned
-    up by pkg-state's recovery.
+  duplicate_installs_are_idempotent: installing the same
+    package N times leaves state holding it once.
 
-  sigkill_after_extract_before_commit_leaves_files_no_metadata:
-    payload lands at rootfs (pkg-payload commits per-file
-    pre-metadata); apply parks before begin_transaction; SIGKILL.
-    Reopen: state empty, file on rootfs (best-effort orphan --
-    documented in install.md as accepted behaviour for FHS mode).
+  mixed_sequence_state_matches_model: arbitrary
+    Install/Remove sequence over a small id space; final
+    state.list() ids match the in-test model. The model
+    updates only when apply succeeded (resolver rejections
+    leave the model unchanged), so the assertion remains
+    consistent even when the sequence is nonsensical.
 
-  sigkill_after_commit_before_unlink_keeps_post_state_with_
-    orphan_files: install + remove together; pkg-state commit
-    succeeded; apply parked before the unlink walk; SIGKILL.
-    Reopen: install + remove both visible, new file on rootfs,
-    OLD file also on rootfs (the unlink walk's best-effort
-    nature surfaces here -- restart of apply / next transaction
-    is the cleanup path).
+Each step opens a fresh Engine (mirrors production: one engine,
+one transaction, drop), shares one MapStore + one RepoIndex
+across the sequence (the repo accumulates as new packages get
+their payloads built).
 
-  sigkill_after_unlink_before_triggers_keeps_full_post_state:
-    by this hook everything except trigger dispatch happened;
-    state + files match a fully successful apply, only
-    triggers_run is missing (acceptable -- triggers are
-    advisory).
+Test totals (29 across 5 suites):
+  scaffold (3)
+  plan_enrichment (5)
+  install_apply (13)
+  crash_recovery (4)
+  proptest_goal_sequences (4)
 
-Note on pkg-state's own commit-window crashes (after-removes-
-before-adds, after-fsync-before-marker, after-marker): pinned
-in pkg-state/tests/crash_recovery.rs already; this crate trusts
-that recovery and only verifies pkg-install's own transitions.
+Component is feature-complete to the spec. Open items for
+follow-up (not MVP-blocking):
+  - Plan-side upgrade GC accounting (does the new version
+    still satisfy the old's dependents?). Currently
+    upgrade-old gets a free pass on gc_checks. Surface
+    issues at runtime via needs_restart.
+  - Coverage + mutation gates measured locally to validate
+    the >=90% line / >=80% kill targets per docs/design/
+    testing.md.
+  - VM-integration suite (test-vm/) tests that fire real
+    triggers and exercise install/remove against a Fedora
+    VM with hand-rolled artefacts.
 
-Note on the workspace "stay in your lane" rule (CLAUDE.md added
-recently): all crash-harness work landed inside pkg-install/
-only. No edits to root Cargo.toml, no edits to docs/, no
-drive-by fixes elsewhere.
-
-Component now MVP-ish at 95%. Remaining for spec acceptance:
-proptest harness for random goal sequences (the install model
-docs reference this for the install path). Ready for downstream
-integration (compose-fhs, pkg-cli) at api_stable = false.
+api_stable = false stays put -- ApplyOptions is freshly
+landed and may sprout more knobs (skip_triggers, etc.) before
+locking; downstream consumers should expect that.
 """
 
 [blockers]

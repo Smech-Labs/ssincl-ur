@@ -460,6 +460,7 @@ dependencies = [
  "pkg-payload",
  "pkg-resolve",
  "pkg-state",
+ "proptest",
  "sha2",
  "tempfile",
  "thiserror 1.0.69",

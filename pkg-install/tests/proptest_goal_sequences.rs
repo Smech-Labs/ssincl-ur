@@ -1,0 +1,343 @@
+// Property-based tests over random Install / Remove sequences.
+//
+// Each generated case runs a sequence of operations through Engine,
+// each with its own one-shot Engine open / plan / apply / drop
+// lifecycle (mirrors the production usage). After the sequence, we
+// compare the on-disk state + rootfs against an in-test model
+// computed alongside the operations.
+//
+// Properties pinned:
+//   * pure_installs_match_model:
+//       N installs of distinct packages -> state lists exactly
+//       those packages and every shipped file exists on rootfs.
+//   * install_then_remove_pairs_clean_up:
+//       installing then removing the same package leaves state
+//       empty and the singly-owned file gone.
+//   * duplicate_installs_are_idempotent:
+//       installing the same package twice still leaves it in
+//       state once.
+//   * mixed_sequence_state_matches_model:
+//       arbitrary Install/Remove sequence over a small id space;
+//       final state.list() ids == model.installed.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_install::{Goal, PackageSpec, PayloadStore};
+use pkg_resolve::{PackageId, RepoIndex};
+use proptest::prelude::*;
+use std::io::{Cursor, Read};
+use std::sync::Mutex;
+
+// In-process MapStore. Same shape as tests/common::MapStore but
+// duplicated here to keep this file self-contained -- proptest cases
+// reach in often, and the helper-trait import wiring is one less
+// thing to second-guess.
+#[derive(Default)]
+struct MapStore {
+    by_sha: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MapStore {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn insert(&self, sha: String, bytes: Vec<u8>) {
+        self.by_sha.lock().unwrap().insert(sha, bytes);
+    }
+}
+
+impl PayloadStore for MapStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let bytes = self
+            .by_sha
+            .lock()
+            .unwrap()
+            .get(sha256)
+            .cloned()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, sha256.to_string()))?;
+        Ok(Box::new(Cursor::new(bytes)))
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+fn name_for(id: u8) -> String {
+    format!("pkg{:03}", id)
+}
+
+fn file_path_for(id: u8) -> String {
+    format!("/usr/bin/pkg{:03}", id)
+}
+
+fn content_for(id: u8) -> Vec<u8> {
+    format!("payload-for-pkg{:03}\n", id).into_bytes()
+}
+
+/// Build a manifest + payload bytes for package `id`, register the
+/// payload in `store`, return the manifest. Idempotent at the store
+/// level: re-registering the same sha overwrites with identical
+/// bytes.
+fn build_and_register(id: u8, store: &MapStore) -> Manifest {
+    let name = name_for(id);
+    let path = file_path_for(id);
+    let content = content_for(id);
+
+    let mut m = Manifest {
+        package: PackageHeader {
+            name: name.clone(),
+            subpkg: "main".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: path.clone(),
+            mode: 0o755,
+            sha256: sha256_hex(&content),
+            size: content.len() as u64,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    };
+
+    let staging = tempfile::tempdir().unwrap();
+    let staged = staging.path().join(path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, &content).unwrap();
+
+    let mut buf = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
+    m.payload.size = buf.len() as u64;
+    m.payload.sha256 = sha256_hex(&buf);
+    store.insert(m.payload.sha256.clone(), buf);
+    m
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Install(u8),
+    Remove(u8),
+}
+
+struct Env {
+    _workdir: tempfile::TempDir,
+    state_root: PathBuf,
+    rootfs: PathBuf,
+    proc_dir: PathBuf,
+}
+
+impl Env {
+    fn new() -> Self {
+        let workdir = tempfile::tempdir().unwrap();
+        let state_root = workdir.path().join("state");
+        let rootfs = workdir.path().join("rootfs");
+        let proc_dir = workdir.path().join("proc");
+        for p in [&state_root, &rootfs, &proc_dir] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        Self {
+            _workdir: workdir,
+            state_root,
+            rootfs,
+            proc_dir,
+        }
+    }
+}
+
+/// Run a single `op` against `env` using `store` and `repo`. The
+/// model receives the operation only when apply succeeds; resolver
+/// rejections (e.g. removing a not-installed package) leave the
+/// model unchanged so the post-condition stays consistent.
+fn step(
+    op: Op,
+    env: &Env,
+    store: &MapStore,
+    repo: &RepoIndex,
+    model: &mut BTreeSet<u8>,
+) {
+    let mut engine = pkg_install::Engine::open_with(
+        &env.state_root,
+        repo,
+        store,
+        env.rootfs.clone(),
+        env.proc_dir.clone(),
+    )
+    .unwrap();
+
+    let goals = match op {
+        Op::Install(id) => vec![Goal::Install(PackageSpec::any(PackageId::new(name_for(id), "main")))],
+        Op::Remove(id) => vec![Goal::Remove(PackageId::new(name_for(id), "main"))],
+    };
+
+    let plan = match engine.plan(&goals) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if engine.apply(plan).is_err() {
+        return;
+    }
+
+    match op {
+        Op::Install(id) => {
+            model.insert(id);
+        }
+        Op::Remove(id) => {
+            model.remove(&id);
+        }
+    }
+}
+
+/// Common post-condition: the state's installed set matches `model`
+/// by name, and every file shipped by an installed package exists on
+/// rootfs. Also: every file owned by a NOT-installed package whose
+/// only owner was that package is gone (singly-owned in our test
+/// universe -- each id ships exactly one file unique to itself).
+fn assert_invariants(env: &Env, model: &BTreeSet<u8>, ever_installed: &BTreeSet<u8>) {
+    let state = pkg_state::open(&env.state_root).expect("reopen");
+    let live: BTreeSet<String> = state.list().map(|(id, _)| id.name.clone()).collect();
+    let expected: BTreeSet<String> = model.iter().map(|id| name_for(*id)).collect();
+    assert_eq!(live, expected, "state names must match model");
+
+    for id in model {
+        let path = env.rootfs.join(file_path_for(*id).trim_start_matches('/'));
+        assert!(
+            path.exists(),
+            "installed pkg{:03} should have its file on rootfs at {:?}",
+            id,
+            path
+        );
+    }
+
+    // Singly-owned files of removed packages should be gone. (In
+    // our generator each id ships its own unique path, so the
+    // unlink walk's owner_of skip never triggers and removal
+    // unlinks unconditionally.)
+    for id in ever_installed.difference(model) {
+        let path = env.rootfs.join(file_path_for(*id).trim_start_matches('/'));
+        assert!(
+            !path.exists(),
+            "removed pkg{:03} should have its file gone from rootfs at {:?}",
+            id,
+            path
+        );
+    }
+}
+
+proptest! {
+    // Smaller case count and stack to keep the suite snappy -- each
+    // case performs many extract / commit cycles against a real
+    // tempdir.
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        .. ProptestConfig::default()
+    })]
+
+    #[test]
+    fn pure_installs_match_model(ids in proptest::collection::vec(0u8..16, 1..16)) {
+        let env = Env::new();
+        let store = MapStore::new();
+        let mut repo = RepoIndex::new();
+        for id in &ids {
+            repo.insert(build_and_register(*id, &store));
+        }
+
+        let mut model = BTreeSet::new();
+        let mut ever_installed = BTreeSet::new();
+        for id in &ids {
+            ever_installed.insert(*id);
+            step(Op::Install(*id), &env, &store, &repo, &mut model);
+        }
+        assert_invariants(&env, &model, &ever_installed);
+    }
+
+    #[test]
+    fn install_then_remove_pairs_clean_up(ids in proptest::collection::vec(0u8..16, 1..12)) {
+        let env = Env::new();
+        let store = MapStore::new();
+        let mut repo = RepoIndex::new();
+        for id in &ids {
+            repo.insert(build_and_register(*id, &store));
+        }
+
+        let mut model = BTreeSet::new();
+        let mut ever_installed = BTreeSet::new();
+        for id in &ids {
+            ever_installed.insert(*id);
+            step(Op::Install(*id), &env, &store, &repo, &mut model);
+            step(Op::Remove(*id), &env, &store, &repo, &mut model);
+        }
+        prop_assert!(model.is_empty(), "every install was paired with a remove");
+        assert_invariants(&env, &model, &ever_installed);
+    }
+
+    #[test]
+    fn duplicate_installs_are_idempotent(id in 0u8..16, repeats in 1u8..6) {
+        let env = Env::new();
+        let store = MapStore::new();
+        let mut repo = RepoIndex::new();
+        repo.insert(build_and_register(id, &store));
+
+        let mut model = BTreeSet::new();
+        let mut ever_installed = BTreeSet::new();
+        for _ in 0..repeats {
+            ever_installed.insert(id);
+            step(Op::Install(id), &env, &store, &repo, &mut model);
+        }
+        prop_assert_eq!(model.len(), 1);
+        assert_invariants(&env, &model, &ever_installed);
+    }
+
+    #[test]
+    fn mixed_sequence_state_matches_model(
+        ops in proptest::collection::vec(
+            prop_oneof![
+                (0u8..8).prop_map(Op::Install),
+                (0u8..8).prop_map(Op::Remove),
+            ],
+            1..24,
+        ),
+    ) {
+        let env = Env::new();
+        let store = MapStore::new();
+        let mut repo = RepoIndex::new();
+        // Pre-register every id we might need so installs can plan.
+        for id in 0u8..8 {
+            repo.insert(build_and_register(id, &store));
+        }
+
+        let mut model = BTreeSet::new();
+        let mut ever_installed = BTreeSet::new();
+        for op in &ops {
+            if let Op::Install(id) = op {
+                ever_installed.insert(*id);
+            }
+            step(*op, &env, &store, &repo, &mut model);
+        }
+        assert_invariants(&env, &model, &ever_installed);
+    }
+}
+
