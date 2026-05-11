@@ -1,56 +1,54 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 65
+progress_pct = 70
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Coverage gate met. cargo llvm-cov -p pkg-build measured
-locally on Fedora 43 (rustup-managed stable + llvm-tools-preview):
+2026-05-11: files_hash() canonical encoding lands as the seed for
+cross-host reproducibility drift detection.
 
-  TOTAL:
-    region   93.43%   (>= 90% gate)
-    function 92.13%   (>= 90% gate)
-    line     93.32%   (>= 90% gate)
+pub(crate) files_hash(&[FileEntry]) -> [u8; 32] hashes a deterministic
+byte stream over sorted file entries:
 
-  per-file:
-    canonical.rs   100.00% / 100.00% / 100.00%
-    plan.rs         94.14% / 100.00% /  95.65%
-    run.rs          94.10% / 100.00% /  96.30%
-    staging.rs      88.34% /  79.41% /  86.09%
-    uid.rs         100.00% / 100.00% / 100.00%
+  for each FileEntry (sorted by path):
+    1 byte tag (0=Regular, 1=Symlink, 2=Directory)
+    4 LE bytes path length
+    path bytes
+    Regular:   4 LE bytes mode + 8 LE bytes size + 64 ASCII sha256 hex
+    Symlink:   4 LE bytes target length + target bytes
+    Directory: 4 LE bytes mode
 
-staging.rs is the weakest because its visit() function has 7 distinct
-io::Error wrapper closures (one per fs call: read_dir, .map step,
-symlink_metadata, read_link, File::open, f.read, plus
-strip_prefix). Two new unit tests cover the most-reachable paths:
-unreadable_subdir_surfaces_as_staging_walk_error (chmod 000 a subdir,
-walk, assert StagingWalk { path: <unreadable> }) and
-non_utf8_filename_rejected_as_non_utf8_path (write a file with
-\\xFF\\xFE in its name, assert NonUtf8Path). Remaining uncovered
-paths: File::open and f.read failures (would need a file that opens
-but fails mid-read -- not worth a synthetic), and StagingEscapedRoot
-(strip_prefix never returns Err when visit() only descends from
-root -- defensive dead code we keep on purpose).
+Encoding is fixed by the function; the KAT test pins a known-answer
+sha256 for a synthetic 3-entry install (/usr dir 0755, /usr/bin dir
+0755, /usr/bin/greet regular 0755 size 6 sha256 \"hello\\n\"):
 
-Tests: 43 unit (2 new) + 7 real-kernel integration green, 1 #[ignore]
+  8ed1efa92e2f4770f34b1f0552c47cc3db1fdc5951a2af29f4a35288a54698b3
+
+Anyone running cargo test -p pkg-build on a different host will fail
+the KAT if the encoding or hashing path drifts. It is pub(crate) for
+now -- test-repro can lift it to a real public API when it lands.
+
+Five new unit tests (files_hash_*): determinism, order-independence,
+distinguishes-{path,mode,size,sha,target} across Regular and Symlink
+variants, distinguishes-variant-tag (Directory vs Symlink at same
+path), and the pinned three-entry KAT.
+
+cargo llvm-cov re-measured: 94.17% region / 92.78% function /
+94.46% line. All three above the >= 90% gate.
+
+Tests: 48 unit (5 new) + 7 real-kernel integration green, 1 #[ignore]
 (real_toolchain).
 
-2026-05-11: Per-phase fs_allow differentiation lands; staging is
-Install-only at the spec construction level (production-enforced
-when staging is outside /tmp).
-
-Blocker remains: pkg-sandbox SyscallProfile::Build is missing
-getrusage, which gcc 15 calls during compilation. Blocks
-real_toolchain_make_cc_install_pipeline and any future autotools /
-cmake / meson / cargo MVP test that drives cc through the sandbox.
+Blocker remains: pkg-sandbox SyscallProfile::Build missing getrusage
+blocks the cc-driven MVP shape.
 
 Not yet:
 - Mutation testing (cargo mutants) -- not yet measured.
 - pkg-sandbox getrusage gap closed -> flip the ignore + autotools /
   cmake / meson / cargo fixtures land.
-- test-repro wrapper (multi-host, multi-N, CI enforcement).
+- test-repro wrapper (multi-host, multi-N, CI enforcement; will
+  consume files_hash when promoted to public API).
 - Phase::Lua execution (pkg-lua progressing; still no Script API).
-- Pinned KAT sha256 over a canonical encoding of BuildOutput.files.
 """
 
 [blockers]

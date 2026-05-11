@@ -10,6 +10,56 @@ use crate::error::Error;
 
 const HASH_BUF_BYTES: usize = 64 * 1024;
 
+const FILE_ENTRY_TAG_REGULAR: u8 = 0;
+const FILE_ENTRY_TAG_SYMLINK: u8 = 1;
+const FILE_ENTRY_TAG_DIRECTORY: u8 = 2;
+
+/// SHA-256 over a canonical, platform-stable encoding of the file
+/// entries. Used as a cross-host reproducibility canary. The encoding
+/// is fixed by this function -- changing it breaks any pinned value
+/// in tests downstream.
+pub(crate) fn files_hash(files: &[FileEntry]) -> [u8; 32] {
+    let mut sorted: Vec<&FileEntry> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path().cmp(b.path()));
+
+    let mut hasher = Sha256::new();
+    let mut len_buf = [0u8; 4];
+    let mut len64_buf = [0u8; 8];
+    for entry in sorted {
+        match entry {
+            FileEntry::Regular(r) => {
+                hasher.update([FILE_ENTRY_TAG_REGULAR]);
+                len_buf.copy_from_slice(&(r.path.len() as u32).to_le_bytes());
+                hasher.update(len_buf);
+                hasher.update(r.path.as_bytes());
+                len_buf.copy_from_slice(&r.mode.to_le_bytes());
+                hasher.update(len_buf);
+                len64_buf.copy_from_slice(&r.size.to_le_bytes());
+                hasher.update(len64_buf);
+                hasher.update(r.sha256.as_bytes());
+            }
+            FileEntry::Symlink(s) => {
+                hasher.update([FILE_ENTRY_TAG_SYMLINK]);
+                len_buf.copy_from_slice(&(s.path.len() as u32).to_le_bytes());
+                hasher.update(len_buf);
+                hasher.update(s.path.as_bytes());
+                len_buf.copy_from_slice(&(s.target.len() as u32).to_le_bytes());
+                hasher.update(len_buf);
+                hasher.update(s.target.as_bytes());
+            }
+            FileEntry::Directory(d) => {
+                hasher.update([FILE_ENTRY_TAG_DIRECTORY]);
+                len_buf.copy_from_slice(&(d.path.len() as u32).to_le_bytes());
+                hasher.update(len_buf);
+                hasher.update(d.path.as_bytes());
+                len_buf.copy_from_slice(&d.mode.to_le_bytes());
+                hasher.update(len_buf);
+            }
+        }
+    }
+    hasher.finalize().into()
+}
+
 /// Deterministic walk of the staging tree.
 ///
 /// Returns a `Vec<FileEntry>` sorted by `path` so two byte-identical
@@ -244,6 +294,129 @@ mod tests {
             Err(Error::UnsupportedFileType { path, .. }) => assert_eq!(path, sock),
             other => panic!("expected UnsupportedFileType, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn files_hash_is_deterministic() {
+        let f1 = vec![
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr".into(),
+                mode: 0o755,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/x".into(),
+                mode: 0o755,
+                sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+                    .into(),
+                size: 6,
+            }),
+        ];
+        assert_eq!(files_hash(&f1), files_hash(&f1));
+    }
+
+    #[test]
+    fn files_hash_is_order_independent() {
+        let a = vec![
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr".into(),
+                mode: 0o755,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/x".into(),
+                mode: 0o755,
+                sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+                    .into(),
+                size: 6,
+            }),
+        ];
+        let mut b = a.clone();
+        b.reverse();
+        assert_eq!(files_hash(&a), files_hash(&b));
+    }
+
+    #[test]
+    fn files_hash_distinguishes_path_mode_size_sha_target() {
+        let base = vec![FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: "0".repeat(64),
+            size: 1,
+        })];
+        let mut changed_path = base.clone();
+        if let FileEntry::Regular(r) = &mut changed_path[0] {
+            r.path = "/b".into();
+        }
+        let mut changed_mode = base.clone();
+        if let FileEntry::Regular(r) = &mut changed_mode[0] {
+            r.mode = 0o755;
+        }
+        let mut changed_size = base.clone();
+        if let FileEntry::Regular(r) = &mut changed_size[0] {
+            r.size = 2;
+        }
+        let mut changed_sha = base.clone();
+        if let FileEntry::Regular(r) = &mut changed_sha[0] {
+            r.sha256 = "1".repeat(64);
+        }
+        let h_base = files_hash(&base);
+        assert_ne!(h_base, files_hash(&changed_path));
+        assert_ne!(h_base, files_hash(&changed_mode));
+        assert_ne!(h_base, files_hash(&changed_size));
+        assert_ne!(h_base, files_hash(&changed_sha));
+
+        let sym_a = vec![FileEntry::Symlink(SymlinkEntry {
+            path: "/l".into(),
+            target: "x".into(),
+        })];
+        let sym_b = vec![FileEntry::Symlink(SymlinkEntry {
+            path: "/l".into(),
+            target: "y".into(),
+        })];
+        assert_ne!(files_hash(&sym_a), files_hash(&sym_b));
+    }
+
+    #[test]
+    fn files_hash_distinguishes_variant_tag() {
+        // Same /a path; differ only in variant tag.
+        let dir = vec![FileEntry::Directory(DirectoryEntry {
+            path: "/a".into(),
+            mode: 0o644,
+        })];
+        let sym = vec![FileEntry::Symlink(SymlinkEntry {
+            path: "/a".into(),
+            target: "".into(),
+        })];
+        assert_ne!(files_hash(&dir), files_hash(&sym));
+    }
+
+    #[test]
+    fn files_hash_kat_three_entry_install() {
+        // Known-answer vector: /usr (dir 0755), /usr/bin (dir 0755),
+        // /usr/bin/greet (regular 0755, "hello\n" sha256, size 6).
+        // Pin lets cross-host runs catch encoding drift.
+        let files = vec![
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr".into(),
+                mode: 0o755,
+            }),
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr/bin".into(),
+                mode: 0o755,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/greet".into(),
+                mode: 0o755,
+                sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+                    .into(),
+                size: 6,
+            }),
+        ];
+        let h = files_hash(&files);
+        let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "8ed1efa92e2f4770f34b1f0552c47cc3db1fdc5951a2af29f4a35288a54698b3"
+        );
     }
 
     #[test]
