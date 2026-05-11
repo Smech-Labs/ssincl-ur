@@ -178,6 +178,146 @@ fn install_phase_populates_staging_and_walk_captures_it() {
 }
 
 #[test]
+fn lua_phase_runs_in_process_without_userns() {
+    // No skip_unless_userns!: Lua runs in-process, not under pkg-sandbox.
+    // pkg-lua opens the safe stdlib (base / coroutine / math / string /
+    // table / utf8); pcall / xpcall / print / load / loadfile / dofile
+    // are nil-stamped.
+    let staging = tempfile::tempdir().unwrap();
+    let source_tree = tempfile::tempdir().unwrap();
+    let plan = BuildPlan {
+        source_tree: source_tree.path().to_path_buf(),
+        phases: vec![Phase::Lua(pkg_build::LuaScript {
+            name: "compute".into(),
+            source: "local s = 0\n\
+                     for i = 1, 100 do s = s + i end\n\
+                     assert(s == 5050, string.format('sum %d != 5050', s))\n"
+                .into(),
+        })],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+    };
+    let out = run(plan, staging.path()).expect("lua phase should succeed");
+    assert!(out.files.is_empty());
+    assert!(
+        out.log
+            .windows(b"=== phase: lua (compute) ===\n".len())
+            .any(|w| w == b"=== phase: lua (compute) ===\n")
+    );
+}
+
+#[test]
+fn lua_phase_instruction_cap_terminates_infinite_loop() {
+    let staging = tempfile::tempdir().unwrap();
+    let source_tree = tempfile::tempdir().unwrap();
+    let plan = BuildPlan {
+        source_tree: source_tree.path().to_path_buf(),
+        phases: vec![Phase::Lua(pkg_build::LuaScript {
+            name: "looper".into(),
+            source: "while true do end\n".into(),
+        })],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+    };
+    match run(plan, staging.path()) {
+        Err(pkg_build::Error::LuaFailed {
+            script,
+            source: pkg_lua::Error::InstructionLimit,
+        }) => assert_eq!(script, "looper"),
+        other => panic!("expected LuaFailed(InstructionLimit), got {other:?}"),
+    }
+}
+
+#[test]
+fn lua_phase_runtime_error_surfaces() {
+    let staging = tempfile::tempdir().unwrap();
+    let source_tree = tempfile::tempdir().unwrap();
+    let plan = BuildPlan {
+        source_tree: source_tree.path().to_path_buf(),
+        phases: vec![Phase::Lua(pkg_build::LuaScript {
+            name: "boom".into(),
+            source: "error('explicit failure')\n".into(),
+        })],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+    };
+    match run(plan, staging.path()) {
+        Err(pkg_build::Error::LuaFailed {
+            script,
+            source: pkg_lua::Error::Runtime,
+        }) => assert_eq!(script, "boom"),
+        other => panic!("expected LuaFailed(Runtime) for 'boom', got {other:?}"),
+    }
+}
+
+#[test]
+fn lua_phase_cannot_call_pcall_or_loadfile() {
+    // pkg-lua's open_safe_stdlib nil-stamps these so a malicious script
+    // cannot swallow the instruction-cap error via pcall, and cannot
+    // reach the filesystem via loadfile / dofile / load. Calling a
+    // nil value surfaces as a runtime error.
+    for nilled in ["pcall", "xpcall", "load", "loadfile", "dofile", "print"] {
+        let staging = tempfile::tempdir().unwrap();
+        let source_tree = tempfile::tempdir().unwrap();
+        let plan = BuildPlan {
+            source_tree: source_tree.path().to_path_buf(),
+            phases: vec![Phase::Lua(pkg_build::LuaScript {
+                name: format!("call-{nilled}"),
+                source: format!("{nilled}()\n"),
+            })],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, staging.path()) {
+            Err(pkg_build::Error::LuaFailed {
+                source: pkg_lua::Error::Runtime,
+                ..
+            }) => {}
+            other => panic!("expected LuaFailed(Runtime) for {nilled}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn lua_phase_interleaves_with_install_phase() {
+    skip_unless_userns!();
+    let (_keep, source_tree, staging) = fresh_tree();
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Lua(pkg_build::LuaScript {
+                name: "pre".into(),
+                source: "assert(1 + 1 == 2)\n".into(),
+            }),
+            Phase::Install(Command::new("/usr/bin/sh").arg("-c").arg(
+                "umask 022 && \
+                 mkdir -p $DESTDIR/usr/bin && \
+                 printf 'after lua\\n' > $DESTDIR/usr/bin/probe",
+            )),
+            Phase::Lua(pkg_build::LuaScript {
+                name: "post".into(),
+                source: "local t = {}\n\
+                         for i = 1, 10 do t[i] = i end\n\
+                         assert(#t == 10)\n"
+                    .into(),
+            }),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = run(plan, &staging).unwrap();
+    let probe = out
+        .files
+        .iter()
+        .find_map(|e| match e {
+            pkg_format::FileEntry::Regular(r) if r.path == "/usr/bin/probe" => Some(r),
+            _ => None,
+        })
+        .expect("install phase between two lua phases must produce /usr/bin/probe");
+    assert_eq!(probe.size, 10);
+}
+
+#[test]
 fn pinned_files_hash_for_deterministic_install() {
     skip_unless_userns!();
     let (_keep, source_tree, staging) = fresh_tree();

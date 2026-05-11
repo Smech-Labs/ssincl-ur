@@ -6,11 +6,14 @@ use pkg_sandbox::{FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
 use crate::error::Error;
 use crate::output::{BuildOutput, EnvHash};
-use crate::plan::{BuildPlan, Phase};
+use crate::plan::{BuildPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
 use crate::uid::current_user_to_root;
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+const LUA_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
+const LUA_INSTRUCTION_CAP: u64 = 100_000_000;
 
 /// Execute a build plan against `staging`.
 ///
@@ -37,7 +40,13 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
     for phase in &plan.phases {
         let cmd = match phase {
             Phase::Configure(c) | Phase::Build(c) | Phase::Check(c) | Phase::Install(c) => c,
-            Phase::Lua(_) => return Err(Error::LuaUnimplemented),
+            Phase::Lua(script) => {
+                log.extend_from_slice(
+                    format!("=== phase: lua ({}) ===\n", script.name).as_bytes(),
+                );
+                run_lua_phase(script)?;
+                continue;
+            }
         };
         let phase_env = match phase {
             Phase::Install(_) => merge_env(
@@ -111,6 +120,26 @@ pub(crate) fn fs_allow_for_phase(
         rules.push(FsRule::new(staging, FsAccess::RW));
     }
     rules
+}
+
+fn run_lua_phase(script: &LuaScript) -> Result<(), Error> {
+    let mut sandbox = pkg_lua::LuaSandbox::create(LUA_MEMORY_CAP_BYTES, LUA_INSTRUCTION_CAP)
+        .map_err(|source| Error::LuaFailed {
+            script: script.name.clone(),
+            source,
+        })?;
+    sandbox
+        .open_safe_stdlib()
+        .map_err(|source| Error::LuaFailed {
+            script: script.name.clone(),
+            source,
+        })?;
+    sandbox
+        .run(&script.source)
+        .map_err(|source| Error::LuaFailed {
+            script: script.name.clone(),
+            source,
+        })
 }
 
 fn check_staging_empty(staging: &Path) -> Result<(), Error> {
@@ -287,21 +316,46 @@ mod tests {
     }
 
     #[test]
-    fn run_rejects_lua_phase_until_pkg_lua_lands() {
+    fn lua_only_plan_runs_in_process_no_sandbox_spawn() {
         use std::path::PathBuf;
         let staging = tempfile::tempdir().unwrap();
         let plan = BuildPlan {
             source_tree: PathBuf::from("/src"),
             phases: vec![Phase::Lua(LuaScript {
-                name: "n".into(),
-                source: "".into(),
+                name: "noop".into(),
+                source: "assert(1 + 2 == 3)\n".into(),
+            })],
+            env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, staging.path()).unwrap();
+        assert!(out.files.is_empty(), "Lua phase does not populate staging");
+        let banner = b"=== phase: lua (noop) ===\n";
+        assert!(
+            out.log.windows(banner.len()).any(|w| w == banner),
+            "log must record the Lua phase banner"
+        );
+    }
+
+    #[test]
+    fn lua_syntax_error_surfaces_as_lua_failed() {
+        use std::path::PathBuf;
+        let staging = tempfile::tempdir().unwrap();
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![Phase::Lua(LuaScript {
+                name: "bad".into(),
+                source: "local x =\n".into(),
             })],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
         };
         match run(plan, staging.path()) {
-            Err(Error::LuaUnimplemented) => {}
-            other => panic!("expected LuaUnimplemented, got {other:?}"),
+            Err(Error::LuaFailed {
+                script,
+                source: pkg_lua::Error::Syntax,
+            }) => assert_eq!(script, "bad"),
+            other => panic!("expected LuaFailed(Syntax) for 'bad', got {other:?}"),
         }
     }
 

@@ -31,8 +31,12 @@ pub enum Error {
     EnvOverridesReserved { key: String },
     #[error("plan.env must define SOURCE_DATE_EPOCH (reproducibility invariant)")]
     MissingSourceDateEpoch,
-    #[error("Phase::Lua is not implemented yet (pkg-lua is not ready)")]
-    LuaUnimplemented,
+    #[error("Phase::Lua {script:?} failed: {source}")]
+    LuaFailed {
+        script: String,
+        #[source]
+        source: pkg_lua::Error,
+    },
     #[error("sandbox launch failed: {0}")]
     SandboxLaunch(#[source] pkg_sandbox::Error),
     #[error("phase {phase} exited unsuccessfully: {status:?}")]

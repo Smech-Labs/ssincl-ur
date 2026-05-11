@@ -448,6 +448,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "pkg-format",
+ "pkg-lua",
  "pkg-sandbox",
  "sha2",
  "tempfile",
