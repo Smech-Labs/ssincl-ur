@@ -29,7 +29,9 @@
 //! sandbox-escape suite and the `HostApi` / `register` API are
 //! forthcoming -- see `docs/components/pkg-lua.md`.
 
+mod host_api;
 mod sandbox;
 mod sys;
 
-pub use sandbox::{Error, LuaSandbox};
+pub use host_api::HostApi;
+pub use sandbox::{Error, LuaContext, LuaSandbox};

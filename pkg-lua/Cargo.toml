@@ -11,6 +11,7 @@ links = "lua"
 [lib]
 
 [dependencies]
+pkg-format = { path = "../pkg-format" }
 thiserror = { workspace = true }
 
 [build-dependencies]

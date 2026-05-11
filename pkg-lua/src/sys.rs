@@ -62,6 +62,14 @@ pub const LUA_ERRSYNTAX: c_int = 3;
 pub const LUA_ERRMEM: c_int = 4;
 pub const LUA_MULTRET: c_int = -1;
 
+// Type tags returned by `lua_type` / `lua_getfield`.
+pub const LUA_TNONE: c_int = -1;
+pub const LUA_TNIL: c_int = 0;
+pub const LUA_TBOOLEAN: c_int = 1;
+pub const LUA_TNUMBER: c_int = 3;
+pub const LUA_TSTRING: c_int = 4;
+pub const LUA_TTABLE: c_int = 5;
+
 // `lua_sethook` mask bits. LUA_MASKCOUNT = (1 << LUA_HOOKCOUNT) = (1 << 3).
 pub const LUA_MASKCOUNT: c_int = 1 << 3;
 
@@ -83,9 +91,11 @@ unsafe extern "C" {
 
     pub fn lua_gettop(L: *mut lua_State) -> c_int;
     pub fn lua_settop(L: *mut lua_State, idx: c_int);
+    pub fn lua_type(L: *mut lua_State, idx: c_int) -> c_int;
     pub fn lua_tointegerx(L: *mut lua_State, idx: c_int, isnum: *mut c_int) -> lua_Integer;
     pub fn lua_tolstring(L: *mut lua_State, idx: c_int, len: *mut usize) -> *const c_char;
     pub fn lua_touserdata(L: *mut lua_State, idx: c_int) -> *mut c_void;
+    pub fn lua_next(L: *mut lua_State, idx: c_int) -> c_int;
 
     pub fn lua_pcallk(
         L: *mut lua_State,
@@ -100,11 +110,16 @@ unsafe extern "C" {
 
     pub fn lua_sethook(L: *mut lua_State, func: lua_Hook, mask: c_int, count: c_int);
     pub fn lua_pushnil(L: *mut lua_State);
+    pub fn lua_pushboolean(L: *mut lua_State, b: c_int);
     pub fn lua_pushinteger(L: *mut lua_State, n: lua_Integer);
     pub fn lua_pushlstring(L: *mut lua_State, s: *const c_char, len: usize) -> *const c_char;
     pub fn lua_pushlightuserdata(L: *mut lua_State, p: *mut c_void);
     pub fn lua_pushcclosure(L: *mut lua_State, fn_: lua_CFunction, n: c_int);
     pub fn lua_setglobal(L: *mut lua_State, name: *const c_char);
+    pub fn lua_createtable(L: *mut lua_State, narr: c_int, nrec: c_int);
+    pub fn lua_setfield(L: *mut lua_State, idx: c_int, k: *const c_char);
+    pub fn lua_getfield(L: *mut lua_State, idx: c_int, k: *const c_char) -> c_int;
+    pub fn lua_rawseti(L: *mut lua_State, idx: c_int, n: lua_Integer);
     pub fn lua_error(L: *mut lua_State) -> c_int;
 }
 

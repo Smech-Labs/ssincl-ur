@@ -496,6 +496,7 @@ name = "pkg-lua"
 version = "0.0.0"
 dependencies = [
  "cc",
+ "pkg-format",
  "thiserror 1.0.69",
 ]
 

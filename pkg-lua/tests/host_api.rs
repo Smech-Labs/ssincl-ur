@@ -1,0 +1,261 @@
+//! Integration tests for `LuaSandbox::install_host_api`.
+//!
+//! A `RecordingHost` impl captures every emit_* call and answers
+//! `source_tree` / `detected_systems` from a static fixture; each
+//! test drives a lua script that exercises one or more HostApi
+//! methods and asserts the captured shape on the Rust side.
+
+use pkg_format::{Deps, DirectoryEntry, FileEntry, ProvideAttrs, RegularFile, SymlinkEntry};
+use pkg_lua::{HostApi, LuaSandbox};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const ONE_MIB: usize = 1 << 20;
+const ONE_BILLION: u64 = 1 << 30;
+
+#[derive(Debug, Default)]
+struct RecordingHost {
+    fixture_tree: Vec<FileEntry>,
+    fixture_systems: Vec<String>,
+    warnings: Vec<String>,
+    licenses: Vec<(String, Vec<PathBuf>)>,
+    packages: Vec<(String, Vec<PathBuf>, Deps)>,
+}
+
+impl HostApi for RecordingHost {
+    fn source_tree(&self) -> Vec<FileEntry> {
+        self.fixture_tree.clone()
+    }
+    fn detected_systems(&self) -> Vec<String> {
+        self.fixture_systems.clone()
+    }
+    fn emit_package(&mut self, name: &str, files: &[PathBuf], deps: &Deps) {
+        self.packages.push((name.to_owned(), files.to_vec(), deps.clone()));
+    }
+    fn emit_warning(&mut self, msg: &str) {
+        self.warnings.push(msg.to_owned());
+    }
+    fn emit_license(&mut self, spdx: &str, files: &[PathBuf]) {
+        self.licenses.push((spdx.to_owned(), files.to_vec()));
+    }
+}
+
+fn fresh_sandbox(host: Rc<RefCell<RecordingHost>>) -> LuaSandbox {
+    let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+    sb.install_host_api(host).expect("install_host_api");
+    sb
+}
+
+#[test]
+fn emit_warning_round_trips_a_string() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run("emit_warning('something looks off')").unwrap();
+    assert_eq!(host.borrow().warnings, vec!["something looks off".to_string()]);
+}
+
+#[test]
+fn emit_warning_accepts_repeated_calls() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run(
+        "emit_warning('first')\n\
+         emit_warning('second')\n\
+         emit_warning('third')",
+    )
+    .unwrap();
+    assert_eq!(
+        host.borrow().warnings,
+        vec!["first".to_string(), "second".to_string(), "third".to_string()],
+    );
+}
+
+#[test]
+fn emit_license_round_trips_spdx_and_paths() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run("emit_license('Apache-2.0', {'/usr/share/doc/foo/LICENSE'})").unwrap();
+    sb.run(
+        "emit_license('MIT OR Apache-2.0', \
+            {'/usr/share/doc/bar/COPYING', '/usr/share/doc/bar/LICENSE-MIT'})",
+    )
+    .unwrap();
+    let h = host.borrow();
+    assert_eq!(h.licenses.len(), 2);
+    assert_eq!(h.licenses[0].0, "Apache-2.0");
+    assert_eq!(h.licenses[0].1, vec![PathBuf::from("/usr/share/doc/foo/LICENSE")]);
+    assert_eq!(h.licenses[1].0, "MIT OR Apache-2.0");
+    assert_eq!(
+        h.licenses[1].1,
+        vec![
+            PathBuf::from("/usr/share/doc/bar/COPYING"),
+            PathBuf::from("/usr/share/doc/bar/LICENSE-MIT"),
+        ],
+    );
+}
+
+#[test]
+fn emit_package_round_trips_name_files_and_full_deps() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run(
+        "emit_package('foo', \
+            {'/usr/bin/foo', '/usr/lib/libfoo.so.1'}, \
+            { \
+              requires = { ['bar/main'] = '>=1.2', ['libc/main'] = '*' }, \
+              provides = { ['foo/main'] = {} }, \
+              conflicts = { ['old-foo/main'] = '<2.0' } \
+            })",
+    )
+    .unwrap();
+    let h = host.borrow();
+    assert_eq!(h.packages.len(), 1);
+    let (name, files, deps) = &h.packages[0];
+    assert_eq!(name, "foo");
+    assert_eq!(
+        files,
+        &vec![PathBuf::from("/usr/bin/foo"), PathBuf::from("/usr/lib/libfoo.so.1")]
+    );
+    assert_eq!(deps.requires.get("bar/main").map(String::as_str), Some(">=1.2"));
+    assert_eq!(deps.requires.get("libc/main").map(String::as_str), Some("*"));
+    assert!(deps.provides.contains_key("foo/main"));
+    assert_eq!(deps.provides.get("foo/main"), Some(&ProvideAttrs::default()));
+    assert_eq!(deps.conflicts.get("old-foo/main").map(String::as_str), Some("<2.0"));
+}
+
+#[test]
+fn emit_package_treats_nil_deps_as_empty() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run("emit_package('foo', {'/usr/bin/foo'}, nil)").unwrap();
+    let h = host.borrow();
+    let (_, _, deps) = &h.packages[0];
+    assert!(deps.requires.is_empty());
+    assert!(deps.provides.is_empty());
+    assert!(deps.conflicts.is_empty());
+}
+
+#[test]
+fn emit_package_treats_missing_deps_subtables_as_empty() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    sb.run(
+        "emit_package('foo', {'/usr/bin/foo'}, \
+            { requires = { ['bar/main'] = '*' } })",
+    )
+    .unwrap();
+    let h = host.borrow();
+    let (_, _, deps) = &h.packages[0];
+    assert_eq!(deps.requires.len(), 1);
+    assert!(deps.provides.is_empty());
+    assert!(deps.conflicts.is_empty());
+}
+
+#[test]
+fn detected_systems_returns_a_sequence_of_strings() {
+    let host = Rc::new(RefCell::new(RecordingHost {
+        fixture_systems: vec!["autotools".into(), "cmake".into(), "pkgconfig".into()],
+        ..Default::default()
+    }));
+    let mut sb = fresh_sandbox(host.clone());
+    // Validate each element via direct indexing and length.
+    sb.run(
+        "local s = detected_systems()\n\
+         if #s ~= 3 then (nil)() end\n\
+         if s[1] ~= 'autotools' or s[2] ~= 'cmake' or s[3] ~= 'pkgconfig' then (nil)() end",
+    )
+    .expect("script should validate detected_systems shape");
+}
+
+#[test]
+fn source_tree_marshals_each_variant() {
+    let host = Rc::new(RefCell::new(RecordingHost {
+        fixture_tree: vec![
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/foo".into(),
+                mode: 0o755,
+                sha256: "abcd".repeat(16),
+                size: 4096,
+            }),
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/bin/foo-alias".into(),
+                target: "foo".into(),
+            }),
+            FileEntry::Directory(DirectoryEntry {
+                path: "/usr/share/foo".into(),
+                mode: 0o755,
+            }),
+        ],
+        ..Default::default()
+    }));
+    let mut sb = fresh_sandbox(host.clone());
+
+    sb.run(
+        "local t = source_tree()\n\
+         if #t ~= 3 then (nil)() end\n\
+         \n\
+         if t[1].type ~= 'regular' then (nil)() end\n\
+         if t[1].path ~= '/usr/bin/foo' then (nil)() end\n\
+         if t[1].mode ~= 493 then (nil)() end\n\
+         if t[1].size ~= 4096 then (nil)() end\n\
+         if string and t[1].sha256 == nil then (nil)() end\n\
+         \n\
+         if t[2].type ~= 'symlink' then (nil)() end\n\
+         if t[2].path ~= '/usr/bin/foo-alias' then (nil)() end\n\
+         if t[2].target ~= 'foo' then (nil)() end\n\
+         \n\
+         if t[3].type ~= 'directory' then (nil)() end\n\
+         if t[3].path ~= '/usr/share/foo' then (nil)() end\n\
+         if t[3].mode ~= 493 then (nil)() end",
+    )
+    .expect("script should validate source_tree shape");
+}
+
+#[test]
+fn emit_warning_rejects_non_string_with_a_runtime_error() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb.run("emit_warning({})").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().warnings.is_empty());
+}
+
+#[test]
+fn emit_license_rejects_non_table_files_with_a_runtime_error() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb.run("emit_license('MIT', '/just/a/string')").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().licenses.is_empty());
+}
+
+#[test]
+fn emit_package_rejects_non_string_element_in_files() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+    let err = sb.run("emit_package('foo', {'/a', 42, '/b'}, nil)").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+}
+
+#[test]
+fn host_state_is_observable_to_caller_after_run() {
+    // The whole point of the Rc<RefCell<_>> handle: the caller hands a
+    // clone to install_host_api, the script mutates host state via
+    // emit_*, and the caller reads it back through their clone.
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    {
+        let mut sb = fresh_sandbox(host.clone());
+        sb.run(
+            "emit_warning('w1')\n\
+             emit_warning('w2')\n\
+             emit_package('foo', {'/usr/bin/foo'}, nil)",
+        )
+        .unwrap();
+        // sb drops here
+    }
+    let h = host.borrow();
+    assert_eq!(h.warnings.len(), 2);
+    assert_eq!(h.packages.len(), 1);
+}

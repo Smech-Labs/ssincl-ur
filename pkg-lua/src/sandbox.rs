@@ -108,6 +108,38 @@ impl<'a> LuaContext<'a> {
     pub fn push_nil(&mut self) {
         unsafe { sys::lua_pushnil(self.state) };
     }
+
+    /// Push a boolean return value.
+    pub fn push_boolean(&mut self, b: bool) {
+        unsafe { sys::lua_pushboolean(self.state, b as c_int) };
+    }
+
+    /// Push a new empty table onto the stack. `array_hint` and
+    /// `record_hint` are advisory; lua uses them to pre-allocate the
+    /// array and hash parts. Pass `0` for either if unsure.
+    pub fn push_new_table(&mut self, array_hint: i32, record_hint: i32) {
+        unsafe { sys::lua_createtable(self.state, array_hint, record_hint) };
+    }
+
+    /// Pop the top of the stack and assign it to `table[name]`. The
+    /// table at `table_idx` stays on the stack.
+    pub fn set_field(&mut self, table_idx: i32, name: &std::ffi::CStr) {
+        unsafe { sys::lua_setfield(self.state, table_idx, name.as_ptr()) };
+    }
+
+    /// Pop the top of the stack and assign it to `table[n]` (without
+    /// running any metamethod). The table at `table_idx` stays on the
+    /// stack. `n` is 1-indexed per lua convention.
+    pub fn raw_seti(&mut self, table_idx: i32, n: i64) {
+        unsafe { sys::lua_rawseti(self.state, table_idx, n) };
+    }
+
+    /// Raw lua state pointer for crate-internal marshalling helpers.
+    /// Not part of the public API surface: external callers should
+    /// route through the typed `arg_*` / `push_*` methods.
+    pub(crate) fn state_ptr(&self) -> *mut sys::lua_State {
+        self.state
+    }
 }
 
 struct SandboxState {
