@@ -27,6 +27,7 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
     if !plan.env.iter().any(|(k, _)| k == SOURCE_DATE_EPOCH) {
         return Err(Error::MissingSourceDateEpoch);
     }
+    check_staging_empty(staging)?;
 
     let base = canonical_base_env();
     let combined = merge_env(&base, &plan.env);
@@ -110,6 +111,17 @@ pub(crate) fn fs_allow_for_phase(
         rules.push(FsRule::new(staging, FsAccess::RW));
     }
     rules
+}
+
+fn check_staging_empty(staging: &Path) -> Result<(), Error> {
+    let mut iter = std::fs::read_dir(staging).map_err(|source| Error::StagingWalk {
+        path: staging.to_path_buf(),
+        source,
+    })?;
+    if iter.next().is_some() {
+        return Err(Error::StagingNotEmpty(staging.to_path_buf()));
+    }
+    Ok(())
 }
 
 pub(crate) fn effective_net_for_phase(phase: &Phase, plan_net: NetMode) -> NetMode {
@@ -219,6 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn check_staging_empty_passes_on_empty_dir() {
+        let d = tempfile::tempdir().unwrap();
+        check_staging_empty(d.path()).unwrap();
+    }
+
+    #[test]
+    fn check_staging_empty_rejects_non_empty_dir() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("x"), b"").unwrap();
+        match check_staging_empty(d.path()) {
+            Err(Error::StagingNotEmpty(got)) => assert_eq!(got, d.path()),
+            other => panic!("expected StagingNotEmpty, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_staging_empty_missing_dir_is_staging_walk_error() {
+        let p = std::path::Path::new("/nonexistent/staging/path");
+        match check_staging_empty(p) {
+            Err(Error::StagingWalk { path, .. }) => assert_eq!(path, p),
+            other => panic!("expected StagingWalk, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn run_rejects_relative_staging() {
         use std::path::PathBuf;
         let plan = BuildPlan {
@@ -236,13 +273,14 @@ mod tests {
     #[test]
     fn run_rejects_missing_source_date_epoch() {
         use std::path::PathBuf;
+        let staging = tempfile::tempdir().unwrap();
         let plan = BuildPlan {
             source_tree: PathBuf::from("/src"),
             phases: vec![Phase::Build(c())],
             env: vec![],
             net: NetMode::None,
         };
-        match run(plan, Path::new("/staging")) {
+        match run(plan, staging.path()) {
             Err(Error::MissingSourceDateEpoch) => {}
             other => panic!("expected MissingSourceDateEpoch, got {other:?}"),
         }
@@ -251,6 +289,7 @@ mod tests {
     #[test]
     fn run_rejects_lua_phase_until_pkg_lua_lands() {
         use std::path::PathBuf;
+        let staging = tempfile::tempdir().unwrap();
         let plan = BuildPlan {
             source_tree: PathBuf::from("/src"),
             phases: vec![Phase::Lua(LuaScript {
@@ -260,7 +299,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
         };
-        match run(plan, Path::new("/staging")) {
+        match run(plan, staging.path()) {
             Err(Error::LuaUnimplemented) => {}
             other => panic!("expected LuaUnimplemented, got {other:?}"),
         }
@@ -269,15 +308,33 @@ mod tests {
     #[test]
     fn run_propagates_plan_validate_error() {
         use std::path::PathBuf;
+        let staging = tempfile::tempdir().unwrap();
         let plan = BuildPlan {
             source_tree: PathBuf::from("/src"),
             phases: vec![],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
         };
-        match run(plan, Path::new("/staging")) {
+        match run(plan, staging.path()) {
             Err(Error::EmptyPhases) => {}
             other => panic!("expected EmptyPhases, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_rejects_non_empty_staging() {
+        use std::path::PathBuf;
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::write(staging.path().join("leftover"), b"stale").unwrap();
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![Phase::Build(c())],
+            env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, staging.path()) {
+            Err(Error::StagingNotEmpty(got)) => assert_eq!(got, staging.path()),
+            other => panic!("expected StagingNotEmpty, got {other:?}"),
         }
     }
 }

@@ -1,49 +1,59 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 70
+progress_pct = 80
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: files_hash() canonical encoding lands as the seed for
-cross-host reproducibility drift detection.
+2026-05-11: Mutation kill rate measured + the spec's
+\"staging is empty before first phase\" invariant lands as a static
+runtime check.
 
-pub(crate) files_hash(&[FileEntry]) -> [u8; 32] hashes a deterministic
-byte stream over sorted file entries:
+cargo mutants -p pkg-build (locally, on Fedora 43 + rustup-managed
+stable + cargo-mutants 25.x):
 
-  for each FileEntry (sorted by path):
-    1 byte tag (0=Regular, 1=Symlink, 2=Directory)
-    4 LE bytes path length
-    path bytes
-    Regular:   4 LE bytes mode + 8 LE bytes size + 64 ASCII sha256 hex
-    Symlink:   4 LE bytes target length + target bytes
-    Directory: 4 LE bytes mode
+  54 mutants, 28s wallclock
+  48 caught + 2 missed + 4 unviable -> 96% kill rate (>= 80% gate)
 
-Encoding is fixed by the function; the KAT test pins a known-answer
-sha256 for a synthetic 3-entry install (/usr dir 0755, /usr/bin dir
-0755, /usr/bin/greet regular 0755 size 6 sha256 \"hello\\n\"):
+The two unkilled mutants are constants with no observable effect
+through the public surface, mirroring the pkg-format pattern:
 
-  8ed1efa92e2f4770f34b1f0552c47cc3db1fdc5951a2af29f4a35288a54698b3
+  src/run.rs:13     PHASE_TIMEOUT = Duration::from_secs(30 * 60)
+  src/staging.rs:11 HASH_BUF_BYTES = 64 * 1024
 
-Anyone running cargo test -p pkg-build on a different host will fail
-the KAT if the encoding or hashing path drifts. It is pub(crate) for
-now -- test-repro can lift it to a real public API when it lands.
+Mutating * to + (1800s -> 90s, 65536B -> 1088B) still satisfies every
+behavioural test: no test pins the exact timeout, and the hash
+buffer size affects throughput not correctness. The pattern is the
+same one pkg-format documented in its STATUS notes -- defensive /
+optimization constants where killing the mutant would require tests
+that just re-state the constant.
 
-Five new unit tests (files_hash_*): determinism, order-independence,
-distinguishes-{path,mode,size,sha,target} across Regular and Symlink
-variants, distinguishes-variant-tag (Directory vs Symlink at same
-path), and the pinned three-entry KAT.
+Error::StagingNotEmpty added; run() now checks (after plan validate
++ absolute-staging + SOURCE_DATE_EPOCH but before phase iteration)
+that staging contains no entries, per the spec's \"Staging directory
+is empty before first phase\" invariant. read_dir on a missing
+staging path surfaces as Error::StagingWalk (already wired). Four
+new unit tests:
+  - check_staging_empty_passes_on_empty_dir
+  - check_staging_empty_rejects_non_empty_dir
+  - check_staging_empty_missing_dir_is_staging_walk_error
+  - run_rejects_non_empty_staging (full run() entry point)
 
-cargo llvm-cov re-measured: 94.17% region / 92.78% function /
-94.46% line. All three above the >= 90% gate.
+Existing run-time-guard unit tests that previously passed a fake
+/staging path now use tempfile::tempdir() (the new check would
+otherwise StagingWalk on the non-existent path before reaching the
+guard under test).
 
-Tests: 48 unit (5 new) + 7 real-kernel integration green, 1 #[ignore]
-(real_toolchain).
+Coverage re-measured after the additions:
+  TOTAL 94.06% region / 93.20% function / 94.41% line. All three
+  above the >= 90% gate.
+
+Tests: 52 unit (4 new) + 7 real-kernel integration green, 1
+#[ignore] (real_toolchain).
 
 Blocker remains: pkg-sandbox SyscallProfile::Build missing getrusage
 blocks the cc-driven MVP shape.
 
 Not yet:
-- Mutation testing (cargo mutants) -- not yet measured.
 - pkg-sandbox getrusage gap closed -> flip the ignore + autotools /
   cmake / meson / cargo fixtures land.
 - test-repro wrapper (multi-host, multi-N, CI enforcement; will

@@ -17,6 +17,8 @@ pub enum Error {
     SourceTreeNotAbsolute(PathBuf),
     #[error("staging must be an absolute path, got {0:?}")]
     StagingNotAbsolute(PathBuf),
+    #[error("staging directory {0:?} must be empty before the first phase runs")]
+    StagingNotEmpty(PathBuf),
     #[error("env entry at index {index} has an empty key")]
     EnvKeyEmpty { index: usize },
     #[error("env key {key:?} contains '=' or NUL")]
