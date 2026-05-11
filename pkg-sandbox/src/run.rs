@@ -14,10 +14,16 @@
 //! seccomp filter cannot weaken what landlock already locked down.
 //!
 //! stdin is wired to /dev/null; stdout and stderr are piped and drained
-//! into `Vec<u8>` by per-pipe reader threads. Concurrent drainers are
-//! required: pipe buffers are bounded (~64 KiB on Linux), so a child that
-//! writes more than that and a parent that only reads at the end would
-//! deadlock against the try_wait loop.
+//! by per-pipe reader threads that write into caller-supplied sinks (any
+//! `Write + Send + 'static`). Concurrent drainers are required: pipe
+//! buffers are bounded (~64 KiB on Linux), so a child that writes more
+//! than that and a parent that only reads at the end would deadlock
+//! against the try_wait loop. `spawn_command` retains the buffered
+//! `Output { stdout, stderr }` shape by funnelling the drainer into a
+//! `SharedBuf` sink; `spawn_command_streaming` accepts arbitrary sinks
+//! so callers like pkg-build can stream tens of megabytes of compiler
+//! output to disk or to a log multiplexer without buffering it all in
+//! RAM and without waiting for child exit to see the first byte.
 //!
 //! Multi-range uid/gid maps require `newuidmap`/`newgidmap` setuid helpers
 //! (or CAP_SETUID), which is out of scope for this slice. We accept only
@@ -31,10 +37,11 @@
 
 #![allow(unsafe_code)]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -103,6 +110,41 @@ impl Output {
 }
 
 pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
+    let stdout_arc = Arc::new(Mutex::new(Vec::new()));
+    let stderr_arc = Arc::new(Mutex::new(Vec::new()));
+    let status = spawn_command_streaming(
+        spec,
+        cmd,
+        SharedBuf(Arc::clone(&stdout_arc)),
+        SharedBuf(Arc::clone(&stderr_arc)),
+    )?;
+    let stdout = take_shared_buf(stdout_arc)?;
+    let stderr = take_shared_buf(stderr_arc)?;
+    Ok(Output { status, stdout, stderr })
+}
+
+/// Like `spawn_command` but pipes child stdout/stderr into caller-supplied
+/// sinks instead of buffering them into `Output`. Useful for build phases
+/// that emit massive logs (compilers, linkers) where buffering hundreds of
+/// megabytes in RAM is wasteful and where the caller wants to see bytes
+/// as they're produced -- not after the child exits.
+///
+/// The sinks are `Write + Send + 'static` -- ownership moves into the
+/// drainer threads, which write each chunk as it arrives and exit when
+/// the child closes its end of the pipe. Sink write errors are absorbed
+/// silently: once a sink errors, the drainer keeps reading from the pipe
+/// to prevent a full pipe buffer from blocking the child, but stops
+/// pushing to the (now-poisoned) sink.
+pub fn spawn_command_streaming<W1, W2>(
+    spec: SandboxSpec,
+    cmd: Command,
+    stdout_sink: W1,
+    stderr_sink: W2,
+) -> Result<ExitStatus, Error>
+where
+    W1: Write + Send + 'static,
+    W2: Write + Send + 'static,
+{
     spec.validate()?;
     if spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1 {
         return Err(Error::MultiRangeMapUnsupported);
@@ -141,9 +183,16 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
     // more than the pipe buffer (~64 KiB on Linux) and we only read at the
     // end, the child blocks on write -- which would deadlock against our
     // try_wait loop. Concurrent drainers prevent that and also let us
-    // capture whatever bytes the child managed to emit before SIGKILL.
-    let stdout_thread = child.stdout.take().map(spawn_drainer);
-    let stderr_thread = child.stderr.take().map(spawn_drainer);
+    // forward bytes (or absorb them, if the sink died) until the child
+    // closes its end of the pipe.
+    let stdout_thread = child
+        .stdout
+        .take()
+        .map(|r| spawn_pipe_drainer(r, stdout_sink));
+    let stderr_thread = child
+        .stderr
+        .take()
+        .map(|r| spawn_pipe_drainer(r, stderr_sink));
 
     let start = Instant::now();
     let (status, timed_out) = loop {
@@ -163,32 +212,70 @@ pub fn spawn_command(spec: SandboxSpec, cmd: Command) -> Result<Output, Error> {
         thread::sleep(Duration::from_millis(20));
     };
 
-    let stdout = join_drainer(stdout_thread);
-    let stderr = join_drainer(stderr_thread);
+    join_drainer(stdout_thread);
+    join_drainer(stderr_thread);
 
-    Ok(Output {
-        status: ExitStatus {
-            code: status.code(),
-            signal: status.signal(),
-            timed_out,
-        },
-        stdout,
-        stderr,
+    Ok(ExitStatus {
+        code: status.code(),
+        signal: status.signal(),
+        timed_out,
     })
 }
 
-fn spawn_drainer<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<Vec<u8>> {
+/// `Write` adapter that funnels bytes into a shared `Vec<u8>` so the
+/// buffered `spawn_command` entry point can reuse the streaming machinery.
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+impl Write for SharedBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("output buffer mutex poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn take_shared_buf(arc: Arc<Mutex<Vec<u8>>>) -> Result<Vec<u8>, Error> {
+    Arc::try_unwrap(arc)
+        .map_err(|_| Error::Wait(std::io::Error::other("output drainer still holds buffer")))?
+        .into_inner()
+        .map_err(|_| Error::Wait(std::io::Error::other("output buffer mutex poisoned")))
+}
+
+fn spawn_pipe_drainer<R, W>(mut reader: R, mut sink: W) -> thread::JoinHandle<()>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
     thread::spawn(move || {
-        let mut buf = Vec::new();
-        // Errors here mean the pipe was severed mid-read; whatever bytes
-        // we got are still meaningful, so return what we have.
-        let _ = reader.read_to_end(&mut buf);
-        buf
+        let mut buf = [0u8; 8192];
+        let mut sink_alive = true;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if sink_alive && sink.write_all(&buf[..n]).is_err() {
+                        // The sink errored. Keep draining the pipe so the
+                        // child doesn't block on a full pipe buffer, but
+                        // don't write to the (poisoned) sink again.
+                        sink_alive = false;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
     })
 }
 
-fn join_drainer(handle: Option<thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    handle.and_then(|h| h.join().ok()).unwrap_or_default()
+fn join_drainer(handle: Option<thread::JoinHandle<()>>) {
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
 }
 
 fn format_idmap(ranges: &[IdRange]) -> String {

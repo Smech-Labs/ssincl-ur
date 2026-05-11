@@ -27,5 +27,5 @@ mod seccomp_apply;
 mod spec;
 
 pub use error::Error;
-pub use run::{Command, ExitStatus, Output, spawn_command};
+pub use run::{Command, ExitStatus, Output, spawn_command, spawn_command_streaming};
 pub use spec::{FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap};
