@@ -145,6 +145,31 @@ fn install_phase_populates_staging_and_walk_captures_it() {
 }
 
 #[test]
+fn pinned_files_hash_for_deterministic_install() {
+    skip_unless_userns!();
+    let (_keep, source_tree, staging) = fresh_tree();
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![Phase::Install(Command::new("/usr/bin/sh").arg("-c").arg(
+            "umask 022 && \
+             mkdir -p $DESTDIR/usr/bin && \
+             printf 'fixed content\\n' > $DESTDIR/usr/bin/tool && \
+             chmod 0755 $DESTDIR/usr/bin/tool",
+        ))],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = run(plan, &staging).unwrap();
+    let hex: String = out.files_hash().iter().map(|b| format!("{b:02x}")).collect();
+    // Cross-host reproducibility canary: any drift in encoding, walk
+    // semantics, mode masking, or content hashing will surface here.
+    assert_eq!(
+        hex,
+        "9eaf6243b06a4d05646ef2b3aa7a90199876c31bb180fbc03d1441ab330e09a8"
+    );
+}
+
+#[test]
 fn reproducibility_gate_n_3_with_explicit_umask() {
     skip_unless_userns!();
 
