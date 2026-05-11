@@ -44,12 +44,7 @@ fn run_patch(entry: &PatchEntry, source_tree: &Path, reverse: bool) -> Result<()
     let output = cmd.output().map_err(Error::Spawn)?;
     if !output.status.success() {
         let mut diag = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !output.stdout.is_empty() {
-            if !diag.is_empty() {
-                diag.push('\n');
-            }
-            diag.push_str(&String::from_utf8_lossy(&output.stdout));
-        }
+        diag.push_str(&String::from_utf8_lossy(&output.stdout));
         return Err(Error::PatchFailed {
             file: entry.file.clone(),
             code: output.status.code(),

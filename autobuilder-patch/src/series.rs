@@ -11,11 +11,10 @@ pub fn parse_series(series_file: &Path) -> Result<PatchSeries, Error> {
         path: series_file.to_path_buf(),
         source,
     })?;
-    if let Some(parent) = series_file.parent() {
-        for entry in &mut series.patches {
-            if entry.file.is_relative() {
-                entry.file = parent.join(&entry.file);
-            }
+    let parent = series_file.parent().unwrap_or(Path::new(""));
+    for entry in &mut series.patches {
+        if entry.file.is_relative() {
+            entry.file = parent.join(&entry.file);
         }
     }
     Ok(series)
