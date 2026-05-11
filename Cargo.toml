@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["autobuilder-classify", "autobuilder-patch", "compose-core", "pkg-build", "pkg-format", "pkg-gc", "pkg-install", "pkg-lua", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "test-vm", "triggers-core", "triggers-runner"]
+members = ["autobuilder-classify", "autobuilder-license", "autobuilder-patch", "compose-core", "pkg-build", "pkg-format", "pkg-gc", "pkg-install", "pkg-lua", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tuf", "test-vm", "triggers-core", "triggers-runner"]
 
 [workspace.package]
 version = "0.0.0"
