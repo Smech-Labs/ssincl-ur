@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+mod corpus;
 mod store;
 
 pub use store::{Store, builtin_store};
