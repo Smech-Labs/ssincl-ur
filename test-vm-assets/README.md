@@ -21,10 +21,10 @@ test-vm-assets/
 
 ## Artifact list
 
-| Name                  | Format | Status      | Notes                                |
-|-----------------------|--------|-------------|--------------------------------------|
-| fedora-x86_64-qcow2   | qcow2  | not started | First milestone.                     |
-| fedora-aarch64-qcow2  | qcow2  | not started | Second milestone.                    |
+| Name                  | Format | Status         | Notes                                                       |
+|-----------------------|--------|----------------|-------------------------------------------------------------|
+| fedora-x86_64-qcow2   | qcow2  | implementation | Boots; sshd-ready ~9 s on KVM; reproducibility not yet met. |
+| fedora-aarch64-qcow2  | qcow2  | not started    | Second milestone.                                           |
 
 ## Building
 

@@ -1,0 +1,7 @@
+# Override Fedora's stock presets for this test fixture.
+# Loaded before the distribution defaults under /usr/lib/.
+
+enable systemd-networkd.service
+enable systemd-networkd.socket
+enable systemd-resolved.service
+enable sshd.service
