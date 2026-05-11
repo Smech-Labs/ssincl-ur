@@ -1,10 +1,36 @@
-phase = "design"
+phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-11"
+notes = """
+2026-05-11: Crate scaffolded. Public types in place per the spec's API
+surface: BuildPlan, Phase (Configure/Build/Check/Install/Lua), LuaScript
+(placeholder until pkg-lua lands), BuildOutput, EnvHash, Error.
+
+Command and NetMode are re-exported from pkg-sandbox rather than
+duplicated. pkg-sandbox is api_stable = false today (95% / triad
+complete) -- accepted churn; pkg-build will track any rename.
+
+LuaScript is a local placeholder { name, source }. When pkg-lua exists
+this becomes a re-export of pkg_lua::Script.
+
+Validation lands: empty phases, relative source_tree, empty program in
+a command phase, malformed env (empty key, key with '=' or NUL, value
+with NUL, duplicate key). Twelve unit tests in src/plan.rs.
+
+run() is not implemented yet. The plan is to wire it phase-by-phase
+through pkg_sandbox::spawn_command_streaming so build logs go to a
+caller-provided sink rather than buffering in RAM. The
+reproducibility-as-CI-gate harness (test-repro) goes in lockstep with
+the first integration test that actually compiles something.
+
+Not in this commit: run(), env canonicalization
+(SOURCE_DATE_EPOCH/LANG=C.UTF-8), per-phase NetMode tightening, staging
+directory hashing, FileEntry emission, EnvHash composition, log
+capture, sandbox profile per phase, reproducibility integration test.
+"""
 
 [blockers]
-internal = []
+internal = ["pkg-lua (needed before LuaScript stops being a placeholder; Phase::Lua is the spec's escape hatch and an MVP acceptance criterion)"]
 external = []

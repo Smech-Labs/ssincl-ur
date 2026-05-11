@@ -424,6 +424,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-build"
+version = "0.0.0"
+dependencies = [
+ "pkg-format",
+ "pkg-sandbox",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
