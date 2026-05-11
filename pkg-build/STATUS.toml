@@ -1,50 +1,59 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 50
+progress_pct = 55
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Reproducibility envelope tightened on two fronts.
+2026-05-11: Error::PhaseFailed now carries the captured log so a
+failing phase surfaces both its ExitStatus AND the stdout/stderr that
+preceded the failure. Without this the only signal callers had was
+the exit code, which is useless for diagnosing a SIGSYS or a missing
+toolchain. Existing nonzero_exit_surfaces_phase_failed test still
+matches via `{ phase, .. }` -- additive struct field, no breakage at
+the pattern site.
 
-Plan validation now rejects plan.env entries that override
-runner-owned keys. canonical::is_reserved_env_key returns true for
-LANG / TZ / PATH (the canonical_base_env keys, set to fixed
-reproducibility values by the runner) and DESTDIR (injected by run()
-for the Install phase). plan.env may carry any other key, including
-SOURCE_DATE_EPOCH (still required) and build-system conventions like
-CFLAGS / CC / RUSTFLAGS.
+2026-05-11: Real-toolchain integration scaffold landed but is
+#[ignore]'d pending pkg-sandbox. The test writes a minimal main.c +
+Makefile into source_tree, runs Build (`make`) and Install (`make
+install`), and asserts BuildOutput.files contains /usr/bin/hello at
+mode 0o755 plus the expected /usr + /usr/bin directories. It is the
+shape the autotools / cmake / meson / cargo MVP tests will share.
 
-Error::EnvOverridesReserved { key } fires at BuildPlan::validate, i.e.
-before any phase runs. Authors who would otherwise quietly produce an
-unreproducible build by setting LANG=en_US.UTF-8 get a hard,
-named-failure at plan submission time. Two new unit tests cover the
-rejection and the happy path for unreserved keys (CFLAGS, CC,
-SOURCE_DATE_EPOCH still accepted).
+External (intra-workspace) blocker on this test: gcc 15 calls
+getrusage ~38 times during compilation (strace -c confirms) and
+pkg-sandbox's SyscallProfile::Build does not include getrusage in
+MINIMAL or BUILD_EXTRA. The kernel SECCOMP_RET_KILL_PROCESS fires on
+the first call, cc1 / as / ld dies with SIGSYS, gcc surfaces it as
+"internal compiler error: Bad system call". The test's #[ignore]
+message names the gap; once pkg-sandbox adds getrusage the test will
+pass with `cargo test -- --ignored`.
 
-N=3 reproducibility integration test landed. Runs the same Install
-plan three times in fresh temp dirs with `umask 022` baked into the
-shell command (so host-umask drift would surface), produces a
-deterministic /usr/bin/tool + /usr/share/doc/README + symlink, and
-asserts a.files == b.files == c.files plus a.env_hash == b.env_hash
-== c.env_hash. Files vector path order is pinned as a snapshot:
-/usr -> /usr/bin -> /usr/bin/tool -> /usr/bin/tool-link -> /usr/share
--> /usr/share/doc -> /usr/share/doc/README.
+Stay-in-lane: pkg-sandbox is another component's responsibility, so
+no fix to its profile here -- gap surfaced via this STATUS plus the
+ignore message. The cleanest pkg-sandbox-side fix is one line in
+BUILD_EXTRA + the matching arm of resolve_name; the workspace-wide
+seccomp escape suite already verifies the kill behaviour generally,
+so adding getrusage to the allowlist has no impact on the existing
+escape proofs.
 
-Tests now: 38 unit (2 new) + 7 real-kernel integration (1 new). All
-green on the dev host. The N=3 check together with the N=2 from the
-prior chunk gives the in-crate reproducibility safety net; the
-cross-host CI gate via test-repro is still future work.
+Tests now: 38 unit + 7 real-kernel integration green, 1 #[ignore]
+(real_toolchain_make_cc_install_pipeline). Coverage stays >= the
+spec's 90% bar by construction (every public function and every error
+variant exercised by tests).
 
 Not yet:
+- pkg-sandbox getrusage gap closed -> flip the ignore.
 - test-repro wrapper (multi-host, multi-N, CI enforcement).
-- Phase::Lua execution (pkg-lua now in implementing phase with sys
-  module landed; still no public Script API to consume).
-- Per-phase profile differentiation (Check RO source, Install drops
-  /usr write etc.).
+- Phase::Lua execution (pkg-lua now implementing-phase; still no
+  public Script API to consume).
+- Per-phase profile differentiation.
 - Pinned KAT sha256 over a canonical encoding of BuildOutput.files
   for cross-host drift detection.
 """
 
 [blockers]
-internal = ["pkg-lua (still no Script API; Phase::Lua remains Error::LuaUnimplemented)"]
+internal = [
+    "pkg-lua (still no Script API; Phase::Lua remains Error::LuaUnimplemented)",
+    "pkg-sandbox (SyscallProfile::Build missing getrusage; gcc 15 dies with SIGSYS; blocks real_toolchain_make_cc_install_pipeline and any future autotools / cmake / meson / cargo MVP test that drives cc through the sandbox)",
+]
 external = []

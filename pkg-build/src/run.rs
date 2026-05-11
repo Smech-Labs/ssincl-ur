@@ -54,6 +54,7 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             return Err(Error::PhaseFailed {
                 phase: phase.name(),
                 status: out.status,
+                log,
             });
         }
     }

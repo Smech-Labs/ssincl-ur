@@ -228,6 +228,86 @@ fn back_to_back_install_runs_byte_compare_files_and_env_hash() {
     assert_eq!(a.files, b.files, "files vector must be byte-identical");
 }
 
+// Blocked on pkg-sandbox: SyscallProfile::Build is missing getrusage,
+// which gcc 15 calls ~38 times during compilation. cc dies with
+// SIGSYS ("internal compiler error: Bad system call") on the first
+// getrusage in the spawned cc1 / as / ld. Run with `--ignored` once
+// pkg-sandbox adds getrusage to Minimal or BUILD_EXTRA (or otherwise
+// widens Build for native compilers).
+#[test]
+#[ignore = "pkg-sandbox SyscallProfile::Build missing getrusage; surfaced in pkg-build STATUS"]
+fn real_toolchain_make_cc_install_pipeline() {
+    skip_unless_userns!();
+    if !std::path::Path::new("/usr/bin/make").exists()
+        || !std::path::Path::new("/usr/bin/cc").exists()
+    {
+        eprintln!("skipping: /usr/bin/make or /usr/bin/cc not present");
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(
+        source_tree.join("main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source_tree.join("Makefile"),
+        "all: hello\n\
+         \n\
+         hello: main.c\n\
+         \tcc -O2 -o hello main.c\n\
+         \n\
+         install:\n\
+         \tinstall -D -m 0755 hello $(DESTDIR)/usr/bin/hello\n\
+         \n\
+         .PHONY: all install\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Build(Command::new("/usr/bin/make")),
+            Phase::Install(Command::new("/usr/bin/make").arg("install")),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = match run(plan, &staging) {
+        Ok(out) => out,
+        Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
+            panic!(
+                "phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(&log)
+            );
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    };
+
+    let hello = out
+        .files
+        .iter()
+        .find_map(|e| match e {
+            pkg_format::FileEntry::Regular(r) if r.path == "/usr/bin/hello" => Some(r),
+            _ => None,
+        })
+        .expect("staged /usr/bin/hello");
+    assert_eq!(hello.mode, 0o755);
+    assert!(hello.size > 0, "compiled binary should not be empty");
+    assert_eq!(hello.sha256.len(), 64);
+
+    let dirs: Vec<&str> = out
+        .files
+        .iter()
+        .filter_map(|e| match e {
+            pkg_format::FileEntry::Directory(d) => Some(d.path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dirs, vec!["/usr", "/usr/bin"]);
+}
+
 #[test]
 fn env_hash_is_stable_across_back_to_back_runs() {
     skip_unless_userns!();

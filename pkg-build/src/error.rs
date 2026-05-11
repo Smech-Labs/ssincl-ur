@@ -37,6 +37,7 @@ pub enum Error {
     PhaseFailed {
         phase: &'static str,
         status: ExitStatus,
+        log: Vec<u8>,
     },
     #[error("staging walk failed at {path:?}: {source}")]
     StagingWalk {
