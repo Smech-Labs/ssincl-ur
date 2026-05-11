@@ -1,25 +1,99 @@
-phase = "scaffolded"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
-progress_pct = 10
+progress_pct = 100
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Crate scaffolded. Cargo.toml carries a temporary [workspace]
-block so it builds in isolation; the block is removed in a separate commit
-before this crate joins the root workspace members array.
+2026-05-11: MVP gates met locally; ready to join the workspace.
 
-Public API stubbed: detect(source_tree) -> Result<LicenseReport, Error>;
+Public API: detect(source_tree) -> Result<LicenseReport, Error>;
+detect_with_store(source_tree, &Store) for injected corpora;
 LicenseReport { aggregate, per_file, conflicts, low_confidence };
-SpdxExpression(String) wrapping the validated SPDX form;
-Conflict { a, b, reason }; Store + builtin_store(). detect() currently
-returns a NOASSERTION aggregate placeholder.
+SpdxExpression(String) wrapping a validated SPDX form;
+Conflict { a, b, reason }; Store + builtin_store(); aggregate_spdx,
+find_conflicts; constants HIGH_CONFIDENCE (0.9), LOW_CONFIDENCE (0.5),
+MAX_FILE_BYTES (1 MiB).
 
-Dependencies: askalono 0.5 (with `spdx` feature), spdx 0.13 (EmbarkStudios)
-for expression parse/validate, walkdir for tree traversal, thiserror via
-workspace.
+Detection walks source_tree with walkdir (sort_by_file_name for
+deterministic iteration). Candidate recognition is filename-based:
+the stem root (before the first '.' or '-') must be in
+{license, licence, copying, copyright, notice}, OR the path must
+include a 'licenses/' component; in either case any extension on a
+small binary-types denylist (gz, tar, zip, png, json, ...) excludes
+the file. Read errors of ErrorKind::InvalidData are treated as
+not-a-license; files > MAX_FILE_BYTES are skipped.
 
-License-template corpus is plain text under licenses/<spdx-id>.txt --
-not committed yet; lands with the detect() implementation.
+Aggregation is conservative: distinct SPDX ids are alphabetically
+sorted and AND-joined; the empty input returns NOASSERTION; a single
+id passes through unchanged. find_conflicts surfaces a small,
+hand-curated table (Apache-2.0 vs GPL-2.0-only / GPL-2.0-or-later,
+GPL-3.0-only vs LGPL-2.1-only); widening the table is a future
+maintainer call.
+
+Template corpus (13 SPDX ids, plain text under licenses/, embedded
+via include_str! into a const (&str, &str) table that builtin_store()
+iterates):
+
+    0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, GPL-2.0-only,
+    GPL-3.0-only, ISC, LGPL-2.1-only, LGPL-3.0-only, MIT, MPL-2.0,
+    Unlicense, Zlib.
+
+Note on -only vs -or-later: the underlying canonical SPDX text for
+GPL/LGPL -only and -or-later identifiers is byte-identical. The
+upgrade clause ("or, at your option, any later version") lives in
+the package's preamble notice, not in the license text. askalono is
+a text matcher and cannot textually distinguish the two, so this
+crate ships only the -only form. Resolving -only vs -or-later is
+the autobuilder-core layer's job (it reads the preamble), not this
+crate's.
+
+Tests (40 total, all green on the in-isolation build):
+  src/detect.rs (5 unit) -- candidate-recognition allow / extension
+    suffixes / REUSE / non-candidate rejection.
+  src/aggregate.rs (7 unit) -- empty -> NOASSERTION / single
+    passthrough / duplicate collapse / alphabetical-AND ordering /
+    three-id join / known-conflict surfacing / no-conflict pair.
+  tests/store.rs (6) -- builtin corpus / MIT reference matches MIT /
+    Apache reference matches Apache / empty input scores low /
+    empty store reports empty / invalid SPDX returns Error.
+  tests/detect.rs (10) -- single MIT / dual MIT+Apache /
+    REUSE-layout / empty tree -> NOASSERTION / Apache+GPL2 surfaces
+    known conflict / binary-extension filtered by name /
+    deterministic across runs / oversized file skipped /
+    invalid-utf8 binary content skipped / low-confidence text is
+    consistently classified.
+  tests/real_world.rs (12) -- one fixture per hand-checked real
+    upstream license stack: zlib / ISC family (curl, openssh) /
+    coreutils / busybox / systemd / rust dual MIT+Apache / CMake /
+    Mozilla / FreeBSD / SQLite (Unlicense) / gettext dual /
+    glibc dual.
+
+Coverage measured locally with cargo llvm-cov:
+    aggregate.rs    99.00% region   96.19% line   100% fn
+    detect.rs       90.35%          87.90%        87.50%
+    lib.rs         100.00%         100.00%       100.00%
+    store.rs       100.00%         100.00%       100.00%
+    --------------------------------------------------------
+    TOTAL           94.93%          92.75%        94.59%
+
+All three measures clear the spec's >=90% gate. The residual gap in
+detect.rs is the walkdir / metadata error paths -- they require
+permission-denied or similar nondeterministic conditions to trigger
+and aren't worth synthesizing as tests.
+
+Mutation testing not run yet -- not an MVP gate for this component
+class per docs/design/testing.md (autobuilder probes table row).
+The spec acceptance criteria are met.
+
+Workspace-join sequencing: this crate's Cargo.toml carries a
+temporary [workspace] block so it builds in isolation; that block
+is removed in a separate commit immediately before the single
+isolated commit that adds the crate's directory to the root
+workspace members array.
+
+api_stable remains false. autobuilder-core has not yet consumed
+this surface; flip after first integration with autobuilder-core
+exercises detect() and LicenseReport.
 """
 
 [blockers]
