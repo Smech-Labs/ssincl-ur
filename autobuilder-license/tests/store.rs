@@ -45,6 +45,20 @@ fn apache_text_matches_apache() {
 }
 
 #[test]
+fn empty_store_reports_empty() {
+    let store = autobuilder_license::Store::empty();
+    assert!(store.is_empty());
+    assert_eq!(store.len(), 0);
+}
+
+#[test]
+fn invalid_spdx_returns_error() {
+    let err = autobuilder_license::SpdxExpression::parse("Not A Valid Expression !!!").unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("invalid SPDX expression"), "msg was {msg}");
+}
+
+#[test]
 fn empty_text_yields_low_score() {
     let store = builtin_store();
     let result = store.inner().analyze(&TextData::from(""));
