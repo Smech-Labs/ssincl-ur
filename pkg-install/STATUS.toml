@@ -1,37 +1,56 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-install.md"
-progress_pct = 80
+progress_pct = 90
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: needs_restart now lands in TxResult. apply() runs the
-pkg-gc /proc/<pid>/maps scan against the live transaction just
-before commit -- the transaction is consumed at commit, so the
-scan has to happen first.
+2026-05-11: --force override lands. Spec doc absorbs the new
+apply_with signature + ApplyOptions struct + TxResult
+overridden_blockers field; code follows.
 
-pkg_gc::Scanner::needs_restart walks staged_adds + staged_removes
-to derive the set of touched file paths, then checks every
-process's /proc/<pid>/maps for mappings that intersect that set.
-Any pid with at least one stale mapping shows up in the result.
+Shape: ApplyOptions { force: bool } (default = strict). Two
+methods: apply(plan) is the canonical spec signature, shorthand
+for apply_with(plan, ApplyOptions::default()); apply_with carries
+the knobs. Adding more apply-time knobs later is non-breaking
+(default-initialised struct; existing call sites stay
+source-compatible).
 
-NeedsRestart in pkg-install is now a re-export of
-pkg_gc::NeedsRestart (the hand-written shape was less precise --
-single stale_library String vs. Vec<PathBuf> stale_mappings, and
-the field name `process` clashed with pkg-gc's `command`).
+Force semantics:
+  - apply_with(plan, opts) gates plan.gc_checks on opts.force.
+  - opts.force=false + non-empty gc_checks: Err(Error::Blocked)
+    (same as strict apply).
+  - opts.force=true + non-empty gc_checks: TxResult
+    .overridden_blockers = plan.gc_checks (recorded, not
+    silenced -- per the design's "no guarantees" caveat,
+    callers must be able to audit what was bypassed).
+  - opts.force=true + empty gc_checks: overridden_blockers = []
+    (force is opt-in, not retroactive).
 
-Tests now 18 green. install_apply suite +1:
+Force does NOT bypass payload verification, hash checks,
+ManifestMissing, or the post-commit unlink-walk's owner_of skip.
+It only bypasses the pre-flight GC refusal.
 
-  upgrade_surfaces_needs_restart_for_pinned_processes:
-    pre-install foo 1.0.0 with /usr/lib/libfoo.so.1; write a
-    fake /proc/123/{comm,maps} with that path mapped; upgrade to
-    foo 2.0.0; assert TxResult.needs_restart names pid 123,
-    command "longrunner", stale_mappings = [lib_path].
+Tests now 21 green. install_apply suite +3:
 
-Next: --force override for closure.gc_checks. Plan's gc_checks
-gate currently refuses unconditionally; --force becomes an apply-
-side knob that records the blockers on TxResult instead of
-rejecting. Then crash-recovery tests (SIGKILL injection at each
-transition).
+  force_overrides_kernel_module_blocker_and_records_it:
+    pre-install nv shipping nvidia.ko + write /proc/modules
+    listing nvidia loaded; plan + apply_with(force=true);
+    assert removal happened (file gone, metadata gone) and
+    TxResult.overridden_blockers has the KernelModuleHolds entry.
+
+  apply_with_default_opts_still_refuses_blocked_remove:
+    same setup but apply_with(default opts); assert
+    Err(Error::Blocked) -- belt-and-braces sanity that default
+    behaviour matches strict apply.
+
+  unblocked_apply_with_force_records_no_overrides:
+    plain install with force=true; assert
+    overridden_blockers is empty (nothing was bypassed).
+
+Next: crash-recovery test pass -- SIGKILL injection at each
+transition (post-extract pre-commit, mid-commit, post-commit
+pre-trigger) to verify pkg-state's recovery + pkg-install's
+post-commit best-effort semantics hold under crash.
 """
 
 [blockers]

@@ -13,12 +13,14 @@
 
 mod engine;
 mod error;
+mod options;
 mod plan;
 mod result;
 mod store;
 
 pub use engine::{Engine, open};
 pub use error::Error;
+pub use options::ApplyOptions;
 pub use plan::{BlockerReason, FetchSpec, Plan, RemoveBlocker};
 pub use result::{NeedsRestart, TxResult};
 pub use store::PayloadStore;

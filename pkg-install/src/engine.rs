@@ -7,6 +7,7 @@ use pkg_state::State;
 use triggers_runner::TriggerResult;
 
 use crate::error::Error;
+use crate::options::ApplyOptions;
 use crate::plan::{FetchSpec, Plan, RemoveBlocker};
 use crate::result::TxResult;
 use crate::store::PayloadStore;
@@ -90,7 +91,15 @@ impl<'r, 's> Engine<'r, 's> {
         })
     }
 
-    /// Apply a plan. Install, remove, and upgrade are all wired up.
+    /// Apply a plan strictly: any GC blockers in `plan.gc_checks`
+    /// abort with `Error::Blocked`. Shorthand for
+    /// `apply_with(plan, ApplyOptions::default())`.
+    pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
+        self.apply_with(plan, ApplyOptions::default())
+    }
+
+    /// Apply a plan with explicit override knobs. Install, remove,
+    /// and upgrade are all wired up.
     ///
     /// Upgrades are folded into the install / remove machinery: the
     /// new side joins the install set (fetched + extracted via the
@@ -120,14 +129,19 @@ impl<'r, 's> Engine<'r, 's> {
     ///    upgrade-new bytes are owned by the new manifest after
     ///    commit, so this is what keeps an upgrade from wiping
     ///    its own shipped files.
-    /// 6. Triggers and needs-restart are not wired yet; `TxResult`
-    ///    carries install + remove ids (upgrade-new ends up under
-    ///    `installed`, upgrade-old under `removed`) and empty
-    ///    trigger / restart vectors.
-    pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error> {
-        if !plan.gc_checks.is_empty() {
+    /// 6. Triggers and needs-restart are wired; `TxResult` carries
+    ///    install + remove ids (upgrade-new ends up under
+    ///    `installed`, upgrade-old under `removed`),
+    ///    `triggers_run`, `needs_restart`, and -- when `opts.force`
+    ///    bypassed pre-flight blockers -- `overridden_blockers`.
+    pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
+        let overridden_blockers = if plan.gc_checks.is_empty() {
+            Vec::new()
+        } else if opts.force {
+            plan.gc_checks.clone()
+        } else {
             return Err(Error::Blocked(plan.gc_checks));
-        }
+        };
 
         let mut to_remove: Vec<(pkg_state::PackageId, Manifest)> =
             Vec::with_capacity(plan.closure.remove.len() + plan.closure.upgrade.len());
@@ -215,6 +229,7 @@ impl<'r, 's> Engine<'r, 's> {
             removed,
             triggers_run,
             needs_restart,
+            overridden_blockers,
         })
     }
 

@@ -8,7 +8,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use pkg_install::{Error, Goal, PackageSpec};
+use pkg_install::{ApplyOptions, BlockerReason, Error, Goal, PackageSpec};
 use pkg_resolve::{PackageId, RepoIndex};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
@@ -567,6 +567,130 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     assert_eq!(nr.pid, 123);
     assert_eq!(nr.command, "longrunner");
     assert_eq!(nr.stale_mappings, vec![std::path::PathBuf::from(lib_path)]);
+}
+
+#[test]
+fn force_overrides_kernel_module_blocker_and_records_it() {
+    // Same setup as remove_blocks_when_gc_check_present but call
+    // apply_with(force=true): apply must succeed, the blocker must
+    // appear on TxResult.overridden_blockers, and both file +
+    // metadata are gone afterwards.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let mod_path = "/usr/lib/modules/6.0.0/nvidia.ko";
+    let mut module_manifest = manifest_with_one_file("nv", "1.0.0", mod_path, b"");
+    if let pkg_format::FileEntry::Regular(r) = &mut module_manifest.files[0] {
+        r.path = mod_path.into();
+    }
+    pre_install(state_root.path(), rootfs.path(), mod_path, b"", module_manifest);
+    std::fs::write(proc_dir.path().join("modules"), "nvidia 16384 0 - Live 0xff\n").unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
+        .unwrap();
+    assert_eq!(plan.gc_checks.len(), 1);
+
+    let result = engine
+        .apply_with(plan, ApplyOptions { force: true })
+        .unwrap();
+
+    // Removal happened.
+    assert!(!rootfs.path().join("usr/lib/modules/6.0.0/nvidia.ko").exists());
+    assert!(
+        !state_root
+            .path()
+            .join("installed/nv/main/manifest.toml")
+            .exists()
+    );
+    assert_eq!(result.removed.len(), 1);
+
+    // Blocker recorded, not silenced.
+    assert_eq!(result.overridden_blockers.len(), 1);
+    let bypassed = &result.overridden_blockers[0];
+    assert_eq!(bypassed.package.name, "nv");
+    assert!(matches!(
+        bypassed.reason,
+        BlockerReason::KernelModuleHolds { .. }
+    ));
+}
+
+#[test]
+fn apply_with_default_opts_still_refuses_blocked_remove() {
+    // Belt-and-braces: apply_with(default opts) is the same as
+    // apply() and must still bounce blocked removes.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let mod_path = "/usr/lib/modules/6.0.0/sentry.ko";
+    let mut m = manifest_with_one_file("sent", "1.0.0", mod_path, b"");
+    if let pkg_format::FileEntry::Regular(r) = &mut m.files[0] {
+        r.path = mod_path.into();
+    }
+    pre_install(state_root.path(), rootfs.path(), mod_path, b"", m);
+    std::fs::write(proc_dir.path().join("modules"), "sentry 16384 0 - Live 0xff\n").unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("sent", "main"))])
+        .unwrap();
+    let err = engine
+        .apply_with(plan, ApplyOptions::default())
+        .unwrap_err();
+    assert!(matches!(err, Error::Blocked(_)));
+}
+
+#[test]
+fn unblocked_apply_with_force_records_no_overrides() {
+    // Force is opt-in; an unblocked transaction should not
+    // populate overridden_blockers even when force=true.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"plain";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("plain", "1.0.0", "/usr/bin/plain", content),
+        "/usr/bin/plain",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
+            "plain", "main",
+        )))])
+        .unwrap();
+    let result = engine
+        .apply_with(plan, ApplyOptions { force: true })
+        .unwrap();
+
+    assert_eq!(result.installed.len(), 1);
+    assert!(result.overridden_blockers.is_empty());
 }
 
 #[test]

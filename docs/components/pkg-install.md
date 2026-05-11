@@ -33,6 +33,8 @@ pub fn open<'r, 's>(
 impl<'r, 's> Engine<'r, 's> {
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error>;
+    pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions)
+        -> Result<TxResult, Error>;
 }
 
 pub struct Plan {
@@ -42,11 +44,22 @@ pub struct Plan {
     pub estimated_disk: u64,
 }
 
+#[derive(Default)]
+pub struct ApplyOptions {
+    /// Override `Plan.gc_checks` -- proceed even if the GC scan
+    /// flagged removals as unsafe. Bypassed blockers are recorded on
+    /// `TxResult.overridden_blockers`, never silently dropped.
+    pub force: bool,
+}
+
 pub struct TxResult {
     pub installed: Vec<PackageId>,
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,
     pub needs_restart: Vec<NeedsRestart>,
+    /// Blockers that `apply_with(force=true)` overrode. Empty when
+    /// strict `apply` was called or when there were none.
+    pub overridden_blockers: Vec<RemoveBlocker>,
 }
 
 pub trait PayloadStore {
@@ -67,7 +80,7 @@ two-phase-install contract.
 - All fetches verified before any state mutation.
 - All payload extraction verified before commit.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
-- `--force` is the only way to override GC blockers.
+- `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 
 ## Test requirements
 
