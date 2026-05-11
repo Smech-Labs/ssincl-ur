@@ -1,0 +1,214 @@
+use std::path::Path;
+use std::time::Duration;
+
+use pkg_sandbox::{FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
+
+use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
+use crate::error::Error;
+use crate::output::{BuildOutput, EnvHash};
+use crate::plan::{BuildPlan, Phase};
+use crate::uid::current_user_to_root;
+
+const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Execute a build plan against `staging`.
+///
+/// Each command phase runs in a fresh sandbox. `Phase::Lua` is rejected
+/// at runtime until `pkg-lua` is implemented. Returns once every phase
+/// has completed successfully; the first failing phase aborts the run.
+///
+/// `BuildOutput.files` is currently empty: the staging-tree walk that
+/// produces it lives in a future commit.
+pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
+    plan.validate()?;
+    if !staging.is_absolute() {
+        return Err(Error::StagingNotAbsolute(staging.to_path_buf()));
+    }
+    if !plan.env.iter().any(|(k, _)| k == SOURCE_DATE_EPOCH) {
+        return Err(Error::MissingSourceDateEpoch);
+    }
+
+    let base = canonical_base_env();
+    let combined = merge_env(&base, &plan.env);
+    let env_h = EnvHash(env_hash(&combined));
+
+    let mut log: Vec<u8> = Vec::new();
+    for phase in &plan.phases {
+        let cmd = match phase {
+            Phase::Configure(c) | Phase::Build(c) | Phase::Check(c) | Phase::Install(c) => c,
+            Phase::Lua(_) => return Err(Error::LuaUnimplemented),
+        };
+        let phase_env = match phase {
+            Phase::Install(_) => merge_env(
+                &combined,
+                &[("DESTDIR".into(), staging.to_string_lossy().into_owned())],
+            ),
+            _ => combined.clone(),
+        };
+        let spec = phase_spec(phase, plan.net, &plan.source_tree, staging, phase_env);
+        log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
+        let out = spawn_command(spec, cmd.clone()).map_err(Error::SandboxLaunch)?;
+        log.extend_from_slice(&out.stdout);
+        log.extend_from_slice(&out.stderr);
+        if !out.status.success() {
+            return Err(Error::PhaseFailed {
+                phase: phase.name(),
+                status: out.status,
+            });
+        }
+    }
+
+    Ok(BuildOutput {
+        staging: staging.to_path_buf(),
+        files: Vec::new(),
+        log,
+        env_hash: env_h,
+    })
+}
+
+fn phase_spec(
+    phase: &Phase,
+    plan_net: NetMode,
+    source_tree: &Path,
+    staging: &Path,
+    env: Vec<(String, String)>,
+) -> SandboxSpec {
+    SandboxSpec {
+        fs_allow: vec![
+            FsRule::new("/usr", FsAccess::RX),
+            FsRule::new("/etc", FsAccess::RO),
+            FsRule::new("/proc", FsAccess::RW),
+            FsRule::new("/tmp", FsAccess::RW),
+            FsRule::new(source_tree, FsAccess::RW),
+            FsRule::new(staging, FsAccess::RW),
+        ],
+        syscall_allow: SyscallProfile::Build,
+        net: effective_net_for_phase(phase, plan_net),
+        uid_map: current_user_to_root(),
+        working_dir: source_tree.to_path_buf(),
+        env,
+        timeout: PHASE_TIMEOUT,
+    }
+}
+
+pub(crate) fn effective_net_for_phase(phase: &Phase, plan_net: NetMode) -> NetMode {
+    match phase {
+        Phase::Configure(_) | Phase::Lua(_) => plan_net,
+        Phase::Build(_) | Phase::Check(_) | Phase::Install(_) => NetMode::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::LuaScript;
+    use pkg_sandbox::Command;
+
+    fn c() -> Command {
+        Command::new("/usr/bin/true")
+    }
+
+    #[test]
+    fn effective_net_clamps_build_check_install_to_none() {
+        for plan_net in [NetMode::None, NetMode::Loopback, NetMode::Full] {
+            for ctor in [
+                Phase::Build as fn(Command) -> Phase,
+                Phase::Check,
+                Phase::Install,
+            ] {
+                assert_eq!(
+                    effective_net_for_phase(&ctor(c()), plan_net),
+                    NetMode::None,
+                    "plan_net={plan_net:?} ctor varied"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn effective_net_passes_plan_net_through_for_configure() {
+        for plan_net in [NetMode::None, NetMode::Loopback, NetMode::Full] {
+            assert_eq!(
+                effective_net_for_phase(&Phase::Configure(c()), plan_net),
+                plan_net
+            );
+        }
+    }
+
+    #[test]
+    fn effective_net_passes_plan_net_through_for_lua() {
+        let s = LuaScript {
+            name: "n".into(),
+            source: "".into(),
+        };
+        for plan_net in [NetMode::None, NetMode::Loopback, NetMode::Full] {
+            assert_eq!(
+                effective_net_for_phase(&Phase::Lua(s.clone()), plan_net),
+                plan_net
+            );
+        }
+    }
+
+    #[test]
+    fn run_rejects_relative_staging() {
+        use std::path::PathBuf;
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![Phase::Build(c())],
+            env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, Path::new("staging")) {
+            Err(Error::StagingNotAbsolute(got)) => assert_eq!(got, PathBuf::from("staging")),
+            other => panic!("expected StagingNotAbsolute, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_rejects_missing_source_date_epoch() {
+        use std::path::PathBuf;
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![Phase::Build(c())],
+            env: vec![],
+            net: NetMode::None,
+        };
+        match run(plan, Path::new("/staging")) {
+            Err(Error::MissingSourceDateEpoch) => {}
+            other => panic!("expected MissingSourceDateEpoch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_rejects_lua_phase_until_pkg_lua_lands() {
+        use std::path::PathBuf;
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![Phase::Lua(LuaScript {
+                name: "n".into(),
+                source: "".into(),
+            })],
+            env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, Path::new("/staging")) {
+            Err(Error::LuaUnimplemented) => {}
+            other => panic!("expected LuaUnimplemented, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_propagates_plan_validate_error() {
+        use std::path::PathBuf;
+        let plan = BuildPlan {
+            source_tree: PathBuf::from("/src"),
+            phases: vec![],
+            env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
+            net: NetMode::None,
+        };
+        match run(plan, Path::new("/staging")) {
+            Err(Error::EmptyPhases) => {}
+            other => panic!("expected EmptyPhases, got {other:?}"),
+        }
+    }
+}

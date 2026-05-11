@@ -1,36 +1,64 @@
 phase = "implementation"
 api_stable = false
 spec = "docs/components/pkg-build.md"
-progress_pct = 10
+progress_pct = 30
 last_updated = "2026-05-11"
 notes = """
-2026-05-11: Crate scaffolded. Public types in place per the spec's API
-surface: BuildPlan, Phase (Configure/Build/Check/Install/Lua), LuaScript
-(placeholder until pkg-lua lands), BuildOutput, EnvHash, Error.
+2026-05-11: run() lands as a minimal end-to-end runner.
 
-Command and NetMode are re-exported from pkg-sandbox rather than
-duplicated. pkg-sandbox is api_stable = false today (95% / triad
-complete) -- accepted churn; pkg-build will track any rename.
+Public entry point pkg_build::run(plan, staging) -> BuildOutput now
+implemented. Each command phase dispatches through
+pkg_sandbox::spawn_command using a per-phase SandboxSpec; stdout and
+stderr are concatenated into BuildOutput.log behind a "=== phase: N ==="
+banner. Phase::Lua returns Error::LuaUnimplemented (gate stays on
+pkg-lua).
 
-LuaScript is a local placeholder { name, source }. When pkg-lua exists
-this becomes a re-export of pkg_lua::Script.
+Reproducibility-friendly env composition: canonical_base_env() returns
+LANG=C.UTF-8, TZ=UTC, PATH=/usr/bin:/bin. merge_env layers plan.env on
+top with overlay-wins-for-shared-keys semantics. SOURCE_DATE_EPOCH is
+required in plan.env; absence is Error::MissingSourceDateEpoch.
+BuildOutput.env_hash is a SHA-256 over the sorted, NUL-separated
+canonical+plan env -- deterministic and order-independent, proven by
+unit + integration test.
 
-Validation lands: empty phases, relative source_tree, empty program in
-a command phase, malformed env (empty key, key with '=' or NUL, value
-with NUL, duplicate key). Twelve unit tests in src/plan.rs.
+Phase-specific tightening: effective_net_for_phase() clamps Build,
+Check, and Install to NetMode::None regardless of plan.net; Configure
+and Lua get plan.net verbatim (so configure can opt into Loopback for
+the autoconf macros that need it). Install phase additionally gets
+DESTDIR=<staging> injected on top of plan.env -- the staging directory
+is the runner's contract, not the plan's.
 
-run() is not implemented yet. The plan is to wire it phase-by-phase
-through pkg_sandbox::spawn_command_streaming so build logs go to a
-caller-provided sink rather than buffering in RAM. The
-reproducibility-as-CI-gate harness (test-repro) goes in lockstep with
-the first integration test that actually compiles something.
+Sandbox profile per phase (today): SyscallProfile::Build, fs_allow =
+[/usr RX, /etc RO, /proc RW, /tmp RW, source_tree RW, staging RW],
+working_dir = source_tree, uid_map = current user -> root inside,
+30-minute per-phase timeout. These defaults are deliberately coarse;
+per-phase tuning (e.g. Check phase RO source tree) is a future
+refinement.
 
-Not in this commit: run(), env canonicalization
-(SOURCE_DATE_EPOCH/LANG=C.UTF-8), per-phase NetMode tightening, staging
-directory hashing, FileEntry emission, EnvHash composition, log
-capture, sandbox profile per phase, reproducibility integration test.
+Tests:
+- 28 unit tests (12 plan validation + 9 canonical env / hash + 7
+  run-time guards & per-phase NetMode tightening).
+- 4 real-kernel integration tests in tests/run.rs gated by
+  unprivileged-userns availability (same skip pattern as pkg-sandbox
+  and triggers-runner): /bin/true under Build phase succeeds;
+  /bin/false surfaces PhaseFailed { phase: \"build\", .. }; Install
+  phase observes DESTDIR == staging; env_hash matches across two
+  back-to-back runs with reordered plan.env (the building block for
+  the reproducibility-as-CI-gate harness).
+
+Not yet:
+- Staging tree walk into BuildOutput.files (regular/symlink/directory
+  FileEntry emission with sha256 over file contents).
+- Full reproducibility-as-CI-gate test: rebuild N times, byte-compare
+  installed staging tree. Currently we only compare env_hash, which is
+  necessary but not sufficient.
+- Phase::Lua execution -- blocked on pkg-lua.
+- BuildPlan.validate forbidding plan.env from overriding canonical
+  keys or DESTDIR.
+- Per-phase profile differentiation (Check RO source, Install drops
+  /usr write etc.).
 """
 
 [blockers]
-internal = ["pkg-lua (needed before LuaScript stops being a placeholder; Phase::Lua is the spec's escape hatch and an MVP acceptance criterion)"]
+internal = ["pkg-lua (needed before Phase::Lua escape hatch can run; Error::LuaUnimplemented placeholder in place)"]
 external = []

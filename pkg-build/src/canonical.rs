@@ -1,0 +1,121 @@
+use sha2::{Digest, Sha256};
+
+pub const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH";
+
+pub fn canonical_base_env() -> Vec<(String, String)> {
+    vec![
+        ("LANG".into(), "C.UTF-8".into()),
+        ("TZ".into(), "UTC".into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ]
+}
+
+pub fn merge_env(
+    base: &[(String, String)],
+    overlay: &[(String, String)],
+) -> Vec<(String, String)> {
+    use std::collections::BTreeSet;
+    let overlay_keys: BTreeSet<&str> = overlay.iter().map(|(k, _)| k.as_str()).collect();
+    let mut out: Vec<(String, String)> = base
+        .iter()
+        .filter(|(k, _)| !overlay_keys.contains(k.as_str()))
+        .cloned()
+        .collect();
+    out.extend(overlay.iter().cloned());
+    out
+}
+
+pub fn env_hash(env: &[(String, String)]) -> [u8; 32] {
+    let mut sorted: Vec<&(String, String)> = env.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    for (k, v) in sorted {
+        hasher.update(k.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(v.as_bytes());
+        hasher.update(b"\0");
+    }
+    hasher.finalize().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_base_env_pins_locale_tz_path() {
+        let e = canonical_base_env();
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0], ("LANG".into(), "C.UTF-8".into()));
+        assert_eq!(e[1], ("TZ".into(), "UTC".into()));
+        assert_eq!(e[2], ("PATH".into(), "/usr/bin:/bin".into()));
+    }
+
+    #[test]
+    fn merge_env_overlay_wins_for_shared_keys() {
+        let base = vec![("A".into(), "1".into()), ("B".into(), "2".into())];
+        let overlay = vec![("B".into(), "9".into()), ("C".into(), "3".into())];
+        let m = merge_env(&base, &overlay);
+        assert_eq!(
+            m,
+            vec![
+                ("A".into(), "1".into()),
+                ("B".into(), "9".into()),
+                ("C".into(), "3".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_env_preserves_base_order_then_appends_overlay() {
+        let base = vec![
+            ("Z".into(), "1".into()),
+            ("Y".into(), "2".into()),
+            ("X".into(), "3".into()),
+        ];
+        let overlay = vec![("A".into(), "0".into())];
+        let m = merge_env(&base, &overlay);
+        let keys: Vec<&str> = m.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["Z", "Y", "X", "A"]);
+    }
+
+    #[test]
+    fn merge_env_empty_overlay_is_clone_of_base() {
+        let base = vec![("A".into(), "1".into())];
+        assert_eq!(merge_env(&base, &[]), base);
+    }
+
+    #[test]
+    fn env_hash_is_deterministic() {
+        let e = vec![("A".into(), "1".into()), ("B".into(), "2".into())];
+        assert_eq!(env_hash(&e), env_hash(&e));
+    }
+
+    #[test]
+    fn env_hash_is_order_independent() {
+        let a = vec![("A".into(), "1".into()), ("B".into(), "2".into())];
+        let b = vec![("B".into(), "2".into()), ("A".into(), "1".into())];
+        assert_eq!(env_hash(&a), env_hash(&b));
+    }
+
+    #[test]
+    fn env_hash_changes_with_value() {
+        let a = vec![("A".into(), "1".into())];
+        let b = vec![("A".into(), "2".into())];
+        assert_ne!(env_hash(&a), env_hash(&b));
+    }
+
+    #[test]
+    fn env_hash_changes_with_key() {
+        let a = vec![("A".into(), "1".into())];
+        let b = vec![("B".into(), "1".into())];
+        assert_ne!(env_hash(&a), env_hash(&b));
+    }
+
+    #[test]
+    fn env_hash_is_not_substring_collidable() {
+        let a = vec![("AB".into(), "CD".into())];
+        let b = vec![("A".into(), "BCD".into())];
+        assert_ne!(env_hash(&a), env_hash(&b));
+    }
+}

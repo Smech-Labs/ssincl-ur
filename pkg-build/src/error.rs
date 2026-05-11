@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+use pkg_sandbox::ExitStatus;
+
 /// Errors raised by `pkg-build`.
-///
-/// Currently covers `BuildPlan::validate` only; runtime variants will be
-/// added when `run` is implemented.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("build plan has zero phases")]
@@ -16,6 +15,8 @@ pub enum Error {
     },
     #[error("source_tree must be an absolute path, got {0:?}")]
     SourceTreeNotAbsolute(PathBuf),
+    #[error("staging must be an absolute path, got {0:?}")]
+    StagingNotAbsolute(PathBuf),
     #[error("env entry at index {index} has an empty key")]
     EnvKeyEmpty { index: usize },
     #[error("env key {key:?} contains '=' or NUL")]
@@ -24,4 +25,15 @@ pub enum Error {
     EnvValueInvalid { key: String },
     #[error("env key {key:?} appears more than once")]
     EnvDuplicate { key: String },
+    #[error("plan.env must define SOURCE_DATE_EPOCH (reproducibility invariant)")]
+    MissingSourceDateEpoch,
+    #[error("Phase::Lua is not implemented yet (pkg-lua is not ready)")]
+    LuaUnimplemented,
+    #[error("sandbox launch failed: {0}")]
+    SandboxLaunch(#[source] pkg_sandbox::Error),
+    #[error("phase {phase} exited unsuccessfully: {status:?}")]
+    PhaseFailed {
+        phase: &'static str,
+        status: ExitStatus,
+    },
 }

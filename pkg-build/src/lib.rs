@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Build phase runner for urlinux.
 //!
@@ -8,15 +8,23 @@
 //! staging directory whose contents become the input to manifest
 //! emission downstream (`pkg-payload`, `pkg-format`).
 //!
-//! This crate is in early scaffold: the public types and validation are
-//! in place, but `run` is not implemented yet.
+//! `run` dispatches command phases through
+//! `pkg_sandbox::spawn_command_streaming`, applies the canonical
+//! reproducibility-friendly base env (`LANG=C.UTF-8`, `TZ=UTC`, a
+//! pinned `PATH`), requires `SOURCE_DATE_EPOCH` in `plan.env`, and
+//! tightens `NetMode` per phase. `Phase::Lua` is rejected at runtime
+//! until `pkg-lua` is implemented.
 
+mod canonical;
 mod error;
 mod output;
 mod plan;
+mod run;
+mod uid;
 
 pub use error::Error;
 pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};
+pub use run::run;
 
 pub use pkg_sandbox::{Command, NetMode};
