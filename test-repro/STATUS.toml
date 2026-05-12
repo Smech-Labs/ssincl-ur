@@ -1,46 +1,92 @@
-phase = "scaffolded"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/test-repro.md"
-progress_pct = 5
+progress_pct = 90
 last_updated = "2026-05-12"
 notes = """
-2026-05-12: Crate scaffolded; public surface from
-docs/components/test-repro.md locked in.
+2026-05-12: verify_repro implemented end-to-end.
 
-Public API:
-  verify_repro(plan: &BuildPlan, n_rebuilds: u32)
-    -> Result<ReproReport, Error>
-  ReproReport { deterministic: bool, mismatches: Vec<Mismatch> }
-  Mismatch { path: PathBuf, hash_a: [u8; 32], hash_b: [u8; 32] }
-  Error::InsufficientRebuilds { min, got }
-  Error::NotImplemented(&'static str)
+Public API unchanged from scaffold (still locked):
+  verify_repro(plan, n_rebuilds) -> Result<ReproReport, Error>
+  ReproReport { deterministic, mismatches }
+  Mismatch { path, hash_a, hash_b }
+  Error::InsufficientRebuilds / Scratch / BuildFailed
   DEFAULT_N_REBUILDS = MIN_N_REBUILDS = 3
 
-verify_repro currently enforces the n >= 3 bound and returns
-Error::NotImplemented(\"verify_repro\") for valid N; the
-multi-build comparison loop lands in a follow-up commit alongside
-pkg_build::run integration.
+Implementation in src/verify.rs:
+  1. Enforce n >= 3 floor.
+  2. For each rebuild i in 0..n: tempfile::tempdir() with prefix
+     test-repro-, create staging subdir, call pkg_build::run with a
+     plan clone. Scratch dirs are held alive via a Vec<TempDir> until
+     the comparison completes, then dropped together. Errors get
+     tagged with the failing rebuild's index.
+  3. Pre-filter: compare BuildOutput::files_hash across all N. If all
+     identical -> ReproReport { deterministic: true, mismatches: [] }
+     (cheap, no per-file walk).
+  4. Otherwise, collect_mismatches() builds a BTreeMap<path,
+     Vec<Option<digest>; N>>, finds paths whose digests disagree
+     across rebuilds, and emits one Mismatch per such path with the
+     first two disagreeing digests. Absent-in-rebuild surfaces as
+     hash = [0u8; 32]; BTreeMap iteration gives deterministic
+     alphabetical mismatch ordering.
 
-Cargo.toml carries a temporary [workspace] / [workspace.package] /
-[workspace.dependencies] trio so the crate builds in isolation;
-the trio mirrors the keys that pkg-build, pkg-format, pkg-lua, and
-pkg-sandbox inherit from the root workspace. The trio drops in a
-separate commit immediately before the isolated commit that adds
-test-repro to the root workspace members array.
+Per-entry digest (src/entry_digest.rs): tag byte + LE-u32 path len +
+path bytes + variant fields, matching pkg-build's files_hash per-
+entry encoding so the per-file and aggregate hashes are consistent.
+Tags pinned: 0=Regular, 1=Symlink, 2=Directory; changing them is a
+breaking change to the public Mismatch hash semantics.
 
-Tests (5 green, isolation build): n_below_minimum / not_implemented
-for valid n / DEFAULT == MIN == 3 / ReproReport shape deterministic /
-ReproReport shape with mismatch.
+Same plan.source_tree is used across all N rebuilds; only staging
+varies. Plans whose build is destructive on its source must run each
+rebuild against a fresh source copy, which is outside this function's
+contract. Documented in lib.rs and verify.rs docs.
 
-api_stable = false. pkg-build's own api_stable is false (gated on
-re-export review, not pkg-sandbox -- that already flipped on
-2026-05-11), so test-repro will inherit drift risk until pkg-build
-flips. Re-check before flipping.
+Tests (19 green total):
+  unit (src/entry_digest.rs): deterministic / distinguishes every
+    regular field / symlink target / directory mode / variant tag.
+  unit (src/verify.rs): n < 3 rejected / DEFAULT == MIN == 3 /
+    collect_mismatches identical -> empty / content drift / missing
+    path uses zero sentinel / sorted by path.
+  integration (tests/scaffold.rs): MIN_N_REBUILDS == DEFAULT == 3 /
+    rejects n < 3 / ReproReport shape (deterministic + with
+    mismatch).
+  integration (tests/repro.rs, real-kernel, skip_unless_userns):
+    fixed-content plan -> deterministic=true / random-content plan
+    -> deterministic=false with the drifting path surfaced /
+    mismatches sorted by path across multiple drifting files / build
+    failure surfaces with rebuild_index.
 
-Blockers: none for scaffolding. Implementation will pull in
-pkg-sandbox directly only if SandboxSpec construction needs to
-diverge from pkg-build's defaults; currently expected to call
-pkg_build::run unchanged across the N rebuilds.
+Coverage (cargo llvm-cov):
+    entry_digest.rs   100.00% region   100.00% line   100.00% fn
+    verify.rs          96.45%           93.92%          88.89%
+    --------------------------------------------------------
+    TOTAL              97.69%           96.00%          92.00%
+
+Above the >=90% gate on every measure. Uncovered: the two
+Error::Scratch error closures (tempfile / fs::create_dir_all
+failures -- need disk-pressure or permission injection to trigger,
+not worth synthesizing) and a test-only panic arm.
+
+Mutation testing not run yet; will run before flipping api_stable.
+
+MVP acceptance criteria from docs/components/test-repro.md:
+  [x] N-rebuild verification works.
+  [x] Mismatches reported with per-file hash differences.
+  [ ] CI gate integration enforced for every PR touching pkg-build
+      or any package definition -- downstream wiring, lands when CI
+      infrastructure is in place.
+
+Still scaffolded:
+  - Workspace join: the temporary [workspace] trio in Cargo.toml
+    still mirrors root keys. Drop in a separate commit, then a
+    single isolated commit adds test-repro to root members.
+  - Source-tree duplication per rebuild: not implemented; documented
+    as caller's responsibility.
+
+api_stable stays false. pkg-build re-exports propagate through
+test-repro's surface; flip after pkg-build flips. (pkg-sandbox
+flipped on 2026-05-11; pkg-build's own flip is gated on its
+re-export review.)
 """
 
 [blockers]

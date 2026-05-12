@@ -22,24 +22,13 @@ fn min_equals_default() {
 fn rejects_n_below_minimum() {
     let plan = minimal_plan();
     for n in 0..MIN_N_REBUILDS {
-        let err = verify_repro(&plan, n).unwrap_err();
-        match err {
-            Error::InsufficientRebuilds { min, got } => {
+        match verify_repro(&plan, n) {
+            Err(Error::InsufficientRebuilds { min, got }) => {
                 assert_eq!(min, MIN_N_REBUILDS);
                 assert_eq!(got, n);
             }
-            other => panic!("unexpected error for n={n}: {other:?}"),
+            other => panic!("expected InsufficientRebuilds for n={n}, got {other:?}"),
         }
-    }
-}
-
-#[test]
-fn scaffold_returns_not_implemented_for_valid_n() {
-    let plan = minimal_plan();
-    let err = verify_repro(&plan, MIN_N_REBUILDS).unwrap_err();
-    match err {
-        Error::NotImplemented(name) => assert_eq!(name, "verify_repro"),
-        other => panic!("unexpected error: {other:?}"),
     }
 }
 

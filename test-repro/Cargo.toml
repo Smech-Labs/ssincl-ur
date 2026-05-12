@@ -11,10 +11,12 @@ description = "Reproducibility CI gate for urlinux: rebuild N times in fresh san
 
 [dependencies]
 pkg-build = { path = "../pkg-build" }
+pkg-format = { path = "../pkg-format" }
+sha2 = { workspace = true }
+tempfile = "3"
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
 
 # Scaffolding: temporary [workspace] block so this crate builds in isolation
 # before it is added to the root workspace's members array. Removed in the
