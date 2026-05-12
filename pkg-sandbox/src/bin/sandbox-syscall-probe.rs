@@ -35,6 +35,7 @@ fn main() -> std::process::ExitCode {
         "move_mount" => libc::SYS_move_mount,
         "open_tree" => libc::SYS_open_tree,
         "getrusage" => libc::SYS_getrusage,
+        "getgroups" => libc::SYS_getgroups,
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
         other => {

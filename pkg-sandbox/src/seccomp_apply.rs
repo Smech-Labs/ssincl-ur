@@ -126,6 +126,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "getegid" => libc::SYS_getegid,
         "getresuid" => libc::SYS_getresuid,
         "getresgid" => libc::SYS_getresgid,
+        "getgroups" => libc::SYS_getgroups,
         // getpgrp: removed from new arches (aarch64, riscv64) -- modern
         // userspace calls getpgid(0) instead. libc 0.2.186 reflects this.
         #[cfg(target_arch = "x86_64")]
@@ -353,6 +354,13 @@ const BUILD_EXTRA: &[&str] = &[
     // touched by Python's signal-mask plumbing during multiprocessing fork
     // handlers. Both observed empirically during `meson setup`.
     "setpgid", "rt_sigpending",
+
+    // supplementary group lookup. gawk's startup pair calls getgroups twice
+    // (size=0 to probe the count, then again with the real buffer) before
+    // it runs the user's program. Bisected by pkg-build against its
+    // autotools fixture; without this the entire autotools pipeline dies
+    // with SIGSYS the moment any awk(1) script runs.
+    "getgroups",
 
     // working directory (`getcwd` is in Minimal -- shells use it everywhere).
     "chdir", "fchdir",

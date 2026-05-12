@@ -260,6 +260,47 @@ fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn build_profile_allows_getgroups_so_gawk_can_run() {
+    // gawk's startup calls getgroups(2) twice (size=0 to probe the count,
+    // then again with the real buffer) before running the user script.
+    // Bisected by pkg-build against its autotools fixture; without this
+    // any awk(1) invocation under Build dies with SIGSYS before printing
+    // a single byte. The probe invokes getgroups with NULL,0 -- the
+    // kernel returns the current count -- and asserts seccomp let it
+    // through. Pins this Build-profile invariant against accidental
+    // future removal.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("getgroups")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=getgroups"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let getgroups through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "getgroups must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn custom_profile_resolves_x86_legacy_creat() {
     // The name_to_nr table includes x86_64 legacy syscall names that aren't
     // in Minimal/Build (e.g. creat, lstat, lchown). Without a Custom test
