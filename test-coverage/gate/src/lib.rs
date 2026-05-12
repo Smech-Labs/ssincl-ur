@@ -1,0 +1,26 @@
+//! Coverage gate runner.
+//!
+//! Reads the per-crate floors declared in `test-coverage/config.toml`
+//! and one or more `cargo-llvm-cov` JSON exports, then emits a verdict
+//! per crate. Used by CI (gating PR / push-to-main) and by humans
+//! running the gate locally; both paths consume the same library.
+//!
+//! Entry points:
+//!
+//! - [`load_config`] -- parse `config.toml`.
+//! - [`parse_llvm_cov_report`] -- parse one llvm-cov JSON export.
+//! - [`verify_crate`] -- compare one crate's report against its floor.
+//! - [`verify_all`] -- run [`verify_crate`] across every crate in the
+//!   config, reading per-crate JSON exports from a directory.
+
+mod config;
+mod error;
+mod metric;
+mod report;
+mod verify;
+
+pub use config::{Config, CrateThreshold, Defaults, load_config};
+pub use error::Error;
+pub use metric::Metric;
+pub use report::{CoverageReport, MetricSummary, parse_llvm_cov_report};
+pub use verify::{CrateVerdict, MetricResult, Verdict, verify_all, verify_crate};

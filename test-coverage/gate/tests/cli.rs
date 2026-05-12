@@ -1,0 +1,162 @@
+//! End-to-end CLI tests: drive the `test-coverage-gate` binary against
+//! fixture JSON and config files, assert exit codes and verdict shape.
+
+use std::fs;
+use std::process::Command;
+
+fn bin() -> std::path::PathBuf {
+    // CARGO_BIN_EXE_<name> is set by cargo for integration tests.
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_test-coverage-gate"))
+}
+
+const REPORT_FULL: &str = r#"{"data":[{"files":[],"totals":{
+    "regions":{"count":100,"covered":100,"percent":100.0},
+    "lines":{"count":100,"covered":100,"percent":100.0},
+    "functions":{"count":10,"covered":10,"percent":100.0},
+    "branches":{"count":0,"covered":0,"percent":0.0}}}]}"#;
+
+const REPORT_LOW_LINES: &str = r#"{"data":[{"files":[],"totals":{
+    "regions":{"count":100,"covered":100,"percent":100.0},
+    "lines":{"count":100,"covered":50,"percent":50.0},
+    "functions":{"count":10,"covered":10,"percent":100.0},
+    "branches":{"count":0,"covered":0,"percent":0.0}}}]}"#;
+
+const CONFIG_ONE_CRATE: &str = r#"
+[defaults]
+tool = "cargo-llvm-cov"
+metrics = ["region", "line", "function"]
+fail_under = 90.0
+trend_metric = "line"
+
+[crates.demo]
+tier = "state"
+floor = 90.0
+"#;
+
+#[test]
+fn verify_pass_exits_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let report = tmp.path().join("demo.json");
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    fs::write(&report, REPORT_FULL).unwrap();
+
+    let out = Command::new(bin())
+        .args(["verify", "--config"])
+        .arg(&cfg)
+        .args(["--crate", "demo", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("demo:"));
+    assert!(stdout.contains("PASS"));
+}
+
+#[test]
+fn verify_fail_exits_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let report = tmp.path().join("demo.json");
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    fs::write(&report, REPORT_LOW_LINES).unwrap();
+
+    let out = Command::new(bin())
+        .args(["verify", "--config"])
+        .arg(&cfg)
+        .args(["--crate", "demo", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("FAIL"));
+    assert!(stdout.contains("line=50.00"));
+}
+
+#[test]
+fn verify_all_aggregates_two_crates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let reports = tmp.path().join("reports");
+    fs::create_dir(&reports).unwrap();
+    fs::write(
+        &cfg,
+        r#"
+[defaults]
+tool = "cargo-llvm-cov"
+metrics = ["line"]
+fail_under = 90.0
+trend_metric = "line"
+
+[crates.alpha]
+floor = 90.0
+
+[crates.beta]
+floor = 90.0
+"#,
+    )
+    .unwrap();
+    fs::write(reports.join("alpha.json"), REPORT_FULL).unwrap();
+    fs::write(reports.join("beta.json"), REPORT_LOW_LINES).unwrap();
+
+    let out = Command::new(bin())
+        .args(["verify-all", "--config"])
+        .arg(&cfg)
+        .args(["--reports"])
+        .arg(&reports)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("alpha:"));
+    assert!(stdout.contains("beta:"));
+    assert!(stdout.contains("1/2 crates pass"));
+}
+
+#[test]
+fn missing_subcommand_exits_two() {
+    let out = Command::new(bin()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn unknown_subcommand_exits_two() {
+    let out = Command::new(bin()).arg("nonsense").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn missing_report_file_exits_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    let out = Command::new(bin())
+        .args(["verify", "--config"])
+        .arg(&cfg)
+        .args(["--crate", "demo", "--report", "/nonexistent/path.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn verify_all_missing_report_exits_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let reports = tmp.path().join("reports");
+    fs::create_dir(&reports).unwrap();
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    // Don't write demo.json into reports/.
+    let out = Command::new(bin())
+        .args(["verify-all", "--config"])
+        .arg(&cfg)
+        .args(["--reports"])
+        .arg(&reports)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("missing report for crate 'demo'"));
+}
