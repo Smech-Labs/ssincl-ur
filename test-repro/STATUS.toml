@@ -1,9 +1,47 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/test-repro.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-12"
+notes = """
+2026-05-12: Crate scaffolded; public surface from
+docs/components/test-repro.md locked in.
+
+Public API:
+  verify_repro(plan: &BuildPlan, n_rebuilds: u32)
+    -> Result<ReproReport, Error>
+  ReproReport { deterministic: bool, mismatches: Vec<Mismatch> }
+  Mismatch { path: PathBuf, hash_a: [u8; 32], hash_b: [u8; 32] }
+  Error::InsufficientRebuilds { min, got }
+  Error::NotImplemented(&'static str)
+  DEFAULT_N_REBUILDS = MIN_N_REBUILDS = 3
+
+verify_repro currently enforces the n >= 3 bound and returns
+Error::NotImplemented(\"verify_repro\") for valid N; the
+multi-build comparison loop lands in a follow-up commit alongside
+pkg_build::run integration.
+
+Cargo.toml carries a temporary [workspace] / [workspace.package] /
+[workspace.dependencies] trio so the crate builds in isolation;
+the trio mirrors the keys that pkg-build, pkg-format, pkg-lua, and
+pkg-sandbox inherit from the root workspace. The trio drops in a
+separate commit immediately before the isolated commit that adds
+test-repro to the root workspace members array.
+
+Tests (5 green, isolation build): n_below_minimum / not_implemented
+for valid n / DEFAULT == MIN == 3 / ReproReport shape deterministic /
+ReproReport shape with mismatch.
+
+api_stable = false. pkg-build's own api_stable is false (gated on
+re-export review, not pkg-sandbox -- that already flipped on
+2026-05-11), so test-repro will inherit drift risk until pkg-build
+flips. Re-check before flipping.
+
+Blockers: none for scaffolding. Implementation will pull in
+pkg-sandbox directly only if SandboxSpec construction needs to
+diverge from pkg-build's defaults; currently expected to call
+pkg_build::run unchanged across the N rebuilds.
+"""
 
 [blockers]
 internal = []

@@ -1,0 +1,42 @@
+[package]
+name = "test-repro"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Reproducibility CI gate for urlinux: rebuild N times in fresh sandboxes, byte-compare outputs."
+
+[lib]
+
+[dependencies]
+pkg-build = { path = "../pkg-build" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Scaffolding: temporary [workspace] block so this crate builds in isolation
+# before it is added to the root workspace's members array. Removed in the
+# commit immediately preceding the workspace-members commit. The mirror of
+# [workspace.package] / [workspace.dependencies] below reflects the keys
+# pkg-build and its transitive path-deps (pkg-format, pkg-lua, pkg-sandbox)
+# inherit from the root workspace; keep in sync until the block is dropped.
+
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
+libc = { version = "0.2", default-features = false, features = ["std"] }
+landlock = { version = "0.4", default-features = false }
+seccompiler = { version = "0.5", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
