@@ -1,10 +1,66 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/test-mutation.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-12"
+notes = """
+2026-05-12: Scaffold landed. test-mutation is a non-crate infrastructure
+component (no Cargo.toml here), mirroring the shape of test-fuzz:
+
+  test-mutation/
+    config.toml          workspace-wide cargo-mutants config
+                         (timeout_multiplier 5.0, minimum_test_timeout 30s,
+                          exclude_globs for build.rs / target / mutants.out)
+    ci/schedule.toml     per-crate schedule:
+                           pkg-sign     nightly  1800s  >=80%  crypto
+                           pkg-format   nightly  5400s  >=80%  parsing
+                           pkg-payload  nightly  5400s  >=80%  parsing
+                           pkg-tuf      weekly  10800s  >=80%  parsing+crypto
+                         pkg-tar present as a future-entry comment;
+                         enabled when pkg-tar leaves design phase.
+    README.md            local invocation, CI gate contract, add-a-crate
+                         workflow, triage workflow.
+
+Verified end-to-end on this host (cargo-mutants 27.0.0, stable rust):
+
+  cargo mutants --config test-mutation/config.toml --package pkg-sign
+
+    Found 31 mutants. Baseline build 5s, test 0s. Auto-set timeout 30s.
+    31 mutants tested in 32s.
+      caught:   18
+      missed:    1
+      unviable: 12
+      timeout:   0
+    kill rate (caught / (caught + missed)) = 94.7% -- above the 80% gate.
+
+  Missed mutant:
+    pkg-sign/src/lib.rs:52 -- replace <impl Drop for PrivateKey>::drop
+    with (). The zeroize-on-drop cannot be observed by the test suite
+    once Drop returns -- the memory is freed and reusable. Documented
+    hard case for mutation testing. Surfaced here but not fixed (no
+    drive-by edits to other components); pkg-sign owner decides whether
+    to add a custom Zeroize-witness test or accept it as a known
+    indistinguishable mutant via a crate-local .cargo/mutants.toml
+    exclude_re.
+
+  Unviable mutants (12, all in pkg-sign/src/lib.rs):
+    Default::default() substitutions on PublicKey, PrivateKey, Signature
+    -- the crypto types deliberately do not implement Default, so the
+    mutant does not compile. Tooling artefact; excluded from the
+    denominator per the schedule contract.
+
+MVP checklist (docs/components/test-mutation.md):
+  [x] cargo-mutants runs against the workspace (verified on pkg-sign)
+  [ ] per-crate kill rates tracked in CI (no CI runner wired yet;
+      ci/schedule.toml is the contract the runner will consume)
+  [partial] >=80% kill rate enforced for crypto + parsing crates
+      [x] pkg-sign       94.7%  (this session)
+      [ ] pkg-format     -- run next session
+      [ ] pkg-payload    -- run next session
+      [ ] pkg-tuf        -- run next session
+      [ ] pkg-tar        -- blocked: pkg-tar still in design phase
+"""
 
 [blockers]
-internal = []
-external = []
+internal = ["pkg-tar"]
+external = ["CI runner that parses outcomes.json and enforces kill_rate_target per ci/schedule.toml"]

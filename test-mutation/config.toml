@@ -1,0 +1,39 @@
+# Workspace-wide cargo-mutants configuration. Consumed via:
+#
+#   cargo mutants --config test-mutation/config.toml --package <crate> ...
+#
+# Rationale is inline. Per-crate overrides do not belong here; if a
+# crate ever needs richer config (e.g. `error_values` for its own
+# Error enum) it can ship a `.cargo/mutants.toml` inside its own
+# directory and cargo-mutants will merge it.
+#
+# Verified against cargo-mutants 27.0.0.
+
+# Files that exist in the tree but should never be mutated. cargo-mutants
+# would otherwise descend into them; the matches are cheap to evaluate
+# but the false-positive "unviable mutant" rate adds noise.
+exclude_globs = [
+    "**/build.rs",
+    "**/target/**",
+    "**/mutants.out/**",
+    "**/mutants.out.old/**",
+]
+
+# Test tool. `cargo` is the default and is on every developer box;
+# `nextest` is faster but adds a runner dependency. Revisit if CI run
+# times become a problem.
+test_tool = "cargo"
+
+# Test timeout multiplier (relative to the baseline test run that
+# cargo-mutants measures on the unmutated tree). 5x leaves headroom for
+# inherently slow paths (VM integration, real-FS scenarios) without
+# letting a mutant-induced infinite loop sit for an hour. Mutants that
+# legitimately loop forever should be detected as Timeout, not as a
+# 60-minute hang.
+timeout_multiplier = 5.0
+
+# Minimum test timeout floor (seconds). On crates with sub-second
+# baselines (small parsers, the crypto wrappers) 5x baseline is well
+# under a second, which is unsafe on a noisy shared runner. 30s gives
+# the test harness room to absorb load spikes without false timeouts.
+minimum_test_timeout = 30
