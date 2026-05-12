@@ -87,6 +87,10 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "fstatfs" => libc::SYS_fstatfs,
         "getdents64" => libc::SYS_getdents64,
         "lseek" => libc::SYS_lseek,
+        // fadvise64: libc 0.2.186 exposes SYS_fadvise64 on x86_64 and
+        // riscv64 but not on aarch64 (even though the aarch64 kernel
+        // has it as syscall #223 in asm-generic). Cfg-gate accordingly.
+        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
         "fadvise64" => libc::SYS_fadvise64,
         "faccessat" => libc::SYS_faccessat,
         "faccessat2" => libc::SYS_faccessat2,
@@ -122,6 +126,9 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "getegid" => libc::SYS_getegid,
         "getresuid" => libc::SYS_getresuid,
         "getresgid" => libc::SYS_getresgid,
+        // getpgrp: removed from new arches (aarch64, riscv64) -- modern
+        // userspace calls getpgid(0) instead. libc 0.2.186 reflects this.
+        #[cfg(target_arch = "x86_64")]
         "getpgrp" => libc::SYS_getpgrp,
         "getpgid" => libc::SYS_getpgid,
         "setpgid" => libc::SYS_setpgid,
@@ -168,6 +175,10 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "linkat" => libc::SYS_linkat,
         "fchmod" => libc::SYS_fchmod,
         "fchmodat" => libc::SYS_fchmodat,
+        // fchmodat2 (Linux 6.6+, syscall #452 on asm-generic): libc 0.2.186
+        // only exposes SYS_fchmodat2 for x86_64 even though the constant
+        // is generic. Drop it on other arches until libc catches up.
+        #[cfg(target_arch = "x86_64")]
         "fchmodat2" => libc::SYS_fchmodat2,
         "fchown" => libc::SYS_fchown,
         "fchownat" => libc::SYS_fchownat,
@@ -193,6 +204,10 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "sendmsg" => libc::SYS_sendmsg,
         "recvmsg" => libc::SYS_recvmsg,
         "copy_file_range" => libc::SYS_copy_file_range,
+        // sendfile: kernel-generic but libc 0.2.186 lacks SYS_sendfile on
+        // aarch64. Skip the arm there; the more modern copy_file_range is
+        // already universally available.
+        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
         "sendfile" => libc::SYS_sendfile,
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
@@ -276,7 +291,7 @@ const MINIMAL: &[&str] = &[
 
     // stdin/stdout/stderr I/O
     "read", "write", "readv", "writev", "pread64", "pwrite64", "lseek",
-    "fadvise64",
+    #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] "fadvise64",
     "close", "close_range",
 
     // file descriptors and metadata
@@ -296,7 +311,9 @@ const MINIMAL: &[&str] = &[
     "prctl", "prlimit64", "getrlimit",
     "getpid", "getppid", "gettid",
     "getuid", "geteuid", "getgid", "getegid",
-    "getresuid", "getresgid", "getpgrp", "getpgid", "getsid",
+    "getresuid", "getresgid",
+    #[cfg(target_arch = "x86_64")] "getpgrp",
+    "getpgid", "getsid",
     "getcwd",
     "utimensat",
     "tgkill", "kill",
@@ -342,7 +359,9 @@ const BUILD_EXTRA: &[&str] = &[
 
     // filesystem mutation
     "mkdirat", "unlinkat", "renameat2", "symlinkat", "readlinkat", "linkat",
-    "fchmod", "fchmodat", "fchmodat2", "fchown", "fchownat",
+    "fchmod", "fchmodat",
+    #[cfg(target_arch = "x86_64")] "fchmodat2",
+    "fchown", "fchownat",
     "ftruncate", "truncate",
     "umask", "memfd_create",
 
@@ -376,7 +395,9 @@ const BUILD_EXTRA: &[&str] = &[
     // is what GNU grep reaches for when piping pipe -> /dev/null
     // (autom4te's `m4 --help | grep reload-state >/dev/null` startup
     // probe is the autotools entry point that bisected to this).
-    "copy_file_range", "sendfile", "splice",
+    "copy_file_range",
+    #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] "sendfile",
+    "splice",
 
     // xattr family. coreutils install(1) preserves xattrs by default
     // (calling fsetxattr after the data copy); tar/cp/rsync used in
