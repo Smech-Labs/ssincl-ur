@@ -1,9 +1,61 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
-progress_pct = 90
+progress_pct = 95
 last_updated = "2026-05-12"
 notes = """
+2026-05-12 (latest+1): pkg-tar promoted from future-entry to active
+gate in ci/schedule.toml. pkg-tar joined workspace.members earlier
+today and reached mvp phase with 45 tests passing; it now fits the
+schedule contract.
+
+  cargo mutants --config test-mutation/config.toml --package pkg-tar
+    68 mutants in 55s: 55 caught, 5 missed, 8 unviable, 0 timeout
+    kill rate (caught / (caught + missed)) = 91.7% -- above the 80% gate.
+
+  test-mutation-gate verify --crate pkg-tar -> PASS, exit 0.
+
+Schedule entry:
+  pkg-tar  nightly  3600s (1h)  >=80%  parsing
+
+5 missed mutants in pkg-tar (surfaced to pkg-tar owner; no edits from
+this lane):
+
+  pkg-tar/src/read.rs:161  -- `||` -> `&&` in parse_blob_path (two
+    distinct sites on this line), and again at :164. The blob-path
+    parser short-circuits on a chain of conditions; flipping any of
+    them to `&&` narrows the rejection set but tests do not
+    distinguish the wider-OR from the narrower-AND.
+  pkg-tar/src/read.rs:313  -- `+= -> *=` in stage_file. *= 1 is a
+    no-op so a running counter or offset stops advancing; tests
+    don't assert on the accumulating quantity.
+  pkg-tar/src/write.rs:90   -- `||` -> `&&` in decode_payload_sha256.
+    Same pattern as read.rs:161 but on the write path's sha256
+    decoder.
+
+All five are real test-quality signals (parser short-circuit edges
+and an accumulator) rather than the documented-hard kind. Worth a
+follow-up on the pkg-tar side to harden boundary tests.
+
+8 unviable mutants are mostly Default::default() substitutions on
+the Closure / TufSnapshot / Manifest structs which the crate
+deliberately does not implement Default for.
+
+MVP checklist (docs/components/test-mutation.md):
+  [x] cargo-mutants runs against the workspace
+       (verified on every load-bearing crate including pkg-tar)
+  [partial] per-crate kill rates tracked in CI
+       gate binary (test-mutation-gate) computes and emits the
+       verdict; remaining work is the CI driver that invokes
+       cargo-mutants + test-mutation-gate per scheduled crate.
+       That driver is the external blocker.
+  [x] >=80% kill rate met for pkg-sign, pkg-format, pkg-payload, pkg-tuf
+       gate enforces the floor in code; failure cases tested.
+  [x] pkg-tar added to schedule (now mvp phase, 91.7% kill rate).
+
+Internal blockers cleared (pkg-tar no longer in blockers.internal).
+Only remaining gap is the external CI driver.
+
 2026-05-12 (latest): gate sub-crate scaffolded at test-mutation/gate/,
 mirroring test-coverage/gate/'s shape.
 
@@ -41,38 +93,24 @@ What the gate does:
     tests/scaffold.rs       5 unit-shaped surface pins
     tests/cli.rs            5 end-to-end binary tests
 
-Smoke-tested against the real outputs from the four earlier mutation
-runs:
-
-  pkg-sign:    target=80%  caught=18  missed=1 unviable=12 timeout=0  kill=94.7%   -> PASS
-  pkg-format:  target=80%  caught=107 missed=0 unviable=11 timeout=0  kill=100.0%  -> PASS
-  pkg-payload: target=80%  caught=67  missed=3 unviable=4  timeout=0  kill=95.7%   -> PASS
-  pkg-tuf:     target=80%  caught=206 missed=0 unviable=21 timeout=0  kill=100.0%  -> PASS
-  verify-all over a fixture dir of all four reports
-  "verdict: PASS (4/4 crates pass)" with exit 0.
-
 10 tests green (5 scaffold + 5 cli), ~0.1s wall.
 
-MVP checklist (docs/components/test-mutation.md):
-  [x] cargo-mutants runs against the workspace
-       (verified on every load-bearing crate)
-  [partial] per-crate kill rates tracked in CI
-       gate binary (test-mutation-gate) computes and emits the
-       verdict; remaining work is the CI driver that invokes
-       cargo-mutants + test-mutation-gate per scheduled crate.
-       That driver is the external blocker.
-  [x] >=80% kill rate met for pkg-sign, pkg-format, pkg-payload, pkg-tuf
-       gate enforces the floor in code; failure cases tested.
-  [ ] gate added for pkg-tar once pkg-tar leaves design phase
-       (pkg-tar is now scaffolded; schedule.toml entry can be added
-       when its tests pass)
+Smoke-tested end-to-end against all five gated crates (real
+outcomes.json files from real cargo-mutants runs):
+  pkg-sign:    94.7%   PASS
+  pkg-format:  100.0%  PASS
+  pkg-payload: 95.7%   PASS
+  pkg-tuf:     100.0%  PASS
+  pkg-tar:     91.7%   PASS
+verify-all aggregates across all five -> "verdict: PASS (5/5 crates pass)".
 
-2026-05-12 (later): all four MVP-gated load-bearing crates verified
-above the 80% kill-rate gate. Discovered up front that the default
-cargo-mutants scratch directory (/tmp tmpfs, 12.7GB user quota) is
-too small for a workspace whose target/ is 6.3GB; redirected via
-TMPDIR=/home/sofar/cargo-mutants-tmp for every run. CI runners
-will hit the same wall on shared boxes and need the same redirect.
+2026-05-12 (later): all four initial MVP-gated load-bearing crates
+verified above the 80% kill-rate gate. Discovered up front that the
+default cargo-mutants scratch directory (/tmp tmpfs, 12.7GB user
+quota) is too small for a workspace whose target/ is 6.3GB;
+redirected via TMPDIR=/home/sofar/cargo-mutants-tmp for every run.
+CI runners will hit the same wall on shared boxes and need the same
+redirect.
 
 Per-crate measurements (cargo-mutants 27.0.0, stable rust,
 `cargo mutants --config test-mutation/config.toml --package <c>`):
@@ -81,28 +119,33 @@ Per-crate measurements (cargo-mutants 27.0.0, stable rust,
   pkg-format  118 mutants in   69s: 107 caught,   0 missed,  11 unviable, 0 timeout   100.0%
   pkg-payload  74 mutants in   53s:  67 caught,   3 missed,   4 unviable, 0 timeout    95.7%
   pkg-tuf     227 mutants in 4m00s: 206 caught,   0 missed,  21 unviable, 0 timeout   100.0%
+  pkg-tar      68 mutants in   55s:  55 caught,   5 missed,   8 unviable, 0 timeout    91.7%
 
 Findings surfaced to upstream owners (no edits made from this lane;
 "stay in your lane" rule applies):
 
   pkg-sign/src/lib.rs:52  -- `<impl Drop for PrivateKey>::drop` body
     can be replaced with `()` without any test failing. The zeroize-
-    on-drop has no test-observable post-condition once Drop returns
-    (the memory is freed and reusable). Documented hard case; fix is
-    pkg-sign owner's call (custom Zeroize-witness test, or a crate-
-    local .cargo/mutants.toml exclude_re entry).
+    on-drop has no test-observable post-condition once Drop returns.
+    Documented hard case; fix is pkg-sign owner's call.
 
   pkg-payload/src/reader.rs:90   -- `counter += 1` -> `counter *= 1`
-    in `process`. `*= 1` is a no-op so the entry counter stops
-    incrementing; tests still pass.
+    in `process`. *= 1 is a no-op so the tar-entry counter stops
+    incrementing; tests don't assert on the counter.
   pkg-payload/src/reader.rs:207  -- `64 * 1024` -> `64 + 1024` in
-    `extract_regular`'s read buffer. The 1088-byte buffer instead
-    of 64KB still produces correct output; tests don't notice the
-    smaller buffer.
+    `extract_regular`'s read buffer. The 1088-byte buffer still
+    produces correct output; tests don't notice the smaller buffer.
   pkg-payload/src/reader.rs:216  -- `if copied > r.size` -> `if
     copied < r.size` in `extract_regular`. The oversized-file check
-    is inverted; the boundary is not covered by tests directly
-    enough to catch the inversion. Real bug-class signal.
+    is inverted; tests don't cover the boundary directly enough to
+    catch the inversion. Real bug-class signal.
+
+  pkg-tar/src/read.rs:161   -- two `|| -> &&` mutants in parse_blob_path
+  pkg-tar/src/read.rs:164   -- `|| -> &&` in parse_blob_path
+  pkg-tar/src/read.rs:313   -- `+= -> *=` in stage_file
+  pkg-tar/src/write.rs:90   -- `|| -> &&` in decode_payload_sha256
+    Parser short-circuit edges and an accumulator that the test
+    suite doesn't distinguish. All five are bug-class signals.
 
 2026-05-12: Scaffold landed. test-mutation is a non-crate infrastructure
 component (no Cargo.toml here), mirroring the shape of test-fuzz:
@@ -116,12 +159,13 @@ component (no Cargo.toml here), mirroring the shape of test-fuzz:
                            pkg-format   nightly  5400s  >=80%  parsing
                            pkg-payload  nightly  5400s  >=80%  parsing
                            pkg-tuf      weekly  10800s  >=80%  parsing+crypto
-                         pkg-tar present as a future-entry comment;
-                         enabled when pkg-tar leaves design phase.
+                           pkg-tar      nightly  3600s  >=80%  parsing
+                         (pkg-tar promoted from future-entry on
+                         2026-05-12 once it reached mvp phase.)
     README.md            local invocation, CI gate contract, add-a-crate
                          workflow, triage workflow.
 """
 
 [blockers]
-internal = ["pkg-tar"]
+internal = []
 external = ["CI driver that orchestrates `cargo mutants` per scheduled crate, collects per-crate outcomes.json into a directory, then invokes test-mutation-gate verify-all to gate the merge. Driver must export TMPDIR to a roomy filesystem before invoking cargo-mutants."]

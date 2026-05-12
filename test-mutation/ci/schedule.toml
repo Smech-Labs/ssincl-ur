@@ -65,12 +65,11 @@ max_run_seconds  = 10800       # 3h; ~1100 src lines + threshold-signing surface
 kill_rate_target = 80
 description      = "TUF metadata parse + verify; threshold signing."
 
-# Future entries -- crates that will gate at >=80% once they exist:
-#
-# [[crate]]
-# id               = "pkg-tar"
-# path             = "pkg-tar"
-# classification   = "parsing"
-# frequency        = "nightly"
-# kill_rate_target = 80
-# (Add when pkg-tar leaves design phase; see its STATUS.toml.)
+[[crate]]
+id               = "pkg-tar"
+path             = "pkg-tar"
+classification   = "parsing"
+frequency        = "nightly"
+max_run_seconds  = 3600        # 1h; ~720 src lines, fast tar.zst tests
+kill_rate_target = 80
+description      = "offline .pkgtar bundle reader/writer; tar.zst layout."
