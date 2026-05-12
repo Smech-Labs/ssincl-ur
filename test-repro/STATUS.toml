@@ -1,12 +1,20 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/test-repro.md"
-progress_pct = 90
+progress_pct = 95
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: test-repro joined the workspace. Two follow-up commits
+landed after the implementation commit:
+  - drop scaffold-temp [workspace] block (test-repro/Cargo.toml)
+  - Add test-repro to workspace members (root Cargo.toml + Cargo.lock)
+Workspace 'cargo build -p test-repro' is now the canonical build
+form; the isolation 'cargo build --manifest-path' path is gone.
+Cross-workspace 'cargo build --workspace' green.
+
 2026-05-12: verify_repro implemented end-to-end.
 
-Public API unchanged from scaffold (still locked):
+Public API (locked):
   verify_repro(plan, n_rebuilds) -> Result<ReproReport, Error>
   ReproReport { deterministic, mismatches }
   Mismatch { path, hash_a, hash_b }
@@ -76,17 +84,17 @@ MVP acceptance criteria from docs/components/test-repro.md:
       or any package definition -- downstream wiring, lands when CI
       infrastructure is in place.
 
-Still scaffolded:
-  - Workspace join: the temporary [workspace] trio in Cargo.toml
-    still mirrors root keys. Drop in a separate commit, then a
-    single isolated commit adds test-repro to root members.
+Still on the to-do:
   - Source-tree duplication per rebuild: not implemented; documented
-    as caller's responsibility.
-
-api_stable stays false. pkg-build re-exports propagate through
-test-repro's surface; flip after pkg-build flips. (pkg-sandbox
-flipped on 2026-05-11; pkg-build's own flip is gated on its
-re-export review.)
+    as caller's responsibility. Spec invariant 'different scratch
+    dirs catches path-dependent nondeterminism' is satisfied by the
+    per-rebuild staging tempdir; source-path drift detection is a
+    future extension if real cases motivate it.
+  - Mutation testing.
+  - api_stable flip: pkg-build flipped (commit 86fb58d on 2026-05-12),
+    so the cascading blocker is gone. Surface still fresh and has
+    no downstream consumers; one iteration cycle of real use before
+    flipping.
 """
 
 [blockers]
