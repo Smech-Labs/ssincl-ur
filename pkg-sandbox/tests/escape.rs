@@ -286,3 +286,23 @@ fn fsopen_under_build_is_killed_by_seccomp() {
     // newer entry points.
     probe_dangerous_syscall_must_die("fsopen");
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn move_mount_under_build_is_killed_by_seccomp() {
+    // move_mount(2) attaches an unattached mount fd into the filesystem
+    // hierarchy. It is independent of fsopen -- the mount fd can come from
+    // open_tree -- so the fsopen pin alone does not close this entry point.
+    probe_dangerous_syscall_must_die("move_mount");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn open_tree_under_build_is_killed_by_seccomp() {
+    // open_tree(2) clones an existing mount into a detached mount fd
+    // (OPEN_TREE_CLONE) or just opens a path-bound mount. Pairs with
+    // move_mount as the other route into the new mount API; pin both so
+    // the entire new-API surface is closed regardless of which entry point
+    // a build reaches for.
+    probe_dangerous_syscall_must_die("open_tree");
+}

@@ -32,6 +32,8 @@ fn main() -> std::process::ExitCode {
         "userfaultfd" => libc::SYS_userfaultfd,
         "process_vm_readv" => libc::SYS_process_vm_readv,
         "fsopen" => libc::SYS_fsopen,
+        "move_mount" => libc::SYS_move_mount,
+        "open_tree" => libc::SYS_open_tree,
         "getrusage" => libc::SYS_getrusage,
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
