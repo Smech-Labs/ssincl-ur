@@ -6,7 +6,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use pkg_tar::{BundleReader, Closure, Error, Sha256, TufSnapshot, read_bundle, write_bundle};
+use pkg_tar::{BundleReader, Closure, Error, Sha256, TufSnapshot, read_bundle};
 
 fn dummy_manifest() -> Manifest {
     Manifest {
@@ -40,14 +40,6 @@ fn dummy_manifest() -> Manifest {
             public_key: "00".repeat(32),
             value: "00".repeat(64),
         },
-    }
-}
-
-fn empty_snapshot() -> TufSnapshot {
-    TufSnapshot {
-        targets: vec![],
-        snapshot: vec![],
-        timestamp: vec![],
     }
 }
 
@@ -90,22 +82,6 @@ fn read_bundle_returns_not_implemented() {
         Err(other) => panic!("unexpected error: {other:?}"),
         Ok(_) => panic!("scaffold read_bundle must not return Ok"),
     }
-}
-
-#[test]
-fn write_bundle_returns_not_implemented() {
-    let closure = Closure {
-        manifests: vec![],
-        data_blobs: HashMap::new(),
-    };
-    let snap = empty_snapshot();
-    let mut out: Vec<u8> = Vec::new();
-    let err = write_bundle(&closure, &snap, &mut out).unwrap_err();
-    match err {
-        Error::NotImplemented(name) => assert_eq!(name, "write_bundle"),
-        other => panic!("unexpected error: {other:?}"),
-    }
-    assert!(out.is_empty(), "scaffold writer must not emit bytes");
 }
 
 #[test]

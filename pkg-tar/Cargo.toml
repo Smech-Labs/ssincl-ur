@@ -20,7 +20,12 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+pkg-tuf = { path = "../pkg-tuf" }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
 tempfile = "3"
+zstd = { workspace = true }
 
 # Scaffolding: temporary [workspace] block so this crate builds in isolation
 # before it is added to the root workspace's members array. Removed in the

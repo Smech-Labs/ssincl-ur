@@ -1,6 +1,11 @@
 use std::io::Write;
 
-use crate::bundle::{Closure, TufSnapshot};
+use pkg_format::Manifest;
+use pkg_tuf::{Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
+use sha2::{Digest, Sha256 as Sha256Hasher};
+use tar::{EntryType, Header};
+
+use crate::bundle::{Closure, Sha256, TufSnapshot};
 use crate::error::Error;
 
 /// Serialize `closure` plus `tuf_snapshot` into a `.pkgtar` byte stream
@@ -10,20 +15,147 @@ use crate::error::Error;
 /// `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta` for each manifest,
 /// `data/<sha[:2]>/<sha[2:4]>/<sha>` for each blob, plus
 /// `metadata/{targets,snapshot,timestamp}.json` from the snapshot. Entry
-/// order is sorted by path so byte-identical inputs round-trip to the
-/// same bundle bytes. Compression: zstd inside the tar.
+/// order is sorted by path and tar headers carry zeroed timestamps and
+/// ownership so byte-identical inputs round-trip to the same bundle
+/// bytes. Compression: zstd inside the tar (level 0, matching
+/// pkg-payload).
 ///
-/// The writer enforces: every `sha256` referenced from any manifest in
-/// `closure.manifests` has a matching `data_blobs` entry, every blob's
-/// bytes hash to its key, and the snapshot's role JSON parses as a
-/// pkg-tuf `Signed<T>` envelope.
-///
-/// Scaffold: currently returns `Error::NotImplemented("write_bundle")`.
+/// The writer validates, in order: every `payload.sha256` referenced
+/// from any manifest in `closure.manifests` decodes as 64 hex chars and
+/// matches a `data_blobs` entry; every blob's bytes hash to its key;
+/// every blob's length matches its referencing manifest's
+/// `payload.size`; each role JSON in the snapshot parses as the
+/// expected pkg-tuf `Signed<T>` envelope. Validation runs to completion
+/// before the first tar byte is emitted, so on error `out` is
+/// untouched.
 pub fn write_bundle<W: Write>(
     closure: &Closure,
     tuf_snapshot: &TufSnapshot,
     out: W,
 ) -> Result<(), Error> {
-    let _ = (closure, tuf_snapshot, out);
-    Err(Error::NotImplemented("write_bundle"))
+    validate_closure(closure)?;
+    validate_snapshot(tuf_snapshot)?;
+
+    let entries = collect_entries(closure, tuf_snapshot);
+    emit_tar_zst(&entries, out)
+}
+
+fn validate_closure(closure: &Closure) -> Result<(), Error> {
+    for m in &closure.manifests {
+        let key = decode_payload_sha256(&m.payload.sha256)?;
+        let bytes = closure
+            .data_blobs
+            .get(&key)
+            .ok_or_else(|| Error::MissingBlob {
+                sha256_hex: m.payload.sha256.clone(),
+            })?;
+        let actual_len = bytes.len() as u64;
+        if actual_len != m.payload.size {
+            return Err(Error::BlobSizeMismatch {
+                sha256_hex: m.payload.sha256.clone(),
+                expected: m.payload.size,
+                actual: actual_len,
+            });
+        }
+    }
+    for (key, bytes) in &closure.data_blobs {
+        let actual = sha256_of(bytes);
+        if actual != *key {
+            return Err(Error::BlobHashMismatch {
+                key_hex: hex::encode(key),
+                actual_hex: hex::encode(actual),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
+    Signed::<Targets>::parse(&snap.targets).map_err(|e| Error::InvalidTufEnvelope {
+        role: "targets",
+        source: e,
+    })?;
+    Signed::<TufRoleSnapshot>::parse(&snap.snapshot).map_err(|e| Error::InvalidTufEnvelope {
+        role: "snapshot",
+        source: e,
+    })?;
+    Signed::<Timestamp>::parse(&snap.timestamp).map_err(|e| Error::InvalidTufEnvelope {
+        role: "timestamp",
+        source: e,
+    })?;
+    Ok(())
+}
+
+fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
+    if hex_str.len() != 64 || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InvalidPayloadSha256Hex {
+            value: hex_str.to_string(),
+        });
+    }
+    let bytes = hex::decode(hex_str).map_err(|_| Error::InvalidPayloadSha256Hex {
+        value: hex_str.to_string(),
+    })?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn sha256_of(bytes: &[u8]) -> Sha256 {
+    let digest = Sha256Hasher::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8>)> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(
+        closure.manifests.len() + closure.data_blobs.len() + 3,
+    );
+    for m in &closure.manifests {
+        entries.push((manifest_path(m), pkg_format::canonical_bytes(m)));
+    }
+    for (key, bytes) in &closure.data_blobs {
+        entries.push((blob_path(key), bytes.clone()));
+    }
+    entries.push(("metadata/targets.json".to_string(), snap.targets.clone()));
+    entries.push(("metadata/snapshot.json".to_string(), snap.snapshot.clone()));
+    entries.push(("metadata/timestamp.json".to_string(), snap.timestamp.clone()));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+fn manifest_path(m: &Manifest) -> String {
+    format!(
+        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
+        m.package.name, m.package.subpkg, m.package.version, m.package.release, m.package.arch
+    )
+}
+
+fn blob_path(key: &Sha256) -> String {
+    let hex_str = hex::encode(key);
+    format!("data/{}/{}/{}", &hex_str[..2], &hex_str[2..4], hex_str)
+}
+
+fn emit_tar_zst<W: Write>(entries: &[(String, Vec<u8>)], out: W) -> Result<(), Error> {
+    let encoder = zstd::stream::write::Encoder::new(out, 0)?;
+    let mut builder = tar::Builder::new(encoder);
+    for (path, bytes) in entries {
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Regular);
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_username("").ok();
+        header.set_groupname("").ok();
+        header.set_device_major(0).ok();
+        header.set_device_minor(0).ok();
+        header.set_path(path)?;
+        header.set_cksum();
+        builder.append(&header, &bytes[..])?;
+    }
+    let encoder = builder.into_inner()?;
+    encoder.finish()?;
+    Ok(())
 }

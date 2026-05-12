@@ -1,82 +1,86 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
-progress_pct = 5
+progress_pct = 35
 last_updated = "2026-05-12"
 notes = """
-2026-05-12: Crate scaffolded; public surface from
-docs/components/pkg-tar.md locked in.
+2026-05-12: write_bundle implemented; reader still scaffold.
 
-Public API:
-  read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error>
-  write_bundle<W: Write>(closure: &Closure,
-                         tuf_snapshot: &TufSnapshot,
-                         out: W) -> Result<(), Error>
-  Closure { manifests: Vec<Manifest>, data_blobs: HashMap<Sha256, Vec<u8>> }
-  TufSnapshot { targets: Vec<u8>, snapshot: Vec<u8>, timestamp: Vec<u8> }
-  BundleReader<R: Read>::manifests(&self) -> &[Manifest]
-  BundleReader<R: Read>::extract_to_repo(&mut self, dest: &Path)
-      -> Result<(), Error>
-  Sha256 = [u8; 32]
-  Error::Io(std::io::Error), Error::NotImplemented(&'static str)
+write_bundle now emits a deterministic zstd-compressed tar matching
+the published-repo layout from docs/design/repo.md exactly:
 
-read_bundle, write_bundle, and BundleReader::extract_to_repo currently
-return Error::NotImplemented(<name>) -- the read tar walk, manifest
-verification chain against the frozen TUF snapshot, per-blob SHA-256
-check, and the writer's canonical entry-sort + zstd framing land in
-follow-up commits. Manifest accessor and method signatures pinned via
-fn-pointer coercions in tests/scaffold.rs so the surface is a
-compile-time regression guard.
+  pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta   (canonical bytes)
+  data/<sha[:2]>/<sha[2:4]>/<sha>                    (blob bytes)
+  metadata/{targets,snapshot,timestamp}.json         (passthrough)
 
-Sha256 is a [u8; 32] type alias rather than a newtype. Rationale:
-pkg-payload already uses [u8; 32] internally and converts at the
-hex-string boundary (PayloadRef::sha256 / FileEntry::Regular::sha256
-are hex strings in pkg-format). A newtype would force a conversion at
-every map-key call site without adding a type-safety win that the raw
-hex strings inside the manifest do not already provide. Reconsider if
-mutation testing finds cases where blob-keys and outer-payload digests
-get mixed up.
+Tar headers zero mtime/uid/gid/username/groupname/device_major/
+device_minor and entry order is `entries.sort_by(path)` so two
+write_bundle calls on the same Closure + TufSnapshot produce
+byte-identical output. Test pins this:
+deterministic_output_byte_identical_across_writes. zstd level 0
+matches pkg-payload's writer; no per-bundle compression tuning is
+exposed yet.
 
-TufSnapshot holds the three role envelopes (targets / snapshot /
-timestamp) as already-signed JSON bytes rather than parsed pkg-tuf
-Signed<T> values. Rationale: the bundle ships the bytes verbatim
-under metadata/, and re-canonicalizing them on write would risk byte
-drift vs. the originating repo. Verification happens at read time
-through pkg-tuf's existing Signed::parse + verify_role pipeline.
-root.json is deliberately not in TufSnapshot: trust roots travel out
-of band, per docs/design/format.md.
+Validation runs to completion before the first tar byte is emitted
+(out untouched on error). Five rejection paths:
 
-Cargo.toml carries a temporary [workspace] / [workspace.package] /
-[workspace.dependencies] trio so the crate builds in isolation; the
-trio mirrors the keys that pkg-format, pkg-payload, pkg-tuf, and
-pkg-sign inherit from the root workspace. The trio drops in a
-separate commit immediately before the isolated commit that adds
-pkg-tar to the root workspace members array.
+  Error::InvalidPayloadSha256Hex { value }
+    Manifest payload.sha256 is not 64 lowercase hex chars.
 
-Tests (6 green, isolation build):
-  closure_constructs_with_manifest_and_blob
-  tuf_snapshot_holds_three_role_envelopes
-  sha256_is_32_bytes
-  read_bundle_returns_not_implemented
-  write_bundle_returns_not_implemented
-  bundle_reader_method_signatures_locked
+  Error::MissingBlob { sha256_hex }
+    Manifest references a payload blob that closure.data_blobs does
+    not contain.
 
-api_stable = false. Three upstream-dependency caveats to clear before
-flipping:
-  - pkg-format is api_stable = true (2026-05-10).
-  - pkg-payload is api_stable = false at 92% mvp; explicit blocker
-    cite: \"api_stable flip pending real consumer feedback (pkg-tar,
-    pkg-install)\". pkg-tar is one of those consumers.
-  - pkg-tuf is api_stable = false at 95% mvp with the same explicit
-    consumer-feedback hold.
-We are the consumer the upstream crates are waiting on. Surfacing
-real read/write pipeline feedback through this crate is the path to
-flipping all three.
+  Error::BlobHashMismatch { key_hex, actual_hex }
+    A data_blobs entry's bytes do not hash to its key. Caller
+    controls both sides of the (key, bytes) map so the writer
+    always rechecks -- silent corruption otherwise.
 
-Blockers: none for scaffolding. Implementation will pull in zstd's
-encoder/decoder behind the tar layer and consume pkg-payload's
-extraction helpers for the data/ tree; no per-file SHA-256 logic is
-duplicated locally.
+  Error::BlobSizeMismatch { sha256_hex, expected, actual }
+    Manifest payload.size does not match its referenced blob's
+    length. Size-drift cannot be smuggled into a bundle.
+
+  Error::InvalidTufEnvelope { role, source: pkg_tuf::Error }
+    targets / snapshot / timestamp bytes do not parse as the
+    expected pkg-tuf Signed<T>. role is the role name as a
+    &'static str.
+
+Layer order: closure validation runs before snapshot envelope
+validation -- caller's own closure is typically easier to fix than
+TUF bytes coming from upstream. Pinned by
+closure_validation_runs_before_snapshot_validation.
+
+Tests (write.rs, 13 green; scaffold.rs, 5 green; total 18):
+  roundtrip_one_manifest_one_blob
+  entry_order_is_sorted_by_path
+  deterministic_output_byte_identical_across_writes
+  invalid_payload_sha256_hex_rejected
+  missing_blob_rejected
+  blob_hash_mismatch_rejected
+  blob_size_mismatch_rejected
+  invalid_tuf_targets_rejected
+  invalid_tuf_snapshot_rejected
+  invalid_tuf_timestamp_rejected
+  closure_validation_runs_before_snapshot_validation
+  empty_closure_with_valid_snapshot_emits_metadata_only
+  data_blobs_paths_use_two_level_shard
+
+dev-dependencies: pkg-tuf (for Signed/Targets/Snapshot/Timestamp
+construction in tests), sha2, tar, zstd, serde_json, tempfile.
+
+read_bundle, BundleReader::extract_to_repo, and the corresponding
+NotImplemented scaffold sentinels remain. Implementation order
+deliberate: writer first so reader tests can use writer-produced
+fixtures (instead of byte-fragile golden files committed to the
+repo).
+
+api_stable still false -- pkg-payload and pkg-tuf both cite pkg-tar
+as the consumer whose feedback gates their flip. Now is the time to
+exercise their surfaces; flipping awaits the reader implementation.
+
+Cargo.toml still carries the temporary [workspace] block; it drops
+in a separate commit before the isolated commit that adds pkg-tar
+to the root workspace members array.
 """
 
 [blockers]
