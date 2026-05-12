@@ -567,31 +567,28 @@ fn expect_staged_hello(out: &pkg_build::BuildOutput) {
 }
 
 // Each of the four MVP fixtures below drives a real build-system end-to-end
-// through the sandbox. They are #[ignore]'d behind pkg-sandbox gaps that
-// surfaced during fixture authoring:
+// through the sandbox.
 //
-//   - autotools: autom4te runs `m4 --help | grep reload-state >/dev/null`
-//     at startup; grep uses splice(2) when stdout is /dev/null, but splice
-//     is not in SyscallProfile::Build (nor in pkg-sandbox's name_to_nr
-//     table), so grep dies with SIGSYS and autom4te fatals.
-//   - cmake: /usr/bin/cmake --version dies with SIGSYS before printing
-//     anything; cmake's startup needs more syscalls than Build currently
-//     provides.
-//   - meson: /usr/bin/meson --version succeeds, but `meson setup` dies
-//     with SIGSYS at configure -- same splice/subprocess shape as
-//     autotools, or an additional missing syscall in the configure path.
+//   - autotools: still #[ignore]'d. The early autom4te splice gap closed
+//     (pkg-sandbox 20024ae added splice/flock/fsync/fchmodat2/setpgid/
+//     rt_sigpending) and the fixture now runs autoreconf and `./configure`
+//     to completion, but config.status's `eval sed ... | awk -f subs.awk
+//     > Makefile` pipeline still dies with SIGSYS: GNU awk 5.3 calls
+//     getgroups(2) twice on startup (to populate PROCINFO["groups"]) and
+//     getgroups is not in MINIMAL or BUILD_EXTRA. Probe outside the
+//     sandbox: `strace /usr/bin/awk '{print}' < in > out` -- only unusual
+//     syscalls are `getgroups(0, NULL) = 7` and `getgroups(7, [...])`.
+//   - cmake: now passes after pkg-sandbox b5d4beb allowed the io_uring
+//     trio in Build.
+//   - meson: now passes after pkg-sandbox 20024ae widened Build for the
+//     configure-phase subprocess set.
 //   - cargo: skipped on hosts without /usr/bin/cargo (this host has cargo
 //     under ~/.cargo/bin, outside the sandbox fs_allow); even with cargo
 //     at /usr/bin/cargo, --offline still needs a populated registry cache,
 //     which is a separate operational concern (and not a pkg-sandbox bug).
-//
-// The fixtures themselves are correct shape-wise: remove the #[ignore] and
-// the SyscallProfile::Build widening lands them. They are committed now to
-// (a) document the contract pkg-build is supposed to support and (b) make
-// pkg-sandbox's gap closure observable as a one-line diff.
 
 #[test]
-#[ignore = "blocked on pkg-sandbox: splice(2) missing from SyscallProfile::Build (grep pipeline in autom4te)"]
+#[ignore = "blocked on pkg-sandbox: getgroups(2) missing from SyscallProfile::Build (gawk calls it on startup; autotools config.status pipes sed | awk > Makefile)"]
 fn autotools_configure_build_install_pipeline() {
     skip_unless_userns!();
     if !require_bins(&[
@@ -653,7 +650,6 @@ fn autotools_configure_build_install_pipeline() {
 }
 
 #[test]
-#[ignore = "blocked on pkg-sandbox: cmake --version dies with SIGSYS at startup (missing syscall)"]
 fn cmake_configure_build_install_pipeline() {
     skip_unless_userns!();
     if !require_bins(&["/usr/bin/cmake", "/usr/bin/make", "/usr/bin/cc"]) {
@@ -714,7 +710,6 @@ fn cmake_configure_build_install_pipeline() {
 }
 
 #[test]
-#[ignore = "blocked on pkg-sandbox: meson setup dies with SIGSYS during configure (missing syscall)"]
 fn meson_configure_build_install_pipeline() {
     skip_unless_userns!();
     if !require_bins(&["/usr/bin/meson", "/usr/bin/ninja", "/usr/bin/cc"]) {

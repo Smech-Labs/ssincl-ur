@@ -1,27 +1,56 @@
 phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
-progress_pct = 96
+progress_pct = 98
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: cmake and meson MVP fixtures un-ignored, now green.
+pkg-sandbox 20024ae widened SyscallProfile::Build with splice,
+flock, fsync, fchmodat2, setpgid, rt_sigpending (closing the
+autotools/meson configure gaps) and pkg-sandbox b5d4beb allowed
+the io_uring trio in Build (closing the cmake gap). Both
+cmake_configure_build_install_pipeline and
+meson_configure_build_install_pipeline pass end-to-end through
+the sandbox: each emits a staged /usr/bin/hello with mode 0o755
+and a 64-char sha256 in BuildOutput.files.
+
+autotools fixture stays #[ignore]'d behind a new, narrower
+pkg-sandbox gap: the early autom4te splice issue is fully
+resolved, so autoreconf -fi and `sh -c ./configure` now complete
+successfully, but config.status's penultimate step --
+`eval sed ... | awk -f subs.awk > Makefile` -- still dies with
+SIGSYS. GNU awk 5.3 on Fedora 43 calls getgroups(2) twice on
+startup (size-probing then bucket-filling) to populate
+PROCINFO[\"groups\"], and getgroups is in neither MINIMAL nor
+BUILD_EXTRA. Bisected outside the sandbox with
+`strace -e 'trace=!common-noise-syscalls' /usr/bin/awk '{print}'
+< in > out`; the only unusual residue is the getgroups pair.
+That makes the autotools blocker a single one-line addition in
+pkg-sandbox (getgroups to BUILD_EXTRA + the name_to_nr table).
+
+test-repro blocker cleared: bd2b4f4 landed the verify_repro
+implementation end-to-end, so test-repro::verify_repro now drives
+a real N-rebuild loop over pkg_build::run and compares the
+resulting files_hash values. Wiring test-repro as the cross-host
+CI gate for pkg-build is a downstream test-runner concern, not a
+pkg-build blocker.
+
 2026-05-12: api_stable flipped to true. The public surface
 (BuildPlan, Phase {Configure, Build, Check, Install, Lua},
 LuaScript, run, BuildOutput, EnvHash, Error, re-exported
-pkg_sandbox::{Command, NetMode}) has been stable across the
-last several commits. pkg-sandbox itself flipped api_stable to
-true in 9f10d82, so the re-export of Command and NetMode is
-backed by a stable upstream surface. Future additive evolution
-(new Phase variant, new Error variant) is allowed without an
-api break; renames or signature changes require a deliberate
-api-rev commit.
+pkg_sandbox::{Command, NetMode}) has been stable across the last
+several commits. pkg-sandbox itself flipped api_stable to true in
+9f10d82, so the re-export of Command and NetMode is backed by a
+stable upstream surface. Future additive evolution (new Phase
+variant, new Error variant) is allowed without an api break;
+renames or signature changes require a deliberate api-rev commit.
 
 2026-05-12: real_toolchain_make_cc_install_pipeline removed its
 #[ignore] and runs green now that pkg-sandbox 1e4fccd added
 getrusage / copy_file_range / sendfile / xattr family to
 SyscallProfile::Build. gcc 15 + make + install -D -m 0755 all
-flow through the sandbox; the staged /usr/bin/hello binary
-shows up in BuildOutput.files with mode 0o755 and a 64-char
-sha256 hex.
+flow through the sandbox; the staged /usr/bin/hello binary shows
+up in BuildOutput.files with mode 0o755 and a 64-char sha256 hex.
 
 fs_allow_for_phase() now includes /dev RW alongside /usr RX,
 /etc RO, /proc RW, /tmp RW, source_tree RW (+ staging RW for
@@ -29,78 +58,50 @@ Install). Build tooling (autoreconf, autom4te, perl m4 probes,
 shell `echo > /dev/null` redirections, many compiler/linker
 random seeds) relies on /dev/null, /dev/zero, /dev/urandom; the
 host /dev is inherited through the userns (no CLONE_NEWNS),
-landlock just needs to allow it. Kernel-side CAP_SYS_RAWIO
-checks still gate raw block-device access regardless of our
-landlock policy, so /dev RW is safe at the policy layer.
+landlock just needs to allow it. Kernel-side CAP_SYS_RAWIO checks
+still gate raw block-device access regardless of our landlock
+policy, so /dev RW is safe at the policy layer.
 
 Four MVP build-system fixtures landed (autotools, cmake, meson,
-cargo) -- all #[ignore]'d behind concrete pkg-sandbox gaps that
-surfaced during fixture authoring:
+cargo):
 
-  - autotools_configure_build_install_pipeline: autom4te's
-    startup self-check runs `m4 --help | grep reload-state
-    >/dev/null` via Perl's `system`. grep uses splice(2) when
-    its stdin is a pipe and its stdout is /dev/null. splice is
-    not in SyscallProfile::Build nor in pkg-sandbox's
-    name_to_nr table, so grep dies with SIGSYS (signal 31,
-    SECCOMP_RET_KILL_PROCESS) and autom4te bails. Same shape
-    will hit any tool that splices pipe -> /dev/null. Bisected
-    locally with a probe pipeline (echo hi | grep hi >/dev/null
-    -> 159; echo hi >/dev/null -> 0; grep --version >/dev/null
-    -> 0; m4 --help | head -1 >/dev/null -> 0); the failing
-    cell is exactly the grep-with-/dev/null-stdout case.
-
-  - cmake_configure_build_install_pipeline: /usr/bin/cmake
-    --version dies with SIGSYS (signal 31) before printing
-    anything. cmake 3.31's startup needs at least one syscall
-    not in Build today. Probe to identify which one belongs
-    inside pkg-sandbox (likely candidates: io_uring_setup,
-    statmount/listmount, membarrier, pkey_alloc, getpriority).
-    Test stays #[ignore]'d until pkg-sandbox closes the gap.
-
-  - meson_configure_build_install_pipeline: /usr/bin/meson
-    --version succeeds (meson is a Python script; the Python
-    interpreter's startup is already covered by Build). The
-    failure is during `meson setup build --prefix=/usr`, which
-    spawns the C compiler probe and shells out to ninja/pkg-
-    config probes via subprocess. Same splice-on-pipe shape as
-    autotools is the leading suspect; could also be an
-    additional syscall the Python multiprocessing/subprocess
-    layer reaches for.
-
+  - autotools_configure_build_install_pipeline: still #[ignore]'d
+    behind the getgroups gap described above. Otherwise the
+    fixture exercises autoreconf -fi -> sh -c ./configure -> make
+    -> make install end-to-end and asserts on the staged
+    /usr/bin/hello.
+  - cmake_configure_build_install_pipeline: now passing. cmake
+    -B build -S . -> cmake --build build -> cmake --install build.
+  - meson_configure_build_install_pipeline: now passing. meson
+    setup build -> ninja -C build -> meson install -C build.
   - cargo_build_install_pipeline: skipped automatically by
     require_bins() on hosts without /usr/bin/cargo (this dev
-    laptop has cargo at ~/.cargo/bin, outside the sandbox
-    fs_allow scope, so it cannot be exec'd from within a
-    sandboxed phase). Once a system cargo at /usr/bin/cargo is
-    standard in CI (or the autobuilder ships its own under
-    /usr), flip the #[ignore] off. Also requires --offline +
-    pre-populated CARGO_HOME/registry for true reproducibility,
-    which is a downstream operational concern, not a pkg-build
-    or pkg-sandbox bug.
+    laptop has cargo at ~/.cargo/bin, outside the sandbox fs_allow
+    scope, so it cannot be exec'd from within a sandboxed phase).
+    Once a system cargo at /usr/bin/cargo is standard in CI (or
+    the autobuilder ships its own under /usr), flip the #[ignore]
+    off. Also requires --offline + pre-populated CARGO_HOME /
+    registry for true reproducibility, which is a downstream
+    operational concern, not a pkg-build or pkg-sandbox bug.
 
 The four fixtures embody the MVP acceptance shape per
 docs/components/pkg-build.md: Configure -> Build -> Install for
 each build system, staged into /usr/bin/hello, asserted on
-mode + size + sha256. Flipping each #[ignore] off is a one-line
-diff once pkg-sandbox widens Build.
+mode + size + sha256.
 
-Phase::Lua continues to run in-process via pkg-lua's
-LuaSandbox (memory cap 64 MiB, instruction cap 100M), with
-open_safe_stdlib() opening base/coroutine/math/string/table/
-utf8 and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
+Phase::Lua continues to run in-process via pkg-lua's LuaSandbox
+(memory cap 64 MiB, instruction cap 100M), with
+open_safe_stdlib() opening base/coroutine/math/string/table/utf8
+and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
 
-Tests: 53 unit + 15 real-kernel integration green, 4 #[ignore]
-(autotools/cmake/meson/cargo MVP fixtures, all behind
-pkg-sandbox SyscallProfile::Build gaps). Coverage holds at
+Tests: 53 unit + 17 real-kernel integration green, 2 #[ignore]
+(autotools MVP fixture behind pkg-sandbox getgroups gap; cargo
+MVP fixture behind /usr/bin/cargo absence). Coverage holds at
 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
 """
 
 [blockers]
 internal = [
-    "pkg-sandbox (SyscallProfile::Build missing splice(2); blocks autotools fixture via autom4te's `m4 --help | grep reload-state >/dev/null` startup probe; bisected, see notes)",
-    "pkg-sandbox (SyscallProfile::Build missing one or more syscalls cmake 3.31 calls at startup; blocks cmake fixture; concrete syscall pending an strace-style probe inside pkg-sandbox)",
-    "pkg-sandbox (SyscallProfile::Build missing one or more syscalls meson's subprocess/multiprocessing path reaches for during `meson setup`; same investigation path as cmake)",
-    "test-repro (scaffold landed in bb7dc3c with verify_repro currently returning Error::NotImplemented for valid N; once the multi-build comparison loop lands it will consume the public BuildOutput::files_hash for the multi-host N-times CI reproducibility gate)",
+    "pkg-sandbox (SyscallProfile::Build missing getgroups(2); blocks autotools fixture via GNU awk's PROCINFO[\\\"groups\\\"] startup probe used in config.status's sed | awk > Makefile pipeline; bisected with strace, see notes)",
 ]
 external = []
