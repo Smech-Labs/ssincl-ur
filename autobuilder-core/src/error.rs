@@ -93,6 +93,9 @@ pub enum Error {
     #[error("build failed for probe {probe:?}: {message}")]
     BuildFailed { probe: String, message: String },
 
+    #[error("license discovery failed: {message}")]
+    LicenseDiscovery { message: String },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

@@ -1,9 +1,28 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 65
+progress_pct = 70
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: license discovery wired (step 11).
+
+discover_licenses(work_root) runs autobuilder_license::detect on
+the source tree. Filename-based candidate recognition (LICENSE,
+COPYING, NOTICE, REUSE layout) feeds askalono for per-file SPDX
+matching, then aggregates conservatively. An empty source tree
+yields a `NOASSERTION` aggregate without erroring -- our current
+test fixtures have no LICENSE entries and the pipeline still
+reaches NotImplemented as expected.
+
+Detect errors map to a new variant Error::LicenseDiscovery { message }.
+
+The LicenseReport is discarded for now; the next commit (emit)
+will fold the aggregate SPDX expression into every emitted
+subpackage manifest and surface low-confidence files as
+Warnings on BuildResult.
+
+74 tests stay green.
+
 2026-05-12: classify pass landed (step 10).
 
 After post-build patches, classify_outputs() concatenates

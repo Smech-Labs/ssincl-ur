@@ -6,6 +6,7 @@ use autobuilder_patch::{PatchStage, apply_stage};
 use std::collections::BTreeMap;
 
 use autobuilder_classify::{default_classifier, from_overrides};
+use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::BuildOutput;
 use pkg_format::FileEntry;
 
@@ -82,9 +83,14 @@ pub struct RunConfig {
 ///      at step 7 guarantees no path is claimed twice), then run
 ///      through a classifier built from
 ///      `default_classifier()` + `tree.overrides.classify`.
+///  11. License discovery via `autobuilder-license::detect` on the
+///      source tree. Filename-based candidate recognition (LICENSE,
+///      COPYING, NOTICE, etc.) feeds askalono for SPDX matching;
+///      the aggregate goes onto every emitted subpackage manifest
+///      and low-confidence files surface as warnings.
 ///
-/// Returns `Error::NotImplemented` after step 10 -- the license,
-/// emit, and sign stages are pending.
+/// Returns `Error::NotImplemented` after step 11 -- the emit and
+/// sign stages are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -125,7 +131,20 @@ pub fn run(
 
     let _subpackages = classify_outputs(&outputs, &tree.overrides.classify);
 
+    let _licenses = discover_licenses(&config.work_root)?;
+
     Err(Error::NotImplemented)
+}
+
+/// Walk the source tree for LICENSE-style files and produce a
+/// `LicenseReport` (aggregate SPDX, per-file matches, conflicts,
+/// low-confidence list). Mapped to `Error::LicenseDiscovery` on
+/// failure; an empty source tree yields a `NOASSERTION` aggregate
+/// without erroring.
+fn discover_licenses(source_tree: &PathBuf) -> Result<LicenseReport, Error> {
+    detect_license(source_tree).map_err(|e| Error::LicenseDiscovery {
+        message: e.to_string(),
+    })
 }
 
 /// Concatenate `FileEntry`s from every probe's `BuildOutput` and
