@@ -72,6 +72,15 @@ pub enum Error {
     #[error("fetch {url}: {message}")]
     FetchHttp { url: String, message: String },
 
+    #[error("unpack {path}: unknown archive format (no recognized magic bytes)")]
+    UnpackUnknownFormat { path: PathBuf },
+
+    #[error("unpack {path}: decompression failed: {message}")]
+    UnpackDecompress { path: PathBuf, message: String },
+
+    #[error("unpack {archive}: unsafe entry path {entry:?}")]
+    UnpackUnsafePath { archive: PathBuf, entry: PathBuf },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

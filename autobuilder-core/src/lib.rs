@@ -23,6 +23,7 @@ mod probe;
 mod result;
 mod sources;
 mod tree;
+mod unpack;
 
 pub use dispatch::{ProbePlan, build_plans, detect_applying};
 pub use error::Error;
@@ -33,3 +34,4 @@ pub use probe::{BuildEnv, PathPattern, Probe};
 pub use result::{BuildResult, Warning};
 pub use sources::{Source, SourcesToml, parse_sources, parse_sources_str};
 pub use tree::{LuaScript, UpstreamTree};
+pub use unpack::{ArchiveFormat, detect_format, unpack};

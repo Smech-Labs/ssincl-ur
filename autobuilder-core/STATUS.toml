@@ -1,9 +1,83 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 20
+progress_pct = 28
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: Unpack stage landed (tar.{gz,xz,bz2,zst} + zip).
+
+Maintainer choices, recorded so future commits don't relitigate:
+
+  - Format detection by magic bytes, not URL extension. Upstreams
+    sometimes ship .tar.gz with a .tgz URL, and a few publish raw
+    binary blobs with misleading extensions. The first 8 bytes are
+    authoritative:
+      gzip    1f 8b
+      xz      fd 37 7a 58 5a 00
+      bzip2   42 5a 68
+      zstd    28 b5 2f fd
+      zip     50 4b {03 04 | 05 06 | 07 08}
+
+  - Pure-Rust decompressors where viable:
+      gzip   -> flate2 (rust_backend feature; miniz_oxide, no zlib)
+      xz     -> lzma-rs (decompress-only, takes &mut Read +
+                &mut Write so the whole tarball is decompressed
+                into a Vec<u8> first; multi-GiB upstream archives
+                will need a streaming xz crate someday)
+      bzip2  -> bzip2-rs (decompress-only, but provides a
+                streaming DecoderReader)
+      zstd   -> the workspace's existing C-backed zstd crate; no
+                pure-Rust read implementation matches its maturity
+      zip    -> zip 2.x with default features off + the deflate
+                feature (uses flate2's rust_backend transitively)
+
+  - Path-traversal safety in two layers. The dedicated
+    check_safe_relative() rejects absolute paths and `..` segments
+    before each tar entry is unpacked. zip uses the zip crate's
+    enclosed_name() (same guarantee). The `tar` crate's safe
+    Builder refuses to emit malicious entries, so the malicious-
+    tar fixture is committed as 3 KiB of hand-rolled raw tar
+    headers (tests/fixtures/evil.tar) and gzipped at test time.
+
+Public surface in src/unpack.rs:
+
+  enum ArchiveFormat { TarGzip, TarXz, TarBzip2, TarZstd, Zip }
+  pub fn detect_format(path: &Path) -> Result<ArchiveFormat, Error>;
+  pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Error>;
+
+unpack() flow:
+  - mkdir -p dest
+  - magic-detect format (Error::UnpackUnknownFormat if unrecognized)
+  - wrap a per-format decompressor over the file
+  - tar formats: iterate entries, check_safe_relative the entry
+    path before tar::Entry::unpack_in
+  - zip: iterate entries, ZipFile::enclosed_name guards traversal,
+    create_dir_all parents, copy file contents, set unix mode
+
+Test fixtures committed under tests/fixtures/ (kept tiny):
+  hello.tar.bz2  123 bytes (decompresses to one entry \"hello\" => \"hi\\n\")
+  hello.tar.xz   184 bytes (same content)
+  evil.tar      3072 bytes (two malicious entries, abs + ..)
+
+21 new unit tests in src/unpack.rs:
+  magic detection -- gzip / xz / bzip2 / zstd / zip x3 / unknown /
+                     from-file / from-file-unknown-errors (10 tests)
+  safe-path unit -- ordinary / absolute / parent (3 tests)
+  round-trip -- tar.gz / tar.zst / tar.bz2 / tar.xz / zip (5 tests)
+  safety integration -- tar fixture / zip traversal / unknown
+                        format (3 tests)
+
+Total: 68 tests (60 unit + 8 integration), all green via
+cargo test -p autobuilder-core.
+
+Dependencies added (autobuilder-core/Cargo.toml):
+  tar = workspace
+  zstd = workspace
+  flate2 = \"1\" {default off, rust_backend}
+  lzma-rs = \"0.3\" {default off}
+  bzip2-rs = \"0.1\" {default off, rustc_1_51}
+  zip = \"2\" {default off, deflate}
+
 2026-05-12: Fetch + sha256 verify landed (content-addressed cache).
 
 Maintainer design choices, recorded so future commits don't relitigate:
