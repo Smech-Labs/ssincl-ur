@@ -14,6 +14,7 @@
 //!
 //! Authoritative spec: `docs/components/autobuilder-core.md`.
 
+mod dispatch;
 mod error;
 mod overrides;
 mod pipeline;
@@ -22,6 +23,7 @@ mod result;
 mod sources;
 mod tree;
 
+pub use dispatch::{ProbePlan, build_plans, detect_applying};
 pub use error::Error;
 pub use overrides::{OverridesToml, parse_overrides, parse_overrides_str};
 pub use pipeline::{PrivateKey, run};

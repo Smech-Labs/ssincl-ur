@@ -1,9 +1,46 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 10
+progress_pct = 15
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: Probe dispatcher landed (detect_applying + build_plans).
+
+The dispatcher is the autobuilder-core-owned orchestration layer
+above the Probe trait. Two operations:
+
+  - detect_applying(probes, source_tree) -> Vec<&dyn Probe>
+    filters the probe set by applies(); preserves input order so
+    repeat runs produce identical sequences. Up-front check for
+    duplicate probe names (Error::ProbeDuplicateName), so the
+    later overlap-diagnostic surface can refer to probes by name
+    unambiguously.
+
+  - build_plans(applying, source_tree, env) -> Vec<ProbePlan>
+    collects one BuildPlan per applying probe, paired with the
+    probe's name. Deterministic given deterministic probe impls
+    (the spec's reproducibility invariant).
+
+Cross-probe owned_files() overlap-check is deferred to a separate
+commit. Reason: glob-intersection over arbitrary patterns is
+expensive and false-positive-prone, while the same check expressed
+over the actual post-build staging file list is both exact and
+cheap. The overlap pass will live in the build-phase commit, not
+this one.
+
+9 new dispatch tests:
+  detect_applying_filters / detect_applying_preserves_input_order
+  detect_applying_empty_set_returns_empty
+  detect_applying_all_reject_returns_empty
+  detect_applying_duplicate_name_rejected
+  build_plans_collects_one_per_applying
+  build_plans_preserves_order
+  build_plans_passes_source_tree_through
+  build_plans_on_empty_applying_returns_empty
+
+Total: 39 tests (31 unit + 8 integration), all green via
+cargo test -p autobuilder-core through the root workspace.
+
 2026-05-12: Crate scaffolded.
 
 Public surface fixed so Tier 4 probe crates and downstream consumers

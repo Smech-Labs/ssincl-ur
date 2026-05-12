@@ -59,6 +59,9 @@ pub enum Error {
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 
+    #[error("two probes share the name {name:?}")]
+    ProbeDuplicateName { name: String },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

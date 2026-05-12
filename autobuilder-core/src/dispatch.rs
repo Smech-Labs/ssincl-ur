@@ -1,0 +1,193 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use pkg_build::BuildPlan;
+
+use crate::error::Error;
+use crate::probe::{BuildEnv, Probe};
+
+/// One probe's build plan, paired with the probe name that produced
+/// it. The name is the dispatcher's stable identifier for error
+/// surfaces ("probes {a} and {b} both claim path X").
+#[derive(Debug, Clone)]
+pub struct ProbePlan {
+    pub probe: String,
+    pub plan: BuildPlan,
+}
+
+/// Filter a probe set to those whose `applies()` returns true.
+///
+/// Iteration order over `probes` is preserved. Probe names are
+/// checked for collisions before any `applies()` call -- two probes
+/// sharing the same `name()` is a programmer error caught up front,
+/// not at overlap-check time.
+pub fn detect_applying<'a>(
+    probes: &'a [Box<dyn Probe>],
+    source_tree: &Path,
+) -> Result<Vec<&'a dyn Probe>, Error> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for p in probes {
+        let n = p.name();
+        if !seen.insert(n) {
+            return Err(Error::ProbeDuplicateName { name: n.to_string() });
+        }
+    }
+    Ok(probes
+        .iter()
+        .filter(|p| p.applies(source_tree))
+        .map(|p| p.as_ref())
+        .collect())
+}
+
+/// Collect build plans from a set of applying probes.
+///
+/// Order matches the input slice. Output is deterministic given
+/// deterministic probe implementations (the spec's reproducibility
+/// invariant).
+pub fn build_plans(
+    applying: &[&dyn Probe],
+    source_tree: &Path,
+    env: &BuildEnv,
+) -> Vec<ProbePlan> {
+    applying
+        .iter()
+        .map(|p| ProbePlan {
+            probe: p.name().to_string(),
+            plan: p.build_plan(source_tree, env),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::PathPattern;
+    use pkg_build::NetMode;
+    use std::path::PathBuf;
+
+    struct Stub {
+        name: &'static str,
+        applies: bool,
+    }
+
+    impl Probe for Stub {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn applies(&self, _src: &Path) -> bool {
+            self.applies
+        }
+        fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+            Vec::new()
+        }
+        fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
+            BuildPlan {
+                source_tree: source_tree.to_path_buf(),
+                phases: Vec::new(),
+                env: Vec::new(),
+                net: NetMode::None,
+            }
+        }
+    }
+
+    fn env() -> BuildEnv {
+        BuildEnv {
+            extra_env: Vec::new(),
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+        }
+    }
+
+    fn boxed(name: &'static str, applies: bool) -> Box<dyn Probe> {
+        Box::new(Stub { name, applies })
+    }
+
+    #[test]
+    fn detect_applying_filters() {
+        let probes: Vec<Box<dyn Probe>> = vec![
+            boxed("a", true),
+            boxed("b", false),
+            boxed("c", true),
+        ];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let names: Vec<&str> = applying.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["a", "c"]);
+    }
+
+    #[test]
+    fn detect_applying_preserves_input_order() {
+        let probes: Vec<Box<dyn Probe>> = vec![
+            boxed("z", true),
+            boxed("y", false),
+            boxed("x", true),
+            boxed("w", true),
+        ];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let names: Vec<&str> = applying.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["z", "x", "w"]);
+    }
+
+    #[test]
+    fn detect_applying_empty_set_returns_empty() {
+        let probes: Vec<Box<dyn Probe>> = Vec::new();
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        assert!(applying.is_empty());
+    }
+
+    #[test]
+    fn detect_applying_all_reject_returns_empty() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", false), boxed("b", false)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        assert!(applying.is_empty());
+    }
+
+    #[test]
+    fn detect_applying_duplicate_name_rejected() {
+        let probes: Vec<Box<dyn Probe>> =
+            vec![boxed("dup", true), boxed("other", true), boxed("dup", false)];
+        match detect_applying(&probes, Path::new("/src")) {
+            Err(Error::ProbeDuplicateName { name }) => assert_eq!(name, "dup"),
+            Err(e) => panic!("expected ProbeDuplicateName, got error {e:?}"),
+            Ok(_) => panic!("expected ProbeDuplicateName, got Ok"),
+        }
+    }
+
+    #[test]
+    fn build_plans_collects_one_per_applying() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true), boxed("b", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let plans = build_plans(&applying, Path::new("/src"), &env());
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].probe, "a");
+        assert_eq!(plans[1].probe, "b");
+        assert_eq!(plans[0].plan.source_tree, PathBuf::from("/src"));
+    }
+
+    #[test]
+    fn build_plans_preserves_order() {
+        let probes: Vec<Box<dyn Probe>> = vec![
+            boxed("first", true),
+            boxed("second", true),
+            boxed("third", true),
+        ];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let plans = build_plans(&applying, Path::new("/src"), &env());
+        let names: Vec<&str> = plans.iter().map(|p| p.probe.as_str()).collect();
+        assert_eq!(names, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn build_plans_passes_source_tree_through() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true)];
+        let applying = detect_applying(&probes, Path::new("/some/where")).unwrap();
+        let plans = build_plans(&applying, Path::new("/some/where"), &env());
+        assert_eq!(plans[0].plan.source_tree, PathBuf::from("/some/where"));
+    }
+
+    #[test]
+    fn build_plans_on_empty_applying_returns_empty() {
+        let plans = build_plans(&[], Path::new("/src"), &env());
+        assert!(plans.is_empty());
+    }
+}
