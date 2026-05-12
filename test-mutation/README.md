@@ -44,6 +44,25 @@ Whole workspace (slow; use sparingly):
 cargo mutants --config test-mutation/config.toml
 ```
 
+### TMPDIR caveat
+
+cargo-mutants makes a per-job scratch copy of the workspace, which
+includes `target/`. On this workspace that is ~6 GB; default `/tmp`
+on Linux is often a tmpfs with a small per-user quota and runs out
+during a multi-job run. Redirect:
+
+```
+export TMPDIR=$HOME/cargo-mutants-tmp        # or any path on a roomy fs
+mkdir -p "$TMPDIR"
+cargo mutants --config test-mutation/config.toml --package pkg-sign
+```
+
+Symptom when forgotten: every mutant comes back `Unviable` with
+"Disk quota exceeded (os error 122)" in `mutants.out/debug.log` and
+`mutants.out/caught.txt` is empty.
+
+### Output
+
 Output lands in `mutants.out/` at the workspace root. Key files:
 
 - `caught.txt`   -- mutants the test suite killed.

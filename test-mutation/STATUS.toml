@@ -1,9 +1,83 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
-progress_pct = 30
+progress_pct = 75
 last_updated = "2026-05-12"
 notes = """
+2026-05-12 (later): all four MVP-gated load-bearing crates verified
+above the 80% kill-rate gate. Discovered up front that the default
+cargo-mutants scratch directory (/tmp tmpfs, 12.7GB user quota) is
+too small for a workspace whose target/ is 6.3GB; redirected via
+TMPDIR=/home/sofar/cargo-mutants-tmp for every run. CI runners
+will hit the same wall on shared boxes and need the same redirect.
+
+Per-crate measurements (cargo-mutants 27.0.0, stable rust,
+`cargo mutants --config test-mutation/config.toml --package <c>`):
+
+  pkg-sign     31 mutants in   32s:  18 caught,   1 missed,  12 unviable, 0 timeout    94.7%
+  pkg-format  118 mutants in   69s: 107 caught,   0 missed,  11 unviable, 0 timeout   100.0%
+  pkg-payload  74 mutants in   53s:  67 caught,   3 missed,   4 unviable, 0 timeout    95.7%
+  pkg-tuf     227 mutants in 4m00s: 206 caught,   0 missed,  21 unviable, 0 timeout   100.0%
+
+  kill rate = caught / (caught + missed) * 100, Unviable/Timeout excluded.
+
+Findings surfaced to upstream owners (no edits made from this lane;
+"stay in your lane" rule applies):
+
+  pkg-sign/src/lib.rs:52  -- `<impl Drop for PrivateKey>::drop` body
+    can be replaced with `()` without any test failing. The zeroize-
+    on-drop has no test-observable post-condition once Drop returns
+    (the memory is freed and reusable). Documented hard case; fix is
+    pkg-sign owner's call (custom Zeroize-witness test, or a crate-
+    local .cargo/mutants.toml exclude_re entry).
+
+  pkg-payload/src/reader.rs:90   -- `counter += 1` -> `counter *= 1`
+    in `process`. `*= 1` is a no-op so the entry counter stops
+    incrementing; tests still pass, suggesting the counter is not
+    asserted on for ordering or any other observable behavior.
+  pkg-payload/src/reader.rs:207  -- `64 * 1024` -> `64 + 1024` in
+    `extract_regular`'s read buffer. The 1088-byte buffer instead
+    of 64KB still produces correct output; tests don't notice the
+    smaller buffer.
+  pkg-payload/src/reader.rs:216  -- `if copied > r.size` -> `if
+    copied < r.size` in `extract_regular`. The oversized-file check
+    is inverted; with `<` it fires on undersized files instead of
+    oversized ones. Tests don't cover the boundary directly enough
+    to catch the inversion. This is real signal -- a regression
+    here would let oversized payloads through.
+
+  pkg-payload kill rate stays at 95.7% which still clears the gate,
+  but these three mutants are bug-class signals rather than the
+  documented-hard kind. The pkg-payload owner can wire targeted
+  tests for the counter, the read-buffer size, and the >/< boundary.
+
+Unviable mutants (combined 47 across the four crates) are mostly
+`Default::default()` substitutions on types that deliberately do not
+implement Default -- crypto keypairs, manifest structs, TUF roles --
+plus a handful of `into_typed()` -> `Ok(Default::default())`
+substitutions where the From impls panic on default values. These
+are tooling artefacts and excluded from the denominator per the
+schedule contract.
+
+MVP checklist (docs/components/test-mutation.md):
+  [x] cargo-mutants runs against the workspace
+       (verified on every load-bearing crate)
+  [ ] per-crate kill rates tracked in CI
+       (no CI runner wired yet; ci/schedule.toml is the contract
+        the runner will consume; remains the external blocker)
+  [x] >=80% kill rate met for pkg-sign, pkg-format, pkg-payload, pkg-tuf
+       (94.7%, 100%, 95.7%, 100% respectively)
+       NOT YET ENFORCED in CI -- the measurement is recorded here
+       but no gating script exists, so a regression below 80% would
+       not block a merge today.
+  [ ] gate added for pkg-tar once pkg-tar leaves design phase
+
+Operational note for the CI runner:
+  - export TMPDIR=<dir-on-roomy-fs> before invoking cargo-mutants
+    when target/ exceeds the runner's /tmp tmpfs quota. Roughly
+    one workspace-tree copy per parallel job is needed; 90GB free
+    has comfortably handled NCPUS in flight on this host.
+
 2026-05-12: Scaffold landed. test-mutation is a non-crate infrastructure
 component (no Cargo.toml here), mirroring the shape of test-fuzz:
 
@@ -32,35 +106,8 @@ Verified end-to-end on this host (cargo-mutants 27.0.0, stable rust):
       unviable: 12
       timeout:   0
     kill rate (caught / (caught + missed)) = 94.7% -- above the 80% gate.
-
-  Missed mutant:
-    pkg-sign/src/lib.rs:52 -- replace <impl Drop for PrivateKey>::drop
-    with (). The zeroize-on-drop cannot be observed by the test suite
-    once Drop returns -- the memory is freed and reusable. Documented
-    hard case for mutation testing. Surfaced here but not fixed (no
-    drive-by edits to other components); pkg-sign owner decides whether
-    to add a custom Zeroize-witness test or accept it as a known
-    indistinguishable mutant via a crate-local .cargo/mutants.toml
-    exclude_re.
-
-  Unviable mutants (12, all in pkg-sign/src/lib.rs):
-    Default::default() substitutions on PublicKey, PrivateKey, Signature
-    -- the crypto types deliberately do not implement Default, so the
-    mutant does not compile. Tooling artefact; excluded from the
-    denominator per the schedule contract.
-
-MVP checklist (docs/components/test-mutation.md):
-  [x] cargo-mutants runs against the workspace (verified on pkg-sign)
-  [ ] per-crate kill rates tracked in CI (no CI runner wired yet;
-      ci/schedule.toml is the contract the runner will consume)
-  [partial] >=80% kill rate enforced for crypto + parsing crates
-      [x] pkg-sign       94.7%  (this session)
-      [ ] pkg-format     -- run next session
-      [ ] pkg-payload    -- run next session
-      [ ] pkg-tuf        -- run next session
-      [ ] pkg-tar        -- blocked: pkg-tar still in design phase
 """
 
 [blockers]
 internal = ["pkg-tar"]
-external = ["CI runner that parses outcomes.json and enforces kill_rate_target per ci/schedule.toml"]
+external = ["CI runner that parses outcomes.json and enforces kill_rate_target per ci/schedule.toml; runner must export TMPDIR to a roomy filesystem before invoking cargo-mutants"]
