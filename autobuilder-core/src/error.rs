@@ -90,6 +90,9 @@ pub enum Error {
         pattern: String,
     },
 
+    #[error("build failed for probe {probe:?}: {message}")]
+    BuildFailed { probe: String, message: String },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

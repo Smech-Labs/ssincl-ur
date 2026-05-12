@@ -7,7 +7,7 @@ use autobuilder_core::{
     BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree, cache_path,
     run,
 };
-use pkg_build::{BuildPlan, NetMode};
+use pkg_build::{BuildPlan, Command, NetMode, Phase};
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 use tempfile::tempdir;
@@ -277,8 +277,8 @@ impl Probe for RecordingProbe {
         ));
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: Vec::new(),
-            env: Vec::new(),
+            phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
         }
     }
@@ -365,8 +365,8 @@ impl Probe for OwnsProbe {
     fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: Vec::new(),
-            env: Vec::new(),
+            phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
         }
     }
@@ -509,8 +509,8 @@ impl Probe for NoopProbe {
     fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: Vec::new(),
-            env: Vec::new(),
+            phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
         }
     }
@@ -532,5 +532,8 @@ fn probe_trait_object_safe_and_usable() {
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());
-    assert!(plan.phases.is_empty());
+    // NoopProbe returns a minimal runnable plan (Configure /usr/bin/true)
+    // so the pipeline tests that go through pkg-build execution don't
+    // fail on EmptyPhases.
+    assert_eq!(plan.phases.len(), 1);
 }

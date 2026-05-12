@@ -1,9 +1,43 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 48
+progress_pct = 55
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() now executes build plans via pkg-build.
+
+Step 8 lands: each ProbePlan goes through pkg_build::run into its
+probe-private staging dir (work_root/staging/<probe-name>).
+execute_build_plans collects one BuildOutput per probe; pkg-build
+errors surface as Error::BuildFailed { probe, message }.
+
+pkg-build expects the staging directory to exist when it walks
+the install output, so execute_build_plans `mkdir -p` each one
+immediately before calling pkg_build::run.
+
+Sandbox smoke verified locally: a minimal plan with Phase::Configure
+running /usr/bin/true and SOURCE_DATE_EPOCH=0 in env succeeds end-
+to-end on the dev box. pkg-sandbox's userns + landlock + seccomp
+all behave correctly under cargo test. CI environments without
+unprivileged userns will need the standard
+echo 1 > /proc/sys/kernel/unprivileged_userns_clone tweak;
+flagged here so the next CI-touch commit can wire it.
+
+New error variant: BuildFailed { probe, message }.
+
+Test probes (NoopProbe, RecordingProbe, OwnsProbe) updated to
+return a minimal-but-runnable plan:
+  source_tree from caller, phases =
+    [Phase::Configure(Command::new(\"/usr/bin/true\"))],
+  env = [(\"SOURCE_DATE_EPOCH\", \"0\")], net = NetMode::None.
+That keeps the build phase happy without depending on a heavy
+toolchain. The existing assertions about plan shape in
+probe_trait_object_safe_and_usable adjust from \"empty phases\"
+to \"one phase\" -- the trait's object-safety contract is what
+the test verifies; the plan body is illustrative.
+
+73 tests total (60 unit + 13 integration), all green.
+
 2026-05-12: run() now runs the cross-probe owned_files overlap check.
 
 After plan collection, run() walks every applying probe and folds

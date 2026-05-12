@@ -5,6 +5,8 @@ use autobuilder_patch::{PatchStage, apply_stage};
 
 use std::collections::BTreeMap;
 
+use pkg_build::BuildOutput;
+
 use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
 use crate::fetch::fetch_all;
@@ -60,10 +62,15 @@ pub struct RunConfig {
 ///      string pattern matching; full glob-intersection is a
 ///      future refinement when a real upstream surfaces a case
 ///      the exact-match heuristic misses.
+///   8. Execute each `ProbePlan` through `pkg_build::run` into the
+///      probe-private staging dir from step 6. Per-probe
+///      `BuildOutput`s are collected; pkg-build errors surface as
+///      `Error::BuildFailed { probe, message }`. The outputs are
+///      kept for the upcoming post-build, classify, license, emit
+///      and sign stages.
 ///
-/// Returns `Error::NotImplemented` after step 7 -- the build,
-/// post-build patches, classify, license, emit, and sign stages
-/// are pending.
+/// Returns `Error::NotImplemented` after step 8 -- the post-build
+/// patches, classify, license, emit, and sign stages are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -94,11 +101,41 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
-    let _plans = collect_build_plans(&applying, tree, &config.work_root);
+    let plans = collect_build_plans(&applying, tree, &config.work_root);
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
+    let _outputs = execute_build_plans(plans, &config.work_root)?;
+
     Err(Error::NotImplemented)
+}
+
+/// Run each `ProbePlan` through `pkg_build::run` into its probe-
+/// private staging dir, returning one `BuildOutput` per probe.
+///
+/// Staging directories live under `work_root/staging/<probe-name>`
+/// (matching `collect_build_plans`). They are created here right
+/// before `pkg_build::run` runs, because pkg-build expects the
+/// directory to exist when it walks staging afterwards.
+fn execute_build_plans(
+    plans: Vec<ProbePlan>,
+    work_root: &PathBuf,
+) -> Result<Vec<(String, BuildOutput)>, Error> {
+    let staging_root = work_root.join("staging");
+    let mut outputs = Vec::with_capacity(plans.len());
+    for ProbePlan { probe, plan } in plans {
+        let staging = staging_root.join(&probe);
+        std::fs::create_dir_all(&staging).map_err(|source| Error::Read {
+            path: staging.clone(),
+            source,
+        })?;
+        let output = pkg_build::run(plan, &staging).map_err(|e| Error::BuildFailed {
+            probe: probe.clone(),
+            message: e.to_string(),
+        })?;
+        outputs.push((probe, output));
+    }
+    Ok(outputs)
 }
 
 /// Fail if two applying probes claim ownership of the same
