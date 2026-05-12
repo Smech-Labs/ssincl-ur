@@ -9,6 +9,7 @@ use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::BuildOutput;
 use pkg_format::FileEntry;
+use std::os::unix::fs::PermissionsExt;
 
 use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
@@ -88,8 +89,15 @@ pub struct RunConfig {
 ///      COPYING, NOTICE, etc.) feeds askalono for SPDX matching;
 ///      the aggregate goes onto every emitted subpackage manifest
 ///      and low-confidence files surface as warnings.
+///  12. Merge per-probe staging trees into a single `_merged`
+///      directory under `work_root/staging/_merged/`. Regular
+///      files are hardlinked (with a copy fallback); symlinks are
+///      recreated; directories are created with their declared
+///      mode. The unified file list is the input that
+///      `pkg-payload::write_payload` walks to build each
+///      subpackage's `.pkg-data` blob.
 ///
-/// Returns `Error::NotImplemented` after step 11 -- the emit and
+/// Returns `Error::NotImplemented` after step 12 -- the emit and
 /// sign stages are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
@@ -133,7 +141,90 @@ pub fn run(
 
     let _licenses = discover_licenses(&config.work_root)?;
 
+    let (_merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
+
     Err(Error::NotImplemented)
+}
+
+/// Materialize every probe's installed file at the same relative
+/// path inside `work_root/staging/_merged`, returning the merged
+/// directory and the unified `FileEntry` list.
+///
+/// Regular files are hardlinked when possible (falls back to a
+/// byte-copy on cross-device or other ENOTSUP errors). Symlinks
+/// are recreated by re-symlink-ing the same target. Directories
+/// are created with their declared mode. The cross-probe overlap
+/// check at step 7 guarantees that no two probes contribute the
+/// same path, so the merge never has to choose between conflicting
+/// owners.
+fn merge_staging(
+    work_root: &PathBuf,
+    outputs: &[(String, BuildOutput)],
+) -> Result<(PathBuf, Vec<FileEntry>), Error> {
+    let merged = work_root.join("staging").join("_merged");
+    std::fs::create_dir_all(&merged).map_err(|source| Error::Read {
+        path: merged.clone(),
+        source,
+    })?;
+
+    let mut files: Vec<FileEntry> = Vec::new();
+    for (_probe, output) in outputs {
+        for fe in &output.files {
+            let rel = strip_leading_slash(fe.path());
+            let dst = merged.join(&rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).map_err(|source| Error::Read {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+            match fe {
+                FileEntry::Directory(d) => {
+                    std::fs::create_dir_all(&dst).map_err(|source| Error::Read {
+                        path: dst.clone(),
+                        source,
+                    })?;
+                    std::fs::set_permissions(
+                        &dst,
+                        std::fs::Permissions::from_mode(d.mode),
+                    )
+                    .map_err(|source| Error::Read {
+                        path: dst.clone(),
+                        source,
+                    })?;
+                }
+                FileEntry::Regular(_) => {
+                    let src = output.staging.join(&rel);
+                    if dst.exists() {
+                        continue;
+                    }
+                    if std::fs::hard_link(&src, &dst).is_err() {
+                        std::fs::copy(&src, &dst).map_err(|source| Error::Read {
+                            path: dst.clone(),
+                            source,
+                        })?;
+                    }
+                }
+                FileEntry::Symlink(s) => {
+                    if dst.exists() {
+                        continue;
+                    }
+                    std::os::unix::fs::symlink(&s.target, &dst).map_err(|source| {
+                        Error::Read {
+                            path: dst.clone(),
+                            source,
+                        }
+                    })?;
+                }
+            }
+            files.push(fe.clone());
+        }
+    }
+    Ok((merged, files))
+}
+
+fn strip_leading_slash(p: &str) -> String {
+    p.strip_prefix('/').unwrap_or(p).to_string()
 }
 
 /// Walk the source tree for LICENSE-style files and produce a

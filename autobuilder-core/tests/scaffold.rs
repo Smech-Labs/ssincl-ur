@@ -528,6 +528,41 @@ fn run_reaches_classify_after_install() {
 }
 
 #[test]
+fn run_merges_per_probe_staging_into_one_tree() {
+    // Two InstallingProbes drop files into disjoint paths; the
+    // pipeline's merge step should land both files under
+    // work_root/staging/_merged/ at their original relative paths.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(InstallingProbe {
+            name: "p_bin",
+            install_to: "usr/bin/marker_bin",
+        }),
+        Box::new(InstallingProbe {
+            name: "p_inc",
+            install_to: "usr/include/marker.h",
+        }),
+    ];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::NotImplemented) => {}
+        other => panic!("expected NotImplemented past merge, got {other:?}"),
+    }
+
+    let merged = work_root.join("staging").join("_merged");
+    assert!(merged.join("usr/bin/marker_bin").exists());
+    assert!(merged.join("usr/include/marker.h").exists());
+}
+
+#[test]
 fn run_propagates_fetch_error_on_unreachable_url_with_empty_cache() {
     let tmp = tempdir().unwrap();
     let tree_root = tmp.path().join("tree");

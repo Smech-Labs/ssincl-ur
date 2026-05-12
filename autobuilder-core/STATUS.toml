@@ -1,9 +1,33 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 72
+progress_pct = 78
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: per-probe staging trees merged into _merged (step 12).
+
+merge_staging(work_root, outputs) walks every probe's
+BuildOutput.files and materializes each entry at the same
+relative path inside `work_root/staging/_merged`:
+  - Regular files: hardlink (fallback to copy on cross-device /
+    ENOTSUP).
+  - Symlinks: re-symlink the same target.
+  - Directories: mkdir + set_permissions(mode).
+
+The overlap check at step 7 guarantees no two probes contribute
+the same path, so the merge never has to choose between
+conflicting owners. Output: (merged_root, unified Vec<FileEntry>)
+-- the unified list is what pkg-payload::write_payload will walk
+when emitting per-subpackage .pkg-data blobs (next commit).
+
+New integration test:
+  run_merges_per_probe_staging_into_one_tree -- two
+  InstallingProbes drop files into disjoint paths; after run()
+  reaches NotImplemented, both files exist under
+  work_root/staging/_merged/ at their declared relative paths.
+
+81 tests total (66 unit + 15 integration), all green.
+
 2026-05-12: overrides.toml gains a [package] section.
 
 Per-upstream package identity fields: name, version, release,
