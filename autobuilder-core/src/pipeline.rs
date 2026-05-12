@@ -5,7 +5,9 @@ use autobuilder_patch::{PatchStage, apply_stage};
 
 use std::collections::BTreeMap;
 
+use autobuilder_classify::{default_classifier, from_overrides};
 use pkg_build::BuildOutput;
+use pkg_format::FileEntry;
 
 use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
@@ -74,9 +76,15 @@ pub struct RunConfig {
 ///      and install"; given pkg-build runs build+install in one
 ///      pass, the practical reading is "after all build phases
 ///      finish, before classify/emit reads the tree."
+///  10. Classify the aggregated staging file set into subpackages
+///      via `autobuilder-classify`. Files from every probe's
+///      `BuildOutput.files` are concatenated (the overlap check
+///      at step 7 guarantees no path is claimed twice), then run
+///      through a classifier built from
+///      `default_classifier()` + `tree.overrides.classify`.
 ///
-/// Returns `Error::NotImplemented` after step 9 -- the classify,
-/// license, emit, and sign stages are pending.
+/// Returns `Error::NotImplemented` after step 10 -- the license,
+/// emit, and sign stages are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -111,11 +119,33 @@ pub fn run(
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
-    let _outputs = execute_build_plans(plans, &config.work_root)?;
+    let outputs = execute_build_plans(plans, &config.work_root)?;
 
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
+    let _subpackages = classify_outputs(&outputs, &tree.overrides.classify);
+
     Err(Error::NotImplemented)
+}
+
+/// Concatenate `FileEntry`s from every probe's `BuildOutput` and
+/// route them through the path-glob classifier.
+///
+/// The classifier is built from `autobuilder_classify::default_classifier()`
+/// layered with per-package `ClassifyOverrides` (from
+/// `overrides.toml`). The result is keyed by subpackage name
+/// (`"libs"`, `"devel"`, `"lang/de_DE"`, ...); the package name
+/// is folded in at the manifest-emit stage, not here.
+fn classify_outputs(
+    outputs: &[(String, BuildOutput)],
+    overrides: &autobuilder_classify::ClassifyOverrides,
+) -> BTreeMap<String, Vec<FileEntry>> {
+    let classifier = from_overrides(&default_classifier(), overrides);
+    let mut files: Vec<FileEntry> = Vec::new();
+    for (_probe, output) in outputs {
+        files.extend(output.files.iter().cloned());
+    }
+    classifier.classify(&files)
 }
 
 /// Run each `ProbePlan` through `pkg_build::run` into its probe-

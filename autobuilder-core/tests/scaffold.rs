@@ -449,6 +449,84 @@ fn run_rejects_overlapping_probe_owned_files() {
     }
 }
 
+/// Probe whose Install phase actually populates the staging tree
+/// with a single file at a known location. Used to exercise the
+/// pipeline stages that consume `BuildOutput.files` (classify,
+/// license, emit, ...).
+struct InstallingProbe {
+    name: &'static str,
+    install_to: &'static str, // relative path inside staging, e.g. "usr/bin/marker"
+}
+
+impl Probe for InstallingProbe {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+        Vec::new()
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        let target = env.staging.join(self.install_to);
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: vec![Phase::Install(
+                Command::new("/usr/bin/install")
+                    .arg("-D")
+                    .arg("-m")
+                    .arg("0755")
+                    .arg("/usr/bin/true")
+                    .arg(target.to_str().unwrap()),
+            )],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+        }
+    }
+}
+
+#[test]
+fn run_reaches_classify_after_install() {
+    // Two probes install into disjoint subtrees so the overlap
+    // check passes; classify routes the resulting files into
+    // subpackages. We only assert NotImplemented (post-classify)
+    // here; the file-routing logic itself is covered exhaustively
+    // by autobuilder-classify's own tests.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(InstallingProbe {
+            name: "p_bin",
+            install_to: "usr/bin/marker_bin",
+        }),
+        Box::new(InstallingProbe {
+            name: "p_inc",
+            install_to: "usr/include/marker.h",
+        }),
+    ];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::NotImplemented) => {}
+        other => panic!("expected NotImplemented past classify, got {other:?}"),
+    }
+
+    // The Install phase actually wrote both files into the
+    // probe-private staging dirs. (The classify pass aggregates
+    // them, but its routing decisions aren't surfaced through the
+    // current public API; reaching NotImplemented is the proof
+    // that the pipeline made it past the classify call.)
+    assert!(work_root.join("staging").join("p_bin").join("usr/bin/marker_bin").exists());
+    assert!(work_root.join("staging").join("p_inc").join("usr/include/marker.h").exists());
+}
+
 #[test]
 fn run_propagates_fetch_error_on_unreachable_url_with_empty_cache() {
     let tmp = tempdir().unwrap();

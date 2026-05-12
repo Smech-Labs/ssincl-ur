@@ -1,9 +1,47 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 58
+progress_pct = 65
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: classify pass landed (step 10).
+
+After post-build patches, classify_outputs() concatenates
+BuildOutput.files across every applying probe, layers
+tree.overrides.classify on top of default_classifier(), and
+routes the aggregated FileEntry list into
+BTreeMap<subpkg, Vec<FileEntry>>. The overlap check at step 7
+guarantees safe concatenation -- no path is claimed twice.
+
+The classified map is discarded for now; the next commit
+(license discovery + manifest emission) will fold subpackage
+name -> files into the per-subpackage manifest data.
+
+A new test probe lands in tests/scaffold.rs for stages that
+need real installed files:
+
+  InstallingProbe { name, install_to }
+    Install phase runs /usr/bin/install -D -m 0755 /usr/bin/true
+    <env.staging>/<install_to>. /usr/bin/install with -D creates
+    parent directories; /usr/bin/true is a stable small ELF
+    available in any sandbox-permitted /usr/bin scope, so the
+    test doesn't depend on a build toolchain.
+
+New integration test:
+  run_reaches_classify_after_install -- two InstallingProbes
+  install into disjoint subtrees (usr/bin/marker_bin and
+  usr/include/marker.h). The pipeline reaches NotImplemented
+  past classify, and we directly assert both files landed in
+  their probe-private staging dirs.
+
+The classifier's routing decisions (libs/devel/main) aren't
+surfaced through the current public API, so the test verifies
+\"pipeline got past classify\" rather than \"this file became
+the libs subpackage\". autobuilder-classify's own test suite
+covers the routing rules exhaustively.
+
+74 tests total (60 unit + 14 integration), all green.
+
 2026-05-12: post-build patches now applied (step 9).
 
 Trivial one-line addition: apply_stage(tree.patches,
