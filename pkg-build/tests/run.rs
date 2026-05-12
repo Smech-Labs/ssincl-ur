@@ -426,14 +426,7 @@ fn back_to_back_install_runs_byte_compare_files_and_env_hash() {
     assert_eq!(a.files, b.files, "files vector must be byte-identical");
 }
 
-// Blocked on pkg-sandbox: SyscallProfile::Build is missing getrusage,
-// which gcc 15 calls ~38 times during compilation. cc dies with
-// SIGSYS ("internal compiler error: Bad system call") on the first
-// getrusage in the spawned cc1 / as / ld. Run with `--ignored` once
-// pkg-sandbox adds getrusage to Minimal or BUILD_EXTRA (or otherwise
-// widens Build for native compilers).
 #[test]
-#[ignore = "pkg-sandbox SyscallProfile::Build missing getrusage; surfaced in pkg-build STATUS"]
 fn real_toolchain_make_cc_install_pipeline() {
     skip_unless_userns!();
     if !std::path::Path::new("/usr/bin/make").exists()
@@ -535,4 +528,308 @@ fn env_hash_is_stable_across_back_to_back_runs() {
         a.env_hash, b.env_hash,
         "env_hash must be stable under env reordering and per-source-tree differences"
     );
+}
+
+fn require_bins(paths: &[&str]) -> bool {
+    for p in paths {
+        if !std::path::Path::new(p).exists() {
+            eprintln!("skipping: {p} not present");
+            return false;
+        }
+    }
+    true
+}
+
+fn expect_staged_hello(out: &pkg_build::BuildOutput) {
+    let hello = out
+        .files
+        .iter()
+        .find_map(|e| match e {
+            pkg_format::FileEntry::Regular(r) if r.path == "/usr/bin/hello" => Some(r),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected staged /usr/bin/hello in files: {:?}",
+                out.files
+                    .iter()
+                    .map(|e| match e {
+                        pkg_format::FileEntry::Regular(r) => r.path.clone(),
+                        pkg_format::FileEntry::Symlink(s) => s.path.clone(),
+                        pkg_format::FileEntry::Directory(d) => d.path.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(hello.mode & 0o111, 0o111, "hello must be executable");
+    assert!(hello.size > 0, "hello binary should not be empty");
+    assert_eq!(hello.sha256.len(), 64);
+}
+
+// Each of the four MVP fixtures below drives a real build-system end-to-end
+// through the sandbox. They are #[ignore]'d behind pkg-sandbox gaps that
+// surfaced during fixture authoring:
+//
+//   - autotools: autom4te runs `m4 --help | grep reload-state >/dev/null`
+//     at startup; grep uses splice(2) when stdout is /dev/null, but splice
+//     is not in SyscallProfile::Build (nor in pkg-sandbox's name_to_nr
+//     table), so grep dies with SIGSYS and autom4te fatals.
+//   - cmake: /usr/bin/cmake --version dies with SIGSYS before printing
+//     anything; cmake's startup needs more syscalls than Build currently
+//     provides.
+//   - meson: /usr/bin/meson --version succeeds, but `meson setup` dies
+//     with SIGSYS at configure -- same splice/subprocess shape as
+//     autotools, or an additional missing syscall in the configure path.
+//   - cargo: skipped on hosts without /usr/bin/cargo (this host has cargo
+//     under ~/.cargo/bin, outside the sandbox fs_allow); even with cargo
+//     at /usr/bin/cargo, --offline still needs a populated registry cache,
+//     which is a separate operational concern (and not a pkg-sandbox bug).
+//
+// The fixtures themselves are correct shape-wise: remove the #[ignore] and
+// the SyscallProfile::Build widening lands them. They are committed now to
+// (a) document the contract pkg-build is supposed to support and (b) make
+// pkg-sandbox's gap closure observable as a one-line diff.
+
+#[test]
+#[ignore = "blocked on pkg-sandbox: splice(2) missing from SyscallProfile::Build (grep pipeline in autom4te)"]
+fn autotools_configure_build_install_pipeline() {
+    skip_unless_userns!();
+    if !require_bins(&[
+        "/usr/bin/autoreconf",
+        "/usr/bin/automake",
+        "/usr/bin/make",
+        "/usr/bin/cc",
+        "/usr/bin/sh",
+    ]) {
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(
+        source_tree.join("configure.ac"),
+        "AC_INIT([hello], [1.0])\n\
+         AM_INIT_AUTOMAKE([foreign -Wno-portability])\n\
+         AC_PROG_CC\n\
+         AC_CONFIG_FILES([Makefile])\n\
+         AC_OUTPUT\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source_tree.join("Makefile.am"),
+        "bin_PROGRAMS = hello\nhello_SOURCES = main.c\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source_tree.join("main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Configure(
+                Command::new("/usr/bin/autoreconf")
+                    .arg("-fi"),
+            ),
+            Phase::Configure(Command::new("/usr/bin/sh").arg("-c").arg("./configure")),
+            Phase::Build(Command::new("/usr/bin/make")),
+            Phase::Install(Command::new("/usr/bin/make").arg("install")),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = match run(plan, &staging) {
+        Ok(out) => out,
+        Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
+            panic!(
+                "phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(&log)
+            );
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    };
+    expect_staged_hello(&out);
+}
+
+#[test]
+#[ignore = "blocked on pkg-sandbox: cmake --version dies with SIGSYS at startup (missing syscall)"]
+fn cmake_configure_build_install_pipeline() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/cmake", "/usr/bin/make", "/usr/bin/cc"]) {
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(
+        source_tree.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.10)\n\
+         project(hello C)\n\
+         add_executable(hello main.c)\n\
+         install(TARGETS hello DESTINATION bin)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source_tree.join("main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Configure(
+                Command::new("/usr/bin/cmake")
+                    .arg("-B")
+                    .arg("build")
+                    .arg("-S")
+                    .arg(".")
+                    .arg("-DCMAKE_INSTALL_PREFIX=/usr"),
+            ),
+            Phase::Build(
+                Command::new("/usr/bin/cmake")
+                    .arg("--build")
+                    .arg("build"),
+            ),
+            Phase::Install(
+                Command::new("/usr/bin/cmake")
+                    .arg("--install")
+                    .arg("build"),
+            ),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = match run(plan, &staging) {
+        Ok(out) => out,
+        Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
+            panic!(
+                "phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(&log)
+            );
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    };
+    expect_staged_hello(&out);
+}
+
+#[test]
+#[ignore = "blocked on pkg-sandbox: meson setup dies with SIGSYS during configure (missing syscall)"]
+fn meson_configure_build_install_pipeline() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/meson", "/usr/bin/ninja", "/usr/bin/cc"]) {
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(
+        source_tree.join("meson.build"),
+        "project('hello', 'c')\n\
+         executable('hello', 'main.c', install: true, install_dir: get_option('bindir'))\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source_tree.join("main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Configure(
+                Command::new("/usr/bin/meson")
+                    .arg("setup")
+                    .arg("build")
+                    .arg("--prefix=/usr"),
+            ),
+            Phase::Build(
+                Command::new("/usr/bin/ninja")
+                    .arg("-C")
+                    .arg("build"),
+            ),
+            Phase::Install(
+                Command::new("/usr/bin/meson")
+                    .arg("install")
+                    .arg("-C")
+                    .arg("build"),
+            ),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+    };
+    let out = match run(plan, &staging) {
+        Ok(out) => out,
+        Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
+            panic!(
+                "phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(&log)
+            );
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    };
+    expect_staged_hello(&out);
+}
+
+#[test]
+#[ignore = "skips automatically when /usr/bin/cargo absent; flip to non-ignored once a system cargo is the norm in CI"]
+fn cargo_build_install_pipeline() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/cargo", "/usr/bin/sh"]) {
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(
+        source_tree.join("Cargo.toml"),
+        "[package]\n\
+         name = \"hello\"\n\
+         version = \"0.0.0\"\n\
+         edition = \"2021\"\n\
+         \n\
+         [[bin]]\n\
+         name = \"hello\"\n\
+         path = \"src/main.rs\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source_tree.join("src")).unwrap();
+    std::fs::write(
+        source_tree.join("src/main.rs"),
+        "fn main() {}\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Build(
+                Command::new("/usr/bin/cargo")
+                    .arg("build")
+                    .arg("--release")
+                    .arg("--offline")
+                    .arg("--locked"),
+            ),
+            Phase::Install(
+                Command::new("/usr/bin/sh")
+                    .arg("-c")
+                    .arg("install -D -m 0755 target/release/hello $DESTDIR/usr/bin/hello"),
+            ),
+        ],
+        env: vec![
+            ("SOURCE_DATE_EPOCH".into(), "1700000000".into()),
+            ("CARGO_TARGET_DIR".into(), "target".into()),
+        ],
+        net: NetMode::None,
+    };
+    let out = match run(plan, &staging) {
+        Ok(out) => out,
+        Err(pkg_build::Error::PhaseFailed { phase, status, log }) => {
+            panic!(
+                "phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(&log)
+            );
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    };
+    expect_staged_hello(&out);
 }

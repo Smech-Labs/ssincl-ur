@@ -113,6 +113,7 @@ pub(crate) fn fs_allow_for_phase(
         FsRule::new("/usr", FsAccess::RX),
         FsRule::new("/etc", FsAccess::RO),
         FsRule::new("/proc", FsAccess::RW),
+        FsRule::new("/dev", FsAccess::RW),
         FsRule::new("/tmp", FsAccess::RW),
         FsRule::new(source_tree, FsAccess::RW),
     ];
