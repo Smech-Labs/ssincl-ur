@@ -1,9 +1,25 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 55
+progress_pct = 58
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: post-build patches now applied (step 9).
+
+Trivial one-line addition: apply_stage(tree.patches,
+PatchStage::PostBuild, config.work_root) runs immediately after
+execute_build_plans. Same shape as the pre-probe and build
+patch invocations. Operates on the source tree (work_root) per
+autobuilder-patch's signature.
+
+The autobuilder-patch spec says post-build patches happen
+\"between build and install\", but pkg-build runs build+install
+in one pass; the practical reading is \"after all build phases
+finish, before classify/emit reads the tree\" -- which is the
+behavior here.
+
+73 tests stay green.
+
 2026-05-12: run() now executes build plans via pkg-build.
 
 Step 8 lands: each ProbePlan goes through pkg_build::run into its

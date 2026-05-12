@@ -66,11 +66,17 @@ pub struct RunConfig {
 ///      probe-private staging dir from step 6. Per-probe
 ///      `BuildOutput`s are collected; pkg-build errors surface as
 ///      `Error::BuildFailed { probe, message }`. The outputs are
-///      kept for the upcoming post-build, classify, license, emit
-///      and sign stages.
+///      kept for the upcoming classify, license, emit and sign
+///      stages.
+///   9. Apply `post-build`-stage patches via `autobuilder-patch`.
+///      Operates on `work_root` (the source tree). The
+///      autobuilder-patch spec describes these as "between build
+///      and install"; given pkg-build runs build+install in one
+///      pass, the practical reading is "after all build phases
+///      finish, before classify/emit reads the tree."
 ///
-/// Returns `Error::NotImplemented` after step 8 -- the post-build
-/// patches, classify, license, emit, and sign stages are pending.
+/// Returns `Error::NotImplemented` after step 9 -- the classify,
+/// license, emit, and sign stages are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -106,6 +112,8 @@ pub fn run(
     check_owned_files_overlap(&applying, &config.work_root)?;
 
     let _outputs = execute_build_plans(plans, &config.work_root)?;
+
+    apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
     Err(Error::NotImplemented)
 }
