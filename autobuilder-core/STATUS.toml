@@ -1,9 +1,29 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 35
+progress_pct = 40
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() now wires probe dispatch + build-stage patches.
+
+After step 3 (pre-probe patches) run() now:
+  4. detect_applying(probes, work_root) -- exercises the dispatcher,
+     surfaces ProbeDuplicateName up front. The applying set is
+     discarded for now; collecting build plans from it is the
+     build-execution commit's job.
+  5. apply_stage(tree.patches, PatchStage::Build, work_root)
+
+Stop point is still Error::NotImplemented, now after step 5.
+
+New integration test:
+  run_surfaces_duplicate_probe_names_at_dispatch -- plants a real
+  archive in the cache, runs the pipeline with two probes that
+  share name() = \"noop\". Expects Err(ProbeDuplicateName { name:
+  \"noop\" }), proving detect_applying actually executes inside
+  run() and is not silently skipped past the patch stages.
+
+Total: 70 tests (60 unit + 10 integration), all green.
+
 2026-05-12: run() executes fetch + unpack + pre-probe patches.
 
 run() is no longer a pure stub: the first three pipeline stages

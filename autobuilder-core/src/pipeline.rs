@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
+use crate::dispatch::detect_applying;
 use crate::error::Error;
 use crate::fetch::fetch_all;
 use crate::probe::Probe;
@@ -44,9 +45,15 @@ pub struct RunConfig {
 ///   2. Unpack each source into `config.work_root`, respecting the
 ///      source's `unpack_to` subpath.
 ///   3. Apply `pre-probe`-stage patches via `autobuilder-patch`.
+///   4. Dispatch the probe set: detect which probes apply to the
+///      unpacked source tree. Duplicate probe names surface here.
+///      The set is discarded for now -- the build-execution commit
+///      will collect build plans from the applying probes.
+///   5. Apply `build`-stage patches via `autobuilder-patch`.
 ///
-/// Returns `Error::NotImplemented` after step 3 -- the probe,
-/// build, classify, license, emit, and sign stages are pending.
+/// Returns `Error::NotImplemented` after step 5 -- the build,
+/// post-build patches, classify, license, emit, and sign stages
+/// are pending.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -56,7 +63,7 @@ pub struct RunConfig {
 /// in; tests pass small stub sets directly.
 pub fn run(
     tree: &UpstreamTree,
-    _probes: &[Box<dyn Probe>],
+    probes: &[Box<dyn Probe>],
     config: &RunConfig,
     _signing_key: Option<&PrivateKey>,
 ) -> Result<BuildResult, Error> {
@@ -72,6 +79,12 @@ pub fn run(
     }
 
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
+
+    // The applying probes are detected here; build plans are
+    // collected in the build-execution commit, not yet.
+    let _applying = detect_applying(probes, &config.work_root)?;
+
+    apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
     Err(Error::NotImplemented)
 }

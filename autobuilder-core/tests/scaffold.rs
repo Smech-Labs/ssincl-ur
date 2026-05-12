@@ -211,6 +211,44 @@ sha256 = "{sha}"
 }
 
 #[test]
+fn run_surfaces_duplicate_probe_names_at_dispatch() {
+    // Two probes report the same name(). The dispatcher rejects
+    // this up front, and run() should propagate the error -- proving
+    // detect_applying actually runs inside the pipeline rather than
+    // being silently skipped after the patch stages.
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let probes: Vec<Box<dyn Probe>> =
+        vec![Box::new(NoopProbe), Box::new(NoopProbe)];
+    let config = RunConfig { work_root, cache_root };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::ProbeDuplicateName { name }) => assert_eq!(name, "noop"),
+        Err(e) => panic!("expected ProbeDuplicateName, got {e:?}"),
+        Ok(_) => panic!("expected ProbeDuplicateName, got Ok"),
+    }
+}
+
+#[test]
 fn run_propagates_fetch_error_on_unreachable_url_with_empty_cache() {
     let tmp = tempdir().unwrap();
     let tree_root = tmp.path().join("tree");
