@@ -1,10 +1,91 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/test-coverage.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 25
+last_updated = "2026-05-12"
+notes = """
+2026-05-12: Meta-directory scaffolded. Config-only shape (no Rust
+crate), modelled on test-fuzz rather than test-repro -- the gate
+logic is small enough to live inline in the future CI driver rather
+than warrant its own crate. If that judgement turns out wrong, the
+follow-up move is a sibling `test-coverage-gate` crate, not turning
+this directory into one. Reasoning in CLAUDE.md.
+
+Layout landed:
+  test-coverage/
+    config.toml          per-crate threshold floors (the gate truth)
+    ci/schedule.toml     PR + push:main + weekly cron entries; the
+                         contract the future CI driver reads
+    README.md            tool choice + layout + how to run locally
+    STATUS.toml          this file
+  CLAUDE.md is per-developer (not committed, locally excluded).
+
+Tool resolved: cargo-llvm-cov, not tarpaulin. Reason: test-repro
+already runs llvm-cov and reports region/line/function from one tool;
+keeping the workspace on a single coverage tool means trend numbers
+compose. Swap is a one-line edit (`defaults.tool` in config.toml) if
+empirical reality argues otherwise later.
+
+Per-crate floors (config.toml::[crates.*]) cover every current member
+of root Cargo.toml::workspace.members (19 crates), tiered per
+docs/components/test-coverage.md:
+  crypto/parsing  >= 95 %  pkg-format, pkg-payload, pkg-sign, pkg-tuf,
+                           autobuilder-license
+  state etc.      >= 90 %  pkg-build, pkg-install, pkg-resolve, pkg-gc,
+                           pkg-state, pkg-sandbox, compose-core,
+                           autobuilder-classify, autobuilder-patch
+  test infra      >= 90 %  test-repro, test-vm
+  cli / glue      >= 85 %  pkg-lua, triggers-core, triggers-runner
+The set of `[crates.*]` keys is exactly workspace.members; verified by
+parsing config.toml with tomllib and diffing against the root Cargo.toml
+members array.
+
+Workspace dirs that exist but are not yet in workspace.members live
+under `[pending.*]` (pkg-tar, pkg-cli, compose-disk/fhs/oci/slice,
+autobuilder-core, autobuilder-probe-* x 11, manifest-diff-ui,
+submission-ui). Pre-declared tier means promoting a crate to members
+is a config.toml edit (move from `pending.*` to `crates.*`) rather
+than a new tier-assignment decision.
+
+Edge calls flagged in CLAUDE.md:
+  - pkg-sandbox at 90, not 95. Security primitive but the spec tier
+    row is `state / install / build / composition`. Revisit if real-
+    kernel escape coverage diverges materially from logic coverage.
+  - autobuilder-license at 95 (parsing). License id is classifier
+    work, structurally parsing-shaped.
+  - autobuilder-probe-* default to cli_glue (85). Promotable per
+    probe if a probe spec calls for stricter.
+
+ci/schedule.toml declares three runs:
+  - coverage-gate-pr     trigger=pull_request, blocking=true,
+                         emits json + summary comment.
+  - coverage-gate-main   trigger=push:main,    blocking=true,
+                         emits json + trend.csv + badge.svg.
+  - coverage-trend-weekly trigger=cron Mondays 06:00 UTC,
+                          blocking=false (trend-only).
+Trend metric = "line" (single number per crate per snapshot). Trend
+storage left "TBD" -- candidates noted in the file; pick when CI
+exists.
+
+MVP acceptance criteria (docs/components/test-coverage.md):
+  [x] Per-crate coverage thresholds declared (config.toml).
+  [ ] Per-crate coverage measured.        downstream: CI driver +
+                                           cargo-llvm-cov invocation.
+  [ ] CI enforces per-crate thresholds.   downstream: CI substrate.
+  [ ] Coverage trend visible.             downstream: trend storage
+                                           pick.
+
+Deferred until CI substrate exists at the workspace level:
+  - Gate driver (config.toml + cargo llvm-cov --json -> verdict).
+  - Trend storage location (git branch vs CI artifact vs external).
+  - ci/badge.svg (emitted by driver on green push to main).
+
+api_stable stays false. The on-disk schemas (config.toml, ci/
+schedule.toml) are the public surface here; they will firm up once
+the driver exists and exercises them, at which point flipping
+api_stable is appropriate.
+"""
 
 [blockers]
 internal = []
-external = []
+external = ["workspace-level CI substrate (driver host, runners, artifact storage)"]

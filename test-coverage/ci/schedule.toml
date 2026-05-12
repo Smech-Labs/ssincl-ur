@@ -1,0 +1,65 @@
+# test-coverage CI schedule.
+#
+# Declares when the CI driver runs `cargo llvm-cov`, what it emits, and
+# how trend tracking is wired. The per-crate threshold floors live in
+# ../config.toml; this file is the run-cadence contract the future CI
+# driver reads.
+#
+# Conventions:
+#   - trigger:   the event that fires the run
+#                ("pull_request" | "push:<branch>" | "schedule:<cron>")
+#   - scope:     "@workspace_members" -> every member of root
+#                Cargo.toml's workspace.members. Explicit crate lists
+#                allowed for sharded runs.
+#   - emit:      output artifacts the run produces.
+#   - blocking:  true means a floor breach fails the run; false means
+#                the run reports but does not gate (used for trend-only
+#                runs against pending crates).
+#
+# CI substrate does not exist yet at the workspace level; this file is
+# the contract the driver will consume when wired. See ../STATUS.toml.
+
+[[run]]
+id        = "coverage-gate-pr"
+trigger   = "pull_request"
+scope     = "@workspace_members"
+config    = "../config.toml"
+blocking  = true
+emit      = ["json", "summary-comment"]
+description = "Per-PR gate. Every workspace member is measured; any crate below its config.toml floor fails the run."
+
+[[run]]
+id        = "coverage-gate-main"
+trigger   = "push:main"
+scope     = "@workspace_members"
+config    = "../config.toml"
+blocking  = true
+emit      = ["json", "trend.csv", "badge.svg"]
+description = "Per-merge-to-main gate. Same floors as the PR run; additionally appends one row per crate to the trend series and refreshes ci/badge.svg."
+
+[[run]]
+id        = "coverage-trend-weekly"
+trigger   = "schedule:0 6 * * 1"   # Mondays 06:00 UTC
+scope     = "@workspace_members"
+config    = "../config.toml"
+blocking  = false
+emit      = ["json", "trend.csv"]
+description = "Weekly cron snapshot. Captures drift even when no merges land in a slow week; non-blocking so a quiet week does not cascade into a false-positive failure."
+
+[trend]
+# Single metric tracked over time. Region and function are still
+# enforced per-run by `blocking`, but the trend line is one number per
+# crate per snapshot.
+metric    = "line"
+storage   = "TBD"            # candidates: git branch `coverage-history`,
+                              # CI artifact retention, external metrics
+                              # store. Pick when CI exists.
+retention = "365d"
+
+[badge]
+# Refreshed by `coverage-gate-main` on every green push to main.
+path      = "ci/badge.svg"
+metric    = "line"
+source    = "workspace-min"  # show the lowest line% across all crates,
+                              # so the badge cannot hide a regression
+                              # in any one crate.

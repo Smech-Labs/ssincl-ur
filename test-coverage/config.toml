@@ -1,0 +1,213 @@
+# test-coverage config -- per-crate coverage floors enforced by CI.
+#
+# Authoritative source of thresholds. The CI driver runs cargo-llvm-cov
+# against each workspace member, parses its JSON summary, and fails if
+# any measured metric is below the per-crate floor.
+#
+# Tiers come from docs/components/test-coverage.md:
+#   crypto / parsing                       >= 95 %
+#   state / install / build / composition  >= 90 %
+#   cli / glue                             >= 85 %
+#   test infrastructure                    >= 90 % (workspace default)
+#   frontend                               separate (frontend tooling, TBD)
+#
+# `tier` is informational; `floor` is the enforced number. Override per
+# crate when a crate's spec calls for a stricter floor than its tier.
+
+[defaults]
+tool          = "cargo-llvm-cov"
+metrics       = ["region", "line", "function"]  # every metric must be >= floor
+fail_under    = 90.0                             # used when no per-crate entry exists
+report_format = "json"
+trend_metric  = "line"                           # single metric tracked for trends
+
+[tiers]
+crypto       = 95.0
+parsing      = 95.0
+state        = 90.0
+test_infra   = 90.0
+cli_glue     = 85.0
+frontend     = 0.0   # TBD; non-Rust tooling, separate gate
+
+# -- crypto / parsing -------------------------------------------------------
+
+[crates.pkg-format]
+tier  = "parsing"
+floor = 95.0
+
+[crates.pkg-payload]
+tier  = "parsing"
+floor = 95.0
+
+[crates.pkg-sign]
+tier  = "crypto"
+floor = 95.0
+
+[crates.pkg-tuf]
+tier  = "crypto"
+floor = 95.0
+
+[crates.autobuilder-license]
+# License identification is heuristic + classifier; treat like parsing.
+# Memory note: knobs need empirical recalibration after corpus growth,
+# which affects measured numbers, not the floor.
+tier  = "parsing"
+floor = 95.0
+
+# -- state / install / build / composition ---------------------------------
+
+[crates.pkg-build]
+tier  = "state"
+floor = 90.0
+
+[crates.pkg-install]
+tier  = "state"
+floor = 90.0
+
+[crates.pkg-resolve]
+tier  = "state"
+floor = 90.0
+
+[crates.pkg-gc]
+tier  = "state"
+floor = 90.0
+
+[crates.pkg-state]
+tier  = "state"
+floor = 90.0
+
+[crates.pkg-sandbox]
+# Security primitive; could justify 95. Held at 90 to match the spec's
+# `state / install / build / composition` row; revisit if escape-test
+# coverage materially diverges from logic coverage.
+tier  = "state"
+floor = 90.0
+
+[crates.compose-core]
+tier  = "state"
+floor = 90.0
+
+[crates.autobuilder-classify]
+tier  = "state"
+floor = 90.0
+
+[crates.autobuilder-patch]
+tier  = "state"
+floor = 90.0
+
+# -- cli / glue -------------------------------------------------------------
+
+[crates.pkg-lua]
+tier  = "cli_glue"
+floor = 85.0
+
+[crates.triggers-core]
+tier  = "cli_glue"
+floor = 85.0
+
+[crates.triggers-runner]
+tier  = "cli_glue"
+floor = 85.0
+
+# -- test infrastructure ----------------------------------------------------
+
+[crates.test-repro]
+tier  = "test_infra"
+floor = 90.0
+
+[crates.test-vm]
+tier  = "test_infra"
+floor = 90.0
+
+# -- not yet workspace members (placeholders) -------------------------------
+#
+# Crates with directories under the workspace root but not yet in
+# `Cargo.toml::workspace.members`. The gate skips them until they join;
+# entries here pre-declare their tier so adding a member to the workspace
+# does not require also editing this file.
+
+[pending.pkg-tar]
+tier  = "parsing"
+floor = 95.0
+
+[pending.pkg-cli]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.compose-disk]
+tier  = "state"
+floor = 90.0
+
+[pending.compose-fhs]
+tier  = "state"
+floor = 90.0
+
+[pending.compose-oci]
+tier  = "state"
+floor = 90.0
+
+[pending.compose-slice]
+tier  = "state"
+floor = 90.0
+
+[pending.autobuilder-core]
+tier  = "state"
+floor = 90.0
+
+# autobuilder-probe-* family: each probe is glue/heuristic. Defaulted to
+# 85 (`cli_glue`); upgrade individual probes if their spec calls for it.
+
+[pending.autobuilder-probe-autotools]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-cargo]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-cmake]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-go]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-gradle]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-maven]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-meson]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-npm]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-pep517]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-setuptools]
+tier  = "cli_glue"
+floor = 85.0
+
+[pending.autobuilder-probe-yarn]
+tier  = "cli_glue"
+floor = 85.0
+
+# Frontend crates (manifest-diff-ui, submission-ui) are not measured by
+# cargo-llvm-cov; coverage for those will live under a frontend gate when
+# their tooling is chosen.
+[pending.manifest-diff-ui]
+tier  = "frontend"
+floor = 0.0
+
+[pending.submission-ui]
+tier  = "frontend"
+floor = 0.0
