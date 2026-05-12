@@ -344,6 +344,111 @@ sha256 = "{sha}"
     assert_eq!(a[0].3, "x86_64");
 }
 
+/// Probe that claims a fixed set of `owned_files()` patterns,
+/// chosen at construction. Used to exercise the cross-probe
+/// overlap check inside run().
+struct OwnsProbe {
+    name: &'static str,
+    owns: Vec<&'static str>,
+}
+
+impl Probe for OwnsProbe {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+        self.owns.iter().map(|s| PathPattern::new(*s)).collect()
+    }
+    fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: Vec::new(),
+            env: Vec::new(),
+            net: NetMode::None,
+        }
+    }
+}
+
+fn minimal_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
+    let tree_root = tmp_root.join("tree");
+    let cache_root = tmp_root.join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+    (tree_root, sha, cache_root)
+}
+
+#[test]
+fn run_accepts_disjoint_probe_owned_files() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(OwnsProbe {
+            name: "autotools",
+            owns: vec!["/usr/bin/foo", "/usr/lib/libfoo.so"],
+        }),
+        Box::new(OwnsProbe {
+            name: "cmake",
+            owns: vec!["/usr/share/cmake/foo/", "/usr/include/foo.h"],
+        }),
+    ];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    match run(&tree, &probes, &config, None) {
+        Err(Error::NotImplemented) => {}
+        other => panic!("expected NotImplemented past overlap check, got {other:?}"),
+    }
+}
+
+#[test]
+fn run_rejects_overlapping_probe_owned_files() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(OwnsProbe {
+            name: "autotools",
+            owns: vec!["/usr/bin/foo"],
+        }),
+        Box::new(OwnsProbe {
+            name: "cmake",
+            owns: vec!["/usr/bin/foo"], // exact overlap
+        }),
+    ];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    match run(&tree, &probes, &config, None) {
+        Err(Error::ProbeOverlap {
+            probe_a,
+            probe_b,
+            pattern,
+        }) => {
+            assert_eq!(probe_a, "autotools");
+            assert_eq!(probe_b, "cmake");
+            assert_eq!(pattern, "/usr/bin/foo");
+        }
+        Err(e) => panic!("expected ProbeOverlap, got {e:?}"),
+        Ok(_) => panic!("expected ProbeOverlap, got Ok"),
+    }
+}
+
 #[test]
 fn run_propagates_fetch_error_on_unreachable_url_with_empty_cache() {
     let tmp = tempdir().unwrap();

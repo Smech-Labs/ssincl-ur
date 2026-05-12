@@ -1,9 +1,37 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 45
+progress_pct = 48
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() now runs the cross-probe owned_files overlap check.
+
+After plan collection, run() walks every applying probe and folds
+their owned_files() patterns into a BTreeMap<pattern, probe_name>.
+First insertion wins; a second insertion of the same pattern by a
+different probe surfaces Error::ProbeOverlap { probe_a, probe_b,
+pattern } and aborts the run before any build effort is spent.
+
+New error variant: ProbeOverlap.
+
+Comparison is exact-string for the MVP. Full glob intersection
+(e.g. `/usr/bin/*` vs `/usr/bin/foo`) is a future refinement;
+the exact-match check catches the common case where two probes
+naively declare ownership of the same `/usr/lib*/lib*.so.*`
+shape. Override-resolved overlap (`overrides.toml` allowing a
+declared collision) is not wired yet -- belongs to the
+overrides-evolution commit.
+
+Two new integration tests:
+  run_accepts_disjoint_probe_owned_files -- two probes claim
+    disjoint patterns; pipeline reaches NotImplemented past the
+    overlap step.
+  run_rejects_overlapping_probe_owned_files -- two probes both
+    claim \"/usr/bin/foo\"; pipeline aborts with ProbeOverlap
+    naming both probes and the colliding pattern.
+
+73 tests total (60 unit + 13 integration), all green.
+
 2026-05-12: run() now collects per-probe build plans.
 
 After step 5 (build-stage patches) run() calls a new internal

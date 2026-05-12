@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
+use std::collections::BTreeMap;
+
 use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
 use crate::fetch::fetch_all;
@@ -51,12 +53,15 @@ pub struct RunConfig {
 ///   6. Collect build plans from the applying probes. Each probe
 ///      gets its own staging directory under
 ///      `work_root/staging/<probe-name>`, so plan execution can
-///      install into a probe-private tree (the cross-probe overlap
-///      check then compares those trees). The plans are
-///      discarded for now -- the build-execution commit will run
-///      them through `pkg-build`.
+///      install into a probe-private tree.
+///   7. Cross-probe `owned_files()` overlap check. Any
+///      `PathPattern` claimed by two or more applying probes is a
+///      hard error (`Error::ProbeOverlap`). The check uses exact-
+///      string pattern matching; full glob-intersection is a
+///      future refinement when a real upstream surfaces a case
+///      the exact-match heuristic misses.
 ///
-/// Returns `Error::NotImplemented` after step 6 -- the build,
+/// Returns `Error::NotImplemented` after step 7 -- the build,
 /// post-build patches, classify, license, emit, and sign stages
 /// are pending.
 ///
@@ -91,7 +96,36 @@ pub fn run(
 
     let _plans = collect_build_plans(&applying, tree, &config.work_root);
 
+    check_owned_files_overlap(&applying, &config.work_root)?;
+
     Err(Error::NotImplemented)
+}
+
+/// Fail if two applying probes claim ownership of the same
+/// `PathPattern` (exact-string match).
+///
+/// Patterns are compared as strings, not interpreted as globs.
+/// Glob intersection (`/usr/bin/*` vs `/usr/bin/foo`) is a future
+/// refinement; the exact-match check catches the common case
+/// where two probes naively declare ownership of `/usr/bin/*`.
+/// Looking at the probe set ordering: the first probe that
+/// declared a pattern is `probe_a`; the later one is `probe_b`.
+fn check_owned_files_overlap(applying: &[&dyn Probe], source_tree: &PathBuf) -> Result<(), Error> {
+    let mut owner: BTreeMap<String, String> = BTreeMap::new();
+    for probe in applying {
+        for pattern in probe.owned_files(source_tree) {
+            let key = pattern.0;
+            if let Some(prev) = owner.get(&key) {
+                return Err(Error::ProbeOverlap {
+                    probe_a: prev.clone(),
+                    probe_b: probe.name().to_string(),
+                    pattern: key,
+                });
+            }
+            owner.insert(key, probe.name().to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Build a `ProbePlan` for each applying probe.
