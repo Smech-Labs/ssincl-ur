@@ -26,33 +26,3 @@ sha2 = { workspace = true }
 tar = { workspace = true }
 tempfile = "3"
 zstd = { workspace = true }
-
-# Scaffolding: temporary [workspace] block so this crate builds in isolation
-# before it is added to the root workspace's members array. Removed in the
-# commit immediately preceding the workspace-members commit. The mirror of
-# [workspace.package] / [workspace.dependencies] below reflects the keys
-# pkg-tar and its transitive path-deps (pkg-format, pkg-payload, pkg-tuf,
-# pkg-sign) inherit from the root workspace; keep in sync until the block
-# is dropped.
-
-[workspace]
-
-[workspace.package]
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
-
-[workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", default-features = false, features = ["std"] }
-toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "zeroize"] }
-rand_core = { version = "0.6", default-features = false, features = ["std", "getrandom"] }
-hex = { version = "0.4", default-features = false, features = ["std"] }
-zeroize = { version = "1", default-features = false }
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
-tar = { version = "0.4", default-features = false }
-zstd = { version = "0.13", default-features = false }
