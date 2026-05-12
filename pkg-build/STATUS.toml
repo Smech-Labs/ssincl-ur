@@ -1,9 +1,20 @@
 phase = "mvp"
-api_stable = false
+api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 96
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: api_stable flipped to true. The public surface
+(BuildPlan, Phase {Configure, Build, Check, Install, Lua},
+LuaScript, run, BuildOutput, EnvHash, Error, re-exported
+pkg_sandbox::{Command, NetMode}) has been stable across the
+last several commits. pkg-sandbox itself flipped api_stable to
+true in 9f10d82, so the re-export of Command and NetMode is
+backed by a stable upstream surface. Future additive evolution
+(new Phase variant, new Error variant) is allowed without an
+api break; renames or signature changes require a deliberate
+api-rev commit.
+
 2026-05-12: real_toolchain_make_cc_install_pipeline removed its
 #[ignore] and runs green now that pkg-sandbox 1e4fccd added
 getrusage / copy_file_range / sendfile / xattr family to
@@ -83,11 +94,6 @@ Tests: 53 unit + 15 real-kernel integration green, 4 #[ignore]
 (autotools/cmake/meson/cargo MVP fixtures, all behind
 pkg-sandbox SyscallProfile::Build gaps). Coverage holds at
 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
-
-api_stable still false: pkg-build re-exports
-pkg_sandbox::{Command, NetMode}, and although pkg-sandbox flipped
-its own api_stable to true in 9f10d82, the api_stable flip here
-belongs in its own commit -- next.
 """
 
 [blockers]
@@ -95,6 +101,6 @@ internal = [
     "pkg-sandbox (SyscallProfile::Build missing splice(2); blocks autotools fixture via autom4te's `m4 --help | grep reload-state >/dev/null` startup probe; bisected, see notes)",
     "pkg-sandbox (SyscallProfile::Build missing one or more syscalls cmake 3.31 calls at startup; blocks cmake fixture; concrete syscall pending an strace-style probe inside pkg-sandbox)",
     "pkg-sandbox (SyscallProfile::Build missing one or more syscalls meson's subprocess/multiprocessing path reaches for during `meson setup`; same investigation path as cmake)",
-    "test-repro (crate not yet scaffolded; will consume the public BuildOutput::files_hash for the multi-host N-times CI reproducibility gate)",
+    "test-repro (scaffold landed in bb7dc3c with verify_repro currently returning Error::NotImplemented for valid N; once the multi-build comparison loop lands it will consume the public BuildOutput::files_hash for the multi-host N-times CI reproducibility gate)",
 ]
 external = []
