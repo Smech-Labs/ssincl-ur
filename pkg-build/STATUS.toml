@@ -1,23 +1,28 @@
 phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
-progress_pct = 98
+progress_pct = 99
 last_updated = "2026-05-12"
 notes = """
-2026-05-12: pkg-sandbox closed the getgroups(2) gap (gawk's
-PROCINFO[\"groups\"] startup pair). The autotools fixture now
-gets through autoreconf -fi, ./configure, and config.status to
-completion -- a real Makefile is generated. It then dies in
-`make` with `*** [Makefile:377: main.o] Bad system call`.
-Bisected via `strace -f -c make` outside the sandbox: every
-syscall the trace prints is in MINIMAL or BUILD_EXTRA except
-one -- `renameat(2)`, count 1, emitted by coreutils mv during
-`mv -f .deps/main.Tpo .deps/main.Po` (the automake idiom that
-finalises a dependency file after every cc -c). BUILD_EXTRA
-lists `renameat2` (the flags-taking form introduced in 3.15)
-but not `renameat`; mv from glibc 2.40 still prefers the older
-entry point on same-filesystem renames. One-line addition to
-BUILD_EXTRA (+ name_to_nr) closes the last MVP-fixture blocker.
+2026-05-12: autotools MVP fixture un-ignored, now green. pkg-sandbox
+closed the renameat(2) gap (coreutils mv in automake's `mv -f
+.deps/X.Tpo .deps/X.Po` recipe step). The configure invocation in
+autotools_configure_build_install_pipeline passes `--prefix=/usr`
+so the staged binary lands under /usr/bin (autoconf's default is
+/usr/local, which would not match the BuildOutput.files assertion).
+With this, three of the four MVP fixtures (autotools, cmake, meson)
+pass end-to-end through the sandbox; only cargo remains #[ignore]'d
+and that is an operational concern, not a sandbox blocker.
+
+The full stack of pkg-sandbox SyscallProfile::Build widenings that
+the autotools fixture required, in order of how they surfaced:
+splice/flock/fsync/fchmodat2/setpgid/rt_sigpending (20024ae, for
+autom4te's grep>/dev/null probe and for the configure phase's
+subprocess plumbing), getgroups (gawk's PROCINFO[\"groups\"]
+startup pair in config.status's sed | awk > Makefile pipeline),
+and renameat (coreutils mv on same-filesystem renames). Each was
+bisected from outside the sandbox with `strace` and reported via
+STATUS notes; pkg-sandbox closed each gap as a one-line addition.
 
 2026-05-12: cmake and meson MVP fixtures un-ignored, now green.
 pkg-sandbox 20024ae widened SyscallProfile::Build with splice,
@@ -66,15 +71,12 @@ policy, so /dev RW is safe at the policy layer.
 Four MVP build-system fixtures landed (autotools, cmake, meson,
 cargo):
 
-  - autotools_configure_build_install_pipeline: still #[ignore]'d
-    behind the renameat gap described above. Otherwise the
-    fixture exercises autoreconf -fi -> sh -c ./configure -> make
-    -> make install end-to-end and asserts on the staged
-    /usr/bin/hello.
-  - cmake_configure_build_install_pipeline: now passing. cmake
+  - autotools_configure_build_install_pipeline: passing. autoreconf
+    -fi -> sh -c './configure --prefix=/usr' -> make -> make install.
+  - cmake_configure_build_install_pipeline: passing. cmake
     -B build -S . -> cmake --build build -> cmake --install build.
-  - meson_configure_build_install_pipeline: now passing. meson
-    setup build -> ninja -C build -> meson install -C build.
+  - meson_configure_build_install_pipeline: passing. meson
+    setup build --prefix=/usr -> ninja -C build -> meson install -C build.
   - cargo_build_install_pipeline: skipped automatically by
     require_bins() on hosts without /usr/bin/cargo (this dev
     laptop has cargo at ~/.cargo/bin, outside the sandbox fs_allow
@@ -95,14 +97,11 @@ Phase::Lua continues to run in-process via pkg-lua's LuaSandbox
 open_safe_stdlib() opening base/coroutine/math/string/table/utf8
 and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
 
-Tests: 53 unit + 17 real-kernel integration green, 2 #[ignore]
-(autotools MVP fixture behind pkg-sandbox renameat gap; cargo
-MVP fixture behind /usr/bin/cargo absence). Coverage holds at
-93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
+Tests: 53 unit + 18 real-kernel integration green, 1 #[ignore]
+(cargo MVP fixture behind /usr/bin/cargo absence). Coverage holds
+at 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
 """
 
 [blockers]
-internal = [
-    "pkg-sandbox (SyscallProfile::Build missing renameat(2); blocks autotools fixture via coreutils mv in automake's `mv -f .deps/X.Tpo .deps/X.Po` recipe step; bisected with `strace -f -c make`, see notes)",
-]
+internal = []
 external = []
