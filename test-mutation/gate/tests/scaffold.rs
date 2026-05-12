@@ -1,0 +1,111 @@
+//! Surface tests: pin the public API shape so refactors are caught.
+
+use std::io::Write;
+
+use tempfile::NamedTempFile;
+use test_mutation_gate::{
+    Counts, CrateTarget, CrateVerdict, Outcomes, Schedule, Verdict, load_schedule, parse_outcomes,
+    verify_all, verify_crate,
+};
+
+#[test]
+fn schedule_round_trips_one_crate() {
+    let mut f = NamedTempFile::new().unwrap();
+    writeln!(
+        f,
+        r#"
+[[crate]]
+id = "pkg-sign"
+kill_rate_target = 80
+classification = "crypto"
+frequency = "nightly"
+max_run_seconds = 1800
+description = "ed25519 keypair, signing, verification."
+"#
+    )
+    .unwrap();
+    let s = load_schedule(f.path()).unwrap();
+    assert_eq!(s.crates.len(), 1);
+    let c = s.find("pkg-sign").unwrap();
+    assert_eq!(c.id, "pkg-sign");
+    assert_eq!(c.kill_rate_target, 80);
+}
+
+#[test]
+fn schedule_rejects_target_over_100() {
+    let mut f = NamedTempFile::new().unwrap();
+    writeln!(
+        f,
+        r#"
+[[crate]]
+id = "pkg-sign"
+kill_rate_target = 101
+"#
+    )
+    .unwrap();
+    let err = load_schedule(f.path()).unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::InvalidTarget { .. }));
+}
+
+#[test]
+fn outcomes_aggregates_caught_missed_unviable_timeout() {
+    let mut f = NamedTempFile::new().unwrap();
+    writeln!(
+        f,
+        r#"{{
+          "outcomes": [
+            {{ "scenario": "Baseline", "summary": "Success" }},
+            {{ "scenario": {{ "Mutant": {{ "package": "p" }} }}, "summary": "CaughtMutant" }},
+            {{ "scenario": {{ "Mutant": {{ "package": "p" }} }}, "summary": "CaughtMutant" }},
+            {{ "scenario": {{ "Mutant": {{ "package": "p" }} }}, "summary": "MissedMutant" }},
+            {{ "scenario": {{ "Mutant": {{ "package": "p" }} }}, "summary": "Unviable"     }},
+            {{ "scenario": {{ "Mutant": {{ "package": "p" }} }}, "summary": "Timeout"      }},
+            {{ "scenario": {{ "Mutant": {{ "package": "q" }} }}, "summary": "CaughtMutant" }}
+          ]
+        }}"#
+    )
+    .unwrap();
+    let o: Outcomes = parse_outcomes(f.path()).unwrap();
+    let p = o.get("p").unwrap();
+    assert_eq!(p.caught, 2);
+    assert_eq!(p.missed, 1);
+    assert_eq!(p.unviable, 1);
+    assert_eq!(p.timeout, 1);
+    assert_eq!(p.scored(), 3);
+    assert!((p.kill_rate().unwrap() - (2.0 / 3.0 * 100.0)).abs() < 1e-9);
+    let q = o.get("q").unwrap();
+    assert_eq!(q.caught, 1);
+    assert_eq!(q.scored(), 1);
+}
+
+#[test]
+fn kill_rate_none_when_no_scored_mutants_does_not_pass() {
+    let counts = Counts {
+        caught: 0,
+        missed: 0,
+        unviable: 5,
+        timeout: 1,
+    };
+    assert!(counts.kill_rate().is_none());
+
+    // Build the verdict end-to-end.
+    let schedule = Schedule {
+        crates: vec![CrateTarget {
+            id: "p".into(),
+            kill_rate_target: 80,
+        }],
+    };
+    let mut outcomes = Outcomes::default();
+    outcomes.by_package.insert("p".into(), counts);
+    let v: CrateVerdict = verify_crate("p", &outcomes, &schedule).unwrap();
+    assert!(v.kill_rate.is_none());
+    assert!(!v.passed, "no scored mutants must not pass the gate");
+}
+
+#[test]
+fn verify_crate_signature_is_stable() {
+    let _f: fn(&str, &Outcomes, &Schedule) -> Result<CrateVerdict, test_mutation_gate::Error> =
+        verify_crate;
+    let _f: fn(&Schedule, &std::path::Path) -> Result<Verdict, test_mutation_gate::Error> =
+        verify_all;
+}

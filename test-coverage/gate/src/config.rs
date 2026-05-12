@@ -273,10 +273,14 @@ floor = 90.0
     fn parses_real_workspace_config() {
         let bytes = include_str!("../../config.toml");
         let cfg = parse_config(bytes, &PathBuf::from("../../config.toml")).unwrap();
+        // Pick anchors that should not move: crypto/parsing crates whose
+        // floors are nailed by the spec, plus a stable cli_glue probe.
         assert!(cfg.crates.contains_key("pkg-tuf"));
         assert!(cfg.crates.contains_key("pkg-format"));
         assert_eq!(cfg.crates.get("pkg-tuf").unwrap().floor, 95.0);
         assert_eq!(cfg.crates.get("pkg-lua").unwrap().floor, 85.0);
-        assert!(cfg.pending.contains_key("pkg-tar"));
+        // At least one entry exists in [pending.*]; specific entries move
+        // as crates join workspace.members so don't pin a name here.
+        assert!(!cfg.pending.is_empty());
     }
 }

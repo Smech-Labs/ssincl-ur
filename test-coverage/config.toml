@@ -54,6 +54,10 @@ floor = 95.0
 tier  = "parsing"
 floor = 95.0
 
+[crates.pkg-tar]
+tier  = "parsing"
+floor = 95.0
+
 # -- state / install / build / composition ---------------------------------
 
 [crates.pkg-build]
@@ -125,10 +129,6 @@ floor = 90.0
 # `Cargo.toml::workspace.members`. The gate skips them until they join;
 # entries here pre-declare their tier so adding a member to the workspace
 # does not require also editing this file.
-
-[pending.pkg-tar]
-tier  = "parsing"
-floor = 95.0
 
 [pending.pkg-cli]
 tier  = "cli_glue"

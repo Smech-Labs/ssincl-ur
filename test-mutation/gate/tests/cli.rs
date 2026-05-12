@@ -1,0 +1,180 @@
+//! End-to-end CLI checks: spawn the binary, hand it real fixtures,
+//! assert on stdout/exit. Mirrors what CI will do.
+
+use std::io::Write;
+use std::process::Command;
+
+use tempfile::{NamedTempFile, TempDir};
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_test-mutation-gate")
+}
+
+fn write_schedule(targets: &[(&str, u32)]) -> NamedTempFile {
+    let mut f = NamedTempFile::new().unwrap();
+    for (id, target) in targets {
+        writeln!(
+            f,
+            "[[crate]]\nid = \"{id}\"\nkill_rate_target = {target}\n"
+        )
+        .unwrap();
+    }
+    f
+}
+
+fn write_outcomes(by_package: &[(&str, u32, u32, u32, u32)]) -> NamedTempFile {
+    let mut entries: Vec<String> = vec![
+        r#"{ "scenario": "Baseline", "summary": "Success" }"#.to_string(),
+    ];
+    for (pkg, caught, missed, unviable, timeout) in by_package {
+        for _ in 0..*caught {
+            entries.push(format!(
+                r#"{{ "scenario": {{ "Mutant": {{ "package": "{pkg}" }} }}, "summary": "CaughtMutant" }}"#
+            ));
+        }
+        for _ in 0..*missed {
+            entries.push(format!(
+                r#"{{ "scenario": {{ "Mutant": {{ "package": "{pkg}" }} }}, "summary": "MissedMutant" }}"#
+            ));
+        }
+        for _ in 0..*unviable {
+            entries.push(format!(
+                r#"{{ "scenario": {{ "Mutant": {{ "package": "{pkg}" }} }}, "summary": "Unviable" }}"#
+            ));
+        }
+        for _ in 0..*timeout {
+            entries.push(format!(
+                r#"{{ "scenario": {{ "Mutant": {{ "package": "{pkg}" }} }}, "summary": "Timeout" }}"#
+            ));
+        }
+    }
+    let mut f = NamedTempFile::new().unwrap();
+    write!(f, r#"{{"outcomes":[{}]}}"#, entries.join(",")).unwrap();
+    f
+}
+
+#[test]
+fn verify_exits_zero_when_kill_rate_clears_target() {
+    let schedule = write_schedule(&[("pkg-sign", 80)]);
+    let outcomes = write_outcomes(&[("pkg-sign", 18, 1, 12, 0)]); // 94.7%
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--crate",
+            "pkg-sign",
+            "--outcomes",
+            outcomes.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "expected exit 0, stdout={stdout}, stderr={stderr}"
+    );
+    assert!(stdout.contains("PASS"), "stdout: {stdout}");
+    assert!(stdout.contains("pkg-sign"), "stdout: {stdout}");
+}
+
+#[test]
+fn verify_exits_one_when_kill_rate_below_target() {
+    let schedule = write_schedule(&[("pkg-payload", 80)]);
+    // 7 caught, 3 missed = 70.0% < 80
+    let outcomes = write_outcomes(&[("pkg-payload", 7, 3, 0, 0)]);
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--crate",
+            "pkg-payload",
+            "--outcomes",
+            outcomes.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "stdout: {stdout}");
+    assert!(stdout.contains("FAIL"), "stdout: {stdout}");
+}
+
+#[test]
+fn verify_all_aggregates_across_crates() {
+    let schedule = write_schedule(&[("pkg-sign", 80), ("pkg-format", 80)]);
+    let outcomes_dir = TempDir::new().unwrap();
+
+    let mut f_sign = std::fs::File::create(outcomes_dir.path().join("pkg-sign.json")).unwrap();
+    write!(
+        f_sign,
+        r#"{{"outcomes":[{}]}}"#,
+        std::iter::repeat(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "CaughtMutant" }"#)
+            .take(18)
+            .chain(std::iter::once(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "MissedMutant" }"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+
+    let mut f_format = std::fs::File::create(outcomes_dir.path().join("pkg-format.json")).unwrap();
+    write!(
+        f_format,
+        r#"{{"outcomes":[{}]}}"#,
+        std::iter::repeat(r#"{ "scenario": { "Mutant": { "package": "pkg-format" } }, "summary": "CaughtMutant" }"#)
+            .take(107)
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify-all",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--outcomes-dir",
+            outcomes_dir.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}");
+    assert!(stdout.contains("pkg-sign"), "stdout: {stdout}");
+    assert!(stdout.contains("pkg-format"), "stdout: {stdout}");
+    assert!(stdout.contains("2/2 crates pass"), "stdout: {stdout}");
+}
+
+#[test]
+fn usage_with_no_args_exits_two() {
+    let out = Command::new(bin_path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("Usage"), "stderr: {stderr}");
+}
+
+#[test]
+fn unknown_crate_in_schedule_errors_out() {
+    let schedule = write_schedule(&[("pkg-sign", 80)]);
+    let outcomes = write_outcomes(&[("pkg-sign", 18, 1, 12, 0)]);
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--crate",
+            "pkg-bogus",
+            "--outcomes",
+            outcomes.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(3), "stderr: {stderr}");
+    assert!(stderr.contains("not declared in the schedule"), "stderr: {stderr}");
+}
