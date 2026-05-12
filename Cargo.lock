@@ -689,6 +689,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-tar"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "pkg-format",
+ "pkg-payload",
+ "pkg-tuf",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 1.0.69",
+ "zstd",
+]
+
+[[package]]
 name = "pkg-tuf"
 version = "0.0.0"
 dependencies = [
