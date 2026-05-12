@@ -62,6 +62,16 @@ pub enum Error {
     #[error("two probes share the name {name:?}")]
     ProbeDuplicateName { name: String },
 
+    #[error("sha256 mismatch for {path}: expected {expected}, got {actual}")]
+    Sha256Mismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+
+    #[error("fetch {url}: {message}")]
+    FetchHttp { url: String, message: String },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

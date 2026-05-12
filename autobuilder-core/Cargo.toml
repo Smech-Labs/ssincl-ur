@@ -16,9 +16,12 @@ pkg-lua = { path = "../pkg-lua" }
 autobuilder-classify = { path = "../autobuilder-classify" }
 autobuilder-license = { path = "../autobuilder-license" }
 autobuilder-patch = { path = "../autobuilder-patch" }
-serde = { version = "1", features = ["derive"] }
-toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,9 +1,79 @@
 phase = "scaffolding"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 15
+progress_pct = 20
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: Fetch + sha256 verify landed (content-addressed cache).
+
+Maintainer design choices, recorded so future commits don't relitigate:
+
+  - HTTP client: ureq 2.x, default-features = false, features =
+    [\"tls\"] (rustls + webpki-roots, no native-tls, no gzip auto-
+    decode -- archives are opaque bytes to us). Sync API aligns
+    with the workspace's no-async stance (pkg-build / pkg-sandbox /
+    pkg-tar are all sync). Adds ~12 transitive deps (ureq + rustls
+    family); a fraction of reqwest's ~80.
+
+  - Cache layout: content-addressed by sha256 with two-level
+    sharding, mirroring docs/ARCHITECTURE.md's repo-server data/
+    layout: `<cache_root>/<sha[:2]>/<sha[2:4]>/<sha>`. Identical
+    bytes dedupe across upstreams and across re-runs; idempotent
+    re-runs are a no-op when the cache is warm.
+
+  - Cache root is an explicit parameter, not a hard-coded XDG
+    path. The autobuilder shouldn't dictate user-cache-dir policy;
+    the CLI / pr-autobuilder-runner picks a path and hands it in.
+
+Public surface in src/fetch.rs:
+
+  cache_path(cache_root, sha256) -> PathBuf
+  verify(path, expected_sha) -> Result<(), Error>
+  fetch(source, cache_root) -> Result<PathBuf, Error>
+  fetch_all(sources, cache_root) -> Result<Vec<(Source, PathBuf)>, Error>
+
+Behavior:
+  - fetch() is cache-first: if the canonical cache path exists and
+    verifies, return it. If a cached file fails verify (corrupted),
+    delete it and fall through to a fresh download.
+  - download writes to `<shard>/<sha>.partial`, hash-verifies, then
+    renames into the canonical path. The temp-then-rename gives
+    atomic placement so a partial download never gets mistaken
+    for a verifying cache hit.
+  - sha256 streaming uses a 64 KiB buffer so multi-GiB tarballs
+    hash without buffering the whole file. The same verify() is
+    used for cache validation and post-download confirmation.
+
+New Error variants: Sha256Mismatch { path, expected, actual } and
+FetchHttp { url, message }.
+
+Tests (8 new unit tests in src/fetch.rs):
+  cache_path_layout_is_sharded
+  verify_accepts_matching_file
+  verify_rejects_mismatch
+  verify_missing_file_errors
+  verify_streams_multi_chunk_files (200 KiB > buffer, multi-chunk)
+  fetch_returns_cached_path_when_present_and_valid
+  fetch_treats_corrupt_cache_as_missing_but_does_not_silently_succeed
+    (proves the corrupt-cache path -- download is attempted to a
+     bound-unreachable URL and FetchHttp is surfaced; corrupt file
+     is removed from the cache)
+  fetch_all_preserves_order_and_uses_cache
+
+Live HTTP smoke testing is intentionally not in the unit suite.
+The corrupt-cache test exercises the ureq call path through to its
+error surface; an end-to-end run() integration test with a
+controlled HTTP server is the right place for live-fetch coverage,
+and that will land with the run() implementation.
+
+Total: 47 tests (39 unit + 8 integration), all green via
+cargo test -p autobuilder-core.
+
+Dependencies added: sha2 (workspace), hex (workspace), ureq 2 with
+default-features = false, features = [\"tls\"]. serde / toml /
+thiserror migrated to workspace = true at the same time so the
+scaffold's literal versions don't drift away from the workspace.
+
 2026-05-12: Probe dispatcher landed (detect_applying + build_plans).
 
 The dispatcher is the autobuilder-core-owned orchestration layer

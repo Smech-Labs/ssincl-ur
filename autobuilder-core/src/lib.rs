@@ -16,6 +16,7 @@
 
 mod dispatch;
 mod error;
+mod fetch;
 mod overrides;
 mod pipeline;
 mod probe;
@@ -25,6 +26,7 @@ mod tree;
 
 pub use dispatch::{ProbePlan, build_plans, detect_applying};
 pub use error::Error;
+pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::{OverridesToml, parse_overrides, parse_overrides_str};
 pub use pipeline::{PrivateKey, run};
 pub use probe::{BuildEnv, PathPattern, Probe};

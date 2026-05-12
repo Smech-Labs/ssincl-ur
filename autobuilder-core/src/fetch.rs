@@ -1,0 +1,296 @@
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::error::Error;
+use crate::sources::{Source, SourcesToml};
+
+/// On-disk path for the content-addressed archive cache.
+///
+/// Layout mirrors the repo-server `data/<sha[:2]>/<sha[2:4]>/<sha>`
+/// shape from `docs/ARCHITECTURE.md`: two-level sharding to prevent
+/// flat-dir blowup at scale, content-addressed so identical bytes
+/// dedupe across upstreams and across re-runs.
+pub fn cache_path(cache_root: &Path, sha256: &str) -> PathBuf {
+    cache_root
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256)
+}
+
+/// Hash the file at `path` with sha256 and compare to `expected`.
+///
+/// Streams the file in 64 KiB chunks so multi-GiB tarballs hash
+/// without buffering. `expected` is taken verbatim; sources.toml
+/// parsing already enforced lowercase-hex 64-char shape, so this
+/// function is allowed to assume it.
+pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
+    let mut f = fs::File::open(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|source| Error::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected {
+        return Err(Error::Sha256Mismatch {
+            path: path.to_path_buf(),
+            expected: expected.to_string(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// Fetch one source, cache-first.
+///
+/// If the cache already holds a verifying copy, returns its path
+/// without making a network call. If the cached copy fails
+/// verification it is treated as corrupted -- the cache file is
+/// removed and the fetch falls through to a fresh download. A
+/// successful download is written to a tempfile in the cache shard,
+/// hash-verified, and atomically renamed into the canonical
+/// `cache_path` location.
+///
+/// Network access happens via `ureq::get(url).call()` followed by a
+/// streaming copy into the tempfile; the body is hashed on the way
+/// past so the verify-after-download pass is the same code path
+/// used for cache validation.
+pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
+    let target = cache_path(cache_root, &source.sha256);
+
+    if target.exists() {
+        match verify(&target, &source.sha256) {
+            Ok(()) => return Ok(target),
+            Err(Error::Sha256Mismatch { .. }) => {
+                // Corrupt cached entry -- discard and re-download.
+                let _ = fs::remove_file(&target);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    let shard = target.parent().expect("cache_path has two parents");
+    fs::create_dir_all(shard).map_err(|source| Error::Read {
+        path: shard.to_path_buf(),
+        source,
+    })?;
+
+    let tmp = shard.join(format!("{}.partial", &source.sha256));
+    download_to(&source.url, &tmp)?;
+    verify(&tmp, &source.sha256).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    fs::rename(&tmp, &target).map_err(|src| Error::Read {
+        path: tmp.clone(),
+        source: src,
+    })?;
+
+    Ok(target)
+}
+
+/// Fetch every source in a `SourcesToml`. Preserves order so the
+/// caller's unpack pass mirrors the sources-file ordering.
+pub fn fetch_all(
+    sources: &SourcesToml,
+    cache_root: &Path,
+) -> Result<Vec<(Source, PathBuf)>, Error> {
+    let mut out = Vec::with_capacity(sources.sources.len());
+    for s in &sources.sources {
+        let path = fetch(s, cache_root)?;
+        out.push((s.clone(), path));
+    }
+    Ok(out)
+}
+
+fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
+    let resp = ureq::get(url).call().map_err(|e| Error::FetchHttp {
+        url: url.to_string(),
+        message: e.to_string(),
+    })?;
+    let mut reader = resp.into_reader();
+    let mut file = fs::File::create(dest).map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    io::copy(&mut reader, &mut file).map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    file.flush().map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn write_bytes(path: &Path, data: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let mut f = fs::File::create(path).unwrap();
+        f.write_all(data).unwrap();
+    }
+
+    fn sha256_hex(data: &[u8]) -> String {
+        let mut h = Sha256::new();
+        h.update(data);
+        hex::encode(h.finalize())
+    }
+
+    #[test]
+    fn cache_path_layout_is_sharded() {
+        let sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let p = cache_path(Path::new("/cache"), sha);
+        assert_eq!(p, Path::new("/cache/ab/cd").join(sha));
+    }
+
+    #[test]
+    fn verify_accepts_matching_file() {
+        let tmp = tempdir().unwrap();
+        let data = b"the quick brown fox";
+        let p = tmp.path().join("blob");
+        write_bytes(&p, data);
+        verify(&p, &sha256_hex(data)).unwrap();
+    }
+
+    #[test]
+    fn verify_rejects_mismatch() {
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("blob");
+        write_bytes(&p, b"actual contents");
+        let wrong = sha256_hex(b"different contents");
+        match verify(&p, &wrong) {
+            Err(Error::Sha256Mismatch { path, expected, actual }) => {
+                assert_eq!(path, p);
+                assert_eq!(expected, wrong);
+                assert_ne!(actual, wrong);
+                assert_eq!(actual.len(), 64);
+            }
+            other => panic!("expected mismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_missing_file_errors() {
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("nope");
+        match verify(&p, &sha256_hex(b"x")) {
+            Err(Error::Read { path, .. }) => assert_eq!(path, p),
+            other => panic!("expected Read error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_streams_multi_chunk_files() {
+        // Larger than the 64 KiB read buffer so the streaming loop
+        // is exercised more than once.
+        let tmp = tempdir().unwrap();
+        let data = vec![0xa5u8; 200 * 1024];
+        let p = tmp.path().join("blob");
+        write_bytes(&p, &data);
+        verify(&p, &sha256_hex(&data)).unwrap();
+    }
+
+    #[test]
+    fn fetch_returns_cached_path_when_present_and_valid() {
+        let tmp = tempdir().unwrap();
+        let data = b"already-here";
+        let sha = sha256_hex(data);
+        let cached = cache_path(tmp.path(), &sha);
+        write_bytes(&cached, data);
+
+        let src = Source {
+            name: "main".into(),
+            url: "https://example.invalid/should-not-be-called".into(),
+            sha256: sha.clone(),
+            unpack_to: PathBuf::from("."),
+        };
+
+        let p = fetch(&src, tmp.path()).unwrap();
+        assert_eq!(p, cached);
+    }
+
+    #[test]
+    fn fetch_treats_corrupt_cache_as_missing_but_does_not_silently_succeed() {
+        // Pre-populate the canonical cache path with wrong-byte
+        // content. Without network, fetch() should attempt a
+        // download to the unreachable URL and surface FetchHttp --
+        // proving the corrupt cache was discarded rather than
+        // silently returned.
+        let tmp = tempdir().unwrap();
+        let data = b"the-real-bytes";
+        let sha = sha256_hex(data);
+        let cached = cache_path(tmp.path(), &sha);
+        write_bytes(&cached, b"corrupted");
+
+        let src = Source {
+            name: "main".into(),
+            url: "https://127.0.0.1:1/will-fail".into(),
+            sha256: sha,
+            unpack_to: PathBuf::from("."),
+        };
+
+        match fetch(&src, tmp.path()) {
+            Err(Error::FetchHttp { url, .. }) => {
+                assert!(url.contains("127.0.0.1"));
+            }
+            other => panic!("expected FetchHttp, got {other:?}"),
+        }
+        // The corrupt cached file must have been removed.
+        assert!(!cached.exists());
+    }
+
+    #[test]
+    fn fetch_all_preserves_order_and_uses_cache() {
+        let tmp = tempdir().unwrap();
+        let a = b"alpha";
+        let b = b"beta";
+        let sha_a = sha256_hex(a);
+        let sha_b = sha256_hex(b);
+        write_bytes(&cache_path(tmp.path(), &sha_a), a);
+        write_bytes(&cache_path(tmp.path(), &sha_b), b);
+
+        let sources = SourcesToml {
+            sources: vec![
+                Source {
+                    name: "first".into(),
+                    url: "https://example.invalid/a".into(),
+                    sha256: sha_a.clone(),
+                    unpack_to: PathBuf::from("."),
+                },
+                Source {
+                    name: "second".into(),
+                    url: "https://example.invalid/b".into(),
+                    sha256: sha_b.clone(),
+                    unpack_to: PathBuf::from("vendor/b"),
+                },
+            ],
+        };
+
+        let out = fetch_all(&sources, tmp.path()).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0.name, "first");
+        assert_eq!(out[1].0.name, "second");
+        assert_eq!(out[0].1, cache_path(tmp.path(), &sha_a));
+        assert_eq!(out[1].1, cache_path(tmp.path(), &sha_b));
+    }
+
+}
