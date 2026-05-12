@@ -15,21 +15,50 @@ use crate::error::Error;
 /// they are not in this struct yet by design.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverridesToml {
+    pub package: PackageOverrides,
     pub extra_requires: Vec<String>,
     pub extra_conflicts: Vec<String>,
     pub extra_env: Vec<(String, String)>,
     pub classify: ClassifyOverrides,
 }
 
+/// Per-upstream package identity. Any field can be left out -- emit
+/// time resolves missing values through a fallback chain (probes
+/// report version from build metadata first, then URL filename
+/// parsing, then tree basename, then this override). When every
+/// fallback fails for a given field, emit returns an error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageOverrides {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub release: Option<u32>,
+    pub arch: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawOverridesToml {
+    #[serde(default)]
+    package: RawPackage,
     #[serde(default)]
     deps: RawDeps,
     #[serde(default)]
     env: Vec<RawEnv>,
     #[serde(default)]
     classify: RawClassify,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPackage {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    release: Option<u32>,
+    #[serde(default)]
+    arch: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -119,7 +148,29 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         });
     }
 
+    if let Some(name) = raw.package.name.as_deref() {
+        if name.is_empty() {
+            return Err(Error::OverridesPackageNameEmpty);
+        }
+    }
+    if let Some(version) = raw.package.version.as_deref() {
+        if version.is_empty() {
+            return Err(Error::OverridesPackageVersionEmpty);
+        }
+    }
+    if let Some(arch) = raw.package.arch.as_deref() {
+        if arch.is_empty() {
+            return Err(Error::OverridesPackageArchEmpty);
+        }
+    }
+
     Ok(OverridesToml {
+        package: PackageOverrides {
+            name: raw.package.name,
+            version: raw.package.version,
+            release: raw.package.release,
+            arch: raw.package.arch,
+        },
         extra_requires: raw.deps.extra_requires,
         extra_conflicts: raw.deps.extra_conflicts,
         extra_env,
@@ -138,6 +189,81 @@ mod tests {
         assert!(o.extra_conflicts.is_empty());
         assert!(o.extra_env.is_empty());
         assert!(o.classify.prepend.is_empty());
+        assert_eq!(o.package, PackageOverrides::default());
+    }
+
+    #[test]
+    fn package_section_parses() {
+        let text = r#"
+[package]
+name = "gcc"
+version = "13.2.0"
+release = 1
+arch = "x86_64"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.package.name.as_deref(), Some("gcc"));
+        assert_eq!(o.package.version.as_deref(), Some("13.2.0"));
+        assert_eq!(o.package.release, Some(1));
+        assert_eq!(o.package.arch.as_deref(), Some("x86_64"));
+    }
+
+    #[test]
+    fn package_partial_fields_parse() {
+        let text = r#"
+[package]
+name = "foo"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.package.name.as_deref(), Some("foo"));
+        assert_eq!(o.package.version, None);
+        assert_eq!(o.package.release, None);
+        assert_eq!(o.package.arch, None);
+    }
+
+    #[test]
+    fn package_empty_name_rejected() {
+        let text = r#"
+[package]
+name = ""
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesPackageNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn package_empty_version_rejected() {
+        let text = r#"
+[package]
+version = ""
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesPackageVersionEmpty)
+        ));
+    }
+
+    #[test]
+    fn package_empty_arch_rejected() {
+        let text = r#"
+[package]
+arch = ""
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesPackageArchEmpty)
+        ));
+    }
+
+    #[test]
+    fn package_unknown_field_rejected() {
+        let text = r#"
+[package]
+mystery = "x"
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
     }
 
     #[test]

@@ -1,9 +1,43 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 70
+progress_pct = 72
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: overrides.toml gains a [package] section.
+
+Per-upstream package identity fields: name, version, release,
+arch -- all optional in the wire format. The emit stage will
+resolve missing values through a fallback chain (per maintainer
+decision):
+  1. Probe-reported version from build metadata
+     (Makefile defines, meson project metadata, etc.)
+  2. Version parsed from sources[0].url filename
+  3. Derive from tree basename
+  4. Last resort: this override
+A future commit threads the resolver; this commit only lands
+the schema + the parsing.
+
+Empty-string fields are rejected at parse time (a missing field
+is fine, an empty string almost certainly isn't what the user
+meant): OverridesPackageNameEmpty / OverridesPackageVersionEmpty /
+OverridesPackageArchEmpty.
+
+PackageOverrides struct is exported as part of the public API.
+deny_unknown_fields catches typos in [package] (e.g.
+`mystery = \"x\"` -> Error::Parse).
+
+6 new unit tests in src/overrides.rs:
+  empty_overrides_parses (extended with PackageOverrides assert)
+  package_section_parses (all four fields populated)
+  package_partial_fields_parse (only name)
+  package_empty_name_rejected
+  package_empty_version_rejected
+  package_empty_arch_rejected
+  package_unknown_field_rejected
+
+80 tests total (66 unit + 14 integration), all green.
+
 2026-05-12: license discovery wired (step 11).
 
 discover_licenses(work_root) runs autobuilder_license::detect on

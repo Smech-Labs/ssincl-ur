@@ -56,6 +56,15 @@ pub enum Error {
     #[error("overrides.toml: classify rule target is empty")]
     OverridesClassifyTargetEmpty,
 
+    #[error("overrides.toml: [package].name is empty")]
+    OverridesPackageNameEmpty,
+
+    #[error("overrides.toml: [package].version is empty")]
+    OverridesPackageVersionEmpty,
+
+    #[error("overrides.toml: [package].arch is empty")]
+    OverridesPackageArchEmpty,
+
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 

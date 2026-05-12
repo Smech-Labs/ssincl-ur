@@ -28,7 +28,7 @@ mod unpack;
 pub use dispatch::{ProbePlan, build_plans, detect_applying};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
-pub use overrides::{OverridesToml, parse_overrides, parse_overrides_str};
+pub use overrides::{OverridesToml, PackageOverrides, parse_overrides, parse_overrides_str};
 pub use pipeline::{PrivateKey, RunConfig, run};
 pub use probe::{BuildEnv, PathPattern, Probe};
 pub use result::{BuildResult, Warning};
