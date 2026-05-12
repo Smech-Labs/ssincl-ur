@@ -102,6 +102,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "exit_group" => libc::SYS_exit_group,
         "rt_sigaction" => libc::SYS_rt_sigaction,
         "rt_sigprocmask" => libc::SYS_rt_sigprocmask,
+        "rt_sigpending" => libc::SYS_rt_sigpending,
         "rt_sigreturn" => libc::SYS_rt_sigreturn,
         "sigaltstack" => libc::SYS_sigaltstack,
         "prctl" => libc::SYS_prctl,
@@ -123,6 +124,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "getresgid" => libc::SYS_getresgid,
         "getpgrp" => libc::SYS_getpgrp,
         "getpgid" => libc::SYS_getpgid,
+        "setpgid" => libc::SYS_setpgid,
         "getsid" => libc::SYS_getsid,
         "utimensat" => libc::SYS_utimensat,
         "clock_gettime" => libc::SYS_clock_gettime,
@@ -131,6 +133,8 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "gettimeofday" => libc::SYS_gettimeofday,
         "ioctl" => libc::SYS_ioctl,
         "fcntl" => libc::SYS_fcntl,
+        "flock" => libc::SYS_flock,
+        "fsync" => libc::SYS_fsync,
         "dup" => libc::SYS_dup,
         "dup3" => libc::SYS_dup3,
         "pipe2" => libc::SYS_pipe2,
@@ -164,6 +168,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "linkat" => libc::SYS_linkat,
         "fchmod" => libc::SYS_fchmod,
         "fchmodat" => libc::SYS_fchmodat,
+        "fchmodat2" => libc::SYS_fchmodat2,
         "fchown" => libc::SYS_fchown,
         "fchownat" => libc::SYS_fchownat,
         "ftruncate" => libc::SYS_ftruncate,
@@ -189,6 +194,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "recvmsg" => libc::SYS_recvmsg,
         "copy_file_range" => libc::SYS_copy_file_range,
         "sendfile" => libc::SYS_sendfile,
+        "splice" => libc::SYS_splice,
         "fsetxattr" => libc::SYS_fsetxattr,
         "fgetxattr" => libc::SYS_fgetxattr,
         "flistxattr" => libc::SYS_flistxattr,
@@ -322,13 +328,25 @@ const BUILD_EXTRA: &[&str] = &[
     #[cfg(target_arch = "x86_64")] "fork",
     #[cfg(target_arch = "x86_64")] "vfork",
 
+    // process-group management. meson/ninja setpgid their job workers so a
+    // single SIGINT to the group reaches every subprocess; rt_sigpending is
+    // touched by Python's signal-mask plumbing during multiprocessing fork
+    // handlers. Both observed empirically during `meson setup`.
+    "setpgid", "rt_sigpending",
+
     // working directory (`getcwd` is in Minimal -- shells use it everywhere).
     "chdir", "fchdir",
 
     // filesystem mutation
     "mkdirat", "unlinkat", "renameat2", "symlinkat", "readlinkat", "linkat",
-    "fchmod", "fchmodat", "fchown", "fchownat", "ftruncate", "truncate",
+    "fchmod", "fchmodat", "fchmodat2", "fchown", "fchownat",
+    "ftruncate", "truncate",
     "umask", "memfd_create",
+
+    // file locking + durability. autotools/meson/ninja take flock on their
+    // build-directory lockfile; fsync is reached for atomic-rename patterns
+    // (write tmp -> fsync -> rename). Both are common across build systems.
+    "flock", "fsync",
     #[cfg(target_arch = "x86_64")] "mkdir",
     #[cfg(target_arch = "x86_64")] "rmdir",
     #[cfg(target_arch = "x86_64")] "unlink",
@@ -351,8 +369,11 @@ const BUILD_EXTRA: &[&str] = &[
     // large-file copy primitives used by GNU coreutils install/cp.
     // copy_file_range is the modern path (kernel chooses per-fs);
     // sendfile is the legacy fallback that some older glibcs still
-    // emit. Build pipelines hit these during `make install`.
-    "copy_file_range", "sendfile",
+    // emit. Build pipelines hit these during `make install`. splice
+    // is what GNU grep reaches for when piping pipe -> /dev/null
+    // (autom4te's `m4 --help | grep reload-state >/dev/null` startup
+    // probe is the autotools entry point that bisected to this).
+    "copy_file_range", "sendfile", "splice",
 
     // xattr family. coreutils install(1) preserves xattrs by default
     // (calling fsetxattr after the data copy); tar/cp/rsync used in

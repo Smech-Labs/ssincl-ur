@@ -179,6 +179,45 @@ fn build_profile_allows_getrusage_so_gcc_can_run() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn build_profile_allows_splice_so_grep_pipe_to_devnull_survives() {
+    // GNU grep uses splice(2) when stdin is a pipe and stdout is /dev/null.
+    // autom4te's startup probe `m4 --help | grep reload-state >/dev/null`
+    // dies with SIGSYS without this. The probe invokes the syscall with
+    // bogus args -- the kernel returns EBADF, which is fine: what matters
+    // is that seccomp lets the syscall reach the kernel rather than
+    // terminating the process.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("splice")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=splice"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let splice through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "splice must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
 #[test]
 fn duplicate_names_in_custom_are_deduplicated() {
     // Repeating a name must compile fine -- the kernel allowlist is a set,
