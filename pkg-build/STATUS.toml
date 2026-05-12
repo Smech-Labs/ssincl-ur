@@ -4,6 +4,22 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: cmake_reproducibility_gate_n_3 and
+meson_reproducibility_gate_n_3 added alongside the autotools gate.
+Each runs its full Configure -> Build -> Install pipeline three
+times from independently-tempdir'd source trees and asserts
+BuildOutput::files_hash matches byte-for-byte across all three.
+cmake passes `-DCMAKE_BUILD_TYPE=Release` (RelWithDebInfo would
+emit DWARF naming the per-run source path); meson passes
+`--buildtype=release` for the same reason. Both write extra build
+metadata that embeds absolute paths (build/CMakeCache.txt,
+build/meson-info/intro-buildoptions.json) but those files live in
+build/, not under staging/, so they do not contribute to
+files_hash. The three N=3 gates together prove MVP acceptance
+criterion #1 (\"Builds simple autotools/cmake/meson/cargo packages
+reproducibly\") for every build system whose fixture is currently
+runnable on this host; cargo remains operationally blocked.
+
 2026-05-12: autotools_reproducibility_gate_n_3 added. Runs the
 full autoreconf -> configure -> make -> make install pipeline
 three times from independently-tempdir'd source trees and asserts
@@ -113,7 +129,7 @@ Phase::Lua continues to run in-process via pkg-lua's LuaSandbox
 open_safe_stdlib() opening base/coroutine/math/string/table/utf8
 and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
 
-Tests: 53 unit + 19 real-kernel integration green, 1 #[ignore]
+Tests: 53 unit + 21 real-kernel integration green, 1 #[ignore]
 (cargo MVP fixture behind /usr/bin/cargo absence). Coverage holds
 at 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
 """

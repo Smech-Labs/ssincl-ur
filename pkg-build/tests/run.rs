@@ -809,6 +809,90 @@ fn cmake_configure_build_install_pipeline() {
     expect_staged_hello(&out);
 }
 
+// N=3 repro gate over the cmake fixture. CMAKE_BUILD_TYPE=Release
+// disables -g (default RelWithDebInfo would embed source paths in
+// DWARF; each run uses a fresh tempdir so paths differ). cmake also
+// embeds the absolute build-dir path in build/CMakeCache.txt and
+// some internal scripts, but those live in build/, not under
+// staging/, so they do not affect files_hash. The staged binary
+// itself is built reproducibly under -O3 (CMake Release default).
+#[test]
+fn cmake_reproducibility_gate_n_3() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/cmake", "/usr/bin/make", "/usr/bin/cc"]) {
+        return;
+    }
+
+    fn run_once() -> pkg_build::BuildOutput {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source_tree = dir.path().join("src");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&source_tree).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(
+            source_tree.join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.10)\n\
+             project(hello C)\n\
+             add_executable(hello main.c)\n\
+             install(TARGETS hello DESTINATION bin)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            source_tree.join("main.c"),
+            "int main(void) { return 0; }\n",
+        )
+        .unwrap();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![
+                Phase::Configure(
+                    Command::new("/usr/bin/cmake")
+                        .arg("-B")
+                        .arg("build")
+                        .arg("-S")
+                        .arg(".")
+                        .arg("-DCMAKE_INSTALL_PREFIX=/usr")
+                        .arg("-DCMAKE_BUILD_TYPE=Release"),
+                ),
+                Phase::Build(Command::new("/usr/bin/cmake").arg("--build").arg("build")),
+                Phase::Install(Command::new("/usr/bin/cmake").arg("--install").arg("build")),
+            ],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, &staging).unwrap_or_else(|e| {
+            panic!("cmake repro run failed: {e:?}");
+        });
+        std::mem::forget(dir);
+        out
+    }
+
+    let a = run_once();
+    let b = run_once();
+    let c = run_once();
+
+    let hex = |h: &[u8; 32]| h.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let ah = a.files_hash();
+    let bh = b.files_hash();
+    let ch = c.files_hash();
+    assert_eq!(
+        ah,
+        bh,
+        "files_hash drift between runs 1 and 2: {} vs {}",
+        hex(&ah),
+        hex(&bh),
+    );
+    assert_eq!(
+        bh,
+        ch,
+        "files_hash drift between runs 2 and 3: {} vs {}",
+        hex(&bh),
+        hex(&ch),
+    );
+
+    expect_staged_hello(&a);
+}
+
 #[test]
 fn meson_configure_build_install_pipeline() {
     skip_unless_userns!();
@@ -864,6 +948,85 @@ fn meson_configure_build_install_pipeline() {
         Err(e) => panic!("unexpected error: {e:?}"),
     };
     expect_staged_hello(&out);
+}
+
+// N=3 repro gate over the meson fixture. --buildtype=release picks
+// -O3 with no -g, so no DWARF entries to leak the per-run source
+// path. meson also embeds the absolute build-dir path in
+// build/meson-info/intro-buildoptions.json and similar metadata,
+// but those live in build/, not under staging/, so they do not
+// affect files_hash. The staged binary itself is reproducible.
+#[test]
+fn meson_reproducibility_gate_n_3() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/meson", "/usr/bin/ninja", "/usr/bin/cc"]) {
+        return;
+    }
+
+    fn run_once() -> pkg_build::BuildOutput {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source_tree = dir.path().join("src");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&source_tree).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(
+            source_tree.join("meson.build"),
+            "project('hello', 'c')\n\
+             executable('hello', 'main.c', install: true, install_dir: get_option('bindir'))\n",
+        )
+        .unwrap();
+        std::fs::write(
+            source_tree.join("main.c"),
+            "int main(void) { return 0; }\n",
+        )
+        .unwrap();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![
+                Phase::Configure(
+                    Command::new("/usr/bin/meson")
+                        .arg("setup")
+                        .arg("build")
+                        .arg("--prefix=/usr")
+                        .arg("--buildtype=release"),
+                ),
+                Phase::Build(Command::new("/usr/bin/ninja").arg("-C").arg("build")),
+                Phase::Install(Command::new("/usr/bin/meson").arg("install").arg("-C").arg("build")),
+            ],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, &staging).unwrap_or_else(|e| {
+            panic!("meson repro run failed: {e:?}");
+        });
+        std::mem::forget(dir);
+        out
+    }
+
+    let a = run_once();
+    let b = run_once();
+    let c = run_once();
+
+    let hex = |h: &[u8; 32]| h.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let ah = a.files_hash();
+    let bh = b.files_hash();
+    let ch = c.files_hash();
+    assert_eq!(
+        ah,
+        bh,
+        "files_hash drift between runs 1 and 2: {} vs {}",
+        hex(&ah),
+        hex(&bh),
+    );
+    assert_eq!(
+        bh,
+        ch,
+        "files_hash drift between runs 2 and 3: {} vs {}",
+        hex(&bh),
+        hex(&ch),
+    );
+
+    expect_staged_hello(&a);
 }
 
 #[test]
