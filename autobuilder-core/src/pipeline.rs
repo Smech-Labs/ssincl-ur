@@ -3,10 +3,10 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
-use crate::dispatch::detect_applying;
+use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
 use crate::fetch::fetch_all;
-use crate::probe::Probe;
+use crate::probe::{BuildEnv, Probe};
 use crate::result::BuildResult;
 use crate::tree::UpstreamTree;
 use crate::unpack::unpack;
@@ -47,11 +47,16 @@ pub struct RunConfig {
 ///   3. Apply `pre-probe`-stage patches via `autobuilder-patch`.
 ///   4. Dispatch the probe set: detect which probes apply to the
 ///      unpacked source tree. Duplicate probe names surface here.
-///      The set is discarded for now -- the build-execution commit
-///      will collect build plans from the applying probes.
 ///   5. Apply `build`-stage patches via `autobuilder-patch`.
+///   6. Collect build plans from the applying probes. Each probe
+///      gets its own staging directory under
+///      `work_root/staging/<probe-name>`, so plan execution can
+///      install into a probe-private tree (the cross-probe overlap
+///      check then compares those trees). The plans are
+///      discarded for now -- the build-execution commit will run
+///      them through `pkg-build`.
 ///
-/// Returns `Error::NotImplemented` after step 5 -- the build,
+/// Returns `Error::NotImplemented` after step 6 -- the build,
 /// post-build patches, classify, license, emit, and sign stages
 /// are pending.
 ///
@@ -80,11 +85,48 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
 
-    // The applying probes are detected here; build plans are
-    // collected in the build-execution commit, not yet.
-    let _applying = detect_applying(probes, &config.work_root)?;
+    let applying = detect_applying(probes, &config.work_root)?;
 
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
+    let _plans = collect_build_plans(&applying, tree, &config.work_root);
+
     Err(Error::NotImplemented)
+}
+
+/// Build a `ProbePlan` for each applying probe.
+///
+/// Each probe gets a fresh `BuildEnv` whose `staging` points at
+/// `work_root/staging/<probe-name>` -- a probe-private directory
+/// where its install phase will land files. Plans from different
+/// probes therefore install into disjoint trees; the cross-probe
+/// overlap check (next commit) compares those trees.
+///
+/// `extra_env` is taken verbatim from `tree.overrides.extra_env`.
+/// `source_date_epoch` and `arch` use placeholder values
+/// (`0` / `"x86_64"`) for the MVP: SOURCE_DATE_EPOCH derivation
+/// (max source-tree mtime) and arch selection (RunConfig field or
+/// host detection) are both deliberately punted until the build
+/// execution stage forces the discussion.
+fn collect_build_plans(
+    applying: &[&dyn Probe],
+    tree: &UpstreamTree,
+    work_root: &PathBuf,
+) -> Vec<ProbePlan> {
+    let staging_root = work_root.join("staging");
+    applying
+        .iter()
+        .map(|p| {
+            let env = BuildEnv {
+                extra_env: tree.overrides.extra_env.clone(),
+                source_date_epoch: 0,
+                arch: "x86_64".to_string(),
+                staging: staging_root.join(p.name()),
+            };
+            ProbePlan {
+                probe: p.name().to_string(),
+                plan: p.build_plan(work_root, &env),
+            }
+        })
+        .collect()
 }

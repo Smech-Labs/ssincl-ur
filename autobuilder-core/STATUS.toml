@@ -1,9 +1,48 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 40
+progress_pct = 45
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() now collects per-probe build plans.
+
+After step 5 (build-stage patches) run() calls a new internal
+helper collect_build_plans() that materializes one ProbePlan per
+applying probe. Each probe gets a fresh BuildEnv whose staging
+points at `work_root/staging/<probe-name>` -- a probe-private
+directory so install phases land into disjoint trees and the
+cross-probe overlap check (next commit) compares those trees
+rather than the same shared dir.
+
+Placeholder values used in BuildEnv at MVP time:
+  source_date_epoch = 0    -- TODO: derive from max source mtime
+  arch              = \"x86_64\"  -- TODO: RunConfig field or host
+                                    detection at the build commit
+
+extra_env is plumbed verbatim from tree.overrides.extra_env.
+
+Collected plans are discarded for now; the next commit runs them
+through pkg-build into per-probe staging dirs and then the
+cross-probe overlap pass walks those trees.
+
+Why an internal helper rather than reusing dispatch::build_plans
+(the public one): the public helper takes a single BuildEnv for
+all probes. Per-probe staging dirs require constructing a fresh
+env per probe, which is awkward through the public signature.
+collect_build_plans stays private; dispatch::build_plans remains
+useful for callers who need uniform-env collection (tests for
+the dispatcher itself use it).
+
+New integration test:
+  run_collects_build_plans_with_per_probe_staging -- a pair of
+  RecordingProbe stubs (\"autotools\" and \"cmake\") capture each
+  build_plan() call. The test asserts: each probe is called
+  exactly once, source_tree is work_root for both, staging is
+  per-probe under work_root/staging/<name>, and the placeholder
+  source_date_epoch / arch flow through verbatim.
+
+71 tests total (60 unit + 11 integration), all green.
+
 2026-05-12: run() now wires probe dispatch + build-stage patches.
 
 After step 3 (pre-probe patches) run() now:

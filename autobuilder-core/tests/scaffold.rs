@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use std::sync::{Arc, Mutex};
 
 use autobuilder_core::{
     BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree, cache_path,
@@ -246,6 +248,100 @@ sha256 = "{sha}"
         Err(e) => panic!("expected ProbeDuplicateName, got {e:?}"),
         Ok(_) => panic!("expected ProbeDuplicateName, got Ok"),
     }
+}
+
+/// Probe that records every `build_plan()` invocation so the test
+/// can assert the pipeline reached the plan-collection stage and
+/// passed the right paths in.
+struct RecordingProbe {
+    name: &'static str,
+    plans_seen: Arc<Mutex<Vec<(PathBuf, PathBuf, u64, String)>>>,
+}
+
+impl Probe for RecordingProbe {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+        Vec::new()
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        self.plans_seen.lock().unwrap().push((
+            source_tree.to_path_buf(),
+            env.staging.clone(),
+            env.source_date_epoch,
+            env.arch.clone(),
+        ));
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: Vec::new(),
+            env: Vec::new(),
+            net: NetMode::None,
+        }
+    }
+}
+
+#[test]
+fn run_collects_build_plans_with_per_probe_staging() {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+
+    let plans_a = Arc::new(Mutex::new(Vec::new()));
+    let plans_b = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: plans_a.clone(),
+        }),
+        Box::new(RecordingProbe {
+            name: "cmake",
+            plans_seen: plans_b.clone(),
+        }),
+    ];
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    match run(&tree, &probes, &config, None) {
+        Err(Error::NotImplemented) => {}
+        other => panic!("expected NotImplemented, got {other:?}"),
+    }
+
+    let a = plans_a.lock().unwrap();
+    let b = plans_b.lock().unwrap();
+    assert_eq!(a.len(), 1, "autotools build_plan called exactly once");
+    assert_eq!(b.len(), 1, "cmake build_plan called exactly once");
+    // source_tree is work_root for both probes.
+    assert_eq!(a[0].0, work_root);
+    assert_eq!(b[0].0, work_root);
+    // staging is per-probe under work_root/staging/<name>.
+    assert_eq!(a[0].1, work_root.join("staging").join("autotools"));
+    assert_eq!(b[0].1, work_root.join("staging").join("cmake"));
+    // Placeholder source_date_epoch + arch flow through verbatim.
+    assert_eq!(a[0].2, 0);
+    assert_eq!(a[0].3, "x86_64");
 }
 
 #[test]
