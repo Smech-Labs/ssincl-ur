@@ -1,9 +1,55 @@
-phase = "scaffolding"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 28
+progress_pct = 35
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() executes fetch + unpack + pre-probe patches.
+
+run() is no longer a pure stub: the first three pipeline stages
+run for real and the stub return moves down to after the pre-
+probe patch dispatch. Phase bumped scaffolding -> implementing.
+
+New public type:
+
+    pub struct RunConfig {
+        pub work_root: PathBuf,    // unpack + build dir
+        pub cache_root: PathBuf,   // content-addressed archive cache
+    }
+
+Spec doc updated to reflect the new run() signature and document
+the RunConfig rationale. Both `work_root` and `cache_root` are
+explicit parameters; the library does not impose XDG policy on
+its callers. Additional pipeline-level config (sandbox tuning,
+manifest-output dir) will fold onto this struct as those stages
+land -- purely additive growth.
+
+run() flow today:
+  1. mkdir -p config.work_root
+  2. fetch_all(tree.sources, config.cache_root) -- cache-first,
+     no network when warm
+  3. for each (source, archive_path):
+         unpack(archive_path, config.work_root.join(source.unpack_to))
+  4. apply_stage(tree.patches, PatchStage::PreProbe, config.work_root)
+  5. return Err(Error::NotImplemented) -- probe / build / classify
+     / license / emit / sign still to land
+
+Two new integration tests in tests/scaffold.rs:
+
+  run_returns_not_implemented_after_unpack_and_pre_probe_patch
+    end-to-end-ish: builds a tar.gz in memory, plants it in the
+    cache at its sha256-derived path, points sources.toml at it,
+    runs the pipeline. Asserts the unpacked file lands in
+    work_root AND that run() returns NotImplemented (proving the
+    stop point is after pre-probe-patch and not earlier).
+
+  run_propagates_fetch_error_on_unreachable_url_with_empty_cache
+    sources.toml points at 127.0.0.1:1 with an empty cache; the
+    fetch step is exercised, fails with FetchHttp, and the error
+    bubbles up through run().
+
+Total: 69 tests (60 unit + 9 integration), all green.
+
 2026-05-12: run() signature widened with explicit `probes` slice.
 
 Spec was:

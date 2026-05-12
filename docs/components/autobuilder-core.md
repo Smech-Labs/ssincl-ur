@@ -27,8 +27,14 @@ pub struct UpstreamTree {
 pub fn run(
     tree: &UpstreamTree,
     probes: &[Box<dyn Probe>],
+    config: &RunConfig,
     signing_key: Option<&PrivateKey>,
 ) -> Result<BuildResult, Error>;
+
+pub struct RunConfig {
+    pub work_root: PathBuf,    // where sources unpack + build happens
+    pub cache_root: PathBuf,   // content-addressed archive cache
+}
 
 pub struct BuildResult {
     pub manifests: Vec<Manifest>,           // one per emitted subpackage
@@ -36,6 +42,15 @@ pub struct BuildResult {
     pub warnings: Vec<Warning>,
 }
 ```
+
+`RunConfig` bundles the pipeline-level path policy that the
+autobuilder needs but does not own. The library treats both roots
+as explicit parameters rather than XDG-resolved defaults; the CLI
+or `pr-autobuilder-runner` chooses the policy and hands them in,
+tests pass tempdirs. Additional pipeline-level config (sandbox
+tuning, manifest-output dir) will be folded onto this struct as
+those stages land -- the struct is non-exhaustive in spirit; growth
+is purely additive.
 
 The probe set is a caller-supplied parameter rather than a fixed
 internal registry. autobuilder-core owns the `Probe` trait that the

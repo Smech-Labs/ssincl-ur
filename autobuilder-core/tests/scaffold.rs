@@ -2,9 +2,12 @@ use std::fs;
 use std::path::Path;
 
 use autobuilder_core::{
-    BuildEnv, BuildResult, Error, PathPattern, Probe, UpstreamTree, run,
+    BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree, cache_path,
+    run,
 };
 use pkg_build::{BuildPlan, NetMode};
+use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use tempfile::tempdir;
 
 const VALID_SHA: &str =
@@ -123,15 +126,117 @@ fn missing_sources_toml_rejected() {
     }
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    let out = h.finalize();
+    let mut s = String::with_capacity(64);
+    for b in out {
+        use std::fmt::Write as _;
+        write!(&mut s, "{b:02x}").unwrap();
+    }
+    s
+}
+
+fn build_simple_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut ar = tar::Builder::new(Vec::new());
+    for (name, body) in entries {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, name, *body).unwrap();
+    }
+    let raw = ar.into_inner().unwrap();
+    let mut enc =
+        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&raw).unwrap();
+    enc.finish().unwrap()
+}
+
+fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
+    let sha = sha256_hex(archive);
+    let p = cache_path(cache_root, &sha);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&p, archive).unwrap();
+    sha
+}
+
 #[test]
-fn run_returns_not_implemented() {
+fn run_returns_not_implemented_after_unpack_and_pre_probe_patch() {
+    // Three roots: an upstream-tree dir (sources.toml + patches/),
+    // a content-addressed cache pre-populated with our tarball
+    // (no network needed), and a work_root for the pipeline to
+    // unpack into.
     let tmp = tempdir().unwrap();
-    write_minimal_sources(tmp.path());
-    let tree = UpstreamTree::load(tmp.path()).unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/should-not-be-called.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+
+    // Tree carries no patches/series file -- the loader produces
+    // PatchSeries { patches: [] } and the pipeline still calls
+    // apply_stage(PreProbe) with an empty list (a no-op).
+    let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    match run(&tree, &probes, None) {
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+
+    match run(&tree, &probes, &config, None) {
         Err(Error::NotImplemented) => {}
         other => panic!("expected NotImplemented, got {other:?}"),
+    }
+
+    // Pre-probe stages ran: the unpacked file is in work_root.
+    assert_eq!(fs::read(work_root.join("hello")).unwrap(), b"hi\n");
+}
+
+#[test]
+fn run_propagates_fetch_error_on_unreachable_url_with_empty_cache() {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    write(
+        &tree_root.join("sources.toml"),
+        r#"
+[[source]]
+name = "main"
+url = "https://127.0.0.1:1/will-fail.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+"#,
+    );
+
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    let config = RunConfig { work_root, cache_root };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::FetchHttp { url, .. }) => {
+            assert!(url.contains("127.0.0.1"));
+        }
+        other => panic!("expected FetchHttp, got {other:?}"),
     }
 }
 
