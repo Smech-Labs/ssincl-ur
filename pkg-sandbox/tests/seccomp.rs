@@ -258,6 +258,29 @@ fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn custom_profile_resolves_x86_legacy_creat() {
+    // The name_to_nr table includes x86_64 legacy syscall names that aren't
+    // in Minimal/Build (e.g. creat, lstat, lchown). Without a Custom test
+    // that names one of them, a regression that deletes the table entry
+    // for a legacy name is silent -- nothing else in the suite resolves it.
+    // Compile happens in the parent before any fork, so UnknownSyscall
+    // surfaces immediately if the table arm is missing. We don't care if
+    // the child runs cleanly; we only assert compile() resolved the name.
+    let mut s = SandboxSpec::deny_all("/tmp");
+    s.uid_map = root_uidmap();
+    s.timeout = Duration::from_secs(10);
+    s.syscall_allow = SyscallProfile::Custom(vec!["creat".into()]);
+    let result = spawn_command(s, Command::new("/nonexistent"));
+    if let Err(Error::UnknownSyscall(name)) = &result {
+        panic!("seccomp compile rejected `creat`: {name} -- name_to_nr table missing this entry");
+    }
+    // Either Ok (child started and SIGSYS'd on first non-creat syscall) or
+    // some other Err (spawn failure, etc.) is fine -- both prove compile()
+    // resolved the name.
+}
+
 #[test]
 fn duplicate_names_in_custom_are_deduplicated() {
     // Repeating a name must compile fine -- the kernel allowlist is a set,

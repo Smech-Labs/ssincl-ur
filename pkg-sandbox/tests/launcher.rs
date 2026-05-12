@@ -167,6 +167,27 @@ fn multi_range_uid_map_is_rejected_by_unprivileged_launcher() {
 }
 
 #[test]
+fn multi_range_gid_map_alone_is_rejected_by_unprivileged_launcher() {
+    // Mirrors multi_range_uid_map_is_rejected. The launcher's
+    // MultiRangeMapUnsupported gate is an OR over uid and gid ranges; a
+    // multi-range gid_map with a single-range uid_map must hit the same
+    // error. Without this test, a mutation that breaks only the gid_ranges
+    // half of the OR is indistinguishable from correct code.
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.uid_map.gid_ranges.push(IdRange {
+        inside: 1,
+        outside: 100000,
+        count: 65535,
+    });
+    let cmd = Command::new("/bin/true");
+    let err = spawn_command(spec, cmd).unwrap_err();
+    matches!(err, Error::MultiRangeMapUnsupported)
+        .then_some(())
+        .expect("expected MultiRangeMapUnsupported");
+}
+
+#[test]
 fn netmode_loopback_brings_lo_up_inside_netns() {
     skip_unless_userns!();
     // /sys/class/net/lo/flags is per-netns; we get the *sandbox's* lo.

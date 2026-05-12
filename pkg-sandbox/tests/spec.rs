@@ -191,6 +191,60 @@ fn overlapping_uid_ranges_are_rejected() {
 }
 
 #[test]
+fn adjacent_uid_ranges_are_accepted() {
+    // The overlap check uses a_end > b.inside (and again a_end > b.outside),
+    // where a_end = a.inside + a.count. Two ranges that meet edge-to-edge
+    // (a_end == b.inside, and same for outside) are adjacent, not
+    // overlapping; the open-interval semantics say a covers
+    // [a.inside, a.inside+a.count) so a_end == b.inside is fine. Both halves
+    // of the check (inside and outside) need to be exercised, otherwise a
+    // mutation that flips one but not the other slips through.
+    let mut spec = launchable();
+    spec.uid_map.uid_ranges = vec![
+        IdRange { inside: 0, outside: 1000, count: 100 },
+        IdRange { inside: 100, outside: 1100, count: 100 },
+    ];
+    spec.uid_map.gid_ranges = vec![
+        IdRange { inside: 0, outside: 1000, count: 50 },
+        IdRange { inside: 50, outside: 1050, count: 50 },
+    ];
+    spec.validate().unwrap();
+}
+
+#[test]
+fn uid_map_with_only_uid_ranges_validates() {
+    // Half-empty UidMap (uid_ranges populated, gid_ranges empty) is
+    // structurally fine -- the launcher may reject it at runtime but the
+    // spec's EmptyUidMap guard fires only when BOTH are empty.
+    let mut spec = launchable();
+    spec.uid_map.gid_ranges = Vec::new();
+    spec.validate().unwrap();
+}
+
+#[test]
+fn fs_access_with_only_write_validates() {
+    // is_anything_allowed must return true when ANY access bit is set,
+    // not only when multiple bits are set. Single-bit FsAccess is unusual
+    // but legal; the validator must accept it.
+    let mut spec = launchable();
+    spec.fs_allow.push(FsRule::new(
+        "/tmp/wo",
+        FsAccess { read: false, write: true, execute: false },
+    ));
+    spec.validate().unwrap();
+}
+
+#[test]
+fn fs_access_with_only_execute_validates() {
+    let mut spec = launchable();
+    spec.fs_allow.push(FsRule::new(
+        "/tmp/xo",
+        FsAccess { read: false, write: false, execute: true },
+    ));
+    spec.validate().unwrap();
+}
+
+#[test]
 fn overlapping_outside_uid_ranges_are_rejected() {
     let mut spec = launchable();
     spec.uid_map.uid_ranges = vec![
