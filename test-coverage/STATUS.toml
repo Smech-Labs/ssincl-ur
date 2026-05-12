@@ -1,9 +1,44 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-coverage.md"
-progress_pct = 60
+progress_pct = 75
 last_updated = "2026-05-12"
 notes = """
+2026-05-12 (latest): test-coverage/gate joined root workspace.members
+(commit 652b6cb), with the standard three-step dance:
+  - e2f32c9  drop scaffold-temp [workspace] block
+  - 652b6cb  Add test-coverage/gate to workspace members (root
+             Cargo.toml + Cargo.lock; carve-out commit per workspace
+             CLAUDE.md)
+  - f17e958  drop redundant gate/Cargo.lock (workspace member, root
+             lock is authoritative)
+
+Canonical build form is now `cargo build -p test-coverage-gate` and
+`cargo test -p test-coverage-gate` -- no --manifest-path needed.
+All 32 gate tests still green via the workspace form: 22 unit + 7
+CLI + 3 scaffold/API surface. cargo build --workspace green.
+
+Mid-session incident, recorded for the maintainer: commit e97331f
+("test-coverage: promote pkg-tar to active crates") accidentally
+bundled 10 files of test-mutation/gate scaffold that another agent
+had `git add`ed but not yet committed. Mechanism: `git status
+--short test-coverage/` scoped the pre-commit check to my lane and
+hid the parallel agent's staged paths; `git commit -m ...` without
+path scoping then committed everything in the index, not just what
+I had `git add`-ed in this session. From now on this lane uses
+`git commit -m '...' -- <paths>` to scope each commit at the
+commit step rather than trusting the index to be clean. The
+remaining workspace-join commits (e2f32c9, 652b6cb, f17e958) used
+the scoped form. Maintainer may want to rebase-clean e97331f's
+attribution / commit message; the test-mutation agent has already
+moved past it (their 38bbe98 / 4fd1185 accepted the situation and
+continued with their own workspace-join).
+
+Also landed during the session: pkg-tar promoted from [pending.*]
+to [crates.*] at floor 95 (parsing tier) -- pkg-tar joined root
+workspace.members earlier today, so the coverage gate now measures
+it. [crates.*] count: 20, matches workspace.members.
+
 2026-05-12 (later): Gate runner landed at test-coverage/gate/ as a
 sub-crate, reversing the earlier "config-only, defer the runner" call.
 Rationale: the runner is decoupled from CI substrate -- it consumes
