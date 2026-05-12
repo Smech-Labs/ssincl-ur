@@ -51,6 +51,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-core"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-classify",
+ "autobuilder-license",
+ "autobuilder-patch",
+ "pkg-build",
+ "pkg-format",
+ "pkg-lua",
+ "serde",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "autobuilder-license"
 version = "0.0.0"
 dependencies = [
