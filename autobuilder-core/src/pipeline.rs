@@ -8,8 +8,16 @@ use std::collections::BTreeMap;
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::BuildOutput;
-use pkg_format::FileEntry;
+use pkg_format::{
+    Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
+    PackageHeader, PayloadRef, Signature,
+};
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use crate::overrides::PackageOverrides;
+use crate::result::Warning;
 
 use crate::dispatch::{ProbePlan, detect_applying};
 use crate::error::Error;
@@ -96,9 +104,20 @@ pub struct RunConfig {
 ///      mode. The unified file list is the input that
 ///      `pkg-payload::write_payload` walks to build each
 ///      subpackage's `.pkg-data` blob.
-///
-/// Returns `Error::NotImplemented` after step 12 -- the emit and
-/// sign stages are pending.
+///  13. Emit one `Manifest` and one `(payload_path, bytes)` per
+///      classified subpackage. Package identity comes from the
+///      `[package]` section of overrides.toml (the version
+///      resolution chain -- probes, URL parse, tree basename --
+///      is not wired yet; missing fields error with
+///      `Error::MissingPackageMetadata`). Payload bytes are
+///      `pkg-payload::write_payload`'s tar.zst output.
+///  14. Signing: not implemented yet. When `signing_key` is
+///      `None`, every manifest carries a zero-byte ed25519-shaped
+///      placeholder signature and a `Warning { kind: "unsigned" }`
+///      is appended to `BuildResult.warnings`. When
+///      `signing_key` is `Some`, returns
+///      `Error::NotImplemented` until `pkg-sign` exposes its
+///      private-key type.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -110,7 +129,7 @@ pub fn run(
     tree: &UpstreamTree,
     probes: &[Box<dyn Probe>],
     config: &RunConfig,
-    _signing_key: Option<&PrivateKey>,
+    signing_key: Option<&PrivateKey>,
 ) -> Result<BuildResult, Error> {
     fs::create_dir_all(&config.work_root).map_err(|source| Error::Read {
         path: config.work_root.clone(),
@@ -137,13 +156,201 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
-    let _subpackages = classify_outputs(&outputs, &tree.overrides.classify);
+    let subpackages = classify_outputs(&outputs, &tree.overrides.classify);
 
-    let _licenses = discover_licenses(&config.work_root)?;
+    let licenses = discover_licenses(&config.work_root)?;
 
-    let (_merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
+    let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
 
-    Err(Error::NotImplemented)
+    if signing_key.is_some() {
+        // Real signing is gated on pkg-sign exposing its private-key
+        // type. Until then, refusing-when-asked-to-sign keeps the
+        // contract honest: callers that opt in get an explicit
+        // NotImplemented, not a silently unsigned manifest.
+        return Err(Error::NotImplemented);
+    }
+
+    let identity = resolve_package_identity(&tree.overrides.package)?;
+    let (manifests, payloads) =
+        emit_manifests(&identity, &subpackages, &licenses, &merged_root, &tree.overrides)?;
+
+    let mut warnings = Vec::new();
+    warnings.push(Warning::new(
+        "unsigned",
+        "signing is not yet implemented; manifests carry a placeholder ed25519 signature and must be re-signed by pkg-sign before publication. Today, autobuilder-core does not accept a real signing_key; surfacing this as a Warning rather than a hard error lets pipeline integration tests proceed.",
+    ));
+    if !licenses.low_confidence.is_empty() {
+        warnings.push(Warning::new(
+            "license-low-confidence",
+            format!(
+                "{} file(s) matched license templates below the high-confidence threshold; see autobuilder-license output for the list",
+                licenses.low_confidence.len()
+            ),
+        ));
+    }
+    if !licenses.conflicts.is_empty() {
+        warnings.push(Warning::new(
+            "license-conflict",
+            format!(
+                "{} known license conflict pair(s) detected; review aggregate SPDX expression",
+                licenses.conflicts.len()
+            ),
+        ));
+    }
+
+    Ok(BuildResult {
+        manifests,
+        payloads,
+        warnings,
+    })
+}
+
+/// Final package coordinate (name / version / release / arch) used
+/// to populate every subpackage's `PackageHeader` and to compose
+/// each payload's repository path.
+#[derive(Debug, Clone)]
+struct PackageIdentity {
+    name: String,
+    version: String,
+    release: u32,
+    arch: String,
+}
+
+/// Resolve package identity. Today, only `overrides.toml [package]`
+/// is consulted; the maintainer-approved fallback chain (probe-
+/// reported version from build metadata -> URL filename parse ->
+/// tree basename heuristic -> override) lives in follow-up commits.
+/// Missing fields surface as `Error::MissingPackageMetadata`.
+fn resolve_package_identity(package: &PackageOverrides) -> Result<PackageIdentity, Error> {
+    let name = package
+        .name
+        .clone()
+        .ok_or(Error::MissingPackageMetadata { field: "name" })?;
+    let version = package
+        .version
+        .clone()
+        .ok_or(Error::MissingPackageMetadata { field: "version" })?;
+    let release = package.release.unwrap_or(1);
+    let arch = package.arch.clone().unwrap_or_else(|| "x86_64".to_string());
+    Ok(PackageIdentity {
+        name,
+        version,
+        release,
+        arch,
+    })
+}
+
+/// Build one Manifest + one payload blob per subpackage.
+fn emit_manifests(
+    identity: &PackageIdentity,
+    subpackages: &BTreeMap<String, Vec<FileEntry>>,
+    licenses: &LicenseReport,
+    merged_root: &Path,
+    overrides: &crate::overrides::OverridesToml,
+) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
+    let mut manifests = Vec::with_capacity(subpackages.len());
+    let mut payloads = Vec::with_capacity(subpackages.len());
+
+    for (subpkg, files) in subpackages {
+        let header = PackageHeader {
+            name: identity.name.clone(),
+            subpkg: subpkg.clone(),
+            version: identity.version.clone(),
+            release: identity.release,
+            arch: identity.arch.clone(),
+        };
+
+        let license = License {
+            spdx: licenses.aggregate.as_str().to_string(),
+            files: licenses
+                .per_file
+                .iter()
+                .map(|(p, spdx)| LicenseFileEntry {
+                    path: p.to_string_lossy().into_owned(),
+                    spdx: spdx.as_str().to_string(),
+                })
+                .collect(),
+        };
+
+        let mut manifest = Manifest {
+            package: header,
+            payload: PayloadRef {
+                algorithm: "sha256".to_string(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: overrides
+                    .extra_requires
+                    .iter()
+                    .map(|r| (r.clone(), String::new()))
+                    .collect(),
+                provides: Default::default(),
+                conflicts: overrides
+                    .extra_conflicts
+                    .iter()
+                    .map(|c| (c.clone(), String::new()))
+                    .collect(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license,
+            files: files.clone(),
+            signature: placeholder_signature(),
+        };
+
+        let mut bytes = Vec::new();
+        pkg_payload::write_payload(merged_root, &manifest, &mut bytes).map_err(|e| {
+            Error::EmitPayload {
+                path: format!(
+                    "{}/{}/{}/{}/{}/pkg-data",
+                    manifest.package.name,
+                    manifest.package.subpkg,
+                    manifest.package.version,
+                    manifest.package.release,
+                    manifest.package.arch
+                ),
+                message: e.to_string(),
+            }
+        })?;
+
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let payload_sha = format!("{:064x}", hasher.finalize());
+        let payload_size = bytes.len() as u64;
+        manifest.payload = PayloadRef {
+            algorithm: "sha256".to_string(),
+            sha256: payload_sha,
+            size: payload_size,
+        };
+
+        let payload_path = std::path::PathBuf::from(format!(
+            "{}/{}/{}/{}/{}/pkg-data",
+            manifest.package.name,
+            manifest.package.subpkg,
+            manifest.package.version,
+            manifest.package.release,
+            manifest.package.arch
+        ));
+
+        manifests.push(manifest);
+        payloads.push((payload_path, bytes));
+    }
+
+    Ok((manifests, payloads))
+}
+
+/// A zero-byte ed25519-shaped placeholder. pkg-format's parse-time
+/// signature shape check accepts 64-char lowercase-hex public_key
+/// and 128-char lowercase-hex value with algorithm = "ed25519";
+/// this passes that check without committing to a real key. Real
+/// signing comes when pkg-sign exposes its private-key type.
+fn placeholder_signature() -> Signature {
+    Signature {
+        algorithm: "ed25519".to_string(),
+        public_key: "0".repeat(64),
+        value: "0".repeat(128),
+    }
 }
 
 /// Materialize every probe's installed file at the same relative

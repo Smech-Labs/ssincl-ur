@@ -167,35 +167,15 @@ fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
 }
 
 #[test]
-fn run_returns_not_implemented_after_unpack_and_pre_probe_patch() {
+fn run_end_to_end_with_no_probes_yields_empty_build_result() {
     // Three roots: an upstream-tree dir (sources.toml + patches/),
     // a content-addressed cache pre-populated with our tarball
     // (no network needed), and a work_root for the pipeline to
     // unpack into.
     let tmp = tempdir().unwrap();
-    let tree_root = tmp.path().join("tree");
     let work_root = tmp.path().join("work");
-    let cache_root = tmp.path().join("cache");
-    fs::create_dir_all(&tree_root).unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
-    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
-    let sha = plant_cache(&cache_root, &archive);
-
-    write(
-        &tree_root.join("sources.toml"),
-        &format!(
-            r#"
-[[source]]
-name = "main"
-url = "https://example.invalid/should-not-be-called.tar.gz"
-sha256 = "{sha}"
-"#
-        ),
-    );
-
-    // Tree carries no patches/series file -- the loader produces
-    // PatchSeries { patches: [] } and the pipeline still calls
-    // apply_stage(PreProbe) with an empty list (a no-op).
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
     let config = RunConfig {
@@ -203,12 +183,14 @@ sha256 = "{sha}"
         cache_root,
     };
 
-    match run(&tree, &probes, &config, None) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented, got {other:?}"),
-    }
-
-    // Pre-probe stages ran: the unpacked file is in work_root.
+    let result = run(&tree, &probes, &config, None).expect("run should succeed");
+    // No probes -> no plans -> no installed files -> no
+    // subpackages -> no manifests/payloads.
+    assert!(result.manifests.is_empty());
+    assert!(result.payloads.is_empty());
+    // The "unsigned" warning is always present until signing lands.
+    assert!(result.warnings.iter().any(|w| w.kind == "unsigned"));
+    // Pre-probe stage still ran: the unpacked file is in work_root.
     assert_eq!(fs::read(work_root.join("hello")).unwrap(), b"hi\n");
 }
 
@@ -287,24 +269,8 @@ impl Probe for RecordingProbe {
 #[test]
 fn run_collects_build_plans_with_per_probe_staging() {
     let tmp = tempdir().unwrap();
-    let tree_root = tmp.path().join("tree");
     let work_root = tmp.path().join("work");
-    let cache_root = tmp.path().join("cache");
-    fs::create_dir_all(&tree_root).unwrap();
-
-    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
-    let sha = plant_cache(&cache_root, &archive);
-    write(
-        &tree_root.join("sources.toml"),
-        &format!(
-            r#"
-[[source]]
-name = "main"
-url = "https://example.invalid/x.tar.gz"
-sha256 = "{sha}"
-"#
-        ),
-    );
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
     let plans_a = Arc::new(Mutex::new(Vec::new()));
     let plans_b = Arc::new(Mutex::new(Vec::new()));
@@ -324,10 +290,7 @@ sha256 = "{sha}"
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    match run(&tree, &probes, &config, None) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented, got {other:?}"),
-    }
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
 
     let a = plans_a.lock().unwrap();
     let b = plans_b.lock().unwrap();
@@ -389,6 +352,19 @@ sha256 = "{sha}"
 "#
         ),
     );
+    // [package] section so emit can resolve identity. The version-
+    // resolution fallback chain isn't wired yet, so explicit
+    // overrides are required.
+    write(
+        &tree_root.join("overrides.toml"),
+        r#"
+[package]
+name = "hello"
+version = "1.0.0"
+release = 1
+arch = "x86_64"
+"#,
+    );
     (tree_root, sha, cache_root)
 }
 
@@ -410,10 +386,7 @@ fn run_accepts_disjoint_probe_owned_files() {
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let config = RunConfig { work_root, cache_root };
-    match run(&tree, &probes, &config, None) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented past overlap check, got {other:?}"),
-    }
+    let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
 
 #[test]
@@ -513,16 +486,10 @@ fn run_reaches_classify_after_install() {
         cache_root,
     };
 
-    match run(&tree, &probes, &config, None) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented past classify, got {other:?}"),
-    }
+    let _result = run(&tree, &probes, &config, None).expect("run should succeed");
 
     // The Install phase actually wrote both files into the
-    // probe-private staging dirs. (The classify pass aggregates
-    // them, but its routing decisions aren't surfaced through the
-    // current public API; reaching NotImplemented is the proof
-    // that the pipeline made it past the classify call.)
+    // probe-private staging dirs.
     assert!(work_root.join("staging").join("p_bin").join("usr/bin/marker_bin").exists());
     assert!(work_root.join("staging").join("p_inc").join("usr/include/marker.h").exists());
 }
@@ -552,14 +519,119 @@ fn run_merges_per_probe_staging_into_one_tree() {
         cache_root,
     };
 
-    match run(&tree, &probes, &config, None) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented past merge, got {other:?}"),
-    }
+    let _result = run(&tree, &probes, &config, None).expect("run should succeed");
 
     let merged = work_root.join("staging").join("_merged");
     assert!(merged.join("usr/bin/marker_bin").exists());
     assert!(merged.join("usr/include/marker.h").exists());
+}
+
+#[test]
+fn run_end_to_end_emits_manifest_and_payload() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+
+    let result = run(&tree, &probes, &config, None).expect("run should succeed");
+    // /usr/bin/* lands in the "main" subpackage by default rules.
+    assert_eq!(result.manifests.len(), 1, "one subpackage manifest");
+    assert_eq!(result.payloads.len(), 1, "one corresponding payload");
+
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "hello");
+    assert_eq!(m.package.subpkg, "main");
+    assert_eq!(m.package.version, "1.0.0");
+    assert_eq!(m.package.release, 1);
+    assert_eq!(m.package.arch, "x86_64");
+    // The marker file lives at /usr/bin/marker; classify should
+    // route it to subpkg "main", and the manifest should list it.
+    assert!(
+        m.files.iter().any(|f| f.path() == "/usr/bin/marker"),
+        "manifest files: {:?}",
+        m.files.iter().map(|f| f.path()).collect::<Vec<_>>()
+    );
+
+    let (path, bytes) = &result.payloads[0];
+    assert_eq!(
+        path,
+        &PathBuf::from("hello/main/1.0.0/1/x86_64/pkg-data")
+    );
+    assert!(!bytes.is_empty());
+    // The payload's recorded sha256/size must match the actual bytes.
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let computed_sha = format!("{:064x}", h.finalize());
+    assert_eq!(m.payload.sha256, computed_sha);
+    assert_eq!(m.payload.size, bytes.len() as u64);
+    assert_eq!(m.payload.algorithm, "sha256");
+
+    // Unsigned warning must surface.
+    assert!(result.warnings.iter().any(|w| w.kind == "unsigned"));
+
+    // Placeholder signature shape passes pkg-format's hex check.
+    assert_eq!(m.signature.algorithm, "ed25519");
+    assert_eq!(m.signature.public_key.len(), 64);
+    assert_eq!(m.signature.value.len(), 128);
+}
+
+#[test]
+fn run_with_signing_key_returns_not_implemented() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    let key = autobuilder_core::PrivateKey;
+
+    match run(&tree, &probes, &config, Some(&key)) {
+        Err(Error::NotImplemented) => {}
+        other => panic!("expected NotImplemented when signing requested, got {other:?}"),
+    }
+}
+
+#[test]
+fn run_missing_package_metadata_errors() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+    // No overrides.toml -- no [package].name available.
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    let config = RunConfig { work_root, cache_root };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::MissingPackageMetadata { field }) => {
+            assert_eq!(field, "name");
+        }
+        other => panic!("expected MissingPackageMetadata(name), got {other:?}"),
+    }
 }
 
 #[test]

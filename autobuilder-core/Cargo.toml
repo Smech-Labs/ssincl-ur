@@ -16,6 +16,7 @@ pkg-lua = { path = "../pkg-lua" }
 autobuilder-classify = { path = "../autobuilder-classify" }
 autobuilder-license = { path = "../autobuilder-license" }
 autobuilder-patch = { path = "../autobuilder-patch" }
+pkg-payload = { path = "../pkg-payload" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }

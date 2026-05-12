@@ -73,6 +73,7 @@ dependencies = [
  "pkg-build",
  "pkg-format",
  "pkg-lua",
+ "pkg-payload",
  "serde",
  "sha2",
  "tar",

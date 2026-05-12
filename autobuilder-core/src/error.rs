@@ -105,6 +105,14 @@ pub enum Error {
     #[error("license discovery failed: {message}")]
     LicenseDiscovery { message: String },
 
+    #[error(
+        "package metadata field {field:?} could not be resolved (no probe reported it, sources URL didn't yield it, tree basename didn't match a known shape, and overrides.toml [package] did not set it)"
+    )]
+    MissingPackageMetadata { field: &'static str },
+
+    #[error("emit payload {path}: {message}")]
+    EmitPayload { path: String, message: String },
+
     #[error("autobuilder pipeline run() not yet implemented")]
     NotImplemented,
 }

@@ -1,9 +1,90 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 78
+progress_pct = 88
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() now emits manifests + payloads (steps 13/14).
+
+Major milestone: run() no longer returns NotImplemented on the
+happy path. The pipeline is functionally complete except for
+real signing (gated on pkg-sign exposing its private-key type)
+and the version resolution fallback chain (probe-reported -> URL
+parse -> tree basename -> override; only the override branch is
+wired today).
+
+Step 13 (emit) details:
+  - resolve_package_identity reads tree.overrides.package today;
+    missing name/version surface as Error::MissingPackageMetadata
+    { field }. release defaults to 1, arch defaults to \"x86_64\".
+    The fallback chain is the next set of commits.
+  - emit_manifests iterates the classified subpackage map. For
+    each (subpkg, files):
+      - PackageHeader from PackageIdentity + subpkg
+      - License from the LicenseReport (aggregate + per_file)
+      - Deps from overrides.extra_requires / extra_conflicts
+        (no version constraints yet)
+      - Drops / MultiInstallable defaults
+      - Files from classify
+      - Placeholder signature (ed25519, 0-byte hex)
+    Then pkg_payload::write_payload(merged_root, manifest, &mut
+    bytes) produces .pkg-data bytes; their sha256 + size populate
+    the final PayloadRef on the manifest.
+  - Payload path follows the architecture doc convention:
+      <name>/<subpkg>/<version>/<release>/<arch>/pkg-data
+
+Step 14 (sign) details:
+  - signing_key.is_some() -> Error::NotImplemented (refuse to
+    pretend to sign). Maintainer note: this becomes \"emit an
+    actual signature\" when pkg-sign exposes its private-key
+    type; the placeholder signature shape on unsigned manifests
+    is intended to be re-signed at publish time.
+  - signing_key == None -> placeholder ed25519 signature
+    (algorithm=\"ed25519\", public_key + value = lowercase hex
+    zeros of the right length); a Warning { kind: \"unsigned\",
+    ... } is appended to BuildResult.warnings.
+  - Future: when in full operation, refuse to sign without an
+    override that explicitly opts into unsigned emission.
+
+Other warnings surfaced from BuildResult:
+  - license-low-confidence -- when autobuilder-license flagged
+    files below the high-confidence threshold
+  - license-conflict -- when find_conflicts() returned any pair
+
+Three headline new tests in tests/scaffold.rs:
+
+  run_end_to_end_emits_manifest_and_payload
+    InstallingProbe drops /usr/bin/marker; the result has one
+    manifest (subpkg=\"main\" per the default classifier rule
+    for /usr/bin/**), the payload path is
+    hello/main/1.0.0/1/x86_64/pkg-data, the payload sha256+size
+    match the actual bytes, and the placeholder signature is
+    ed25519-shaped.
+
+  run_with_signing_key_returns_not_implemented
+    signing_key=Some -> NotImplemented. Pinning the contract so
+    callers can't accidentally request signing today and silently
+    receive an unsigned manifest.
+
+  run_missing_package_metadata_errors
+    No overrides.toml -> Error::MissingPackageMetadata
+    { field: \"name\" }.
+
+Also: a new minimal_tree_dir helper writes both sources.toml and
+a minimal overrides.toml ([package] section) so every other
+integration test gets a valid identity without per-test boilerplate.
+The renamed run_end_to_end_with_no_probes_yields_empty_build_result
+replaces the previous \"reaches NotImplemented\" test and asserts
+the BuildResult shape directly.
+
+84 tests total (66 unit + 18 integration), all green via
+cargo test -p autobuilder-core.
+
+New error variants: MissingPackageMetadata { field },
+EmitPayload { path, message }.
+
+New workspace dep: pkg-payload (path).
+
 2026-05-12: per-probe staging trees merged into _merged (step 12).
 
 merge_staging(work_root, outputs) walks every probe's
