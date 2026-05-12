@@ -1,9 +1,72 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
-progress_pct = 75
+progress_pct = 90
 last_updated = "2026-05-12"
 notes = """
+2026-05-12 (latest): gate sub-crate scaffolded at test-mutation/gate/,
+mirroring test-coverage/gate/'s shape.
+
+Note on commit attribution: due to a shared-index race between
+concurrent agents, the gate scaffold files (Cargo.toml, Cargo.lock,
+src/, tests/ -- 10 files, 1326 insertions) were swept into commit
+e97331f whose subject is "test-coverage: promote pkg-tar to active
+crates (parsing, floor 95)". The code is correct and in the tree;
+the commit subject is misleading. Maintainer may want to rewrite
+history (rebase -i, split e97331f) before any push. Subsequent
+commits in this lane stage explicitly via `git commit -- <paths>`
+to avoid recurrence.
+
+What the gate does:
+
+  test-mutation/gate/  (Rust library + bin, test-mutation-gate)
+    src/lib.rs              public re-exports
+    src/error.rs            thiserror enum
+    src/config.rs           load_schedule(toml) -> Schedule;
+                            tolerates unknown fields for forward
+                            compat; rejects target > 100.
+    src/outcomes.rs         parse_outcomes(json) -> Outcomes;
+                            untagged enum discriminates Mutant
+                            scenarios from Baseline, and bare-tag
+                            from Failure-tagged summaries.
+    src/verify.rs           kill_rate = caught / (caught + missed)
+                            * 100. Unviable / Timeout excluded.
+                            Zero scored mutants does NOT pass.
+    src/bin/...             CLI: `verify` (one crate) and
+                            `verify-all` (whole schedule, looks for
+                            <dir>/<crate-id>.json per entry).
+                            Exit 0 PASS / 1 FAIL / 2 usage /
+                            3 io+parse. Mirrors
+                            test-coverage-gate.
+    tests/scaffold.rs       5 unit-shaped surface pins
+    tests/cli.rs            5 end-to-end binary tests
+
+Smoke-tested against the real outputs from the four earlier mutation
+runs:
+
+  pkg-sign:    target=80%  caught=18  missed=1 unviable=12 timeout=0  kill=94.7%   -> PASS
+  pkg-format:  target=80%  caught=107 missed=0 unviable=11 timeout=0  kill=100.0%  -> PASS
+  pkg-payload: target=80%  caught=67  missed=3 unviable=4  timeout=0  kill=95.7%   -> PASS
+  pkg-tuf:     target=80%  caught=206 missed=0 unviable=21 timeout=0  kill=100.0%  -> PASS
+  verify-all over a fixture dir of all four reports
+  "verdict: PASS (4/4 crates pass)" with exit 0.
+
+10 tests green (5 scaffold + 5 cli), ~0.1s wall.
+
+MVP checklist (docs/components/test-mutation.md):
+  [x] cargo-mutants runs against the workspace
+       (verified on every load-bearing crate)
+  [partial] per-crate kill rates tracked in CI
+       gate binary (test-mutation-gate) computes and emits the
+       verdict; remaining work is the CI driver that invokes
+       cargo-mutants + test-mutation-gate per scheduled crate.
+       That driver is the external blocker.
+  [x] >=80% kill rate met for pkg-sign, pkg-format, pkg-payload, pkg-tuf
+       gate enforces the floor in code; failure cases tested.
+  [ ] gate added for pkg-tar once pkg-tar leaves design phase
+       (pkg-tar is now scaffolded; schedule.toml entry can be added
+       when its tests pass)
+
 2026-05-12 (later): all four MVP-gated load-bearing crates verified
 above the 80% kill-rate gate. Discovered up front that the default
 cargo-mutants scratch directory (/tmp tmpfs, 12.7GB user quota) is
@@ -19,8 +82,6 @@ Per-crate measurements (cargo-mutants 27.0.0, stable rust,
   pkg-payload  74 mutants in   53s:  67 caught,   3 missed,   4 unviable, 0 timeout    95.7%
   pkg-tuf     227 mutants in 4m00s: 206 caught,   0 missed,  21 unviable, 0 timeout   100.0%
 
-  kill rate = caught / (caught + missed) * 100, Unviable/Timeout excluded.
-
 Findings surfaced to upstream owners (no edits made from this lane;
 "stay in your lane" rule applies):
 
@@ -33,50 +94,15 @@ Findings surfaced to upstream owners (no edits made from this lane;
 
   pkg-payload/src/reader.rs:90   -- `counter += 1` -> `counter *= 1`
     in `process`. `*= 1` is a no-op so the entry counter stops
-    incrementing; tests still pass, suggesting the counter is not
-    asserted on for ordering or any other observable behavior.
+    incrementing; tests still pass.
   pkg-payload/src/reader.rs:207  -- `64 * 1024` -> `64 + 1024` in
     `extract_regular`'s read buffer. The 1088-byte buffer instead
     of 64KB still produces correct output; tests don't notice the
     smaller buffer.
   pkg-payload/src/reader.rs:216  -- `if copied > r.size` -> `if
     copied < r.size` in `extract_regular`. The oversized-file check
-    is inverted; with `<` it fires on undersized files instead of
-    oversized ones. Tests don't cover the boundary directly enough
-    to catch the inversion. This is real signal -- a regression
-    here would let oversized payloads through.
-
-  pkg-payload kill rate stays at 95.7% which still clears the gate,
-  but these three mutants are bug-class signals rather than the
-  documented-hard kind. The pkg-payload owner can wire targeted
-  tests for the counter, the read-buffer size, and the >/< boundary.
-
-Unviable mutants (combined 47 across the four crates) are mostly
-`Default::default()` substitutions on types that deliberately do not
-implement Default -- crypto keypairs, manifest structs, TUF roles --
-plus a handful of `into_typed()` -> `Ok(Default::default())`
-substitutions where the From impls panic on default values. These
-are tooling artefacts and excluded from the denominator per the
-schedule contract.
-
-MVP checklist (docs/components/test-mutation.md):
-  [x] cargo-mutants runs against the workspace
-       (verified on every load-bearing crate)
-  [ ] per-crate kill rates tracked in CI
-       (no CI runner wired yet; ci/schedule.toml is the contract
-        the runner will consume; remains the external blocker)
-  [x] >=80% kill rate met for pkg-sign, pkg-format, pkg-payload, pkg-tuf
-       (94.7%, 100%, 95.7%, 100% respectively)
-       NOT YET ENFORCED in CI -- the measurement is recorded here
-       but no gating script exists, so a regression below 80% would
-       not block a merge today.
-  [ ] gate added for pkg-tar once pkg-tar leaves design phase
-
-Operational note for the CI runner:
-  - export TMPDIR=<dir-on-roomy-fs> before invoking cargo-mutants
-    when target/ exceeds the runner's /tmp tmpfs quota. Roughly
-    one workspace-tree copy per parallel job is needed; 90GB free
-    has comfortably handled NCPUS in flight on this host.
+    is inverted; the boundary is not covered by tests directly
+    enough to catch the inversion. Real bug-class signal.
 
 2026-05-12: Scaffold landed. test-mutation is a non-crate infrastructure
 component (no Cargo.toml here), mirroring the shape of test-fuzz:
@@ -94,20 +120,8 @@ component (no Cargo.toml here), mirroring the shape of test-fuzz:
                          enabled when pkg-tar leaves design phase.
     README.md            local invocation, CI gate contract, add-a-crate
                          workflow, triage workflow.
-
-Verified end-to-end on this host (cargo-mutants 27.0.0, stable rust):
-
-  cargo mutants --config test-mutation/config.toml --package pkg-sign
-
-    Found 31 mutants. Baseline build 5s, test 0s. Auto-set timeout 30s.
-    31 mutants tested in 32s.
-      caught:   18
-      missed:    1
-      unviable: 12
-      timeout:   0
-    kill rate (caught / (caught + missed)) = 94.7% -- above the 80% gate.
 """
 
 [blockers]
 internal = ["pkg-tar"]
-external = ["CI runner that parses outcomes.json and enforces kill_rate_target per ci/schedule.toml; runner must export TMPDIR to a roomy filesystem before invoking cargo-mutants"]
+external = ["CI driver that orchestrates `cargo mutants` per scheduled crate, collects per-crate outcomes.json into a directory, then invokes test-mutation-gate verify-all to gate the merge. Driver must export TMPDIR to a roomy filesystem before invoking cargo-mutants."]

@@ -73,20 +73,49 @@ Output lands in `mutants.out/` at the workspace root. Key files:
 
 `mutants.out/` is `.gitignore`d at the workspace root.
 
-## CI schedule
+## Gate runner
 
-`ci/schedule.toml` is the contract. The CI runner iterates the
-`[[crate]]` entries, invokes `cargo mutants --config ... --package <id>`
-for each, parses `outcomes.json`, and groups outcomes:
+`ci/schedule.toml` is the contract; `gate/` is the runner that
+enforces it.
+
+```
+# one crate against one outcomes file
+cargo run --bin test-mutation-gate -- verify \
+    --schedule test-mutation/ci/schedule.toml \
+    --crate    pkg-sign \
+    --outcomes mutants.out/outcomes.json
+
+# every crate in the schedule against per-crate outcomes
+cargo run --bin test-mutation-gate -- verify-all \
+    --schedule     test-mutation/ci/schedule.toml \
+    --outcomes-dir path/to/per-crate-outcomes/
+```
+
+The gate parses each outcomes.json, groups by package, and computes:
 
 ```
 kill_rate = caught / (caught + missed) * 100
 ```
 
 `Unviable` and `Timeout` are excluded from the denominator: they are
-properties of the mutation engine, not of the test suite.
+properties of the mutation engine, not of the test suite. A run with
+zero scored mutants does NOT pass -- the operator must investigate.
 
-If `kill_rate < kill_rate_target` for any crate, CI fails the run.
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | every crate cleared its kill_rate_target |
+| 1 | one or more crates fell below their kill_rate_target |
+| 2 | usage error |
+| 3 | io / parse error |
+
+## CI driver shape
+
+The CI driver iterates the schedule entries, invokes `cargo mutants`
+once per crate, collects each `mutants.out/outcomes.json` into a
+shared directory under its `<crate-id>.json` filename, then calls
+`test-mutation-gate verify-all` to produce a single PASS/FAIL verdict.
 
 ## Add a new crate
 
