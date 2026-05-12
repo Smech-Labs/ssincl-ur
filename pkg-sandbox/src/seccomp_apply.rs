@@ -143,6 +143,8 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "fcntl" => libc::SYS_fcntl,
         "flock" => libc::SYS_flock,
         "fsync" => libc::SYS_fsync,
+        "fdatasync" => libc::SYS_fdatasync,
+        "fallocate" => libc::SYS_fallocate,
         "dup" => libc::SYS_dup,
         "dup3" => libc::SYS_dup3,
         "pipe2" => libc::SYS_pipe2,
@@ -169,6 +171,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "fchdir" => libc::SYS_fchdir,
         "getcwd" => libc::SYS_getcwd,
         "mkdirat" => libc::SYS_mkdirat,
+        "mknodat" => libc::SYS_mknodat,
         "unlinkat" => libc::SYS_unlinkat,
         "renameat2" => libc::SYS_renameat2,
         "symlinkat" => libc::SYS_symlinkat,
@@ -235,6 +238,20 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "open" => libc::SYS_open,
         #[cfg(target_arch = "x86_64")]
         "creat" => libc::SYS_creat,
+        #[cfg(target_arch = "x86_64")]
+        "link" => libc::SYS_link,
+        #[cfg(target_arch = "x86_64")]
+        "mknod" => libc::SYS_mknod,
+        #[cfg(target_arch = "x86_64")]
+        "renameat" => libc::SYS_renameat,
+        #[cfg(target_arch = "x86_64")]
+        "getdents" => libc::SYS_getdents,
+        #[cfg(target_arch = "x86_64")]
+        "futimesat" => libc::SYS_futimesat,
+        #[cfg(target_arch = "x86_64")]
+        "utime" => libc::SYS_utime,
+        #[cfg(target_arch = "x86_64")]
+        "utimes" => libc::SYS_utimes,
         #[cfg(target_arch = "x86_64")]
         "stat" => libc::SYS_stat,
         #[cfg(target_arch = "x86_64")]
@@ -366,7 +383,7 @@ const BUILD_EXTRA: &[&str] = &[
     "chdir", "fchdir",
 
     // filesystem mutation
-    "mkdirat", "unlinkat", "renameat2", "symlinkat", "readlinkat", "linkat",
+    "mkdirat", "mknodat", "unlinkat", "renameat2", "symlinkat", "readlinkat", "linkat",
     "fchmod", "fchmodat",
     #[cfg(target_arch = "x86_64")] "fchmodat2",
     "fchown", "fchownat",
@@ -375,8 +392,12 @@ const BUILD_EXTRA: &[&str] = &[
 
     // file locking + durability. autotools/meson/ninja take flock on their
     // build-directory lockfile; fsync is reached for atomic-rename patterns
-    // (write tmp -> fsync -> rename). Both are common across build systems.
-    "flock", "fsync",
+    // (write tmp -> fsync -> rename). fdatasync skips metadata flush and is
+    // the symmetric companion to fsync that some emitters prefer; fallocate
+    // preallocates file extents and is common in modern build tooling (cargo
+    // sccache cache, ELF linkers, rustc incremental). All three are common
+    // across build systems.
+    "flock", "fsync", "fdatasync", "fallocate",
     #[cfg(target_arch = "x86_64")] "mkdir",
     #[cfg(target_arch = "x86_64")] "rmdir",
     #[cfg(target_arch = "x86_64")] "unlink",
@@ -386,6 +407,24 @@ const BUILD_EXTRA: &[&str] = &[
     #[cfg(target_arch = "x86_64")] "chmod",
     #[cfg(target_arch = "x86_64")] "chown",
     #[cfg(target_arch = "x86_64")] "lchown",
+
+    // Pre-*at legacy forms still emitted by older programs on x86_64.
+    // Each has a safer modern replacement already in the allowlist
+    // (creat -> openat, link -> linkat, mknod -> mknodat, renameat ->
+    // renameat2, getdents -> getdents64, futimesat / utime / utimes ->
+    // utimensat); we allow the originals so legacy code does not SIGSYS
+    // on a pure version-difference. mknod is kernel-gated for device
+    // nodes (needs CAP_MKNOD against the init userns, which the
+    // sandboxed child never has), so allowing it is safe at our policy
+    // layer -- only regular-file creation paths actually succeed.
+    #[cfg(target_arch = "x86_64")] "creat",
+    #[cfg(target_arch = "x86_64")] "link",
+    #[cfg(target_arch = "x86_64")] "mknod",
+    #[cfg(target_arch = "x86_64")] "renameat",
+    #[cfg(target_arch = "x86_64")] "getdents",
+    #[cfg(target_arch = "x86_64")] "futimesat",
+    #[cfg(target_arch = "x86_64")] "utime",
+    #[cfg(target_arch = "x86_64")] "utimes",
 
     // event loops used by cargo, ninja, make's jobserver, etc.
     "epoll_create1", "epoll_ctl", "epoll_pwait", "ppoll", "pselect6",
