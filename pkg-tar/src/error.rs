@@ -49,6 +49,42 @@ pub enum Error {
         source: pkg_tuf::Error,
     },
 
-    #[error("scaffold: {0} not yet implemented")]
-    NotImplemented(&'static str),
+    /// Bundle is missing one of the three required `metadata/*.json`
+    /// entries.
+    #[error("bundle missing required metadata entry: metadata/{name}")]
+    MissingMetadataFile { name: &'static str },
+
+    /// A tar entry's path is neither a `pkgs/.../pkg-meta`, a
+    /// `data/<sha>/.../<sha>`, nor a known `metadata/*.json`. Surfaced
+    /// rather than silently accepted so a tampered bundle cannot
+    /// smuggle in side-channel files.
+    #[error("unknown tar entry path: {path}")]
+    UnknownTarEntry { path: String },
+
+    /// Two tar entries claimed the same path. Bundles produced by
+    /// [`crate::write_bundle`] cannot collide; collisions imply
+    /// deliberate tampering or a third-party writer with a bug.
+    #[error("duplicate tar entry: {path}")]
+    DuplicateTarEntry { path: String },
+
+    /// A `pkg-meta` entry's bytes did not parse as a pkg-format
+    /// manifest.
+    #[error("manifest parse failed for {path}: {source}")]
+    ManifestParse {
+        path: String,
+        #[source]
+        source: pkg_format::Error,
+    },
+
+    /// A `data/...` entry's path does not match the canonical
+    /// `data/<sha[:2]>/<sha[2:4]>/<sha>` shard layout. The reader
+    /// rejects rather than guessing the intended hash.
+    #[error("invalid data blob path layout: {path}")]
+    BadBlobPath { path: String },
+
+    /// A `data/...` entry's bytes hash to a value different from the
+    /// hash claimed by its path. This is the tampering signal for
+    /// payload-blob bit-flips inside an otherwise well-shaped bundle.
+    #[error("blob at {path} hashes to {actual_hex}")]
+    BlobPathHashMismatch { path: String, actual_hex: String },
 }

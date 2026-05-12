@@ -1,0 +1,621 @@
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use pkg_format::{
+    Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
+};
+use pkg_tar::{Closure, Error, Sha256, TufSnapshot, read_bundle, write_bundle};
+use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
+use sha2::{Digest, Sha256 as Sha256Hasher};
+use tempfile::TempDir;
+
+// ---------- fixtures ----------
+
+fn sha256_of(bytes: &[u8]) -> [u8; 32] {
+    let d = Sha256Hasher::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&d);
+    out
+}
+
+fn manifest_for_blob(name: &str, blob: &[u8]) -> Manifest {
+    let key = sha256_of(blob);
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "main".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: hex::encode(key),
+            size: blob.len() as u64,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable::default(),
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn valid_snapshot() -> TufSnapshot {
+    let expires = "2099-01-01T00:00:00Z".to_string();
+    TufSnapshot {
+        targets: Signed {
+            signed: Targets::new(1, expires.clone()),
+            signatures: Vec::<Sig>::new(),
+        }
+        .to_json_bytes()
+        .unwrap(),
+        snapshot: Signed {
+            signed: TufRoleSnapshot::new(1, expires.clone()),
+            signatures: Vec::<Sig>::new(),
+        }
+        .to_json_bytes()
+        .unwrap(),
+        timestamp: Signed {
+            signed: Timestamp::new(1, expires),
+            signatures: Vec::<Sig>::new(),
+        }
+        .to_json_bytes()
+        .unwrap(),
+    }
+}
+
+fn good_bundle_bytes() -> (Vec<u8>, Manifest, Vec<u8>) {
+    let blob = b"hello-payload-bytes".to_vec();
+    let m = manifest_for_blob("hello", &blob);
+    let key = sha256_of(&blob);
+    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    data_blobs.insert(key, blob.clone());
+    let closure = Closure {
+        manifests: vec![m.clone()],
+        data_blobs,
+    };
+    let snap = valid_snapshot();
+    let mut out = Vec::new();
+    write_bundle(&closure, &snap, &mut out).unwrap();
+    (out, m, blob)
+}
+
+// Low-level builder that bypasses write_bundle's validation -- used to
+// inject surgical defects (unknown paths, duplicate entries, bad blob
+// paths, tampered bytes) that write_bundle itself would refuse to emit.
+fn build_tar_zst(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let encoder = zstd::stream::write::Encoder::new(&mut out, 0).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        for (path, bytes) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(bytes.len() as u64);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_username("").ok();
+            header.set_groupname("").ok();
+            header.set_path(path).unwrap();
+            header.set_cksum();
+            builder.append(&header, *bytes).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+    out
+}
+
+fn blob_path(key: &[u8; 32]) -> String {
+    let hex_str = hex::encode(key);
+    format!("data/{}/{}/{}", &hex_str[..2], &hex_str[2..4], hex_str)
+}
+
+fn manifest_path(m: &Manifest) -> String {
+    format!(
+        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
+        m.package.name, m.package.subpkg, m.package.version, m.package.release, m.package.arch
+    )
+}
+
+// ---------- roundtrip + accessors ----------
+
+#[test]
+fn roundtrip_one_manifest_one_blob() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    assert_eq!(reader.manifests().len(), 1);
+    assert_eq!(reader.manifests()[0].package.name, m.package.name);
+    let key = sha256_of(&blob);
+    let closure = reader.closure();
+    assert_eq!(closure.data_blobs.get(&key).map(|v| v.as_slice()), Some(blob.as_slice()));
+}
+
+#[test]
+fn manifests_order_is_deterministic() {
+    // Build a closure with two manifests; reader should expose them in
+    // canonical-path-sorted order.
+    let blob_a = b"a-payload".to_vec();
+    let blob_b = b"b-payload".to_vec();
+    let m_a = manifest_for_blob("bbb", &blob_a); // path: pkgs/bbb/...
+    let m_b = manifest_for_blob("aaa", &blob_b); // path: pkgs/aaa/...
+    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    data_blobs.insert(sha256_of(&blob_a), blob_a);
+    data_blobs.insert(sha256_of(&blob_b), blob_b);
+    let closure = Closure {
+        manifests: vec![m_a, m_b],
+        data_blobs,
+    };
+    let snap = valid_snapshot();
+    let mut bytes = Vec::new();
+    write_bundle(&closure, &snap, &mut bytes).unwrap();
+
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let names: Vec<&str> = reader
+        .manifests()
+        .iter()
+        .map(|m| m.package.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["aaa", "bbb"]);
+}
+
+#[test]
+fn tuf_snapshot_accessor_returns_bundled_bytes() {
+    let (bytes, _, _) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot();
+    assert!(!snap.targets.is_empty());
+    assert!(!snap.snapshot.is_empty());
+    assert!(!snap.timestamp.is_empty());
+}
+
+// ---------- extract_to_repo ----------
+
+#[test]
+fn extract_creates_canonical_layout() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let tmp = TempDir::new().unwrap();
+    reader.extract_to_repo(tmp.path()).unwrap();
+
+    let pkg_meta = tmp.path().join(manifest_path(&m));
+    assert!(pkg_meta.is_file(), "pkg-meta missing at {pkg_meta:?}");
+    let actual_manifest = std::fs::read(&pkg_meta).unwrap();
+    assert_eq!(actual_manifest, pkg_format::canonical_bytes(&m));
+
+    let blob_file = tmp.path().join(blob_path(&sha256_of(&blob)));
+    assert_eq!(std::fs::read(&blob_file).unwrap(), blob);
+
+    for name in ["targets.json", "snapshot.json", "timestamp.json"] {
+        let p = tmp.path().join("metadata").join(name);
+        assert!(p.is_file(), "metadata/{name} missing at {p:?}");
+    }
+}
+
+#[test]
+fn extract_is_replayable_against_idempotent_dest() {
+    let (bytes, _, _) = good_bundle_bytes();
+    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let tmp = TempDir::new().unwrap();
+    reader.extract_to_repo(tmp.path()).unwrap();
+
+    // Second extract over the same dest must succeed (atomic rename
+    // overwrites prior contents).
+    let mut reader2 = read_bundle(Cursor::new(&bytes)).unwrap();
+    reader2.extract_to_repo(tmp.path()).unwrap();
+}
+
+#[test]
+fn extract_leaves_no_tmp_files_behind_on_success() {
+    let (bytes, _, _) = good_bundle_bytes();
+    let mut reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let tmp = TempDir::new().unwrap();
+    reader.extract_to_repo(tmp.path()).unwrap();
+
+    let stragglers: Vec<_> = walkdir(tmp.path())
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains(".pkgtar-tmp."))
+        .collect();
+    assert!(stragglers.is_empty(), "tmp stragglers: {stragglers:?}");
+}
+
+fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&p) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path.clone());
+            }
+            out.push(path);
+        }
+    }
+    out
+}
+
+// ---------- tampering: per-layer detection ----------
+
+#[test]
+fn tamper_blob_bytes_yields_blob_path_hash_mismatch() {
+    let (bytes, _, blob) = good_bundle_bytes();
+    let key = sha256_of(&blob);
+    // Build a fresh tar.zst that contains everything good EXCEPT the
+    // blob bytes are flipped. Path still claims the original hash.
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let m = reader.manifests()[0].clone();
+    let manifest_bytes = pkg_format::canonical_bytes(&m);
+    let p_blob = blob_path(&key);
+    let p_meta = manifest_path(&m);
+    let tampered_blob = b"TAMPERED-BYTES-OF-MATCHING-LENGTH-X".to_vec();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (p_meta, manifest_bytes),
+        (p_blob, tampered_blob[..blob.len()].to_vec()),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BlobPathHashMismatch { path, .. }) => {
+            assert!(path.starts_with("data/"));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn tamper_manifest_toml_yields_manifest_parse_error() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let p_blob = blob_path(&sha256_of(&blob));
+    let p_meta = manifest_path(&m);
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (p_meta.clone(), b"not valid toml".to_vec()),
+        (p_blob, blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::ManifestParse { path, .. }) => assert_eq!(path, p_meta),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn tamper_targets_json_yields_invalid_tuf_envelope() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), b"not-json".to_vec()),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::InvalidTufEnvelope { role, .. }) => assert_eq!(role, "targets"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn tamper_snapshot_json_yields_invalid_tuf_envelope() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), b"not-json".to_vec()),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::InvalidTufEnvelope { role, .. }) => assert_eq!(role, "snapshot"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn tamper_timestamp_json_yields_invalid_tuf_envelope() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), b"not-json".to_vec()),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::InvalidTufEnvelope { role, .. }) => assert_eq!(role, "timestamp"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+// ---------- structural errors ----------
+
+#[test]
+fn missing_targets_metadata_rejected() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "targets.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn missing_snapshot_metadata_rejected() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "snapshot.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn missing_timestamp_metadata_rejected() {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "timestamp.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_entry_path_rejected() {
+    let tar_bytes = build_tar_zst(&[("README.txt", b"hello")]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::UnknownTarEntry { path }) => assert_eq!(path, "README.txt"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn pkgs_path_not_ending_in_pkg_meta_rejected() {
+    let tar_bytes = build_tar_zst(&[("pkgs/hello/main/1/1/x86_64/extra-file", b"hello")]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::UnknownTarEntry { path }) => {
+            assert_eq!(path, "pkgs/hello/main/1/1/x86_64/extra-file");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_metadata_entry_rejected() {
+    let snap = valid_snapshot();
+    let tar_bytes = build_tar_zst(&[
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::DuplicateTarEntry { path }) => assert_eq!(path, "metadata/targets.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn bad_blob_path_rejected() {
+    // Three-component but wrong sizes (1-char shards instead of 2).
+    let blob = b"x".to_vec();
+    let tar_bytes = build_tar_zst(&[("data/a/b/cdef", &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path }) => assert_eq!(path, "data/a/b/cdef"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn blob_path_too_few_components_rejected() {
+    let blob = b"x".to_vec();
+    let tar_bytes = build_tar_zst(&[("data/abcdef", &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path }) => assert_eq!(path, "data/abcdef"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn blob_path_shard_mismatch_rejected() {
+    // Right component count and sizes, but the full sha doesn't begin
+    // with the shard prefix.
+    let blob = b"x".to_vec();
+    let full = "1".repeat(64);
+    let path = format!("data/ab/cd/{full}");
+    let tar_bytes = build_tar_zst(&[(path.as_str(), &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path: p }) => assert_eq!(p, path),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn blob_path_uppercase_hex_rejected() {
+    // 2/2/64 shape, prefix matches, but full has uppercase. Catalog
+    // says lowercase hex only.
+    let blob = b"x".to_vec();
+    let full = "AB".to_string() + &"a".repeat(62);
+    let path = format!("data/AB/aa/{full}");
+    let tar_bytes = build_tar_zst(&[(path.as_str(), &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path: p }) => assert_eq!(p, path),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_pkg_meta_entry_rejected() {
+    let snap = valid_snapshot();
+    let blob = b"hello".to_vec();
+    let m = manifest_for_blob("hello", &blob);
+    let meta_bytes = pkg_format::canonical_bytes(&m);
+    let p = manifest_path(&m);
+    let tar_bytes = build_tar_zst(&[
+        (p.as_str(), &meta_bytes),
+        (p.as_str(), &meta_bytes),
+        (blob_path(&sha256_of(&blob)).as_str(), &blob),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::DuplicateTarEntry { path }) => assert_eq!(path, p),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_blob_entry_rejected() {
+    let snap = valid_snapshot();
+    let blob = b"hello".to_vec();
+    let key = sha256_of(&blob);
+    let bp = blob_path(&key);
+    let tar_bytes = build_tar_zst(&[
+        (bp.as_str(), &blob),
+        (bp.as_str(), &blob),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::DuplicateTarEntry { path }) => assert_eq!(path, bp),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn truncated_bundle_yields_io_error() {
+    let (bytes, _, _) = good_bundle_bytes();
+    let truncated = &bytes[..bytes.len() / 2];
+    match read_bundle(Cursor::new(truncated)) {
+        Err(Error::Io(_)) => (),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn manifest_referencing_missing_blob_rejected() {
+    // Build a "good shape" bundle, but include a manifest whose
+    // payload.sha256 points at a blob that isn't in the bundle.
+    let snap = valid_snapshot();
+    let absent_blob = b"absent".to_vec();
+    let m = manifest_for_blob("ghost", &absent_blob);
+    let entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingBlob { sha256_hex }) => {
+            assert_eq!(sha256_hex, m.payload.sha256);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn manifest_payload_size_lying_rejected() {
+    // Manifest claims a different size than the blob's actual length.
+    let blob = b"hello-payload-bytes".to_vec();
+    let mut m = manifest_for_blob("size-liar", &blob);
+    m.payload.size = (blob.len() as u64) + 99;
+    let key = sha256_of(&blob);
+    let snap = valid_snapshot();
+    let entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&key), blob.clone()),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let tar_bytes = build_tar_zst(&refs);
+
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BlobSizeMismatch { expected, actual, .. }) => {
+            assert_eq!(expected, blob.len() as u64 + 99);
+            assert_eq!(actual, blob.len() as u64);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}

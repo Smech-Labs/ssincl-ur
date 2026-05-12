@@ -26,7 +26,7 @@ fn manifest_for_blob(blob: &[u8]) -> Manifest {
             arch: "x86_64".into(),
         },
         payload: PayloadRef {
-            algorithm: "sha256".into(),
+            algorithm: "tar.zst".into(),
             sha256: hex::encode(key),
             size: blob.len() as u64,
         },

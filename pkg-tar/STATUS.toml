@@ -1,86 +1,127 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
-progress_pct = 35
+progress_pct = 80
 last_updated = "2026-05-12"
 notes = """
-2026-05-12: write_bundle implemented; reader still scaffold.
+2026-05-12: Reader + writer both functional; tampering surfaces at
+the appropriate layer per the spec acceptance criteria.
 
-write_bundle now emits a deterministic zstd-compressed tar matching
-the published-repo layout from docs/design/repo.md exactly:
+read_bundle walks the entire zstd-decoded tar once, buffers entry
+bytes in memory, categorizes by path prefix, and runs every
+verification layer that has ground-truth checks available before
+returning a BundleReader. Layers (in order):
 
-  pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta   (canonical bytes)
-  data/<sha[:2]>/<sha[2:4]>/<sha>                    (blob bytes)
-  metadata/{targets,snapshot,timestamp}.json         (passthrough)
+  - outer tar.zst frame integrity (zstd decode + tar walk)
+  - tar entry paths match a known prefix; no duplicates
+  - each pkg-meta parses as a pkg-format Manifest
+  - each TUF role envelope parses as the expected Signed<T>
+  - each blob's SHA-256 matches the hash claimed by its tar path
+  - each manifest's [payload].sha256 resolves to a blob carried
+    in the bundle, and the blob's length matches [payload].size
 
-Tar headers zero mtime/uid/gid/username/groupname/device_major/
-device_minor and entry order is `entries.sort_by(path)` so two
-write_bundle calls on the same Closure + TufSnapshot produce
-byte-identical output. Test pins this:
-deterministic_output_byte_identical_across_writes. zstd level 0
-matches pkg-payload's writer; no per-bundle compression tuning is
-exposed yet.
+Manifest signing chains against the TUF snapshot
+(targets.json/root.json verification) are deliberately NOT checked
+here -- root.json does not travel inside the bundle, so chain
+verification requires an out-of-band trust root and belongs at the
+install-time boundary (pkg-install), not at the unpack-time
+boundary (pkg-tar). This decision is captured at the head of
+src/read.rs.
 
-Validation runs to completion before the first tar byte is emitted
-(out untouched on error). Five rejection paths:
+BundleReader::extract_to_repo writes everything to disk after
+read_bundle has verified it, so the method is pure I/O. Each file
+is staged through a sibling .pkgtar-tmp.<n> and atomically renamed
+onto its final path only after all staged writes have succeeded.
+On I/O failure mid-extract the CleanupGuard's Drop impl unlinks
+all staged tmps. Pinned by cleanup_guard_tests (src-level unit
+tests on CleanupGuard).
 
-  Error::InvalidPayloadSha256Hex { value }
-    Manifest payload.sha256 is not 64 lowercase hex chars.
+Sha256 stays as a [u8; 32] alias; read.rs uses
+hex::decode_to_slice with an .expect on the manifest-derived hex
+because pkg_format::parse has already validated 64-lowercase-hex
+shape (no double-checking).
 
-  Error::MissingBlob { sha256_hex }
-    Manifest references a payload blob that closure.data_blobs does
-    not contain.
+Additive surface beyond the spec:
+  BundleReader::tuf_snapshot(&self) -> &TufSnapshot
+  BundleReader::closure(&self) -> Closure  (heavy clone)
+Both are read-only accessors useful for `pkg info bundle.pkgtar`
+inspection flows. Spec lists manifests() and extract_to_repo() as
+the minimum surface; these are additive and do not narrow it.
 
-  Error::BlobHashMismatch { key_hex, actual_hex }
-    A data_blobs entry's bytes do not hash to its key. Caller
-    controls both sides of the (key, bytes) map so the writer
-    always rechecks -- silent corruption otherwise.
+New read-side Error variants:
+  MissingMetadataFile { name: &'static str }
+  UnknownTarEntry { path }
+  DuplicateTarEntry { path }
+  ManifestParse { path, source: pkg_format::Error }
+  BadBlobPath { path }
+  BlobPathHashMismatch { path, actual_hex }
 
-  Error::BlobSizeMismatch { sha256_hex, expected, actual }
-    Manifest payload.size does not match its referenced blob's
-    length. Size-drift cannot be smuggled into a bundle.
+Reused on the read side: InvalidTufEnvelope, MissingBlob,
+BlobSizeMismatch. The unified Error enum lets pkg-cli match on a
+single type for both directions.
 
-  Error::InvalidTufEnvelope { role, source: pkg_tuf::Error }
-    targets / snapshot / timestamp bytes do not parse as the
-    expected pkg-tuf Signed<T>. role is the role name as a
-    &'static str.
+Tests (45 green total):
+  src/read.rs unit tests (cleanup_guard_tests, 2):
+    drop_without_commit_unlinks_staged_tmps
+    commit_all_disarms_drop
+  tests/read.rs (26): roundtrip; manifests_order; tuf_snapshot
+    accessor; extract_creates_canonical_layout; extract_is_replayable;
+    extract_leaves_no_tmp_files_behind; tamper_blob_bytes;
+    tamper_manifest_toml; tamper_targets/snapshot/timestamp_json;
+    missing_targets/snapshot/timestamp_metadata;
+    unknown_entry_path; pkgs_path_not_ending_in_pkg_meta;
+    duplicate_metadata/pkg_meta/blob_entry; bad_blob_path;
+    blob_path_too_few_components; blob_path_shard_mismatch;
+    blob_path_uppercase_hex; truncated_bundle;
+    manifest_referencing_missing_blob; manifest_payload_size_lying
+  tests/scaffold.rs (4): closure_constructs_with_manifest_and_blob;
+    tuf_snapshot_holds_three_role_envelopes; sha256_is_32_bytes;
+    bundle_reader_method_signatures_locked
+  tests/write.rs (13): unchanged from prior commit
 
-Layer order: closure validation runs before snapshot envelope
-validation -- caller's own closure is typically easier to fix than
-TUF bytes coming from upstream. Pinned by
-closure_validation_runs_before_snapshot_validation.
+Coverage (cargo llvm-cov, isolation build):
+  regions   96.51%  (688 -> 24 missed)   >= 90% gate
+  lines     98.95%  (381 -> 4 missed)    >= 90% gate
+  fns       97.67%  (43 -> 1 missed)
+  read.rs   96.78% regions / 99.62% lines / 100.00% fns
+  write.rs  95.95% regions / 97.48% lines / 93.75% fns
 
-Tests (write.rs, 13 green; scaffold.rs, 5 green; total 18):
-  roundtrip_one_manifest_one_blob
-  entry_order_is_sorted_by_path
-  deterministic_output_byte_identical_across_writes
-  invalid_payload_sha256_hex_rejected
-  missing_blob_rejected
-  blob_hash_mismatch_rejected
-  blob_size_mismatch_rejected
-  invalid_tuf_targets_rejected
-  invalid_tuf_snapshot_rejected
-  invalid_tuf_timestamp_rejected
-  closure_validation_runs_before_snapshot_validation
-  empty_closure_with_valid_snapshot_emits_metadata_only
-  data_blobs_paths_use_two_level_shard
+The handful of remaining uncovered regions are defensive
+write-side hex decode paths (already pre-validated by length +
+ascii_hexdigit) and a CleanupGuard error path inside commit_all
+(I/O failure mid-rename). Acceptable defensive code; not pursued
+further at the cost of test fragility.
 
-dev-dependencies: pkg-tuf (for Signed/Targets/Snapshot/Timestamp
-construction in tests), sha2, tar, zstd, serde_json, tempfile.
+Spec MVP acceptance:
+  [x] Closure-bundling: write_bundle emits a tar.zst containing
+      the closure
+  [x] Bundle extracts cleanly into a fresh repo directory
+  [x] Tampered bundles fail verification at the appropriate
+      layer (TUF envelope shape / manifest TOML / blob SHA-256)
+  [x] Coverage >=90% (96.51% regions)
 
-read_bundle, BundleReader::extract_to_repo, and the corresponding
-NotImplemented scaffold sentinels remain. Implementation order
-deliberate: writer first so reader tests can use writer-produced
-fixtures (instead of byte-fragile golden files committed to the
-repo).
+Not yet done at MVP:
+  Manifest [signature] block verification against pkg-sign keys
+  -- belongs in pkg-install with the trust root, not here
+  Full TUF chain verification (targets binding -> manifest hash)
+  -- same reasoning, needs root.json
+  cargo mutants run -- deferred; gate lives in test-mutation crate
 
-api_stable still false -- pkg-payload and pkg-tuf both cite pkg-tar
-as the consumer whose feedback gates their flip. Now is the time to
-exercise their surfaces; flipping awaits the reader implementation.
+api_stable still false. Path to flipping:
+  - Surface has stopped shifting (post this commit)
+  - pkg-payload's STATUS cites pkg-tar as a consumer feedback gate
+    -- pkg-payload's interfaces consumed: write_payload + the
+    Manifest type re-export are unchanged in this work, so no
+    drift signal upstream
+  - pkg-tuf's STATUS cites pkg-tar similarly; consumed surface
+    is Signed::parse / Signed::to_json_bytes / Targets/Snapshot/
+    Timestamp / Sig / Error, all stable in this work
 
-Cargo.toml still carries the temporary [workspace] block; it drops
-in a separate commit before the isolated commit that adds pkg-tar
-to the root workspace members array.
+Cargo.toml still carries the temporary [workspace] block; the next
+commit drops it and the one after adds pkg-tar to the root
+workspace members array (per the workspace convention in the
+project CLAUDE.md). The reader/writer landing here is the right
+moment to do that -- the public surface is exercised and stable.
 """
 
 [blockers]

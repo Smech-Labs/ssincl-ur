@@ -6,7 +6,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use pkg_tar::{BundleReader, Closure, Error, Sha256, TufSnapshot, read_bundle};
+use pkg_tar::{BundleReader, Closure, Error, Sha256, TufSnapshot};
 
 fn dummy_manifest() -> Manifest {
     Manifest {
@@ -18,7 +18,7 @@ fn dummy_manifest() -> Manifest {
             arch: "x86_64".into(),
         },
         payload: PayloadRef {
-            algorithm: "sha256".into(),
+            algorithm: "tar.zst".into(),
             sha256: "00".repeat(32),
             size: 0,
         },
@@ -75,21 +75,10 @@ fn sha256_is_32_bytes() {
 }
 
 #[test]
-fn read_bundle_returns_not_implemented() {
-    let buf: &[u8] = b"";
-    match read_bundle(Cursor::new(buf)) {
-        Err(Error::NotImplemented(name)) => assert_eq!(name, "read_bundle"),
-        Err(other) => panic!("unexpected error: {other:?}"),
-        Ok(_) => panic!("scaffold read_bundle must not return Ok"),
-    }
-}
-
-#[test]
 fn bundle_reader_method_signatures_locked() {
     // Pin the BundleReader API surface from the spec via fn-pointer
-    // coercions. read_bundle is NotImplemented during scaffold so we
-    // can't construct a real reader yet; once it lands, the signature
-    // pins below remain a cheap regression guard.
+    // coercions. Cheap compile-time regression guard against accidental
+    // signature drift on manifests() / extract_to_repo().
     let _manifests: for<'a> fn(&'a BundleReader<Cursor<Vec<u8>>>) -> &'a [Manifest] =
         BundleReader::<Cursor<Vec<u8>>>::manifests;
     let _extract: fn(&mut BundleReader<Cursor<Vec<u8>>>, &Path) -> Result<(), Error> =
