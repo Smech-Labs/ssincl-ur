@@ -24,7 +24,11 @@ pub struct UpstreamTree {
     pub lua: Option<LuaScript>,
 }
 
-pub fn run(tree: &UpstreamTree, signing_key: Option<&PrivateKey>) -> Result<BuildResult, Error>;
+pub fn run(
+    tree: &UpstreamTree,
+    probes: &[Box<dyn Probe>],
+    signing_key: Option<&PrivateKey>,
+) -> Result<BuildResult, Error>;
 
 pub struct BuildResult {
     pub manifests: Vec<Manifest>,           // one per emitted subpackage
@@ -32,6 +36,28 @@ pub struct BuildResult {
     pub warnings: Vec<Warning>,
 }
 ```
+
+The probe set is a caller-supplied parameter rather than a fixed
+internal registry. autobuilder-core owns the `Probe` trait that the
+Tier 4 `autobuilder-probe-*` crates implement; making autobuilder-
+core depend on each probe crate to materialize a default set would
+invert that dependency direction and create a cycle. The runner
+(`pr-autobuilder-runner`) composes the probe set:
+
+```rust
+let probes: Vec<Box<dyn Probe>> = vec![
+    Box::new(autobuilder_probe_autotools::probe()),
+    Box::new(autobuilder_probe_cmake::probe()),
+    Box::new(autobuilder_probe_meson::probe()),
+    Box::new(autobuilder_probe_cargo::probe()),
+    // ...
+];
+autobuilder_core::run(&tree, &probes, signing_key)?;
+```
+
+Tests in this crate pass small stub probe sets directly, so the
+end-to-end pipeline is exercised without depending on real probe
+crates.
 
 ## Key invariants
 

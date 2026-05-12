@@ -128,7 +128,8 @@ fn run_returns_not_implemented() {
     let tmp = tempdir().unwrap();
     write_minimal_sources(tmp.path());
     let tree = UpstreamTree::load(tmp.path()).unwrap();
-    match run(&tree, None) {
+    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    match run(&tree, &probes, None) {
         Err(Error::NotImplemented) => {}
         other => panic!("expected NotImplemented, got {other:?}"),
     }

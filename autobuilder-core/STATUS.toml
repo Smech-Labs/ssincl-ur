@@ -4,6 +4,37 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 28
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: run() signature widened with explicit `probes` slice.
+
+Spec was:
+    pub fn run(tree: &UpstreamTree, signing_key: Option<&PrivateKey>)
+        -> Result<BuildResult, Error>;
+
+Spec is now:
+    pub fn run(
+        tree: &UpstreamTree,
+        probes: &[Box<dyn Probe>],
+        signing_key: Option<&PrivateKey>,
+    ) -> Result<BuildResult, Error>;
+
+Why: autobuilder-core owns the Probe trait that every Tier 4
+autobuilder-probe-* crate implements. The previous spec implied
+autobuilder-core would build a default probe set internally, which
+would require autobuilder-core to depend on each probe crate --
+inverting the trait-owner / trait-impl dependency direction and
+creating a cycle. The runner (pr-autobuilder-runner) is the
+natural place to compose the probe set; tests pass small stub
+sets directly. Maintainer approved the spec-change-with-code
+sequence in the same commit (\"A it is\").
+
+docs/components/autobuilder-core.md updated in the same commit:
+the signature plus a short rationale block and a usage example
+showing how the runner composes probes from individual crates.
+
+Code change is tiny: pipeline.rs takes the new parameter (unused
+in the stub), tests/scaffold.rs passes an empty Vec at the one
+call site. 68 tests stay green (60 unit + 8 integration).
+
 2026-05-12: Unpack stage landed (tar.{gz,xz,bz2,zst} + zip).
 
 Maintainer choices, recorded so future commits don't relitigate:
