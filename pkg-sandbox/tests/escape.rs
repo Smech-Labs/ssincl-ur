@@ -229,3 +229,60 @@ fn swapon_under_build_is_killed_by_seccomp() {
 fn pivot_root_under_build_is_killed_by_seccomp() {
     probe_dangerous_syscall_must_die("pivot_root");
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn delete_module_under_build_is_killed_by_seccomp() {
+    // delete_module(2) is the companion of init_module/finit_module; without
+    // a pin here a probe-table entry for it could silently drift to allowed.
+    probe_dangerous_syscall_must_die("delete_module");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn syslog_under_build_is_killed_by_seccomp() {
+    // syslog(2) SYSLOG_ACTION_READ_ALL streams the kernel ring buffer to
+    // userspace -- a classic info-leak vector for builds that should not see
+    // anything outside their sandbox. Build does not include it, but pin it
+    // anyway so the no-allow stays kernel-verified.
+    probe_dangerous_syscall_must_die("syslog");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn perf_event_open_under_build_is_killed_by_seccomp() {
+    // perf_event_open(2) is a huge kernel attack surface (long CVE history)
+    // and lets a process sample arbitrary CPU/cache counters across the
+    // system. Sandboxed builds have no business calling it.
+    probe_dangerous_syscall_must_die("perf_event_open");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn userfaultfd_under_build_is_killed_by_seccomp() {
+    // userfaultfd(2) hands a process a fd it can use to handle page faults
+    // in userspace -- a favorite primitive for heap-spray and race-window
+    // exploits. Deny by default.
+    probe_dangerous_syscall_must_die("userfaultfd");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn process_vm_readv_under_build_is_killed_by_seccomp() {
+    // process_vm_readv(2) lets a process read another process's memory
+    // (subject to ptrace_may_access checks). A malicious build step that
+    // shares a pid namespace with siblings could peek at them; deny it
+    // unconditionally.
+    probe_dangerous_syscall_must_die("process_vm_readv");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fsopen_under_build_is_killed_by_seccomp() {
+    // fsopen(2) is the first step of the new mount API (kernel 5.2+),
+    // companion to fsmount/fsconfig/move_mount. mount() is already pinned
+    // (mount_syscall_is_killed_by_seccomp_under_build_profile); the new
+    // API needs its own pin so a build cannot route around mount() via the
+    // newer entry points.
+    probe_dangerous_syscall_must_die("fsopen");
+}
