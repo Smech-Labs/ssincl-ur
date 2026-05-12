@@ -1,9 +1,83 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-12"
+notes = """
+2026-05-12: Crate scaffolded; public surface from
+docs/components/pkg-tar.md locked in.
+
+Public API:
+  read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error>
+  write_bundle<W: Write>(closure: &Closure,
+                         tuf_snapshot: &TufSnapshot,
+                         out: W) -> Result<(), Error>
+  Closure { manifests: Vec<Manifest>, data_blobs: HashMap<Sha256, Vec<u8>> }
+  TufSnapshot { targets: Vec<u8>, snapshot: Vec<u8>, timestamp: Vec<u8> }
+  BundleReader<R: Read>::manifests(&self) -> &[Manifest]
+  BundleReader<R: Read>::extract_to_repo(&mut self, dest: &Path)
+      -> Result<(), Error>
+  Sha256 = [u8; 32]
+  Error::Io(std::io::Error), Error::NotImplemented(&'static str)
+
+read_bundle, write_bundle, and BundleReader::extract_to_repo currently
+return Error::NotImplemented(<name>) -- the read tar walk, manifest
+verification chain against the frozen TUF snapshot, per-blob SHA-256
+check, and the writer's canonical entry-sort + zstd framing land in
+follow-up commits. Manifest accessor and method signatures pinned via
+fn-pointer coercions in tests/scaffold.rs so the surface is a
+compile-time regression guard.
+
+Sha256 is a [u8; 32] type alias rather than a newtype. Rationale:
+pkg-payload already uses [u8; 32] internally and converts at the
+hex-string boundary (PayloadRef::sha256 / FileEntry::Regular::sha256
+are hex strings in pkg-format). A newtype would force a conversion at
+every map-key call site without adding a type-safety win that the raw
+hex strings inside the manifest do not already provide. Reconsider if
+mutation testing finds cases where blob-keys and outer-payload digests
+get mixed up.
+
+TufSnapshot holds the three role envelopes (targets / snapshot /
+timestamp) as already-signed JSON bytes rather than parsed pkg-tuf
+Signed<T> values. Rationale: the bundle ships the bytes verbatim
+under metadata/, and re-canonicalizing them on write would risk byte
+drift vs. the originating repo. Verification happens at read time
+through pkg-tuf's existing Signed::parse + verify_role pipeline.
+root.json is deliberately not in TufSnapshot: trust roots travel out
+of band, per docs/design/format.md.
+
+Cargo.toml carries a temporary [workspace] / [workspace.package] /
+[workspace.dependencies] trio so the crate builds in isolation; the
+trio mirrors the keys that pkg-format, pkg-payload, pkg-tuf, and
+pkg-sign inherit from the root workspace. The trio drops in a
+separate commit immediately before the isolated commit that adds
+pkg-tar to the root workspace members array.
+
+Tests (6 green, isolation build):
+  closure_constructs_with_manifest_and_blob
+  tuf_snapshot_holds_three_role_envelopes
+  sha256_is_32_bytes
+  read_bundle_returns_not_implemented
+  write_bundle_returns_not_implemented
+  bundle_reader_method_signatures_locked
+
+api_stable = false. Three upstream-dependency caveats to clear before
+flipping:
+  - pkg-format is api_stable = true (2026-05-10).
+  - pkg-payload is api_stable = false at 92% mvp; explicit blocker
+    cite: \"api_stable flip pending real consumer feedback (pkg-tar,
+    pkg-install)\". pkg-tar is one of those consumers.
+  - pkg-tuf is api_stable = false at 95% mvp with the same explicit
+    consumer-feedback hold.
+We are the consumer the upstream crates are waiting on. Surfacing
+real read/write pipeline feedback through this crate is the path to
+flipping all three.
+
+Blockers: none for scaffolding. Implementation will pull in zstd's
+encoder/decoder behind the tar layer and consume pkg-payload's
+extraction helpers for the data/ tree; no per-file SHA-256 logic is
+duplicated locally.
+"""
 
 [blockers]
 internal = []
