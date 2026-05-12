@@ -1,0 +1,33 @@
+[package]
+name = "autobuilder-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Autobuilder pipeline orchestrator: fetch -> verify -> unpack -> patch -> probe -> build -> classify -> emit signed manifests. Owns the Probe trait that autobuilder-probe-* crates implement."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+pkg-build = { path = "../pkg-build" }
+pkg-lua = { path = "../pkg-lua" }
+autobuilder-classify = { path = "../autobuilder-classify" }
+autobuilder-license = { path = "../autobuilder-license" }
+autobuilder-patch = { path = "../autobuilder-patch" }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"

@@ -1,10 +1,89 @@
-phase = "design"
+phase = "scaffolding"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-12"
+notes = """
+2026-05-12: Crate scaffolded.
+
+Public surface fixed so Tier 4 probe crates and downstream consumers
+(pr-autobuilder-runner, signing-farm-controller, upstream-watcher,
+submission-ui) can compile against it while pipeline stages land
+incrementally:
+
+  - UpstreamTree + LuaScript + UpstreamTree::load(root)
+  - SourcesToml + Source + parse_sources / parse_sources_str
+  - OverridesToml + parse_overrides / parse_overrides_str
+    (extra_requires / extra_conflicts / extra_env / classify.prepend;
+     classify rules use autobuilder_classify::{Rule, Target, Pattern})
+  - Probe trait + PathPattern + BuildEnv (the Tier 4 gate)
+  - run(tree, signing_key) -> Result<BuildResult, Error>;
+    currently returns Error::NotImplemented
+  - BuildResult { manifests, payloads, warnings } + Warning
+  - PrivateKey placeholder (re-exports from pkg-sign once that crate
+    exposes its private-key type)
+  - Error enum: Read / Parse / TreeMissingRequired / Sources* /
+    OverridesEnvKey* / OverridesClassify* / Patches / NotImplemented
+
+Dependencies wired through path = \"../<crate>\":
+  pkg-format, pkg-build, pkg-lua, autobuilder-classify,
+  autobuilder-license, autobuilder-patch. All six dependency
+  STATUS.toml files reviewed at scaffold time:
+    pkg-format       phase=implementing, api_stable=true
+    pkg-build        phase=mvp,          api_stable=true
+    pkg-lua          phase=stable,       api_stable=true
+    autobuilder-classify  phase=mvp,     api_stable=false (will flip
+                                          after first integration here)
+    autobuilder-license   phase=mvp,     api_stable=false (same)
+    autobuilder-patch     phase=mvp,     api_stable=false (same)
+
+Tests (30 total, all green via cargo test --manifest-path):
+  src/sources.rs   (11 unit) -- single/multi parse, order, empty,
+                                duplicate name, empty name, non-http
+                                url, short/uppercase sha, absolute /
+                                parent-traversal unpack_to, unknown key
+  src/overrides.rs (11 unit) -- empty, deps section, env parse,
+                                env key with '=', empty env key,
+                                duplicate env key, classify prepend
+                                fixed + locale targets, empty pattern,
+                                empty target, unknown top-level key
+  tests/scaffold.rs (8) -- load minimal tree / with overrides / with
+                           patches series / with overrides.lua /
+                           missing sources.toml rejected / run() ->
+                           NotImplemented / BuildResult::default empty
+                           / Probe trait object-safe and usable
+                           (NoopProbe pins the trait shape)
+
+Stages still to implement (each in its own commit per workspace
+conventions):
+  - fetch + sha256 verify (sources -> on-disk archive cache)
+  - unpack (tar/zstd via pkg-tar? or local; tbd at implementation
+    time; probably reuse pkg-payload extraction primitives)
+  - patch dispatcher wrapping autobuilder-patch::apply_stage for the
+    three stages, called at the right points in the pipeline
+  - probe dispatcher: every probe runs, owned_files() overlap check
+    (cross-probe), overrides.classify resolution
+  - build phase via pkg-build::run on each probe's BuildPlan into a
+    shared staging tree
+  - classify pass via autobuilder-classify::from_overrides +
+    Classifier::classify on the staging tree
+  - license discovery via autobuilder-license::detect aggregated
+    across subpackages
+  - manifest emission via pkg-format::canonical_bytes per subpackage
+  - signature pass via pkg-sign (gated on pkg-sign's API surface
+    landing; PrivateKey is a placeholder today)
+
+Workspace-join sequencing per the BDFL convention: this crate's
+Cargo.toml carries a temporary [workspace] block so it builds in
+isolation; that block is removed in a separate commit immediately
+before the single isolated commit that adds the crate's directory
+to the root workspace members array. Until then, no other agent's
+clone sees this crate.
+"""
 
 [blockers]
-internal = []
+internal = [
+    "pkg-sign (PrivateKey placeholder; need pkg-sign to expose its private-key type before the signature pass can land)",
+    "pkg-tar or equivalent (unpack stage will reuse tar+zstd extraction; deferring choice until the unpack stage lands)",
+]
 external = []

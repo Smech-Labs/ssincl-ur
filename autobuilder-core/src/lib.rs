@@ -1,0 +1,31 @@
+#![forbid(unsafe_code)]
+//! Autobuilder pipeline orchestrator for urlinux.
+//!
+//! Reads a per-upstream git tree (`sources.toml`, `overrides.toml`,
+//! `patches/`, optional `overrides.lua`), runs the
+//! fetch -> verify -> unpack -> patch -> probe -> build -> classify
+//! -> emit pipeline, and returns signed `pkg-meta` manifests + their
+//! `pkg-data` payloads.
+//!
+//! Status: scaffold. Public types and the `Probe` trait are fixed so
+//! downstream consumers (autobuilder-probe-* crates, the runner, the
+//! signing farm controller) can compile against them; `run()` itself
+//! returns `Error::NotImplemented` until each pipeline stage lands.
+//!
+//! Authoritative spec: `docs/components/autobuilder-core.md`.
+
+mod error;
+mod overrides;
+mod pipeline;
+mod probe;
+mod result;
+mod sources;
+mod tree;
+
+pub use error::Error;
+pub use overrides::{OverridesToml, parse_overrides, parse_overrides_str};
+pub use pipeline::{PrivateKey, run};
+pub use probe::{BuildEnv, PathPattern, Probe};
+pub use result::{BuildResult, Warning};
+pub use sources::{Source, SourcesToml, parse_sources, parse_sources_str};
+pub use tree::{LuaScript, UpstreamTree};

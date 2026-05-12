@@ -1,0 +1,278 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use autobuilder_classify::{ClassifyOverrides, Pattern, Rule, Target};
+use serde::Deserialize;
+
+use crate::error::Error;
+
+/// `overrides.toml` -- per-upstream deltas the autobuilder applies on
+/// top of probe defaults.
+///
+/// Intentionally narrow at MVP: extra deps and conflicts, extra build
+/// env, classify rule prepends. Phase overrides (manual command
+/// substitutions) will appear when a concrete upstream needs them --
+/// they are not in this struct yet by design.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverridesToml {
+    pub extra_requires: Vec<String>,
+    pub extra_conflicts: Vec<String>,
+    pub extra_env: Vec<(String, String)>,
+    pub classify: ClassifyOverrides,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawOverridesToml {
+    #[serde(default)]
+    deps: RawDeps,
+    #[serde(default)]
+    env: Vec<RawEnv>,
+    #[serde(default)]
+    classify: RawClassify,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDeps {
+    #[serde(default)]
+    extra_requires: Vec<String>,
+    #[serde(default)]
+    extra_conflicts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEnv {
+    key: String,
+    value: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawClassify {
+    #[serde(default)]
+    prepend: Vec<RawClassifyRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClassifyRule {
+    pattern: String,
+    target: String,
+    #[serde(default)]
+    locale: bool,
+}
+
+pub fn parse_overrides(path: &Path) -> Result<OverridesToml, Error> {
+    let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_overrides_str(&text).map_err(|e| attach_path(e, path))
+}
+
+fn attach_path(e: Error, path: &Path) -> Error {
+    match e {
+        Error::Parse { source, .. } => Error::Parse {
+            path: path.to_path_buf(),
+            source,
+        },
+        other => other,
+    }
+}
+
+pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
+    let raw: RawOverridesToml = toml::from_str(text).map_err(|source| Error::Parse {
+        path: PathBuf::from("overrides.toml"),
+        source,
+    })?;
+
+    let mut seen_env: BTreeSet<String> = BTreeSet::new();
+    let mut extra_env = Vec::with_capacity(raw.env.len());
+    for e in raw.env {
+        if e.key.is_empty() || e.key.contains('=') || e.key.contains('\0') {
+            return Err(Error::OverridesEnvKeyInvalid { key: e.key });
+        }
+        if !seen_env.insert(e.key.clone()) {
+            return Err(Error::OverridesEnvDuplicate { key: e.key });
+        }
+        extra_env.push((e.key, e.value));
+    }
+
+    let mut prepend = Vec::with_capacity(raw.classify.prepend.len());
+    for r in raw.classify.prepend {
+        if r.pattern.is_empty() {
+            return Err(Error::OverridesClassifyPatternEmpty);
+        }
+        if r.target.is_empty() {
+            return Err(Error::OverridesClassifyTargetEmpty);
+        }
+        let target = if r.locale {
+            Target::Locale(r.target)
+        } else {
+            Target::Fixed(r.target)
+        };
+        prepend.push(Rule {
+            pattern: Pattern::compile(&r.pattern),
+            target,
+        });
+    }
+
+    Ok(OverridesToml {
+        extra_requires: raw.deps.extra_requires,
+        extra_conflicts: raw.deps.extra_conflicts,
+        extra_env,
+        classify: ClassifyOverrides { prepend },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_overrides_parses() {
+        let o = parse_overrides_str("").unwrap();
+        assert!(o.extra_requires.is_empty());
+        assert!(o.extra_conflicts.is_empty());
+        assert!(o.extra_env.is_empty());
+        assert!(o.classify.prepend.is_empty());
+    }
+
+    #[test]
+    fn deps_section_parses() {
+        let text = r#"
+[deps]
+extra_requires = ["libfoo", "libbar"]
+extra_conflicts = ["legacy-foo"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.extra_requires, vec!["libfoo".to_string(), "libbar".into()]);
+        assert_eq!(o.extra_conflicts, vec!["legacy-foo".to_string()]);
+    }
+
+    #[test]
+    fn env_entries_parse() {
+        let text = r#"
+[[env]]
+key = "CFLAGS"
+value = "-O2 -g"
+
+[[env]]
+key = "EXTRA"
+value = "1"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.extra_env.len(), 2);
+        assert_eq!(o.extra_env[0], ("CFLAGS".into(), "-O2 -g".into()));
+    }
+
+    #[test]
+    fn env_key_with_equals_rejected() {
+        let text = r#"
+[[env]]
+key = "A=B"
+value = "x"
+"#;
+        match parse_overrides_str(text) {
+            Err(Error::OverridesEnvKeyInvalid { key }) => assert_eq!(key, "A=B"),
+            other => panic!("expected env key invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn env_key_empty_rejected() {
+        let text = r#"
+[[env]]
+key = ""
+value = "x"
+"#;
+        match parse_overrides_str(text) {
+            Err(Error::OverridesEnvKeyInvalid { key }) => assert!(key.is_empty()),
+            other => panic!("expected env key invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_env_key_rejected() {
+        let text = r#"
+[[env]]
+key = "A"
+value = "1"
+
+[[env]]
+key = "A"
+value = "2"
+"#;
+        match parse_overrides_str(text) {
+            Err(Error::OverridesEnvDuplicate { key }) => assert_eq!(key, "A"),
+            other => panic!("expected env duplicate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_prepend_parses() {
+        let text = r#"
+[[classify.prepend]]
+pattern = "/opt/foo/**"
+target = "main"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.classify.prepend.len(), 1);
+        match &o.classify.prepend[0].target {
+            Target::Fixed(t) => assert_eq!(t, "main"),
+            Target::Locale(_) => panic!("expected fixed target"),
+        }
+    }
+
+    #[test]
+    fn classify_locale_target_parses() {
+        let text = r#"
+[[classify.prepend]]
+pattern = "/usr/share/translations/<L>/**"
+target = "lang"
+locale = true
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        match &o.classify.prepend[0].target {
+            Target::Locale(t) => assert_eq!(t, "lang"),
+            Target::Fixed(_) => panic!("expected locale target"),
+        }
+    }
+
+    #[test]
+    fn classify_empty_pattern_rejected() {
+        let text = r#"
+[[classify.prepend]]
+pattern = ""
+target = "main"
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesClassifyPatternEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_empty_target_rejected() {
+        let text = r#"
+[[classify.prepend]]
+pattern = "/x/**"
+target = ""
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesClassifyTargetEmpty)
+        ));
+    }
+
+    #[test]
+    fn unknown_top_level_key_rejected() {
+        let text = r#"
+[mystery]
+x = 1
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
+    }
+}

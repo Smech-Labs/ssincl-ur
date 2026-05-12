@@ -1,0 +1,64 @@
+use std::io;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("parse {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("upstream tree {root}: required file {path} not found")]
+    TreeMissingRequired { root: PathBuf, path: PathBuf },
+
+    #[error("sources.toml: at least one [[source]] entry is required")]
+    SourcesEmpty,
+
+    #[error("sources.toml: source name {name:?} is duplicated")]
+    SourcesDuplicateName { name: String },
+
+    #[error("sources.toml: source name must be non-empty")]
+    SourcesNameEmpty,
+
+    #[error("sources.toml: source {name:?} url must be a non-empty http(s) URL")]
+    SourcesUrlInvalid { name: String },
+
+    #[error(
+        "sources.toml: source {name:?} sha256 must be 64 lowercase hex characters"
+    )]
+    SourcesShaInvalid { name: String },
+
+    #[error(
+        "sources.toml: source {name:?} unpack_to {path:?} must be a relative path with no parent components"
+    )]
+    SourcesUnpackToInvalid { name: String, path: String },
+
+    #[error("overrides.toml: env key {key:?} contains '=' or NUL")]
+    OverridesEnvKeyInvalid { key: String },
+
+    #[error("overrides.toml: env key {key:?} appears more than once")]
+    OverridesEnvDuplicate { key: String },
+
+    #[error("overrides.toml: classify rule pattern is empty")]
+    OverridesClassifyPatternEmpty,
+
+    #[error("overrides.toml: classify rule target is empty")]
+    OverridesClassifyTargetEmpty,
+
+    #[error("patches: {0}")]
+    Patches(#[from] autobuilder_patch::Error),
+
+    #[error("autobuilder pipeline run() not yet implemented")]
+    NotImplemented,
+}
