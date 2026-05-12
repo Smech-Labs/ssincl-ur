@@ -569,15 +569,23 @@ fn expect_staged_hello(out: &pkg_build::BuildOutput) {
 // Each of the four MVP fixtures below drives a real build-system end-to-end
 // through the sandbox.
 //
-//   - autotools: still #[ignore]'d. The early autom4te splice gap closed
+//   - autotools: still #[ignore]'d. Two earlier gaps closed
 //     (pkg-sandbox 20024ae added splice/flock/fsync/fchmodat2/setpgid/
-//     rt_sigpending) and the fixture now runs autoreconf and `./configure`
-//     to completion, but config.status's `eval sed ... | awk -f subs.awk
-//     > Makefile` pipeline still dies with SIGSYS: GNU awk 5.3 calls
-//     getgroups(2) twice on startup (to populate PROCINFO["groups"]) and
-//     getgroups is not in MINIMAL or BUILD_EXTRA. Probe outside the
-//     sandbox: `strace /usr/bin/awk '{print}' < in > out` -- only unusual
-//     syscalls are `getgroups(0, NULL) = 7` and `getgroups(7, [...])`.
+//     rt_sigpending for autom4te + configure; pkg-sandbox getgroups
+//     widening closed gawk's PROCINFO["groups"] startup in
+//     config.status). The fixture now runs autoreconf, ./configure,
+//     and config.status to completion -- a real Makefile is generated
+//     -- but `make` then dies in the build phase. Bisected via
+//     `strace -f -c make` outside the sandbox: the only syscall in
+//     the trace that is not in MINIMAL or BUILD_EXTRA is `renameat(2)`
+//     (count: 1), which coreutils mv from glibc 2.40 emits for
+//     same-filesystem renames. Automake's recipe is
+//     `gcc ... -MD -MF .deps/main.Tpo -c -o main.o main.c` followed by
+//     `mv -f .deps/main.Tpo .deps/main.Po` -- the mv hits renameat and
+//     dies with SIGSYS; make reports `*** [Makefile:377: main.o] Bad
+//     system call`. BUILD_EXTRA lists renameat2 (the flags-taking form
+//     introduced in 3.15) but not renameat -- one-line addition closes
+//     the last MVP-fixture blocker.
 //   - cmake: now passes after pkg-sandbox b5d4beb allowed the io_uring
 //     trio in Build.
 //   - meson: now passes after pkg-sandbox 20024ae widened Build for the
@@ -588,7 +596,7 @@ fn expect_staged_hello(out: &pkg_build::BuildOutput) {
 //     which is a separate operational concern (and not a pkg-sandbox bug).
 
 #[test]
-#[ignore = "blocked on pkg-sandbox: getgroups(2) missing from SyscallProfile::Build (gawk calls it on startup; autotools config.status pipes sed | awk > Makefile)"]
+#[ignore = "blocked on pkg-sandbox: renameat(2) missing from SyscallProfile::Build (coreutils mv emits the older renameat; automake recipe runs `mv -f .deps/main.Tpo .deps/main.Po` after every cc -c)"]
 fn autotools_configure_build_install_pipeline() {
     skip_unless_userns!();
     if !require_bins(&[
