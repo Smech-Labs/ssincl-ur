@@ -650,6 +650,105 @@ fn autotools_configure_build_install_pipeline() {
     expect_staged_hello(&out);
 }
 
+// N=3 reproducibility gate over the autotools fixture. Acceptance
+// criterion in docs/components/pkg-build.md says the four build-system
+// fixtures must build "reproducibly"; the other repro gates in this
+// file (reproducibility_gate_n_3_with_explicit_umask, back_to_back_*)
+// only exercise shell-only Install phases, not a real toolchain. This
+// one drives autoreconf -> configure -> make -> make install three
+// times from independently-tempdir'd source trees and asserts
+// BuildOutput::files_hash matches byte-for-byte across all three runs.
+//
+// CFLAGS=-O2 (no -g) is set explicitly. automake's default is -g -O2,
+// which would embed DWARF entries naming the source_tree path -- and
+// each run uses a fresh tempdir, so the paths differ between runs and
+// the binary would too. -O2 alone drops DWARF entirely; no path leak.
+// ld's --build-id is content-derived (sha1 of code) and is therefore
+// deterministic for deterministic input.
+#[test]
+fn autotools_reproducibility_gate_n_3() {
+    skip_unless_userns!();
+    if !require_bins(&[
+        "/usr/bin/autoreconf",
+        "/usr/bin/automake",
+        "/usr/bin/make",
+        "/usr/bin/cc",
+        "/usr/bin/sh",
+    ]) {
+        return;
+    }
+
+    fn run_once() -> pkg_build::BuildOutput {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source_tree = dir.path().join("src");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&source_tree).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(
+            source_tree.join("configure.ac"),
+            "AC_INIT([hello], [1.0])\n\
+             AM_INIT_AUTOMAKE([foreign -Wno-portability])\n\
+             AC_PROG_CC\n\
+             AC_CONFIG_FILES([Makefile])\n\
+             AC_OUTPUT\n",
+        )
+        .unwrap();
+        std::fs::write(
+            source_tree.join("Makefile.am"),
+            "bin_PROGRAMS = hello\nhello_SOURCES = main.c\n",
+        )
+        .unwrap();
+        std::fs::write(
+            source_tree.join("main.c"),
+            "int main(void) { return 0; }\n",
+        )
+        .unwrap();
+        let plan = BuildPlan {
+            source_tree,
+            phases: vec![
+                Phase::Configure(Command::new("/usr/bin/autoreconf").arg("-fi")),
+                Phase::Configure(Command::new("/usr/bin/sh").arg("-c").arg(
+                    "CFLAGS=-O2 ./configure --prefix=/usr",
+                )),
+                Phase::Build(Command::new("/usr/bin/make")),
+                Phase::Install(Command::new("/usr/bin/make").arg("install")),
+            ],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            net: NetMode::None,
+        };
+        let out = run(plan, &staging).unwrap_or_else(|e| {
+            panic!("autotools repro run failed: {e:?}");
+        });
+        std::mem::forget(dir);
+        out
+    }
+
+    let a = run_once();
+    let b = run_once();
+    let c = run_once();
+
+    let ah = a.files_hash();
+    let bh = b.files_hash();
+    let ch = c.files_hash();
+    let hex = |h: &[u8; 32]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(
+        ah,
+        bh,
+        "files_hash drift between runs 1 and 2: {} vs {}",
+        hex(&ah),
+        hex(&bh),
+    );
+    assert_eq!(
+        bh,
+        ch,
+        "files_hash drift between runs 2 and 3: {} vs {}",
+        hex(&bh),
+        hex(&ch),
+    );
+
+    expect_staged_hello(&a);
+}
+
 #[test]
 fn cmake_configure_build_install_pipeline() {
     skip_unless_userns!();

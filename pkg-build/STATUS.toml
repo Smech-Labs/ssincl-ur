@@ -4,6 +4,22 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-12"
 notes = """
+2026-05-12: autotools_reproducibility_gate_n_3 added. Runs the
+full autoreconf -> configure -> make -> make install pipeline
+three times from independently-tempdir'd source trees and asserts
+BuildOutput::files_hash matches byte-for-byte across all three.
+Sets CFLAGS=-O2 explicitly on the configure invocation (overriding
+automake's default `-g -O2`) so DWARF debug info -- which would
+embed each run's distinct source_tree path -- is not emitted; ld's
+--build-id is content-derived sha1 and is reproducible for
+reproducible input. This is the first repro gate that exercises a
+real toolchain end-to-end; existing repro gates
+(reproducibility_gate_n_3_with_explicit_umask, back_to_back_*)
+covered shell-only Install phases. Strengthens MVP acceptance
+criterion #1 (\"Builds simple autotools/cmake/meson/cargo packages
+reproducibly\") from \"builds them\" to \"builds them and proves
+byte-reproducibility under N=3 across distinct source-tree paths.\"
+
 2026-05-12: autotools MVP fixture un-ignored, now green. pkg-sandbox
 closed the renameat(2) gap (coreutils mv in automake's `mv -f
 .deps/X.Tpo .deps/X.Po` recipe step). The configure invocation in
@@ -97,7 +113,7 @@ Phase::Lua continues to run in-process via pkg-lua's LuaSandbox
 open_safe_stdlib() opening base/coroutine/math/string/table/utf8
 and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
 
-Tests: 53 unit + 18 real-kernel integration green, 1 #[ignore]
+Tests: 53 unit + 19 real-kernel integration green, 1 #[ignore]
 (cargo MVP fixture behind /usr/bin/cargo absence). Coverage holds
 at 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
 """
