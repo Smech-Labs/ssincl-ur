@@ -1100,6 +1100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-repro"
+version = "0.0.0"
+dependencies = [
+ "pkg-build",
+ "pkg-format",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "test-vm"
 version = "0.0.0"
 dependencies = [
