@@ -195,6 +195,9 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "copy_file_range" => libc::SYS_copy_file_range,
         "sendfile" => libc::SYS_sendfile,
         "splice" => libc::SYS_splice,
+        "io_uring_setup" => libc::SYS_io_uring_setup,
+        "io_uring_enter" => libc::SYS_io_uring_enter,
+        "io_uring_register" => libc::SYS_io_uring_register,
         "fsetxattr" => libc::SYS_fsetxattr,
         "fgetxattr" => libc::SYS_fgetxattr,
         "flistxattr" => libc::SYS_flistxattr,
@@ -390,6 +393,19 @@ const BUILD_EXTRA: &[&str] = &[
     "socket", "socketpair", "connect", "bind", "listen", "accept4",
     "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",
     "sendto", "recvfrom", "sendmsg", "recvmsg",
+
+    // io_uring trio. cmake 3.31 calls io_uring_setup + io_uring_enter
+    // directly during configure/build/install and has no clean fallback
+    // path -- denying these kills the cmake fixture with SIGSYS. Trade-off
+    // accepted by the maintainer: SQE operations dispatch through the ring
+    // rather than per-syscall entry points, so allowing the trio punctures
+    // per-syscall filtering of I/O ops (Build already permits the same set
+    // of operations via direct syscall paths, so the marginal escape surface
+    // is small). Landlock and the network namespace continue to gate file
+    // and network access regardless of dispatch path. Kernel attack surface
+    // does broaden (io_uring CVE history); that risk is acceptable for the
+    // hermetic upstream-source build threat model that Build targets.
+    "io_uring_setup", "io_uring_enter", "io_uring_register",
     #[cfg(target_arch = "x86_64")] "epoll_create",
     #[cfg(target_arch = "x86_64")] "epoll_wait",
     #[cfg(target_arch = "x86_64")] "eventfd",

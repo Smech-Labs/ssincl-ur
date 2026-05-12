@@ -218,6 +218,46 @@ fn build_profile_allows_splice_so_grep_pipe_to_devnull_survives() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
+    // cmake 3.31 calls io_uring_setup directly during configure/build/install
+    // and has no clean fallback when it fails -- without this, cmake --version
+    // dies with SIGSYS before printing anything. The probe invokes setup with
+    // zeroed args, which the kernel rejects with EINVAL (entries=0); the test
+    // only verifies that the syscall reaches the kernel rather than being
+    // killed by seccomp. Pins this defense-in-depth carve-out against future
+    // accidental removal.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("io_uring_setup")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=io_uring_setup"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let io_uring_setup through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "io_uring_setup must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
 #[test]
 fn duplicate_names_in_custom_are_deduplicated() {
     // Repeating a name must compile fine -- the kernel allowlist is a set,
