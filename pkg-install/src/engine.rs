@@ -343,7 +343,7 @@ fn state_view_from(state: &State) -> StateView {
 
 /// Walk the closure and emit one `FetchSpec` per Selected that needs
 /// bytes (installs and the new side of upgrades). Removals don't fetch.
-fn derive_fetches(repo: &RepoIndex, closure: &Closure) -> Vec<FetchSpec> {
+pub(crate) fn derive_fetches(repo: &RepoIndex, closure: &Closure) -> Vec<FetchSpec> {
     let mut fetches = Vec::with_capacity(closure.install.len() + closure.upgrade.len());
     for sel in &closure.install {
         if let Some(spec) = fetch_for(repo, sel) {
@@ -368,7 +368,7 @@ fn fetch_for(repo: &RepoIndex, selected: &Selected) -> Option<FetchSpec> {
     })
 }
 
-fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {
+pub(crate) fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {
     let mut total: u64 = 0;
     for sel in &closure.install {
         if let Some(m) = repo_manifest(repo, sel) {

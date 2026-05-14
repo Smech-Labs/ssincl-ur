@@ -44,6 +44,18 @@ pub struct Plan {
     pub estimated_disk: u64,
 }
 
+impl Plan {
+    /// Build a Plan from a pre-resolved Closure without re-running
+    /// resolution. fetches and estimated_disk are derived from the
+    /// closure against `repo`; gc_checks is left empty (the scanner
+    /// needs a live State which this constructor does not take).
+    ///
+    /// Intended consumer: the composition backends. compose-core
+    /// hands them a Closure, not Goals; re-resolving would risk
+    /// drift and invalidate compose-core's signature verification.
+    pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Plan;
+}
+
 #[derive(Default)]
 pub struct ApplyOptions {
     /// Override `Plan.gc_checks` -- proceed even if the GC scan

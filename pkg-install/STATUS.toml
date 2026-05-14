@@ -2,8 +2,51 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-05-11"
+last_updated = "2026-05-14"
 notes = """
+2026-05-14: Plan::from_closure added per maintainer-approved
+compose-fhs ask. Closure-side constructor that lets composition
+backends build a Plan without re-resolving (re-resolution could
+drift and would invalidate compose-core's already-performed
+signature verification; load-bearing for the buildroot case where
+the closure is pinned at recipe-build time).
+
+  pub fn Plan::from_closure(repo: &RepoIndex,
+                            closure: Closure) -> Plan
+
+fetches and estimated_disk derive from the closure via the same
+helpers Engine::plan uses (derive_fetches, sum_install_bytes --
+now pub(crate) so plan.rs can call them); gc_checks is left empty
+by contract -- the scanner needs a live State which this
+constructor does not take. Callers that need pre-flight blocker
+reporting on a closure-side plan must compute it separately.
+
+Test additions (tests/plan_from_closure.rs, 6 tests, all green):
+  empty_closure_yields_empty_plan
+  install_closure_derives_one_fetch_per_selected
+  upgrade_new_side_appears_in_fetches      (upgrade.new fetches;
+                                            upgrade.old does not)
+  removes_do_not_appear_in_fetches
+  gc_checks_always_empty_on_closure_constructor
+  selected_missing_from_repo_is_silently_skipped_in_fetches
+                                           (matches existing
+                                            fetch_for() Option
+                                            behavior; ManifestMissing
+                                            surfaces later at apply)
+
+Doc: docs/components/pkg-install.md grew a 12-line impl Plan
+block on the public-API summary. Spec and code agree.
+
+Total tests: 38 across 7 suites (was 33 across 6); plan_from_closure
+is the new suite.
+
+api_stable stays false. ApplyOptions may still sprout more knobs
+(skip_triggers, etc.) before locking; the next likely addition is
+a skip_triggers flag once compose-fhs starts driving buildroot-mode
+materialization (triggers must not fire against a buildroot tmpdir).
+
+---
+
 2026-05-11: coverage + mutation gates measured locally. Both met.
 
 cargo llvm-cov -p pkg-install --ignore-filename-regex 'bin/crash_helper'
