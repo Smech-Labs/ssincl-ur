@@ -16,12 +16,29 @@ The FHS-install backend. Materializes a closure of packages onto a live filesyst
 ## Public API surface (planned)
 
 ```rust
-pub struct FhsComposer { /* state, install engine */ }
+pub struct FhsComposer<'r, 's> { /* state_root, target_root, repo, store */ }
 
-pub fn open(state_root: &Path) -> Result<FhsComposer, Error>;
+// System install: target_root = "/"
+pub fn open<'r, 's>(
+    state_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<FhsComposer<'r, 's>, Error>;
 
-impl Composer for FhsComposer { /* delegates to pkg-install */ }
+// Buildroot or any other target: parameterized target_root.
+pub fn open_at<'r, 's>(
+    state_root: &Path,
+    target_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<FhsComposer<'r, 's>, Error>;
+
+impl<'r, 's> Composer for FhsComposer<'r, 's> { /* delegates to pkg-install */ }
 ```
+
+`open(state_root, repo, store)` is equivalent to `open_at(state_root, Path::new("/"), repo, store)`.
+
+`repo` and `store` mirror `pkg_install::open`'s parameters because the FHS backend delegates the install pipeline (plan, fetch, extract, commit, triggers) to `pkg_install::Engine`. Threading the same seam keeps this crate "the thin Composer-trait wrapper" the purpose section calls for, rather than duplicating pkg-install's orchestration.
 
 ## Key invariants
 
