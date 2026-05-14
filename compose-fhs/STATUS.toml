@@ -1,99 +1,106 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 10
+progress_pct = 15
 last_updated = "2026-05-14"
 notes = """
-2026-05-14: Scaffold landed. Crate compiles in the workspace; 5
-scaffold tests green.
+2026-05-14 (2): Constructors extended per maintainer-approved
+option A. open / open_at now take &RepoIndex + &dyn PayloadStore,
+mirroring pkg_install::open. FhsComposer is now lifetime-
+parameterised as FhsComposer<'r, 's>; doc edit landed in the same
+patch series (docs/components/compose-fhs.md). Spec and code agree
+again.
 
-Public surface (matches docs/components/compose-fhs.md):
+Public surface (matches the revised spec):
 
-  pub struct FhsComposer { state_root, target_root }
-  pub fn FhsComposer::open(state_root)        -> Result<Self, Error>
-  pub fn FhsComposer::open_at(state_root,
-                              target_root)    -> Result<Self, Error>
-  impl Composer for FhsComposer { ... }       // bodies stubbed
+  pub struct FhsComposer<'r, 's> { state_root, target_root, repo, store }
+  pub fn FhsComposer::open(state_root, repo, store)
+                                              -> Result<Self, Error>
+  pub fn FhsComposer::open_at(state_root, target_root, repo, store)
+                                              -> Result<Self, Error>
+  impl<'r, 's> Composer for FhsComposer<'r, 's> { ... }
   pub const DEFAULT_MODE: TriggerMode = Online;
 
-Accessor sugar: state_root(), target_root(), is_online()
-(target_root == \"/\"). Used in tests to assert constructor capture
-and the online-vs-buildroot distinction the spec invariants hinge on.
+Re-exports (caller-convenience): RepoIndex (from pkg-resolve),
+PayloadStore (from pkg-install). Accessors: state_root(),
+target_root(), is_online(), plus doc(hidden) repo() / store() so
+tests can assert constructor capture by pointer identity.
 
-Trait method status:
+Trait method status (unchanged from chunk 1):
 
   write_files    -> Error::NotImplemented(\"write_files\")
   apply_drops    -> Error::NotImplemented(\"apply_drops\")
   run_triggers   -> Ok(TriggerResults::default())
-                    (Online + pkg-install owns the live run; buildroot
-                     skips triggers entirely. The empty-default shape
-                     is the right scaffold answer; only the actual
-                     dispatch is unwritten.)
+                    (placeholder; correct shape for both online
+                     defer-to-pkg-install and buildroot-skip cases)
   finalize       -> Error::NotImplemented(\"finalize\")
 
-Design fork to surface before the next chunk: the spec's
-open(state_root) / open_at(state_root, target_root) signatures don't
-include a RepoIndex or PayloadStore, but pkg-install::Engine::open
-requires both. Three options:
+Next blocker -- surface to maintainer before chunk 3:
 
-  A. Extend the constructors:
-       open_at<'r,'s>(state_root, target_root,
-                      repo: &'r RepoIndex,
-                      store: &'s dyn PayloadStore)
-                      -> Result<FhsComposer<'r,'s>, Error>
-     Cleanest mapping to the underlying engine; surfaces the seam
-     pkg-install already exposes. Cost: docs/components/compose-fhs.md
-     spec signatures need a minor revision.
+  pkg-install's apply path takes a Plan, and Plan is constructed
+  by Engine::plan(goals: &[Goal]). compose-core hands us a
+  Closure, not a list of Goals -- closures are resolution outputs
+  whereas goals are resolution inputs.
 
-  B. Defer engine open to write_files (taking repo + store via a
-     follow-up setter / builder). Cost: extra mutable state, more
-     can-fail seams, doesn't match pkg-install's open-then-use idiom.
+  Re-resolving from goals would be wrong on two counts:
+    1. compose-core has already done verification work against
+       the closure; re-resolving could pick a different closure
+       and invalidate that verification.
+    2. The buildroot use case (compose-fhs's load-bearing add)
+       hands us a closure pinned at build time; goals don't
+       exist for that path.
 
-  C. Inline the bytes path entirely (compose-fhs uses pkg-payload +
-     pkg-state directly, skipping pkg-install's Engine). Cost: drops
-     the 'reuses pkg-install' promise from the spec and grows
-     duplicate logic.
+  pkg-install therefore needs a public seam that accepts a
+  pre-resolved closure. Three options:
 
-Recommendation: A. The spec's docstring already says \"thin
-Composer-trait wrapper that exposes the pkg-install flow under the
-unified composition API\" -- threading the same parameters pkg-install
-already takes is the most honest mapping. Holding for maintainer
-sign-off on the docs/components/compose-fhs.md tweak before wiring it.
+  A. pkg_install::Plan::from_closure(repo: &RepoIndex,
+                                    closure: Closure) -> Plan
+     A pure builder. compose-fhs builds the Plan itself, then
+     calls engine.apply(plan). Smallest API addition; mirrors
+     the existing derive_fetches / sum_install_bytes helpers
+     that today live private inside Engine::plan.
 
-Verification:
+  B. pkg_install::Engine::apply_closure(closure: Closure)
+                                       -> Result<TxResult, Error>
+     A single method that bypasses Plan entirely for compose-fhs.
+     Cleaner from the call site but inflexible -- callers can't
+     observe the derived fetch list or estimated_disk before
+     applying.
 
-  cargo build -p compose-fhs         green
-  cargo test  -p compose-fhs         5/5 pass
-                                     (open_defaults_target_root_to_slash,
-                                      open_at_captures_state_and_target_independently,
-                                      open_at_with_slash_target_is_equivalent_to_open,
-                                      buildroot_target_is_not_online,
-                                      default_trigger_mode_is_online)
+  C. Engine::plan_from_closure(closure: Closure) -> Plan,
+     same shape as A but as a method on Engine. Saves one
+     repo-binding argument; otherwise equivalent.
 
-Dependencies: compose-core (implementing, api_stable = false),
-pkg-install (mvp, api_stable = false), pkg-resolve (re-exported for
-the Closure type), thiserror. Both compose-core and pkg-install are
-explicitly not api_stable; expect their surfaces to drift while we
-plumb the real Composer bodies through.
+  Recommendation: A. Smallest surface; reusable by every
+  composition backend (compose-slice / -oci / -disk will face
+  the same closure-to-fetch-list conversion). Holding for
+  maintainer sign-off on the docs/components/pkg-install.md
+  surface addition before wiring chunk 3.
 
-Next chunks (rough):
-  1. Maintainer decision on the open / open_at constructor extension
-     (option A above).
-  2. Wire write_files to pkg_install::Engine + pkg_payload::open +
-     extract_to(target_root). Per-file hash verification rides on
-     pkg-payload's extract_to contract.
-  3. Wire apply_drops (sysusers / tmpfiles / preset / factory placement
-     -- pkg-install presently folds these into the manifest's file list,
-     so this method may be a no-op pass-through; revisit when the drop
+Verification (this chunk):
+
+  cargo build -p compose-fhs   green
+  cargo test  -p compose-fhs   6/6 pass (added
+    open_at_captures_repo_and_store_borrows asserting both
+    references are held by pointer identity)
+
+Dependencies (unchanged): compose-core (implementing), pkg-install
+(mvp), pkg-resolve (re-exported), thiserror.
+
+Next chunks:
+  1. Maintainer decision on Plan::from_closure (A above).
+  2. Wire write_files: extract bytes via pkg_payload::open +
+     extract_to(target_root). compose-core trusts extract_to(Ok)
+     as the per-file verification signal.
+  3. Wire apply_drops (likely a no-op pass-through until the drop
      model in pkg-format settles).
-  4. Wire run_triggers properly: Online + target_root == \"/\" defers
-     to pkg-install's post-commit run; otherwise empty.
-  5. Wire finalize to drive pkg-state's transaction commit (via
-     Engine::apply_with) and emit CompositionOutput { artifact:
-     target_root, triggers }.
+  4. Wire run_triggers: Online + target_root == \"/\" defers to
+     pkg-install's post-commit run; otherwise empty.
+  5. Wire finalize: drive Engine::apply with the built Plan,
+     return CompositionOutput { artifact: target_root, triggers }.
   6. Buildroot path-prefix-invariance test (the load-bearing
-     reproducibility check from docs/components/compose-fhs.md).
-  7. VM integration test under test-vm.
+     reproducibility check).
+  7. VM integration under test-vm.
 """
 
 [blockers]
