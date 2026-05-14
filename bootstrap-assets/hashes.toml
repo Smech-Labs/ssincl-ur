@@ -1,0 +1,17 @@
+# Pinned sha256 + size + recipe pointer for each artifact this
+# component produces. Populated by ./scripts/build.sh on first
+# successful reproducible generation; verified by ./scripts/verify.sh
+# thereafter.
+#
+# Schema lives in ../docs/design/build-assets.md.
+#
+# For bootstrap-assets, each entry names a converted urlinux package
+# (tar.zst + manifest) whose recipe is the matching recipes/<name>.toml.
+#
+# Example (populate when the first conversion succeeds):
+#
+# [glibc]
+# sha256       = "<64-hex lowercase>"
+# size_bytes   = <integer>
+# recipe       = "recipes/glibc.toml"
+# generated_by = "scripts/build.sh"

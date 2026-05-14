@@ -1,0 +1,23 @@
+# First stage0 recipe template. The conversion pipeline does NOT
+# touch upstream content; this file pins which RPM is converted and
+# how it is renamed in the urlinux namespace.
+#
+# Fields are intentionally minimal: upstream identity + upstream
+# integrity + urlinux rename. Everything else is derived by
+# scripts/build.sh from the RPM itself (file list, content hashes,
+# SOURCE_DATE_EPOCH from BuildTime, etc.).
+#
+# When bumping a stage0 import, bump urlinux_release (stage0.2,
+# stage0.3, ...). Do NOT bump urlinux_version unless the underlying
+# upstream version actually changed.
+
+upstream_name      = "glibc"
+upstream_version   = "<MAINTAINER-FILL-IN: e.g. 2.40-15.fc43>"
+upstream_url       = "https://kojipkgs.fedoraproject.org/packages/glibc/<ver>/<rel>/x86_64/glibc-<ver>-<rel>.x86_64.rpm"
+upstream_sha256    = "<MAINTAINER-FILL-IN: 64-hex lowercase, sha256 of the .rpm>"
+upstream_signed_by = "<MAINTAINER-FILL-IN: Fedora 43 release-key fingerprint>"
+
+urlinux_name       = "glibc"
+urlinux_version    = "2.40"
+urlinux_release    = "stage0.1"
+urlinux_arch       = "x86_64"

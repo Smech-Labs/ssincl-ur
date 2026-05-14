@@ -1,0 +1,20 @@
+# Build outputs are not committed; only recipes and hashes are.
+out/
+*.tar.zst
+*.tar.zst.tmp
+*.rpm
+
+# Download / conversion caches
+.rpm-cache/
+.convert-cache/
+
+# Stage0 signing keypair: generated locally per maintainer, never
+# committed. The README.md inside keys/ is the only tracked file.
+keys/*
+!keys/README.md
+
+# Editor / OS noise
+*.swp
+*.swo
+*~
+.DS_Store
