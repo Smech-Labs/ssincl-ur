@@ -61,11 +61,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn lib_manifest(abs_path: &str, content: &[u8]) -> Manifest {
+    named_manifest("foo", "1.0.0", abs_path, content)
+}
+
+fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
     Manifest {
         package: PackageHeader {
-            name: "foo".into(),
+            name: name.into(),
             subpkg: "main".into(),
-            version: "1.0.0".into(),
+            version: version.into(),
             release: 1,
             arch: "x86_64".into(),
         },
@@ -278,4 +282,174 @@ fn path_prefix_invariance_two_buildroots_hash_identically() {
         root_a.path(),
         root_b.path(),
     );
+}
+
+#[test]
+fn multi_package_install_extracts_all_files() {
+    // Two packages, two distinct files, one closure. The composer
+    // drives one apply through pkg-install which iterates the
+    // fetches and extracts each payload under target_root. Verifies
+    // multi-package shape: derive_fetches inside Plan::from_closure
+    // returns one entry per Selected, and the apply loop honors them
+    // all. Files must land independently of order.
+    let a_bytes = b"package-A-content\n";
+    let b_bytes = b"package-B-content-different\n";
+    let a_path = "/usr/bin/aa";
+    let b_path = "/usr/bin/bb";
+    let (m_a, p_a) = build_payload(named_manifest("aa", "1.0.0", a_path, a_bytes), a_path, a_bytes);
+    let (m_b, p_b) = build_payload(named_manifest("bb", "1.0.0", b_path, b_bytes), b_path, b_bytes);
+
+    let store = MapStore::new();
+    store.insert(m_a.payload.sha256.clone(), p_a);
+    store.insert(m_b.payload.sha256.clone(), p_b);
+
+    let state_root = tempfile::tempdir().unwrap();
+    let buildroot = tempfile::tempdir().unwrap();
+    let sel_a = Selected::from_manifest(&m_a);
+    let sel_b = Selected::from_manifest(&m_b);
+    let repo = RepoIndex::from_manifests([m_a, m_b]);
+
+    let closure = Closure {
+        install: vec![sel_a, sel_b],
+        ..Closure::default()
+    };
+    materialize_once(state_root.path(), buildroot.path(), &repo, &store, closure);
+
+    let aa = buildroot.path().join("usr/bin/aa");
+    let bb = buildroot.path().join("usr/bin/bb");
+    assert!(aa.exists(), "package aa's file must extract");
+    assert!(bb.exists(), "package bb's file must extract");
+    assert_eq!(std::fs::read(&aa).unwrap(), a_bytes, "aa content survives extraction");
+    assert_eq!(std::fs::read(&bb).unwrap(), b_bytes, "bb content survives extraction");
+}
+
+#[test]
+fn upgrade_replaces_payload_and_removes_orphaned_files() {
+    // Two-step transaction sequence under the same state_root:
+    //
+    //   1. install foo-1.0.0 shipping /usr/bin/foo + /usr/share/foo/v1.dat
+    //   2. upgrade to foo-2.0.0 shipping /usr/bin/foo (new content) +
+    //      /usr/share/foo/v2.dat
+    //
+    // Assertions after step 2:
+    //   - /usr/bin/foo holds v2's bytes (the new manifest's owner_of
+    //     wins; pkg-install's unlink walk skips paths the new package
+    //     now owns)
+    //   - /usr/share/foo/v2.dat exists (new-side file extracted)
+    //   - /usr/share/foo/v1.dat is gone (orphaned by the upgrade; the
+    //     post-commit unlink walk removed it because no installed
+    //     package owns it anymore)
+    let state_root = tempfile::tempdir().unwrap();
+    let buildroot = tempfile::tempdir().unwrap();
+
+    // ---- Build v1 + v2 manifests with two files each. ----
+    let foo_v1 = b"foo binary v1 contents\n";
+    let foo_v2 = b"foo binary v2 contents, different\n";
+    let v1_data = b"v1 datafile\n";
+    let v2_data = b"v2 datafile\n";
+
+    let m_v1 = two_file_manifest(
+        "foo", "1.0.0", "/usr/bin/foo", foo_v1, "/usr/share/foo/v1.dat", v1_data,
+    );
+    let m_v2 = two_file_manifest(
+        "foo", "2.0.0", "/usr/bin/foo", foo_v2, "/usr/share/foo/v2.dat", v2_data,
+    );
+
+    let (m_v1, p_v1) = build_two_file_payload(
+        m_v1, "/usr/bin/foo", foo_v1, "/usr/share/foo/v1.dat", v1_data,
+    );
+    let (m_v2, p_v2) = build_two_file_payload(
+        m_v2, "/usr/bin/foo", foo_v2, "/usr/share/foo/v2.dat", v2_data,
+    );
+
+    let store = MapStore::new();
+    store.insert(m_v1.payload.sha256.clone(), p_v1);
+    store.insert(m_v2.payload.sha256.clone(), p_v2);
+
+    let sel_v1 = Selected::from_manifest(&m_v1);
+    let sel_v2 = Selected::from_manifest(&m_v2);
+    let repo = RepoIndex::from_manifests([m_v1, m_v2]);
+
+    // ---- Step 1: install v1. ----
+    materialize_once(
+        state_root.path(),
+        buildroot.path(),
+        &repo,
+        &store,
+        Closure {
+            install: vec![sel_v1.clone()],
+            ..Closure::default()
+        },
+    );
+    assert!(
+        buildroot.path().join("usr/share/foo/v1.dat").exists(),
+        "v1 datafile must land on first install"
+    );
+
+    // ---- Step 2: upgrade to v2. ----
+    materialize_once(
+        state_root.path(),
+        buildroot.path(),
+        &repo,
+        &store,
+        Closure {
+            upgrade: vec![(sel_v1, sel_v2)],
+            ..Closure::default()
+        },
+    );
+
+    let foo_bin = buildroot.path().join("usr/bin/foo");
+    let v1_dat = buildroot.path().join("usr/share/foo/v1.dat");
+    let v2_dat = buildroot.path().join("usr/share/foo/v2.dat");
+
+    assert!(foo_bin.exists(), "/usr/bin/foo must still exist post-upgrade");
+    assert_eq!(
+        std::fs::read(&foo_bin).unwrap(),
+        foo_v2,
+        "/usr/bin/foo bytes must be v2's, not v1's"
+    );
+    assert!(v2_dat.exists(), "v2 datafile must be present after upgrade");
+    assert!(
+        !v1_dat.exists(),
+        "v1 datafile must be unlinked post-upgrade (orphaned -- no installed package owns it)"
+    );
+}
+
+fn two_file_manifest(
+    name: &str,
+    version: &str,
+    p1: &str,
+    c1: &[u8],
+    p2: &str,
+    c2: &[u8],
+) -> Manifest {
+    let mut m = named_manifest(name, version, p1, c1);
+    m.files.push(FileEntry::Regular(RegularFile {
+        path: p2.into(),
+        mode: 0o644,
+        sha256: sha256_hex(c2),
+        size: c2.len() as u64,
+    }));
+    m
+}
+
+fn build_two_file_payload(
+    mut manifest: Manifest,
+    p1: &str,
+    c1: &[u8],
+    p2: &str,
+    c2: &[u8],
+) -> (Manifest, Vec<u8>) {
+    let staging = tempfile::tempdir().unwrap();
+    for (path, bytes) in [(p1, c1), (p2, c2)] {
+        let rel = path.trim_start_matches('/');
+        let staged = staging.path().join(rel);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, bytes).unwrap();
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    manifest.payload.size = buf.len() as u64;
+    manifest.payload.sha256 = sha256_hex(&buf);
+    (manifest, buf)
 }

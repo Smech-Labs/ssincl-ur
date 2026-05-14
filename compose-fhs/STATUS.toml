@@ -1,11 +1,73 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 60
+progress_pct = 70
 last_updated = "2026-05-14"
 notes = """
-2026-05-14 (5): Path-prefix invariance test landed. Spec
-acceptance criterion from docs/components/compose-fhs.md:
+2026-05-14 (6): Multi-package install and upgrade real-payload
+tests landed. buildroot suite went 2 -> 4; total tests now 14
+across 3 suites.
+
+New tests (tests/buildroot.rs):
+
+  multi_package_install_extracts_all_files
+    Two packages (aa, bb), one closure with two installs. Verifies
+    derive_fetches inside Plan::from_closure emits one FetchSpec
+    per Selected and the apply loop honors them all. Asserts both
+    files extracted with their original byte contents.
+
+  upgrade_replaces_payload_and_removes_orphaned_files
+    Two-step transaction sequence under one state_root:
+      step 1: install foo-1.0.0 shipping /usr/bin/foo +
+              /usr/share/foo/v1.dat
+      step 2: upgrade to foo-2.0.0 shipping /usr/bin/foo (new
+              content) + /usr/share/foo/v2.dat
+    Asserts post-upgrade:
+      - /usr/bin/foo holds v2's bytes (new manifest's owner_of
+        wins; pkg-install's unlink walk skips paths the new
+        package now owns -- the load-bearing invariant that
+        keeps an upgrade from wiping its own shipped files)
+      - /usr/share/foo/v2.dat exists (new-side fetch + extract)
+      - /usr/share/foo/v1.dat is gone (orphaned -- post-commit
+        unlink walk removed it because no installed package
+        owns it anymore)
+
+Helper additions (test-local, not part of the crate's surface):
+
+  named_manifest(name, version, abs_path, content)
+    Generalizes the existing lib_manifest helper -- explicit
+    package name + version + single file.
+
+  two_file_manifest(name, version, p1, c1, p2, c2)
+    Manifest with two FileEntry::Regular entries. Used by the
+    upgrade test to construct v1 / v2 with distinct file sets.
+
+  build_two_file_payload(manifest, p1, c1, p2, c2)
+    Companion to build_payload for two-file manifests. Stages
+    both files under a tmpdir before calling
+    pkg_payload::write_payload, then patches the manifest's
+    PayloadRef with the final size + sha256.
+
+Open caveats / next blockers (trimmed):
+
+  Online-path real-payload test stays untested in this crate by
+  design -- the layer split puts that coverage on pkg-install
+  (install_of_lib_path_matches_ldconfig_rule_and_records_result);
+  compose-fhs's is_online() -> skip_triggers mapping is exercised
+  in reverse by the buildroot suppression test.
+
+  Coverage + mutation gates. Now actionable: the surface has
+  multi-package + upgrade coverage in addition to the single-
+  package and empty-closure paths. Likely next chunk.
+
+  VM integration under test-vm. Cross-component wiring; out of
+  scope until the unit-side surface is gate-clean.
+
+Dependencies unchanged. Phase still implementing. progress_pct
+60 -> 70. api_stable still false.
+
+---
+
 
   'the materialized tree under target_root = /tmp/a and
   target_root = /tmp/b must hash identically after path-prefix
