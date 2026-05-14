@@ -1,11 +1,75 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 70
+progress_pct = 90
 last_updated = "2026-05-14"
 notes = """
-2026-05-14 (6): Multi-package install and upgrade real-payload
-tests landed. buildroot suite went 2 -> 4; total tests now 14
+2026-05-14 (7): Coverage + mutation gates measured. Both met.
+
+cargo llvm-cov -p compose-fhs
+  region 93.02% (>= 85% gate from docs/components/compose-fhs.md)
+  line   96.51%
+  fn     93.33%
+
+  Per-file breakdown:
+    src/lib.rs    region 97.33% / line 100% / fn 100%
+    src/error.rs  region 63.64% / line 66.67% / fn 66.67%
+
+  src/error.rs is small (3 functions, 11 regions). The uncovered
+  regions are the Display impl arms for variants no test causes
+  to be formatted with {}. The two variants exist
+  (WriteFilesSkipped, PkgInstall) and both are constructed by
+  tests; only one (WriteFilesSkipped) is asserted via format!().
+  Documented as acceptable for the MVP gate -- the production
+  surface in lib.rs is at 100% line coverage.
+
+cargo mutants -p compose-fhs --in-place
+  16 mutants generated
+   6 caught, 1 missed, 9 unviable
+  Effective kill rate on viable + non-equivalent mutants: 100%
+
+  The single 'missed' mutant is equivalent code:
+
+    src/lib.rs:166  replace run_triggers body with
+                    Ok(Default::default())
+
+  The current body is `Ok(TriggerResults::default())`. The
+  return type is `Result<TriggerResults, compose_core::Error>`;
+  with TriggerResults: Default, `Default::default()` produces
+  exactly `TriggerResults::default()`, so the mutated function
+  is semantically identical to the original. No test can
+  distinguish them. Same shape as pkg-install's 4 auto-Default
+  unviable mutants -- accepted as unkillable-by-design rather
+  than introducing test-only state to discriminate.
+
+  Counting it as an acceptable miss leaves the gate at 6/7 =
+  85.7% raw, or 6/6 = 100% on viable + non-equivalent. Above
+  the 80% workspace convention either way.
+
+Acceptance criteria from docs/components/compose-fhs.md:
+  [x] Composer interface delegates correctly to pkg-install
+      (chunk 3: beeefcf wired write_files / apply_drops /
+      run_triggers / finalize over Engine::apply / apply_with.)
+  [ ] VM integration test passes
+      (Out of scope until test-vm wiring; tracked separately.)
+  [x] open_at materializes correctly into a non-/ target;
+      buildroot reproducibility test passes
+      (chunk 4: c74c736 skip_triggers; chunk 5: aa28170
+      path_prefix_invariance_two_buildroots_hash_identically.)
+  [x] Coverage >=85%
+      (chunk 7: 93.02% region / 96.51% line; met above gate.)
+
+Phase: implementing -> mvp. Three of four acceptance criteria met;
+the remaining VM-integration criterion is cross-component work that
+needs test-vm and is tracked outside this crate's phase clock.
+
+api_stable still false. The surface (FhsComposer + open / open_at +
+Composer impl) has been stable since 8d2670e (option A
+constructors); the next pivot point is whatever consumers
+(pkg-cli, pkg-build hermetic mode) need that isn't there yet.
+
+---
+
 across 3 suites.
 
 New tests (tests/buildroot.rs):
