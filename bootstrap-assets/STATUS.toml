@@ -1,0 +1,64 @@
+phase = "design"
+api_stable = false
+spec = "../docs/design/buildroot.md"
+progress_pct = 0
+last_updated = "2026-05-13"
+notes = """
+Build-asset component. Produces the stage0 set of urlinux-format
+packages by converting upstream Fedora RPMs (rpm2cpio + repack as
+tar.zst + synthesize manifest from rpm file list). Consumed by
+pkg-build's caller-supplied-buildroot mode while compose-fhs and
+pkg-resolve catch up to enable full hermetic builds.
+
+Scope:
+- Pinned upstream: a single Fedora release (latest stable at the
+  time of pinning). Mirror URL + GPG fingerprint committed.
+- Initial package set: ~50-100 RPMs sufficient to build a Rust
+  toolchain + glibc + binutils + autotools + cmake + meson. Exact
+  list enumerated in recipes/ once design starts.
+- Conversion pipeline: deterministic (rpm2cpio + tar with
+  --sort=name --owner=0 --group=0 --numeric-owner --mtime pin
+  + zstd --long). N-times-byte-identical CI gate applies.
+- Signing: stage0 ed25519 keypair committed to keys/. Trust root is
+  the human who runs the conversion verifying the upstream Fedora
+  release-key signature once and signing the converted packages.
+- Output: a directory of urlinux-format packages that compose-fhs
+  can materialize as a closure under any target_root.
+
+Out of scope:
+- Patching upstream RPMs. If a stage0 package needs a fix, pin a
+  Fedora release that already has it.
+- Rebuilding from source. RPMs are taken as Fedora shipped them;
+  the conversion is purely transformational.
+- Long-term canonical trust. Stage0 packages are second-class; once
+  pkg-build can self-host its closure, stage0 imports are retired.
+
+Phase exits:
+- design -> scaffolded: README + STATUS + scripts/ skeleton + first
+  recipe template land.
+- scaffolded -> implementing: first conversion (e.g., glibc) runs
+  end-to-end and produces a manifest pkg-format can parse.
+- implementing -> mvp: full target package set converts; hashes.toml
+  is pinned; verify.sh passes on two runners; conversion is
+  N-times-byte-identical in CI.
+"""
+
+[blockers]
+internal = [
+    """\
+pkg-format manifest spec must remain stable through stage0 work. \
+Currently api_stable = true; safe to depend on. Surface any drift via \
+this STATUS file.""",
+    """\
+compose-fhs target_root parameter (open_at) is the consumer-side API \
+for materializing stage0 sysroots. Spec'd in \
+docs/components/compose-fhs.md; compose-fhs implementation has not \
+started. Until it lands, scripts/materialize.sh provides a documented \
+temporary direct-unpack path.""",
+]
+external = [
+    """\
+Pinned Fedora release + mirror URL + release-key fingerprint must be \
+chosen by maintainer before scripts/build.sh can be written. Pick \
+once and freeze for the bootstrap window.""",
+]

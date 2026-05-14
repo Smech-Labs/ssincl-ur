@@ -7,6 +7,7 @@ The build layer is hermetic, reproducible, and Rust-native.
 Builds run inside a sandbox enforced by:
 
 - **userns** -- unprivileged user namespace; build runs as a fake-root without actual root capability.
+- **pivot_root (hermetic builds)** -- when the build is given a buildroot, the sandbox pivot_roots into it inside the userns before landlock applies. See [`buildroot.md`](buildroot.md) for the full lifecycle.
 - **landlock** -- declared filesystem allowlist; the build can read the source tree, write a staging dir, and nothing else.
 - **seccomp** -- declared syscall allowlist; network calls and dangerous syscalls (mount, ptrace, etc.) are blocked by default.
 
@@ -60,7 +61,7 @@ Standardizing on lua-5.4 specifically (not 5.1, not 5.3, not luajit) sidesteps t
 Inputs:
 
 - Source tree (one or more upstream tarballs, unpacked).
-- Build dependencies (other packages installed in the build environment).
+- Build dependencies, materialized into a buildroot. See [`buildroot.md`](buildroot.md) for the full model: `pkg-resolve` produces the closure, `compose-fhs` materializes it under a tmpdir target, `pkg-sandbox` pivot_roots into that tmpdir before landlock applies, `pkg-build` orchestrates. The very first buildroot (before urlinux-native packages exist) is produced by `bootstrap-assets`, which converts upstream RPMs into urlinux format.
 - Build phase plan (from probe).
 
 Outputs:

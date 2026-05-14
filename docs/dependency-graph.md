@@ -35,9 +35,11 @@ Can all start on day one, in parallel.
 | `pkg-payload` | pkg-format |
 | `pkg-state` | pkg-format |
 | `pkg-resolve` | pkg-format |
-| `pkg-build` | pkg-format, pkg-sandbox |
+| `pkg-build` (core) | pkg-format, pkg-sandbox |
 | `triggers-runner` | triggers-core, pkg-sandbox |
 | `autobuilder-classify` | pkg-format |
+
+`pkg-build`'s core (sandbox + phase runner) is Tier 1. Its **hermetic-build mode** -- which materializes a buildroot via `compose-fhs` from a `pkg-resolve` closure -- requires `compose-fhs` (Tier 4) and so comes online at Tier 5. The component itself doesn't move tiers; the feature does. See [`design/buildroot.md`](design/buildroot.md).
 
 ### Tier 2
 
@@ -68,6 +70,16 @@ Can all start on day one, in parallel.
 | `pr-autobuilder-runner` | autobuilder-core |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
+
+### Cross-tier features (modes added to existing components)
+
+Features that activate when a higher-tier dependency comes online, without moving the host component up a tier:
+
+| Feature | Host component | Depends on |
+|---|---|---|
+| `build_hermetic` -- hermetic buildroot via materialized closure | pkg-build (Tier 1 core) | pkg-resolve (Tier 1), compose-fhs (Tier 4) |
+
+See [`design/buildroot.md`](design/buildroot.md) for the full hermetic-build model.
 
 ### Tier 5
 
