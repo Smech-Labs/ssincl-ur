@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "../docs/design/buildroot.md"
-progress_pct = 25
+progress_pct = 40
 last_updated = "2026-05-14"
 notes = """
 Build-asset component. Produces the stage0 set of urlinux-format
@@ -21,24 +21,37 @@ Scope:
   detached openssl pkeyutl ed25519 signature (.manifest.sig). Path to
   reconciling with pkg-format's in-manifest [signature] canonical-
   bytes protocol stays on the implementing -> mvp track.
-- Initial package set: ~50-100 RPMs sufficient to build a Rust
-  toolchain + glibc + binutils + autotools + cmake + meson. Anchor
-  set enumerated in CLAUDE.md.
+- Target package set: 206 RPMs (the dnf-resolved transitive Requires:
+  closure of the 23-package toolchain seed list in bootstrap.toml,
+  with install_weak_deps=False). Recipes are auto-generated from
+  bootstrap.toml by scripts/regen-closure.sh; not hand-written.
 
-End-to-end status as of 2026-05-14:
+Mechanization (2026-05-14):
+- bootstrap.toml is the single source of truth: fedora_release,
+  fedora_fingerprint, mirror_base, target_arch, seeds list.
+- scripts/regen-closure.sh: reads bootstrap.toml, resolves the
+  closure via `dnf5 download --resolve --alldeps --url`, downloads
+  each RPM into .rpm-cache/, computes sha256, emits one
+  recipes/<name>.toml per package. Idempotent; deletes stale
+  recipes. Bumping fedora_release in bootstrap.toml + committing a
+  new keys/fedora-<N>.asc is the entire human-side workflow for
+  retargeting a Fedora bootstrap.
+
+End-to-end status:
 - scripts/build.sh + scripts/convert-rpm.sh implement the full
   pipeline: fetch, sha256 check, GPG verify against pinned fingerprint
   via a hermetic .rpmdb, BuildTime-driven SOURCE_DATE_EPOCH, rpm2cpio,
   deterministic tar+zstd, pkg-format-parseable manifest, detached
   ed25519 signature.
-- recipes/glibc.toml converts end-to-end. Output:
+- glibc (recipes/glibc.toml) converts end-to-end. Output:
   glibc-2.42-stage0.1.x86_64.tar.zst (sha256 pinned in hashes.toml,
   2230461 bytes), .manifest, .manifest.sig.
-- Reproducibility: two back-to-back builds produced byte-identical
-  payload + manifest + signature. N-times-byte-identical across
-  runners is still owed.
-- Manifest parses cleanly through pkg-format's dump_canonical example
-  (the scaffolded -> implementing exit criterion).
+- Reproducibility: two back-to-back glibc builds produced byte-
+  identical payload + manifest + signature. N-times-byte-identical
+  across runners is still owed.
+- Manifest parses cleanly through pkg-format's dump_canonical example.
+- The remaining 205 recipes are materialized but not yet converted;
+  hashes.toml only pins glibc.
 
 Out of scope:
 - Patching upstream RPMs. If a stage0 package needs a fix, pin a
@@ -50,13 +63,13 @@ Out of scope:
 
 Phase exits:
 - design -> scaffolded: DONE (2026-05-14, commit a5c62b6).
-- scaffolded -> implementing: DONE (2026-05-14). glibc converts
-  end-to-end; manifest pkg-format-parseable; reproducible locally.
-- implementing -> mvp: full target package set converts; hashes.toml
+- scaffolded -> implementing: DONE (2026-05-14, commit 3beec9c).
+- implementing -> mvp: every recipe in recipes/ converts; hashes.toml
   pins every entry; verify.sh passes on two runners; conversion is
   N-times-byte-identical across CI runners; in-manifest [signature]
   block uses real canonical-bytes signatures, not the zero-value
-  placeholder. Remaining recipe count: ~50-100.
+  placeholder. Remaining: 205 conversions + cross-runner repro gate +
+  canonical-bytes signing reconciliation.
 """
 
 [blockers]

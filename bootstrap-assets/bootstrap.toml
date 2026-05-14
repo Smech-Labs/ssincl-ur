@@ -1,0 +1,50 @@
+# bootstrap-assets target configuration. Single source of truth
+# for the Fedora release we convert into stage0 packages.
+#
+# To bump to a new Fedora release (e.g. fc43 -> fc44):
+#   1. Fetch the new release key:
+#        curl -sSL https://fedoraproject.org/fedora.gpg \
+#          | gpg --batch --quiet --import 2>/dev/null
+#        gpg --export --armor <NEW-FINGERPRINT> \
+#          > keys/fedora-<N>.asc
+#   2. Edit this file: fedora_release, fedora_fingerprint.
+#   3. Run ./scripts/regen-closure.sh
+#      (regenerates recipes/*.toml from the resolved closure).
+#   4. Run ./scripts/build-all.sh
+#      (converts every recipe; pins hashes.toml).
+#   5. Commit the diff.
+
+fedora_release      = 43
+fedora_fingerprint  = "C6E7F081CF80E13146676E88829B606631645531"
+mirror_base         = "https://dl.fedoraproject.org/pub/fedora/linux"
+target_arch         = "x86_64"
+
+# Stage0 toolchain seeds. Release-independent: these are the
+# entry points; dnf computes the transitive Requires: closure
+# (no Recommends/Suggests, install_weak_deps=False). The
+# resolved closure becomes recipes/<name>.toml on regeneration.
+seeds = [
+    "rust",
+    "cargo",
+    "gcc",
+    "gcc-c++",
+    "glibc-devel",
+    "binutils",
+    "make",
+    "autoconf",
+    "automake",
+    "libtool",
+    "m4",
+    "cmake",
+    "ninja-build",
+    "meson",
+    "pkgconf",
+    "patch",
+    "bison",
+    "flex",
+    "perl-interpreter",
+    "zlib-devel",
+    "openssl-devel",
+    "xz-devel",
+    "bzip2-devel",
+]

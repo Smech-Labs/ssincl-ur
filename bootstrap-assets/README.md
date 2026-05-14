@@ -42,17 +42,53 @@ Each `recipes/<name>.toml` pins one upstream RPM:
 
 ```toml
 upstream_name      = "glibc"
-upstream_version   = "2.39-7.fc41"
-upstream_url       = "https://kojipkgs.fedoraproject.org/.../glibc-2.39-7.fc41.x86_64.rpm"
+upstream_version   = "2.42-12.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/g/glibc-2.42-12.fc43.x86_64.rpm"
 upstream_sha256    = "<64-hex>"
 upstream_signed_by = "<Fedora release-key fingerprint>"
 urlinux_name       = "glibc"
-urlinux_version    = "2.39"
+urlinux_version    = "2.42"
 urlinux_release    = "stage0.1"
 urlinux_arch       = "x86_64"
 ```
 
+`upstream_url` always points at `dl.fedoraproject.org` (sigul-signed mirror); kojipkgs.fedoraproject.org carries unsigned build outputs and is not used.
+
 The `stage0.<n>` suffix in `urlinux_release` distinguishes stage0 imports from rebuilt urlinux-native packages of the same version, and lets `pkg-resolve` prefer the native build once it exists.
+
+Recipes are not hand-written: `scripts/regen-closure.sh` materializes the full set from `bootstrap.toml` (Fedora release + fingerprint + seed list + mirror base). See "Regenerating recipes" below.
+
+## Regenerating recipes
+
+The entire `recipes/` directory is computed from `bootstrap.toml`:
+
+```toml
+fedora_release      = 43
+fedora_fingerprint  = "C6E7F081CF80E13146676E88829B606631645531"
+mirror_base         = "https://dl.fedoraproject.org/pub/fedora/linux"
+target_arch         = "x86_64"
+seeds = [ "rust", "cargo", "gcc", "gcc-c++", "glibc-devel",
+          "binutils", "make", ..., "openssl-devel", "xz-devel" ]
+```
+
+`scripts/regen-closure.sh` reads `bootstrap.toml`, asks `dnf5` for the transitive `Requires:` closure of the seeds against the configured Fedora release (`--setopt=install_weak_deps=False`, no `Recommends:`), downloads each resolved RPM into `.rpm-cache/`, computes its sha256, and writes one `recipes/<name>.toml` per package. The script is idempotent: re-runs with no upstream drift produce no recipe changes; runs that drop a package from the closure delete the corresponding recipe.
+
+Bumping to a new Fedora release is a four-step operation:
+
+```
+# 1. Fetch the new release key into the keyring blob, export armored:
+curl -sSL https://fedoraproject.org/fedora.gpg | gpg --batch --import
+gpg --export --armor <NEW-FINGERPRINT> > keys/fedora-<N>.asc
+
+# 2. Edit bootstrap.toml: fedora_release = <N>, fedora_fingerprint = <new>.
+
+# 3. Regenerate recipes:
+./scripts/regen-closure.sh
+
+# 4. Convert + commit.
+```
+
+The seed list in `bootstrap.toml` is release-independent and should rarely change.
 
 ## Building
 
