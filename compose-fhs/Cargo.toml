@@ -16,4 +16,8 @@ pkg-resolve = { path = "../pkg-resolve" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+pkg-format = { path = "../pkg-format" }
+pkg-payload = { path = "../pkg-payload" }
+sha2 = { workspace = true }
+hex = { workspace = true }
 tempfile = "3"

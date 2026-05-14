@@ -1,107 +1,80 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 40
+progress_pct = 50
 last_updated = "2026-05-14"
 notes = """
-2026-05-14 (3): Composer trait bodies wired. compose-fhs now drives
-a real pkg-install transaction end-to-end on top of cc711f6's
-Plan::from_closure. 10/10 tests green.
+2026-05-14 (4): Buildroot trigger gate closed. pkg-install's
+ApplyOptions gained skip_triggers in 6f0823e; compose-fhs's
+finalize now passes ApplyOptions { force: false,
+skip_triggers: !self.is_online() } into apply_with, so the spec
+invariant 'triggers run only when target_root == /' is now
+enforced at the apply-options layer rather than relying on
+'closures happen not to match a trigger rule.'
 
-Trait method bodies (replaces the chunk-2 stubs):
+Behavior gained vs chunk 3:
+  - target_root == \"/\"           triggers dispatch as before
+  - target_root != \"/\"           triggers suppressed; metadata
+                                  commit still lands; payload still
+                                  extracts under the staged tree
 
-  write_files(closure)  -> buffer Some(closure.clone()) for finalize.
-                           pkg-install's apply path is atomic and not
-                           naturally splittable into compose-core's
-                           four phases, so we hand the whole closure
-                           to it in one shot.
-  apply_drops(closure)  -> Ok(()). FHS drops (sysusers / tmpfiles /
-                           preset / factory) ship as ordinary files
-                           in package payloads; pkg-install places
-                           them as part of regular file extraction;
-                           the live system's systemd reacts at
-                           activation. No per-phase work for FHS.
-  run_triggers(mode)    -> Ok(TriggerResults::default()). pkg-install
-                           runs triggers as the last step of apply
-                           (driven from finalize). compose-core's
-                           merge step ('if out.triggers is empty,
-                           overwrite with the run_triggers value')
-                           lets finalize be the authoritative source
-                           of trigger results.
-  finalize()            -> Plan::from_closure(repo, closure)
-                           -> Engine::open_with(state_root, repo,
-                                                store, target_root,
-                                                \"/proc\")
-                           -> engine.apply(plan)
-                           -> CompositionOutput { artifact: target_root,
-                                                  triggers: tx.triggers_run }
-                           WriteFilesSkipped if write_files was never
-                           called (compose-core's pipeline never hits
-                           this; direct trait callers can).
+New test (tests/buildroot.rs):
+  buildroot_with_triggering_install_produces_no_triggers
+    Builds a real Manifest + zstd-tar payload for
+    /usr/lib/libfoo.so.1 (matches the default ldconfig rule);
+    drives FhsComposer trait methods directly against a tmpdir
+    target_root; asserts the file landed in the buildroot AND
+    out.triggers.results is empty. Companion to pkg-install's
+    apply_with_skip_triggers_suppresses_post_commit_dispatch
+    (which proves the underlying mechanism); this test proves
+    compose-fhs wires it correctly.
 
-New Error variants:
-  Error::WriteFilesSkipped  -- finalize called pre-write_files
-  Error::PkgInstall(pkg_install::Error)  -- preserves the full
-                                            pkg-install variant chain
-                                            (state / resolve / store /
-                                            payload / manifest-missing /
-                                            blocked) through compose-
-                                            core::Error::Backend.
+New dev-deps: pkg-format, pkg-payload, sha2, hex. Needed for the
+real-manifest + real-payload fixture inline in tests/buildroot.rs.
+Same shape pkg-install's install_apply tests use, kept local to
+this crate rather than pulled into a shared test-fixture crate.
 
-Test additions (tests/wiring.rs, 4 new tests, all green):
-  empty_closure_drives_pipeline_end_to_end
-    Full compose_core::compose() roundtrip with an empty closure +
-    empty repo + empty trusted_keys. CompositionOutput.artifact
-    equals target_root; triggers empty.
-  direct_trait_call_write_then_finalize_succeeds
-    Exercises the trait methods one at a time. Pins the
-    run_triggers-returns-empty contract; finalize attaches the
-    real results.
-  finalize_without_write_files_errors
-    Pins Error::WriteFilesSkipped.
-  empty_closure_against_buildroot_target_still_succeeds
-    Buildroot target (tmpdir, not \"/\") with empty closure: safe
-    because pkg-install's dispatch_triggers returns empty when
-    changed_paths is empty -- no live-command misfire risk for the
-    no-op transaction case. Documents the buildroot-safe subset of
-    inputs while skip_triggers is pending.
-
-Test totals: 10 (6 scaffold + 4 wiring), all green.
+Test totals: 11 across 3 suites (was 10 across 2). The new
+buildroot suite covers the buildroot-with-real-content path; the
+chunk-3 wiring suite still covers empty-closure shape; scaffold
+remains.
 
 Open caveats / next blockers:
 
-  Buildroot trigger gate. For target_root != \"/\" with a non-empty
-  closure whose changed paths match a default trigger rule,
-  pkg-install would dispatch live commands against the staged
-  tree. The spec invariant (\"Triggers run only when target_root
-  == /\") is informational at the Composer level today. Real
-  enforcement needs pkg_install::ApplyOptions::skip_triggers
-  (flagged in pkg-install's STATUS as a likely future addition).
-  Recommended next ask: add skip_triggers and have compose-fhs
-  pass it as Engine::apply_with(plan, ApplyOptions { skip_triggers:
-  !is_online() }). Holding for maintainer sign-off.
-
-  Real-payload integration test. Empty closures cover the wiring
-  shape but not extract_to. The next chunk lands a fixture that
-  builds a signed manifest + zstd-tar payload (mirroring the
-  pkg-install install_apply tests) and drives a real install
-  through compose-core into a tmpdir target.
+  Online-path real-payload test. Symmetric coverage to the
+  buildroot test would require driving the online path (which
+  needs target_root == \"/\"). Cannot run that against the host
+  '/'. Two options: (a) test the online dispatch behavior at the
+  pkg-install layer (already done -- see
+  install_of_lib_path_matches_ldconfig_rule_and_records_result),
+  and accept that compose-fhs's online wiring is exercised only
+  by empty_closure_drives_pipeline_end_to_end + the trust that
+  apply_with(plan, ApplyOptions { skip_triggers: false }) is
+  the documented default-on path; or (b) introduce a test seam
+  that lets the composer pretend to be online for a non-'/'
+  target. Recommendation: (a). The is_online() -> skip_triggers
+  mapping is a one-line transformation; the underlying behaviors
+  are tested at the layer that owns them.
 
   Path-prefix invariance test (spec acceptance criterion).
   Materialize the same closure into /tmp/a and /tmp/b; hash the
-  trees after prefix normalization; assert byte-equal. Depends on
-  the real-payload integration fixture above.
+  trees after prefix normalization; assert byte-equal. Now
+  buildable on top of the chunk-4 fixture. Likely the next chunk.
 
-  Coverage + mutation gates. Defer until the buildroot gate and
-  real-payload tests land -- the gate numbers are only meaningful
-  once the surface is locked.
+  Multi-package and upgrade tests. The current real-payload
+  coverage is one-manifest-one-file. A multi-file install and an
+  upgrade-side test would round out the surface before the
+  coverage + mutation gates can be measured meaningfully.
 
-Dependencies: compose-core (implementing), pkg-install (mvp, gained
-Plan::from_closure in cc711f6), pkg-resolve (re-exported), thiserror.
+Dependencies: compose-core (implementing), pkg-install (mvp,
+gained skip_triggers in 6f0823e), pkg-resolve (re-exported),
+thiserror. Dev-deps grew (pkg-format, pkg-payload, sha2, hex)
+for the buildroot fixture.
 
-Phase: scaffolded -> implementing. progress_pct 15 -> 40.
-api_stable still false; expect Error variants and possibly the
-constructor surface to shift when skip_triggers lands.
+Phase still implementing. progress_pct 40 -> 50.
+api_stable still false; the constructor surface and Error
+variants haven't moved in this chunk, so the next pivot point
+is post-path-prefix-invariance.
 """
 
 [blockers]

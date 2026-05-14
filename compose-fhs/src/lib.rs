@@ -24,18 +24,18 @@
 //! **Trigger model in this crate.** `pkg-install` runs triggers in its
 //! own `apply` flow, which compose-fhs drives from `finalize`. The
 //! `Composer::run_triggers` method therefore returns an empty
-//! `TriggerResults`; the real per-rule results land on
-//! `CompositionOutput.triggers` from `finalize`, and `compose-core`'s
-//! merge step (empty `run_triggers` -> defer to `finalize`'s value)
-//! keeps the pipeline shape honest. The spec invariant "triggers run
-//! only when `target_root == /`" is enforced by pkg-install today only
-//! to the extent that pkg-install's trigger ruleset matches by
-//! manifest path; for a non-`/` target with a non-empty closure the
-//! rules can still match and dispatch live commands against the
-//! staged tree. Until `pkg-install` exposes a `skip_triggers` knob,
-//! buildroot use is safe only for closures whose changed-paths do
-//! not match any default trigger rule (see STATUS for the follow-up
-//! plan).
+//! `TriggerResults`; the real per-rule results (when triggers do run)
+//! land on `CompositionOutput.triggers` from `finalize`, and
+//! `compose-core`'s merge step (empty `run_triggers` -> defer to
+//! `finalize`'s value) keeps the pipeline shape honest.
+//!
+//! The spec invariant "triggers run only when `target_root == /`" is
+//! enforced at the apply-options layer: `finalize` calls
+//! `Engine::apply_with(plan, ApplyOptions { skip_triggers:
+//! !self.is_online(), .. })`. For online installs triggers dispatch
+//! against `/` post-commit (the canonical pkg-install path); for
+//! buildroot / staged-tree materializations the trigger rules are
+//! suppressed entirely and `TxResult.triggers_run` comes back empty.
 
 use std::path::{Path, PathBuf};
 
@@ -183,7 +183,13 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         )
         .map_err(Error::from_pkg_install)?;
 
-        let tx = engine.apply(plan).map_err(Error::from_pkg_install)?;
+        let opts = pkg_install::ApplyOptions {
+            force: false,
+            skip_triggers: !self.is_online(),
+        };
+        let tx = engine
+            .apply_with(plan, opts)
+            .map_err(Error::from_pkg_install)?;
 
         Ok(CompositionOutput {
             artifact: self.target_root,

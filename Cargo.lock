@@ -210,8 +210,12 @@ name = "compose-fhs"
 version = "0.0.0"
 dependencies = [
  "compose-core",
+ "hex",
+ "pkg-format",
  "pkg-install",
+ "pkg-payload",
  "pkg-resolve",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
 ]
