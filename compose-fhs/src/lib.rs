@@ -16,15 +16,26 @@
 //!
 //! This crate is the thin `Composer`-trait wrapper that exposes the
 //! `pkg-install` flow under `compose-core`'s unified composition API.
-//! Most of the actual work (plan, fetch, extract, commit, triggers)
-//! lives in `pkg-install`; the `repo` and `store` constructor
-//! parameters thread directly through to `pkg_install::open`.
+//! All of the actual work (plan, fetch, extract, commit, triggers)
+//! lives in `pkg-install`; `write_files` and `apply_drops` buffer the
+//! closure and `finalize` drives the whole transaction in one shot
+//! against `pkg_install::Engine::apply`.
 //!
-//! **Scaffold state.** Constructors take the full set of parameters
-//! `pkg_install::Engine` needs (state root, target root, `&RepoIndex`,
-//! `&dyn PayloadStore`); the `Composer` trait bodies are not yet
-//! wired to the engine. The next unblocker is a pkg-install API
-//! decision -- see `STATUS.toml`.
+//! **Trigger model in this crate.** `pkg-install` runs triggers in its
+//! own `apply` flow, which compose-fhs drives from `finalize`. The
+//! `Composer::run_triggers` method therefore returns an empty
+//! `TriggerResults`; the real per-rule results land on
+//! `CompositionOutput.triggers` from `finalize`, and `compose-core`'s
+//! merge step (empty `run_triggers` -> defer to `finalize`'s value)
+//! keeps the pipeline shape honest. The spec invariant "triggers run
+//! only when `target_root == /`" is enforced by pkg-install today only
+//! to the extent that pkg-install's trigger ruleset matches by
+//! manifest path; for a non-`/` target with a non-empty closure the
+//! rules can still match and dispatch live commands against the
+//! staged tree. Until `pkg-install` exposes a `skip_triggers` knob,
+//! buildroot use is safe only for closures whose changed-paths do
+//! not match any default trigger rule (see STATUS for the follow-up
+//! plan).
 
 use std::path::{Path, PathBuf};
 
@@ -43,19 +54,12 @@ pub use pkg_resolve::RepoIndex;
 /// Default trigger mode for the FHS backend.
 ///
 /// Online installs run triggers on the live system after `pkg-install`
-/// commits; the spec invariant ("triggers run only when `target_root
-/// == /`") falls out of this. Buildroot materializations skip the
-/// trigger phase regardless of what the caller passes -- the staged
-/// tree is throwaway and there is no live system to trigger against.
+/// commits. The spec invariant ("triggers run only when `target_root
+/// == /`") is informational at the Composer level: see the crate-
+/// level docs for the open caveat around buildroot trigger safety.
 pub const DEFAULT_MODE: TriggerMode = TriggerMode::Online;
 
 /// FHS-install composer.
-///
-/// Holds the state-root path (parent of `installed/`, `installed.staging/`,
-/// `index/`), the target rootfs path, and references to the
-/// `RepoIndex` + `PayloadStore` that `pkg_install::Engine` consumes.
-/// `target_root == "/"` is the online-install case; any other path is
-/// a buildroot or staged tree.
 ///
 /// Lifetime `'r` is the borrow of the repo index; `'s` is the borrow
 /// of the payload store. They mirror `pkg_install::Engine<'r, 's>`.
@@ -64,6 +68,10 @@ pub struct FhsComposer<'r, 's> {
     target_root: PathBuf,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
+    /// Buffered by `write_files`; consumed by `finalize`. Some after
+    /// the pipeline has called `write_files`; None initially and after
+    /// `finalize`.
+    pending_closure: Option<Closure>,
 }
 
 impl<'r, 's> FhsComposer<'r, 's> {
@@ -80,15 +88,6 @@ impl<'r, 's> FhsComposer<'r, 's> {
     /// General constructor with explicit target rootfs. Used for
     /// buildroots (per `docs/design/buildroot.md`) and for any
     /// staged-tree materialization that's not the live system.
-    ///
-    /// The constructor does no filesystem work today; it captures the
-    /// inputs and defers engine open to the first `Composer` method.
-    /// That keeps the "open then later use" idiom cheap and
-    /// side-effect-free, which matters for the buildroot lifecycle
-    /// (open very early, materialize once the closure is known).
-    ///
-    /// `repo` and `store` mirror `pkg_install::open`'s parameters so
-    /// this crate stays the thin wrapper the spec calls for.
     pub fn open_at(
         state_root: &Path,
         target_root: &Path,
@@ -100,6 +99,7 @@ impl<'r, 's> FhsComposer<'r, 's> {
             target_root: target_root.to_path_buf(),
             repo,
             store,
+            pending_closure: None,
         })
     }
 
@@ -115,20 +115,21 @@ impl<'r, 's> FhsComposer<'r, 's> {
     }
 
     /// True when this composer is materializing onto the live system
-    /// (`target_root == "/"`). Triggers run online only in this case;
-    /// buildroots skip them.
+    /// (`target_root == "/"`). The spec invariant on triggers hinges
+    /// on this.
     pub fn is_online(&self) -> bool {
         self.target_root == Path::new("/")
     }
 
-    /// Borrow the held `RepoIndex`. Visible for testing the
-    /// constructor-capture contract; not part of the spec surface.
+    /// Borrow the held `RepoIndex`. Test seam; not part of the spec
+    /// surface.
     #[doc(hidden)]
     pub fn repo(&self) -> &RepoIndex {
         self.repo
     }
 
-    /// Borrow the held `PayloadStore`. Same visibility note as `repo`.
+    /// Borrow the held `PayloadStore`. Test seam; not part of the spec
+    /// surface.
     #[doc(hidden)]
     pub fn store(&self) -> &dyn PayloadStore {
         self.store
@@ -136,33 +137,59 @@ impl<'r, 's> FhsComposer<'r, 's> {
 }
 
 impl<'r, 's> Composer for FhsComposer<'r, 's> {
-    fn write_files(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        Err(Error::NotImplemented("write_files").into_compose_core())
+    fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
+        // Buffer the closure for finalize. pkg-install's apply path is
+        // atomic (plan -> fetch -> extract -> state-commit -> unlink
+        // -> triggers) and not naturally splittable into compose-core's
+        // four phases. Hand the whole transaction to it in finalize.
+        self.pending_closure = Some(closure.clone());
+        Ok(())
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        Err(Error::NotImplemented("apply_drops").into_compose_core())
+        // FHS: drops (sysusers.d, tmpfiles.d, preset, factory) ship as
+        // ordinary files in package payloads. pkg-install places them
+        // as part of regular file extraction; the live system's
+        // systemd reacts at activation time. No per-phase work needed
+        // here for the FHS backend.
+        Ok(())
     }
 
     fn run_triggers(
         &mut self,
         _mode: TriggerMode,
     ) -> Result<TriggerResults, compose_core::Error> {
-        // Per the spec invariant: triggers run only when target_root == "/".
-        // For Online mode against /, pkg-install owns the live-system run
-        // (post-commit, in the apply path), so this method returns an empty
-        // TriggerResults and lets pkg-install fill it in.
-        //
-        // For target_root != "/" (buildroot), we return empty and skip
-        // running triggers entirely.
-        //
-        // The full wiring lands with the pkg-install delegation chunk; for
-        // now the scaffold returns an empty result so the pipeline shape
-        // is observable.
+        // pkg-install runs triggers as the last step of apply (which
+        // we drive from finalize). Returning an empty TriggerResults
+        // lets compose-core's pipeline merge step fall through to the
+        // results finalize attaches to CompositionOutput.
         Ok(TriggerResults::default())
     }
 
-    fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
-        Err(Error::NotImplemented("finalize").into_compose_core_owned())
+    fn finalize(mut self) -> Result<CompositionOutput, compose_core::Error> {
+        let closure = self
+            .pending_closure
+            .take()
+            .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core_owned())?;
+
+        let plan = pkg_install::Plan::from_closure(self.repo, closure);
+
+        let mut engine = pkg_install::Engine::open_with(
+            &self.state_root,
+            self.repo,
+            self.store,
+            self.target_root.clone(),
+            PathBuf::from("/proc"),
+        )
+        .map_err(Error::from_pkg_install)?;
+
+        let tx = engine.apply(plan).map_err(Error::from_pkg_install)?;
+
+        Ok(CompositionOutput {
+            artifact: self.target_root,
+            triggers: TriggerResults {
+                results: tx.triggers_run,
+            },
+        })
     }
 }

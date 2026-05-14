@@ -1,106 +1,107 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 15
+progress_pct = 40
 last_updated = "2026-05-14"
 notes = """
-2026-05-14 (2): Constructors extended per maintainer-approved
-option A. open / open_at now take &RepoIndex + &dyn PayloadStore,
-mirroring pkg_install::open. FhsComposer is now lifetime-
-parameterised as FhsComposer<'r, 's>; doc edit landed in the same
-patch series (docs/components/compose-fhs.md). Spec and code agree
-again.
+2026-05-14 (3): Composer trait bodies wired. compose-fhs now drives
+a real pkg-install transaction end-to-end on top of cc711f6's
+Plan::from_closure. 10/10 tests green.
 
-Public surface (matches the revised spec):
+Trait method bodies (replaces the chunk-2 stubs):
 
-  pub struct FhsComposer<'r, 's> { state_root, target_root, repo, store }
-  pub fn FhsComposer::open(state_root, repo, store)
-                                              -> Result<Self, Error>
-  pub fn FhsComposer::open_at(state_root, target_root, repo, store)
-                                              -> Result<Self, Error>
-  impl<'r, 's> Composer for FhsComposer<'r, 's> { ... }
-  pub const DEFAULT_MODE: TriggerMode = Online;
+  write_files(closure)  -> buffer Some(closure.clone()) for finalize.
+                           pkg-install's apply path is atomic and not
+                           naturally splittable into compose-core's
+                           four phases, so we hand the whole closure
+                           to it in one shot.
+  apply_drops(closure)  -> Ok(()). FHS drops (sysusers / tmpfiles /
+                           preset / factory) ship as ordinary files
+                           in package payloads; pkg-install places
+                           them as part of regular file extraction;
+                           the live system's systemd reacts at
+                           activation. No per-phase work for FHS.
+  run_triggers(mode)    -> Ok(TriggerResults::default()). pkg-install
+                           runs triggers as the last step of apply
+                           (driven from finalize). compose-core's
+                           merge step ('if out.triggers is empty,
+                           overwrite with the run_triggers value')
+                           lets finalize be the authoritative source
+                           of trigger results.
+  finalize()            -> Plan::from_closure(repo, closure)
+                           -> Engine::open_with(state_root, repo,
+                                                store, target_root,
+                                                \"/proc\")
+                           -> engine.apply(plan)
+                           -> CompositionOutput { artifact: target_root,
+                                                  triggers: tx.triggers_run }
+                           WriteFilesSkipped if write_files was never
+                           called (compose-core's pipeline never hits
+                           this; direct trait callers can).
 
-Re-exports (caller-convenience): RepoIndex (from pkg-resolve),
-PayloadStore (from pkg-install). Accessors: state_root(),
-target_root(), is_online(), plus doc(hidden) repo() / store() so
-tests can assert constructor capture by pointer identity.
+New Error variants:
+  Error::WriteFilesSkipped  -- finalize called pre-write_files
+  Error::PkgInstall(pkg_install::Error)  -- preserves the full
+                                            pkg-install variant chain
+                                            (state / resolve / store /
+                                            payload / manifest-missing /
+                                            blocked) through compose-
+                                            core::Error::Backend.
 
-Trait method status (unchanged from chunk 1):
+Test additions (tests/wiring.rs, 4 new tests, all green):
+  empty_closure_drives_pipeline_end_to_end
+    Full compose_core::compose() roundtrip with an empty closure +
+    empty repo + empty trusted_keys. CompositionOutput.artifact
+    equals target_root; triggers empty.
+  direct_trait_call_write_then_finalize_succeeds
+    Exercises the trait methods one at a time. Pins the
+    run_triggers-returns-empty contract; finalize attaches the
+    real results.
+  finalize_without_write_files_errors
+    Pins Error::WriteFilesSkipped.
+  empty_closure_against_buildroot_target_still_succeeds
+    Buildroot target (tmpdir, not \"/\") with empty closure: safe
+    because pkg-install's dispatch_triggers returns empty when
+    changed_paths is empty -- no live-command misfire risk for the
+    no-op transaction case. Documents the buildroot-safe subset of
+    inputs while skip_triggers is pending.
 
-  write_files    -> Error::NotImplemented(\"write_files\")
-  apply_drops    -> Error::NotImplemented(\"apply_drops\")
-  run_triggers   -> Ok(TriggerResults::default())
-                    (placeholder; correct shape for both online
-                     defer-to-pkg-install and buildroot-skip cases)
-  finalize       -> Error::NotImplemented(\"finalize\")
+Test totals: 10 (6 scaffold + 4 wiring), all green.
 
-Next blocker -- surface to maintainer before chunk 3:
+Open caveats / next blockers:
 
-  pkg-install's apply path takes a Plan, and Plan is constructed
-  by Engine::plan(goals: &[Goal]). compose-core hands us a
-  Closure, not a list of Goals -- closures are resolution outputs
-  whereas goals are resolution inputs.
+  Buildroot trigger gate. For target_root != \"/\" with a non-empty
+  closure whose changed paths match a default trigger rule,
+  pkg-install would dispatch live commands against the staged
+  tree. The spec invariant (\"Triggers run only when target_root
+  == /\") is informational at the Composer level today. Real
+  enforcement needs pkg_install::ApplyOptions::skip_triggers
+  (flagged in pkg-install's STATUS as a likely future addition).
+  Recommended next ask: add skip_triggers and have compose-fhs
+  pass it as Engine::apply_with(plan, ApplyOptions { skip_triggers:
+  !is_online() }). Holding for maintainer sign-off.
 
-  Re-resolving from goals would be wrong on two counts:
-    1. compose-core has already done verification work against
-       the closure; re-resolving could pick a different closure
-       and invalidate that verification.
-    2. The buildroot use case (compose-fhs's load-bearing add)
-       hands us a closure pinned at build time; goals don't
-       exist for that path.
+  Real-payload integration test. Empty closures cover the wiring
+  shape but not extract_to. The next chunk lands a fixture that
+  builds a signed manifest + zstd-tar payload (mirroring the
+  pkg-install install_apply tests) and drives a real install
+  through compose-core into a tmpdir target.
 
-  pkg-install therefore needs a public seam that accepts a
-  pre-resolved closure. Three options:
+  Path-prefix invariance test (spec acceptance criterion).
+  Materialize the same closure into /tmp/a and /tmp/b; hash the
+  trees after prefix normalization; assert byte-equal. Depends on
+  the real-payload integration fixture above.
 
-  A. pkg_install::Plan::from_closure(repo: &RepoIndex,
-                                    closure: Closure) -> Plan
-     A pure builder. compose-fhs builds the Plan itself, then
-     calls engine.apply(plan). Smallest API addition; mirrors
-     the existing derive_fetches / sum_install_bytes helpers
-     that today live private inside Engine::plan.
+  Coverage + mutation gates. Defer until the buildroot gate and
+  real-payload tests land -- the gate numbers are only meaningful
+  once the surface is locked.
 
-  B. pkg_install::Engine::apply_closure(closure: Closure)
-                                       -> Result<TxResult, Error>
-     A single method that bypasses Plan entirely for compose-fhs.
-     Cleaner from the call site but inflexible -- callers can't
-     observe the derived fetch list or estimated_disk before
-     applying.
+Dependencies: compose-core (implementing), pkg-install (mvp, gained
+Plan::from_closure in cc711f6), pkg-resolve (re-exported), thiserror.
 
-  C. Engine::plan_from_closure(closure: Closure) -> Plan,
-     same shape as A but as a method on Engine. Saves one
-     repo-binding argument; otherwise equivalent.
-
-  Recommendation: A. Smallest surface; reusable by every
-  composition backend (compose-slice / -oci / -disk will face
-  the same closure-to-fetch-list conversion). Holding for
-  maintainer sign-off on the docs/components/pkg-install.md
-  surface addition before wiring chunk 3.
-
-Verification (this chunk):
-
-  cargo build -p compose-fhs   green
-  cargo test  -p compose-fhs   6/6 pass (added
-    open_at_captures_repo_and_store_borrows asserting both
-    references are held by pointer identity)
-
-Dependencies (unchanged): compose-core (implementing), pkg-install
-(mvp), pkg-resolve (re-exported), thiserror.
-
-Next chunks:
-  1. Maintainer decision on Plan::from_closure (A above).
-  2. Wire write_files: extract bytes via pkg_payload::open +
-     extract_to(target_root). compose-core trusts extract_to(Ok)
-     as the per-file verification signal.
-  3. Wire apply_drops (likely a no-op pass-through until the drop
-     model in pkg-format settles).
-  4. Wire run_triggers: Online + target_root == \"/\" defers to
-     pkg-install's post-commit run; otherwise empty.
-  5. Wire finalize: drive Engine::apply with the built Plan,
-     return CompositionOutput { artifact: target_root, triggers }.
-  6. Buildroot path-prefix-invariance test (the load-bearing
-     reproducibility check).
-  7. VM integration under test-vm.
+Phase: scaffolded -> implementing. progress_pct 15 -> 40.
+api_stable still false; expect Error variants and possibly the
+constructor surface to shift when skip_triggers lands.
 """
 
 [blockers]
