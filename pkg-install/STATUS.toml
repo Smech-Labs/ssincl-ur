@@ -4,6 +4,53 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-05-14"
 notes = """
+2026-05-14 (2): ApplyOptions gains skip_triggers per maintainer-
+approved compose-fhs ask. apply_with(plan, opts) bypasses the
+post-commit dispatch_triggers call when opts.skip_triggers is
+true; metadata commit still happens, TxResult.triggers_run comes
+back empty. Default is false; Engine::apply (no opts) is unchanged.
+
+  pub struct ApplyOptions {
+      pub force: bool,
+      pub skip_triggers: bool,   // <-- new
+  }
+
+Intended consumer: composition backends materializing into a
+non-`/` target (buildroot tmpdir, slice-erofs builder, OCI layer
+builder, disk-image partition). The default trigger rules would
+otherwise dispatch live commands against paths under the staged
+tree. The compose-fhs spec invariant -- 'triggers run only when
+target_root == /' -- is enforced by the caller passing
+skip_triggers: !is_online() into apply_with.
+
+Test addition (tests/install_apply.rs):
+  apply_with_skip_triggers_suppresses_post_commit_dispatch
+    Installs /usr/lib/libfoo.so.1 (matches the default ldconfig
+    rule); calls apply_with(plan, ApplyOptions {
+      force: false, skip_triggers: true }); asserts metadata
+    landed and triggers_run is empty. Companion to the existing
+    install_of_lib_path_matches_ldconfig_rule_and_records_result
+    which verifies the default-on path.
+
+Existing test sites updated for the new struct-literal field:
+  install_apply.rs around lines 604 and 689 now pass
+  `skip_triggers: false` explicitly (existing behavior unchanged).
+  ApplyOptions::default() sites inherit the new field via Default
+  and were not edited.
+
+Doc: docs/components/pkg-install.md grew the skip_triggers field
+under the ApplyOptions block.
+
+Total tests: 39 across 7 suites (was 38). install_apply went
+15 -> 16; other suites unchanged.
+
+api_stable stays false but the surface is now plausibly stable
+under compose-fhs's load. Re-running the coverage + mutation
+gates after compose-fhs gets a real-payload integration test in
+would be the natural moment to flip it.
+
+---
+
 2026-05-14: Plan::from_closure added per maintainer-approved
 compose-fhs ask. Closure-side constructor that lets composition
 backends build a Plan without re-resolving (re-resolution could

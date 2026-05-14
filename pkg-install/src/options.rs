@@ -23,4 +23,20 @@ pub struct ApplyOptions {
     ///     transaction and the GC scan still claims something
     ///     depends on the candidate, force is the answer.
     pub force: bool,
+
+    /// Skip the post-commit trigger dispatch entirely. The metadata
+    /// commit still happens; `TxResult.triggers_run` comes back empty.
+    ///
+    /// Intended consumer: composition backends materializing into a
+    /// staged tree (a buildroot tmpdir, a slice-erofs builder, an
+    /// OCI layer builder, a disk-image partition) where the default
+    /// trigger rules would otherwise dispatch live commands against
+    /// paths that aren't `/`. The spec invariant `compose-fhs`
+    /// carries -- "triggers run only when `target_root == \"/\"`" --
+    /// is enforced by the caller passing `skip_triggers: true` for
+    /// every non-`/` materialization.
+    ///
+    /// For the canonical online-install path (`pkg-cli install`,
+    /// `target_root == \"/\"`), leave this false.
+    pub skip_triggers: bool,
 }

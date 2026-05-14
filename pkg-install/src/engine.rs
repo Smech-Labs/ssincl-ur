@@ -228,7 +228,11 @@ impl<'r, 's> Engine<'r, 's> {
 
         maybe_crash_at("after-unlink-before-triggers");
 
-        let triggers_run = self.dispatch_triggers(&to_remove, &installed);
+        let triggers_run = if opts.skip_triggers {
+            Vec::new()
+        } else {
+            self.dispatch_triggers(&to_remove, &installed)
+        };
 
         Ok(TxResult {
             installed,

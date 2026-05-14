@@ -62,6 +62,15 @@ pub struct ApplyOptions {
     /// flagged removals as unsafe. Bypassed blockers are recorded on
     /// `TxResult.overridden_blockers`, never silently dropped.
     pub force: bool,
+
+    /// Skip the post-commit trigger dispatch entirely. Metadata
+    /// commit still happens; `TxResult.triggers_run` is empty.
+    /// Intended consumer: composition backends materializing into a
+    /// staged tree (buildroot, slice, OCI layer, disk-image
+    /// partition) where the default trigger rules would otherwise
+    /// dispatch live commands against non-`/` paths. Online installs
+    /// leave this false.
+    pub skip_triggers: bool,
 }
 
 pub struct TxResult {

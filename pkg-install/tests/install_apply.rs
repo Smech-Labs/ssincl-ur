@@ -504,6 +504,63 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
 }
 
 #[test]
+fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
+    // Same install as install_of_lib_path_matches_ldconfig_rule_...:
+    // /usr/lib/libfoo.so.1 would match the default ldconfig rule.
+    // With ApplyOptions { skip_triggers: true }, the metadata commit
+    // still lands but no triggers dispatch -- TxResult.triggers_run
+    // comes back empty. This is the buildroot / offline-composition
+    // contract: changed paths under a staged tree (or non-`/` target)
+    // must not run the live trigger commands.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_bytes = b"\x7fELF\x02\x01\x01\x00mock";
+    let lib_path = "/usr/lib/libfoo.so.1";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("foo", "1.0.0", lib_path, lib_bytes),
+        lib_path,
+        lib_bytes,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "main")))])
+        .unwrap();
+    let result = engine
+        .apply_with(
+            plan,
+            ApplyOptions {
+                force: false,
+                skip_triggers: true,
+            },
+        )
+        .unwrap();
+
+    assert!(
+        state_root
+            .path()
+            .join("installed/foo/main/manifest.toml")
+            .exists(),
+        "metadata commit must still happen with skip_triggers"
+    );
+    assert!(
+        result.triggers_run.is_empty(),
+        "skip_triggers must produce empty triggers_run, got: {:?}",
+        result.triggers_run
+    );
+}
+
+#[test]
 fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     // Pre-install foo 1.0.0 with /usr/lib/libfoo.so.1; write a fake
     // /proc/123/maps that shows pid 123 mapping that library.
@@ -601,7 +658,7 @@ fn force_overrides_kernel_module_blocker_and_records_it() {
     assert_eq!(plan.gc_checks.len(), 1);
 
     let result = engine
-        .apply_with(plan, ApplyOptions { force: true })
+        .apply_with(plan, ApplyOptions { force: true, skip_triggers: false })
         .unwrap();
 
     // Removal happened.
@@ -686,7 +743,7 @@ fn unblocked_apply_with_force_records_no_overrides() {
         )))])
         .unwrap();
     let result = engine
-        .apply_with(plan, ApplyOptions { force: true })
+        .apply_with(plan, ApplyOptions { force: true, skip_triggers: false })
         .unwrap();
 
     assert_eq!(result.installed.len(), 1);
