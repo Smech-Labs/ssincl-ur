@@ -1,9 +1,73 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 50
+progress_pct = 60
 last_updated = "2026-05-14"
 notes = """
+2026-05-14 (5): Path-prefix invariance test landed. Spec
+acceptance criterion from docs/components/compose-fhs.md:
+
+  'the materialized tree under target_root = /tmp/a and
+  target_root = /tmp/b must hash identically after path-prefix
+  normalization.'
+
+New test (tests/buildroot.rs):
+  path_prefix_invariance_two_buildroots_hash_identically
+    Materializes the same Closure into two independently-named
+    tmpdir target_roots (with independent state_roots), walks
+    each tree with the absolute prefix stripped, builds a
+    prefix-normalized sha256 over (relative_path, kind,
+    content_or_target, mode) tuples, and asserts byte-equal
+    hashes across the two runs. Load-bearing reproducibility
+    claim for pkg-build's hermetic-build mode.
+
+Walker shape (prefix_normalized_hash + walk helpers):
+  - regular files contribute (rel, \"file\", sha256(bytes), mode)
+  - directories contribute (rel, \"dir\", \"\", mode)
+  - symlinks contribute  (rel, \"symlink\", target, mode)
+  Entries are sorted before hashing; atime / ctime / inode
+  numbers / nlink / uid / gid are excluded (they're not in the
+  manifest either). This matches the spec invariant 'file modes,
+  ownership, symlink targets, and on-disk layout are byte-
+  identical to the /-rooted materialization (modulo the path
+  prefix).'
+
+Test totals: 12 across 3 suites (was 11). buildroot suite went
+1 -> 2.
+
+Open caveats / next blockers (unchanged from chunk 4):
+
+  Online-path real-payload test. Symmetric coverage to the
+  buildroot test would require target_root == \"/\" which we
+  cannot exercise against the host /. Standing recommendation
+  is to trust the layer split: pkg-install's
+  install_of_lib_path_matches_ldconfig_rule_and_records_result
+  covers the default-on dispatch; compose-fhs's is_online() ->
+  skip_triggers wiring is a one-line transformation
+  exercised by the buildroot test in reverse.
+
+  Multi-package and upgrade tests. Current real-payload
+  coverage is one-manifest-one-file. Multi-file install +
+  upgrade-side tests round out the surface before coverage +
+  mutation gates can be measured meaningfully.
+
+  Coverage + mutation gates. Defer until the multi-package and
+  upgrade tests land.
+
+  VM integration under test-vm. The remaining
+  docs/components/compose-fhs.md acceptance criterion (\"VM
+  integration test passes\") needs test-vm wiring; out of scope
+  for the unit-test pass.
+
+Dependencies: compose-core (implementing), pkg-install (mvp,
+gained skip_triggers in 6f0823e), pkg-resolve (re-exported),
+thiserror. Dev-deps: pkg-format, pkg-payload, sha2, hex.
+
+Phase still implementing. progress_pct 50 -> 60.
+api_stable still false; no surface change in this chunk.
+
+---
+
 2026-05-14 (4): Buildroot trigger gate closed. pkg-install's
 ApplyOptions gained skip_triggers in 6f0823e; compose-fhs's
 finalize now passes ApplyOptions { force: false,
@@ -39,42 +103,8 @@ buildroot suite covers the buildroot-with-real-content path; the
 chunk-3 wiring suite still covers empty-closure shape; scaffold
 remains.
 
-Open caveats / next blockers:
-
-  Online-path real-payload test. Symmetric coverage to the
-  buildroot test would require driving the online path (which
-  needs target_root == \"/\"). Cannot run that against the host
-  '/'. Two options: (a) test the online dispatch behavior at the
-  pkg-install layer (already done -- see
-  install_of_lib_path_matches_ldconfig_rule_and_records_result),
-  and accept that compose-fhs's online wiring is exercised only
-  by empty_closure_drives_pipeline_end_to_end + the trust that
-  apply_with(plan, ApplyOptions { skip_triggers: false }) is
-  the documented default-on path; or (b) introduce a test seam
-  that lets the composer pretend to be online for a non-'/'
-  target. Recommendation: (a). The is_online() -> skip_triggers
-  mapping is a one-line transformation; the underlying behaviors
-  are tested at the layer that owns them.
-
-  Path-prefix invariance test (spec acceptance criterion).
-  Materialize the same closure into /tmp/a and /tmp/b; hash the
-  trees after prefix normalization; assert byte-equal. Now
-  buildable on top of the chunk-4 fixture. Likely the next chunk.
-
-  Multi-package and upgrade tests. The current real-payload
-  coverage is one-manifest-one-file. A multi-file install and an
-  upgrade-side test would round out the surface before the
-  coverage + mutation gates can be measured meaningfully.
-
-Dependencies: compose-core (implementing), pkg-install (mvp,
-gained skip_triggers in 6f0823e), pkg-resolve (re-exported),
-thiserror. Dev-deps grew (pkg-format, pkg-payload, sha2, hex)
-for the buildroot fixture.
-
 Phase still implementing. progress_pct 40 -> 50.
-api_stable still false; the constructor surface and Error
-variants haven't moved in this chunk, so the next pivot point
-is post-path-prefix-invariance.
+api_stable still false.
 """
 
 [blockers]
