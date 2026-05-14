@@ -5,13 +5,16 @@
 #
 # Schema lives in ../docs/design/build-assets.md.
 #
-# For bootstrap-assets, each entry names a converted urlinux package
-# (tar.zst + manifest) whose recipe is the matching recipes/<name>.toml.
-#
-# Example (populate when the first conversion succeeds):
-#
-# [glibc]
-# sha256       = "<64-hex lowercase>"
-# size_bytes   = <integer>
-# recipe       = "recipes/glibc.toml"
-# generated_by = "scripts/build.sh"
+# Each entry names a converted urlinux package (tar.zst payload) whose
+# recipe is the matching recipes/<name>.toml. The accompanying
+# .manifest and .manifest.sig are derived deterministically from the
+# payload + the stage0 keypair, but only the payload is pinned here
+# (the manifest's payload-sha256 + payload-size already pin those
+# bytes transitively, and the detached .sig is reproducible from a
+# fixed keypair).
+
+[glibc]
+sha256       = "05cf0a9bf02eb62d6a66003811c0516f0cdaceb86c470a627848aba58a6509a1"
+size_bytes   = 2230461
+recipe       = "recipes/glibc.toml"
+generated_by = "scripts/build.sh"

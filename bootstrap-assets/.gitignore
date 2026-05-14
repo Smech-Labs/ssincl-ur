@@ -8,10 +8,16 @@ out/
 .rpm-cache/
 .convert-cache/
 
+# Hermetic rpm keyring used for GPG verification; regenerated from
+# keys/fedora-*.asc on first build.
+.rpmdb/
+
 # Stage0 signing keypair: generated locally per maintainer, never
-# committed. The README.md inside keys/ is the only tracked file.
+# committed. README.md and the pinned upstream public keys ARE
+# committed (they are public material that anchors trust).
 keys/*
 !keys/README.md
+!keys/fedora-*.asc
 
 # Editor / OS noise
 *.swp

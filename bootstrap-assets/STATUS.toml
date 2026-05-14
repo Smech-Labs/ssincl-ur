@@ -1,7 +1,7 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "../docs/design/buildroot.md"
-progress_pct = 10
+progress_pct = 25
 last_updated = "2026-05-14"
 notes = """
 Build-asset component. Produces the stage0 set of urlinux-format
@@ -11,34 +11,34 @@ pkg-build's caller-supplied-buildroot mode while compose-fhs and
 pkg-resolve catch up to enable full hermetic builds.
 
 Scope:
-- Pinned upstream: Fedora 43, x86_64. Mirror URL pattern is the
-  kojipkgs packages tree. Per-recipe GPG fingerprint pin enforced by
-  scripts/build.sh.
+- Pinned upstream: Fedora 43, x86_64. Mirror dl.fedoraproject.org
+  (sigul-signed mirror); kojipkgs is unsigned and not used. Per-recipe
+  GPG fingerprint pin enforced by scripts/build.sh; armored Fedora 43
+  public key committed at keys/fedora-43.asc (trust root for the
+  upstream check).
+- Stage0 signing keypair: PKCS#8 PEM ed25519 under keys/id_ed25519,
+  generated locally per maintainer, gitignored. Manifest is signed via
+  detached openssl pkeyutl ed25519 signature (.manifest.sig). Path to
+  reconciling with pkg-format's in-manifest [signature] canonical-
+  bytes protocol stays on the implementing -> mvp track.
 - Initial package set: ~50-100 RPMs sufficient to build a Rust
   toolchain + glibc + binutils + autotools + cmake + meson. Anchor
-  set enumerated in CLAUDE.md; first recipe template lives at
-  recipes/glibc.toml.
-- Conversion pipeline: deterministic (rpm2cpio + tar with
-  --sort=name --owner=0 --group=0 --numeric-owner --mtime pin
-  + zstd --long -19). N-times-byte-identical CI gate applies.
-- Signing: stage0 ed25519 keypair generated locally per maintainer,
-  gitignored. keys/README.md documents the trust scope and generation
-  recipe. Trust root is the human running the conversion verifying
-  the upstream Fedora release-key signature once and signing the
-  converted packages.
-- Output: a directory of urlinux-format packages that compose-fhs can
-  materialize as a closure under any target_root.
+  set enumerated in CLAUDE.md.
 
-Scaffolded as of 2026-05-14:
-- README.md + STATUS.toml + CLAUDE.md (working notes)
-- scripts/build.sh, convert-rpm.sh, verify.sh, materialize.sh
-  (stubs that argument-parse, refuse to run with placeholder
-  fingerprint, and exit 99 for not-yet-implemented bodies)
-- hashes.toml template (no pins yet)
-- recipes/glibc.toml as the first recipe template; maintainer fills
-  in upstream_version + upstream_sha256 + upstream_signed_by
-- keys/README.md documents the trust model and key generation; the
-  keypair itself is gitignored
+End-to-end status as of 2026-05-14:
+- scripts/build.sh + scripts/convert-rpm.sh implement the full
+  pipeline: fetch, sha256 check, GPG verify against pinned fingerprint
+  via a hermetic .rpmdb, BuildTime-driven SOURCE_DATE_EPOCH, rpm2cpio,
+  deterministic tar+zstd, pkg-format-parseable manifest, detached
+  ed25519 signature.
+- recipes/glibc.toml converts end-to-end. Output:
+  glibc-2.42-stage0.1.x86_64.tar.zst (sha256 pinned in hashes.toml,
+  2230461 bytes), .manifest, .manifest.sig.
+- Reproducibility: two back-to-back builds produced byte-identical
+  payload + manifest + signature. N-times-byte-identical across
+  runners is still owed.
+- Manifest parses cleanly through pkg-format's dump_canonical example
+  (the scaffolded -> implementing exit criterion).
 
 Out of scope:
 - Patching upstream RPMs. If a stage0 package needs a fix, pin a
@@ -49,41 +49,37 @@ Out of scope:
   pkg-build can self-host its closure, stage0 imports are retired.
 
 Phase exits:
-- design -> scaffolded: DONE (2026-05-14). README + STATUS +
-  scripts/ skeleton + first recipe template + CLAUDE.md landed.
-- scaffolded -> implementing: first conversion (e.g., glibc) runs
-  end-to-end and produces a manifest pkg-format can parse.
-  Requires: Fedora 43 release-key fingerprint filled into
-  scripts/build.sh; upstream_version + upstream_sha256 +
-  upstream_signed_by filled into recipes/glibc.toml; stage0 keypair
-  generated under keys/.
+- design -> scaffolded: DONE (2026-05-14, commit a5c62b6).
+- scaffolded -> implementing: DONE (2026-05-14). glibc converts
+  end-to-end; manifest pkg-format-parseable; reproducible locally.
 - implementing -> mvp: full target package set converts; hashes.toml
-  is pinned; verify.sh passes on two runners; conversion is
-  N-times-byte-identical in CI.
+  pins every entry; verify.sh passes on two runners; conversion is
+  N-times-byte-identical across CI runners; in-manifest [signature]
+  block uses real canonical-bytes signatures, not the zero-value
+  placeholder. Remaining recipe count: ~50-100.
 """
 
 [blockers]
 internal = [
     """\
 pkg-format manifest spec must remain stable through stage0 work. \
-Currently api_stable = true; safe to depend on. Surface any drift via \
-this STATUS file.""",
+Currently api_stable = true; the glibc conversion confirms the schema \
+is consumable from outside Rust. Surface any drift via this STATUS \
+file.""",
     """\
 compose-fhs target_root parameter (open_at) is the consumer-side API \
 for materializing stage0 sysroots. Spec'd in \
-docs/components/compose-fhs.md; compose-fhs implementation has not \
-started. Until it lands, scripts/materialize.sh provides a documented \
-temporary direct-unpack path.""",
-]
-external = [
+docs/components/compose-fhs.md; compose-fhs implementation in \
+progress. Until open_at lands, scripts/materialize.sh provides a \
+documented temporary direct-unpack path (stubbed; bodies land with \
+the first stage0 materialization need).""",
     """\
-Fedora 43 release-key fingerprint must be pulled from \
-https://fedoraproject.org/security/ and pasted into \
-scripts/build.sh (FEDORA_43_FINGERPRINT). The script refuses to run \
-while the placeholder is present. Mirror URL pattern \
-(kojipkgs packages tree) and release (Fedora 43) are already pinned.""",
-    """\
-recipes/glibc.toml needs upstream_version, upstream_sha256, and \
-upstream_signed_by filled in before the first end-to-end conversion. \
-These are tied to the chosen Fedora 43 point release.""",
+Manifest signing currently uses a detached openssl ed25519 signature \
+plus an in-manifest [signature] block whose value field is zeroed. \
+Reconciling with pkg-format's canonical-bytes signing protocol \
+(canonical_bytes(manifest with signature.value=zero) -> sign -> inject) \
+is required before implementing -> mvp. Need either an in-tree shim \
+that calls pkg-format::canonical_bytes from the build script, or a \
+small Rust helper binary alongside the shell scripts.""",
 ]
+external = []
