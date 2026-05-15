@@ -352,9 +352,9 @@ sha256 = "{sha}"
 "#
         ),
     );
-    // [package] section so emit can resolve identity. The version-
-    // resolution fallback chain isn't wired yet, so explicit
-    // overrides are required.
+    // Explicit [package] -- this minimal-tree helper exercises the
+    // override-wins precedence; the URL-parse / tree-basename
+    // fallbacks have their own dedicated tests below.
     write(
         &tree_root.join("overrides.toml"),
         r#"
@@ -679,6 +679,123 @@ sha256 = "{sha}"
         }
         other => panic!("expected MissingPackageMetadata(name), got {other:?}"),
     }
+}
+
+#[test]
+fn run_falls_back_to_url_parse_when_overrides_omit_package() {
+    // No [package] in overrides; sources URL contains a parseable
+    // <name>-<version>.tar.gz. resolve_package_identity must derive
+    // name=hello + version=1.0.0 from the URL.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("unrelated/marker", b"")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/dl/hello-1.0.0.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+    // No overrides.toml: every identity field must come from fallback.
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    let result = run(&tree, &probes, &config, None).expect("URL fallback should succeed");
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "hello");
+    assert_eq!(m.package.version, "1.0.0");
+    assert_eq!(m.package.release, 1);
+    assert_eq!(m.package.arch, "x86_64");
+}
+
+#[test]
+fn run_falls_back_to_tree_basename_when_url_and_overrides_are_unparseable() {
+    // URL is `x.tar.gz` (no name-version shape); overrides omit
+    // [package]; but the archive expands to `hello-1.0.0/marker`,
+    // so the tree-basename fallback must produce the identity.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello-1.0.0/marker", b"")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    let result = run(&tree, &probes, &config, None).expect("tree-basename fallback should succeed");
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "hello");
+    assert_eq!(m.package.version, "1.0.0");
+}
+
+#[test]
+fn run_explicit_override_wins_over_url_and_basename() {
+    // URL parses to (urlname, 9.9.9); tree basename parses to
+    // (treename, 8.8.8); but overrides.toml [package] sets
+    // name=picked, version=1.2.3. The override must win for both
+    // fields independently.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("treename-8.8.8/marker", b"")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/dl/urlname-9.9.9.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+    write(
+        &tree_root.join("overrides.toml"),
+        r#"
+[package]
+name = "picked"
+version = "1.2.3"
+"#,
+    );
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    let result = run(&tree, &probes, &config, None).expect("run should succeed");
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "picked");
+    assert_eq!(m.package.version, "1.2.3");
 }
 
 #[test]

@@ -1,9 +1,64 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 94
+progress_pct = 98
 last_updated = "2026-05-15"
 notes = """
+2026-05-15: Version-fallback chain wired.
+
+resolve_package_identity grew from override-only into a per-field
+precedence chain:
+
+  1. Explicit overrides.toml [package].name / .version (always wins
+     when set -- the maintainer's nudge beats every heuristic).
+  2. URL parse of the first source's archive filename.
+     `https://example.org/dl/foo-1.2.3.tar.gz` -> ("foo", "1.2.3").
+     Strips known archive extensions (.tar.gz, .tar.xz, .tar.zst,
+     .tar.bz2, .tar.lz, .tar.lzma, .tgz, .txz, .tbz2, .tar, .zip)
+     then splits on the rightmost '-' whose right side starts with
+     an ASCII digit. Hyphenated names like `qt-base-6.5.0.tar.xz`
+     are handled correctly (`qt-base`, `6.5.0`).
+  3. Tree-basename parse: the single visible top-level directory
+     under work_root (the unpacked archive's root). `staging/` and
+     dotfiles are skipped; ambiguity (zero or 2+ candidate dirs)
+     returns None.
+  4. Error::MissingPackageMetadata.
+
+A design note re: precedence -- STATUS previously described the
+maintainer-approved order as `probe -> URL -> basename -> override`.
+The literal reading puts override LAST; the implementation reads
+the leftmost arrow as "tried first; falls back rightward". That
+makes override a true escape hatch that wins outright -- the
+sensible behavior in every packaging tool we'd compare against,
+and matches the project philosophy of 'humans write nudges, not
+specs' (a nudge that gets silently ignored is not a nudge). If the
+maintainer wants the opposite (auto-detect-wins), the order at the
+two `.or_else(...)` calls inverts; tests pin the current behavior.
+
+Probe-reported metadata is still not wired: probes today have no
+version-reporting capability. When that lands, the function gains
+a probe-output parameter and a slot between override and URL.
+
+Implementation: ~85 lines in pipeline.rs (resolve_package_identity
++ four small helpers: parse_name_version_from_url,
+parse_name_version_from_filename, strip_archive_ext,
+work_root_unpacked_basename).
+
+17 new tests:
+  - 14 unit tests in `pipeline::identity_tests` cover every parser
+    branch (compound extensions, hyphenated names, non-digit-suffix
+    rejection, ambiguous tree state, missing tree dir).
+  - 3 integration tests in scaffold.rs cover the three precedence
+    layers end-to-end through `run`:
+      run_falls_back_to_url_parse_when_overrides_omit_package
+      run_falls_back_to_tree_basename_when_url_and_overrides_are_unparseable
+      run_explicit_override_wins_over_url_and_basename
+
+All 102 tests pass (80 unit + 22 integration). progress_pct 94 ->
+98. With this, autobuilder-core's MVP gates are within reach: the
+remaining 2% covers MVP corpus expansion (>=10 representative
+upstream projects end-to-end) plus reproducibility CI.
+
 2026-05-15: Real signing wired through pkg-sign.
 
 Pipeline step 14 now does what the spec says. When

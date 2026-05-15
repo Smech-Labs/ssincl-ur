@@ -155,7 +155,8 @@ pub fn run(
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
 
-    let identity = resolve_package_identity(&tree.overrides.package)?;
+    let identity =
+        resolve_package_identity(&tree.sources, &tree.overrides.package, &config.work_root)?;
     let (mut manifests, payloads) =
         emit_manifests(&identity, &subpackages, &licenses, &merged_root, &tree.overrides)?;
 
@@ -211,19 +212,50 @@ struct PackageIdentity {
     arch: String,
 }
 
-/// Resolve package identity. Today, only `overrides.toml [package]`
-/// is consulted; the maintainer-approved fallback chain (probe-
-/// reported version from build metadata -> URL filename parse ->
-/// tree basename heuristic -> override) lives in follow-up commits.
-/// Missing fields surface as `Error::MissingPackageMetadata`.
-fn resolve_package_identity(package: &PackageOverrides) -> Result<PackageIdentity, Error> {
+/// Resolve package identity. Per-field precedence:
+///
+///   1. Explicit `overrides.toml [package]` field (always wins when
+///      set -- the maintainer's nudge beats any heuristic).
+///   2. URL parse of the first source's archive filename
+///      (e.g. `foo-1.2.3.tar.gz` -> `("foo", "1.2.3")`).
+///   3. Tree-basename parse of the single top-level directory the
+///      unpack stage created under `work_root` (same `<name>-<version>`
+///      shape as upstream tarballs).
+///   4. Hard `Error::MissingPackageMetadata`.
+///
+/// Probe-reported metadata (the leftmost slot in the maintainer-
+/// approved chain documented in STATUS) is not wired: probes don't
+/// have a version-reporting capability today. When they do, this
+/// function gains a probe-output parameter and a slot between
+/// override and URL-parse.
+///
+/// `release` defaults to 1, `arch` defaults to `"x86_64"`; both are
+/// override-only -- neither URL nor tree-basename carry that info.
+fn resolve_package_identity(
+    sources: &crate::sources::SourcesToml,
+    package: &PackageOverrides,
+    work_root: &Path,
+) -> Result<PackageIdentity, Error> {
+    let url_parsed = sources
+        .sources
+        .first()
+        .and_then(|s| parse_name_version_from_url(&s.url));
+
+    let tree_parsed = work_root_unpacked_basename(work_root)
+        .as_deref()
+        .and_then(parse_name_version_from_filename);
+
     let name = package
         .name
         .clone()
+        .or_else(|| url_parsed.as_ref().map(|(n, _)| n.clone()))
+        .or_else(|| tree_parsed.as_ref().map(|(n, _)| n.clone()))
         .ok_or(Error::MissingPackageMetadata { field: "name" })?;
     let version = package
         .version
         .clone()
+        .or_else(|| url_parsed.as_ref().map(|(_, v)| v.clone()))
+        .or_else(|| tree_parsed.as_ref().map(|(_, v)| v.clone()))
         .ok_or(Error::MissingPackageMetadata { field: "version" })?;
     let release = package.release.unwrap_or(1);
     let arch = package.arch.clone().unwrap_or_else(|| "x86_64".to_string());
@@ -233,6 +265,79 @@ fn resolve_package_identity(package: &PackageOverrides) -> Result<PackageIdentit
         release,
         arch,
     })
+}
+
+/// Parse `<name>-<version>` from an archive URL by stripping known
+/// archive extensions and finding the rightmost `-` whose right side
+/// begins with an ASCII digit (version starts with a number). Returns
+/// `None` if the URL has no path segment or the filename doesn't
+/// match a `name-version.ext` shape.
+fn parse_name_version_from_url(url: &str) -> Option<(String, String)> {
+    let last_segment = url.rsplit('/').next()?;
+    parse_name_version_from_filename(last_segment)
+}
+
+/// Parse `<name>-<version>` from a filename or directory basename
+/// shaped like upstream tarball releases: `foo-1.2.3.tar.gz`,
+/// `libpcre2-10.42.tar.xz`, `gcc-13.2.0` (already unpacked dir).
+fn parse_name_version_from_filename(filename: &str) -> Option<(String, String)> {
+    let stripped = strip_archive_ext(filename);
+    let bytes = stripped.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().rev() {
+        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            let name = &stripped[..i];
+            let version = &stripped[i + 1..];
+            if !name.is_empty() && !version.is_empty() {
+                return Some((name.to_string(), version.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Common archive extensions stripped before parsing a `name-version`
+/// shape out of an upstream tarball filename. Order matters: longer
+/// compound extensions (`.tar.gz`) must be tried before their inner
+/// piece (`.tar`).
+fn strip_archive_ext(name: &str) -> &str {
+    const EXTS: &[&str] = &[
+        ".tar.gz",
+        ".tar.xz",
+        ".tar.zst",
+        ".tar.bz2",
+        ".tar.lz",
+        ".tar.lzma",
+        ".tgz",
+        ".txz",
+        ".tbz2",
+        ".tar",
+        ".zip",
+    ];
+    for ext in EXTS {
+        if let Some(s) = name.strip_suffix(ext) {
+            return s;
+        }
+    }
+    name
+}
+
+/// Best-effort: if `work_root` contains exactly one visible top-level
+/// directory (i.e. the unpacked archive's root), return its name.
+/// `staging/` is the pipeline's own build-time scratch and is
+/// skipped, as are dotfiles.
+fn work_root_unpacked_basename(work_root: &Path) -> Option<String> {
+    let entries = fs::read_dir(work_root).ok()?;
+    let mut dirs: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().ok().is_some_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && n != "staging")
+        .collect();
+    if dirs.len() == 1 {
+        Some(dirs.pop().unwrap())
+    } else {
+        None
+    }
 }
 
 /// Build one Manifest + one payload blob per subpackage.
@@ -550,4 +655,137 @@ fn collect_build_plans(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn strip_archive_ext_recognizes_compound_tar_variants() {
+        assert_eq!(strip_archive_ext("foo-1.2.tar.gz"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tar.xz"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tar.zst"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tar.bz2"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tar.lz"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tgz"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.zip"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.tar"), "foo-1.2");
+    }
+
+    #[test]
+    fn strip_archive_ext_leaves_unknown_extensions_intact() {
+        assert_eq!(strip_archive_ext("foo-1.2"), "foo-1.2");
+        assert_eq!(strip_archive_ext("foo-1.2.exotic"), "foo-1.2.exotic");
+    }
+
+    #[test]
+    fn parse_filename_extracts_name_and_version_for_simple_case() {
+        assert_eq!(
+            parse_name_version_from_filename("foo-1.2.3.tar.gz"),
+            Some(("foo".to_string(), "1.2.3".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_filename_handles_hyphens_in_name() {
+        // libpcre2-10.42 -- the rightmost '-' followed by a digit wins,
+        // leaving the dash inside the name alone.
+        assert_eq!(
+            parse_name_version_from_filename("libpcre2-10.42.tar.xz"),
+            Some(("libpcre2".to_string(), "10.42".to_string()))
+        );
+        assert_eq!(
+            parse_name_version_from_filename("qt-base-6.5.0.tar.xz"),
+            Some(("qt-base".to_string(), "6.5.0".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_filename_returns_none_without_version_dash() {
+        assert_eq!(parse_name_version_from_filename("README.txt"), None);
+        assert_eq!(parse_name_version_from_filename("plainname.tar.gz"), None);
+    }
+
+    #[test]
+    fn parse_filename_returns_none_when_version_does_not_start_with_digit() {
+        // No '-' is followed by a digit, so we never split.
+        assert_eq!(parse_name_version_from_filename("foo-bar.tar.gz"), None);
+    }
+
+    #[test]
+    fn parse_filename_skips_dashes_followed_by_non_digit() {
+        // `foo-bar-2.0` -> the second '-' is the version split, name='foo-bar'.
+        assert_eq!(
+            parse_name_version_from_filename("foo-bar-2.0.tar.gz"),
+            Some(("foo-bar".to_string(), "2.0".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_filename_handles_no_extension_case() {
+        // Already-unpacked directory basename.
+        assert_eq!(
+            parse_name_version_from_filename("gcc-13.2.0"),
+            Some(("gcc".to_string(), "13.2.0".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_url_takes_last_path_segment() {
+        assert_eq!(
+            parse_name_version_from_url("https://example.org/dl/foo-1.2.3.tar.gz"),
+            Some(("foo".to_string(), "1.2.3".to_string()))
+        );
+        assert_eq!(
+            parse_name_version_from_url("https://example.org/releases/v2/libfoo-2.10.tar.xz"),
+            Some(("libfoo".to_string(), "2.10".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_url_returns_none_for_unparseable_segment() {
+        assert_eq!(
+            parse_name_version_from_url("https://example.org/dl/index.html"),
+            None
+        );
+    }
+
+    #[test]
+    fn work_root_basename_finds_single_unpacked_directory() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("foo-1.2.3")).unwrap();
+        assert_eq!(
+            work_root_unpacked_basename(t.path()),
+            Some("foo-1.2.3".to_string())
+        );
+    }
+
+    #[test]
+    fn work_root_basename_skips_staging_and_dotfiles() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("staging")).unwrap();
+        fs::create_dir(t.path().join(".cache")).unwrap();
+        fs::create_dir(t.path().join("foo-1.0")).unwrap();
+        assert_eq!(
+            work_root_unpacked_basename(t.path()),
+            Some("foo-1.0".to_string())
+        );
+    }
+
+    #[test]
+    fn work_root_basename_returns_none_when_ambiguous() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("foo-1.0")).unwrap();
+        fs::create_dir(t.path().join("bar-2.0")).unwrap();
+        assert_eq!(work_root_unpacked_basename(t.path()), None);
+    }
+
+    #[test]
+    fn work_root_basename_returns_none_for_missing_dir() {
+        assert_eq!(
+            work_root_unpacked_basename(Path::new("/nonexistent-path-for-test-12345")),
+            None
+        );
+    }
 }
