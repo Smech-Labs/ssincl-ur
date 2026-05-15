@@ -37,6 +37,10 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
             "kind": "plan",
             "install": plan.closure.install.iter().map(sel_json).collect::<Vec<_>>(),
             "remove":  plan.closure.remove.iter().map(sel_json).collect::<Vec<_>>(),
+            "upgrade": plan.closure.upgrade.iter().map(|(o, n)| serde_json::json!({
+                "from": sel_json(o),
+                "to":   sel_json(n),
+            })).collect::<Vec<_>>(),
             "fetches": plan.fetches.iter().map(|f| serde_json::json!({
                 "sha256": f.data_sha256,
                 "size":   f.data_size,
@@ -57,6 +61,15 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
         println!("  remove:");
         for s in &plan.closure.remove {
             println!("    - {}/{} {}", s.id.name, s.id.subpkg, s.version);
+        }
+    }
+    if !plan.closure.upgrade.is_empty() {
+        println!("  upgrade:");
+        for (old, new) in &plan.closure.upgrade {
+            println!(
+                "    ~ {}/{} {} -> {}",
+                old.id.name, old.id.subpkg, old.version, new.version
+            );
         }
     }
     if !plan.fetches.is_empty() {

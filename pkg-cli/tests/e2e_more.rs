@@ -1,0 +1,319 @@
+use std::process::Command;
+
+mod support;
+use support::{fixture_manifest, pkg_bin, write_manifest};
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
+}
+
+fn make_state_with(name: &str, version: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let mut state = pkg_state::open(&state_root).unwrap();
+    let mut tx = state.begin_transaction().unwrap();
+    tx.add(fixture_manifest(name, version)).unwrap();
+    tx.commit().unwrap();
+    tmp
+}
+
+#[test]
+fn remove_dry_run_emits_plan() {
+    let tmp = make_state_with("libfoo", "1.0.0");
+    let state_root = tmp.path().join("state");
+    let repo_dir = tmp.path().join("repo");
+    let payload_dir = tmp.path().join("payloads");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&payload_dir).unwrap();
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "--state-root", state_root.to_str().unwrap(),
+        "--payload-dir", payload_dir.to_str().unwrap(),
+        "remove", "--dry-run", "libfoo",
+    ]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("- libfoo/main 1.0.0"), "stdout: {}", stdout);
+}
+
+#[test]
+fn upgrade_dry_run_plans_newer_version() {
+    let tmp = make_state_with("libfoo", "1.0.0");
+    let state_root = tmp.path().join("state");
+    let repo_dir = tmp.path().join("repo");
+    let payload_dir = tmp.path().join("payloads");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "2.0.0"));
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "--state-root", state_root.to_str().unwrap(),
+        "--payload-dir", payload_dir.to_str().unwrap(),
+        "upgrade", "--dry-run", "libfoo",
+    ]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Plan:"));
+    assert!(stdout.contains("2.0.0"));
+}
+
+#[test]
+fn compose_slice_dry_run_resolves_closure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    let (pubkey, _priv) = pkg_sign::generate();
+    let trust = pkg_sign::encode_pubkey(&pubkey);
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "compose", "slice",
+        "--output", tmp.path().join("staging").to_str().unwrap(),
+        "--closure", "libfoo",
+        "--trust-key", &trust,
+        "--dry-run",
+    ]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/main"));
+}
+
+#[test]
+fn compose_oci_bad_layout_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    let (pubkey, _priv) = pkg_sign::generate();
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "compose", "oci",
+        "--output", tmp.path().join("img").to_str().unwrap(),
+        "--closure", "libfoo",
+        "--trust-key", &pkg_sign::encode_pubkey(&pubkey),
+        "--layout", "weird",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown oci layout"));
+}
+
+#[test]
+fn compose_image_dry_run_resolves_closure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    let (pubkey, _priv) = pkg_sign::generate();
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "compose", "image",
+        "--output", tmp.path().join("disk.img").to_str().unwrap(),
+        "--closure", "libfoo",
+        "--trust-key", &pkg_sign::encode_pubkey(&pubkey),
+        "--dry-run",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn compose_slice_bad_trust_key_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "compose", "slice",
+        "--output", tmp.path().join("staging").to_str().unwrap(),
+        "--closure", "libfoo",
+        "--trust-key", "notvalidhex",
+        "--dry-run",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("trust key"));
+}
+
+#[test]
+fn bundle_install_missing_file_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = run(&[
+        "--repo", tmp.path().to_str().unwrap(),
+        "bundle", "install", "/nonexistent/path/x.pkgtar",
+    ]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn bundle_create_missing_tuf_dir_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    // also need the payload blob to exist
+    let payload_dir = tmp.path().join("payloads");
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    std::fs::write(payload_dir.join(format!("{}.pkg-data", "00".repeat(32))), b"").unwrap();
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "--payload-dir", payload_dir.to_str().unwrap(),
+        "bundle", "create",
+        "--output", tmp.path().join("out.pkgtar").to_str().unwrap(),
+        "--closure", "libfoo",
+        "--tuf-dir", tmp.path().join("missing-tuf").to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("targets.json") || stderr.contains("No such file"));
+}
+
+#[test]
+fn sign_wrong_key_size_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest_path = write_manifest(tmp.path(), &fixture_manifest("libfoo", "1.0.0"));
+    let bad_key = tmp.path().join("bad.key");
+    std::fs::write(&bad_key, b"too short").unwrap();
+    let out = run(&[
+        "sign", manifest_path.to_str().unwrap(),
+        "--key", bad_key.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("32 raw bytes"));
+}
+
+#[test]
+fn verify_sig_rejects_bad_signature() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    let (pubkey, _priv) = pkg_sign::generate();
+    m.signature.public_key = pkg_sign::encode_pubkey(&pubkey);
+    m.signature.value = "ff".repeat(64);
+    let path = write_manifest(tmp.path(), &m);
+    let out = run(&["verify-sig", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn search_subpkg_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    m.package.subpkg = "devel".into();
+    write_manifest(tmp.path(), &m);
+    let out = run(&["--repo", tmp.path().to_str().unwrap(), "search", "devel"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/devel"));
+}
+
+#[test]
+fn install_dry_run_json_shape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    let payload_dir = tmp.path().join("payloads");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    let _ = pkg_state::open(&state_root).unwrap();
+
+    let out = run(&[
+        "--json",
+        "--repo", repo_dir.to_str().unwrap(),
+        "--state-root", state_root.to_str().unwrap(),
+        "--payload-dir", payload_dir.to_str().unwrap(),
+        "install", "--dry-run", "libfoo",
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["kind"], "plan");
+    assert_eq!(v["install"][0]["name"], "libfoo");
+    assert_eq!(v["install"][0]["version"], "1.0.0");
+}
+
+#[test]
+fn query_json_shape() {
+    let tmp = make_state_with("libfoo", "3.1.4");
+    let state_root = tmp.path().join("state");
+    let out = run(&[
+        "--json",
+        "--state-root", state_root.to_str().unwrap(),
+        "query", "libfoo",
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["hits"][0]["name"], "libfoo");
+    assert_eq!(v["hits"][0]["version"], "3.1.4");
+}
+
+#[test]
+fn sign_json_emits_pubkey() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest_path = write_manifest(tmp.path(), &fixture_manifest("libfoo", "1.0.0"));
+    let (_pub, priv_key) = pkg_sign::generate();
+    let key_path = tmp.path().join("k");
+    std::fs::write(&key_path, priv_key.to_bytes()).unwrap();
+    let out = run(&[
+        "--json", "sign",
+        manifest_path.to_str().unwrap(),
+        "--key", key_path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["public_key"].as_str().unwrap().len() == 64);
+    assert!(v["signature"].as_str().unwrap().len() == 128);
+}
+
+#[test]
+fn parse_spec_with_version_and_subpkg() {
+    // Drive install --dry-run with a "name/subpkg=version" spec to
+    // exercise both parse_spec branches.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    let payload_dir = tmp.path().join("payloads");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    m.package.subpkg = "devel".into();
+    write_manifest(&repo_dir, &m);
+    let _ = pkg_state::open(&state_root).unwrap();
+
+    let out = run(&[
+        "--repo", repo_dir.to_str().unwrap(),
+        "--state-root", state_root.to_str().unwrap(),
+        "--payload-dir", payload_dir.to_str().unwrap(),
+        "install", "--dry-run", "libfoo/devel=1.0.0",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/devel 1.0.0"));
+}

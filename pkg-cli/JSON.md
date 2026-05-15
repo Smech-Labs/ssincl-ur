@@ -1,0 +1,189 @@
+# pkg-cli `--json` output schema
+
+This document is the contract for the `--json` output of the `pkg` binary.
+The schemas here are the ones tested against in `tests/e2e.rs` and
+`tests/e2e_more.rs`; changes to these shapes are breaking changes and need
+a STATUS bump and a CHANGES entry.
+
+Per `docs/components/pkg-cli.md`, the CLI is the thin presentation layer.
+The shapes below are derived directly from the library types in pkg-format,
+pkg-resolve, pkg-install, and pkg-sign; renames/additions in those crates
+ripple through here.
+
+## Conventions
+
+- All success responses have `"ok": true`. All error responses have
+  `"ok": false` and an `"error": "<message>"` field, emitted to stderr.
+- Successful output goes to stdout, errors to stderr.
+- Object key order is not guaranteed and must not be relied on.
+- Unknown additional keys may appear in future versions; consumers must
+  ignore them rather than reject the response.
+- Numeric sizes are byte counts as JSON numbers (u64-range).
+
+## Error envelope
+
+Any subcommand, on failure, emits to stderr (and exits non-zero):
+
+```
+{ "ok": false, "error": "<human-readable message>" }
+```
+
+## `pkg search <query>`
+
+```
+{
+  "ok": true,
+  "query": "<query string>",
+  "hits": [
+    { "name": "<pkg>", "subpkg": "<sub>", "version": "<ver>" },
+    ...
+  ]
+}
+```
+
+`hits` is sorted and deduplicated. Empty array on no matches.
+
+## `pkg query <name>`
+
+```
+{
+  "ok": true,
+  "hits": [
+    {
+      "name":    "<pkg>",
+      "subpkg":  "<sub>",
+      "variant": null | "<ver>-<rel>",
+      "version": "<ver>",
+      "release": <u32>,
+      "arch":    "<arch>"
+    },
+    ...
+  ]
+}
+```
+
+A miss exits non-zero with the error envelope. `variant` is non-null only
+for multi-installable packages.
+
+## `pkg info <manifest-path>`
+
+```
+{
+  "ok": true,
+  "name":    "<pkg>",
+  "subpkg":  "<sub>",
+  "version": "<ver>",
+  "release": <u32>,
+  "arch":    "<arch>",
+  "payload": {
+    "algorithm": "tar.zst",
+    "sha256":    "<hex-64>",
+    "size":      <u64>
+  },
+  "license":    "<SPDX expression>",
+  "file_count": <usize>
+}
+```
+
+## `pkg install` / `pkg remove` / `pkg upgrade` (plan output)
+
+Always emitted when the engine produced a plan, whether or not `--dry-run`
+was passed:
+
+```
+{
+  "ok": true,
+  "kind": "plan",
+  "install": [ {"name": ..., "subpkg": ..., "version": ...}, ... ],
+  "remove":  [ {"name": ..., "subpkg": ..., "version": ...}, ... ],
+  "upgrade": [
+    {
+      "from": {"name": ..., "subpkg": ..., "version": ...},
+      "to":   {"name": ..., "subpkg": ..., "version": ...}
+    },
+    ...
+  ],
+  "fetches": [
+    { "sha256": "<hex-64>", "size": <u64> },
+    ...
+  ],
+  "estimated_disk_bytes": <u64>
+}
+```
+
+If `--dry-run` is not set and `apply` succeeds, a second JSON object is
+written to stdout:
+
+```
+{
+  "ok": true,
+  "kind": "tx-result",
+  "installed_count": <usize>,
+  "removed_count":   <usize>
+}
+```
+
+Note: stdout therefore contains two JSON documents back-to-back when an
+apply runs. Consumers should use a streaming parser or split on top-level
+braces. (Open question: pin to a single envelope. Tracked in STATUS notes.)
+
+## `pkg compose {slice,oci,image}`
+
+Plan output before composition runs (always emitted under `--json`):
+
+```
+{
+  "ok": true,
+  "kind": "compose-plan",
+  "output": "<path>",
+  "install": [ {"name": ..., "subpkg": ..., "version": ...}, ... ]
+}
+```
+
+`--dry-run` stops here. Without it, the actual compose runs and surfaces
+errors via the error envelope on failure; the success-side result envelope
+is TBD pending compose-{oci,disk} implementation.
+
+## `pkg bundle create` / `pkg bundle install`
+
+No structured success payload yet; status conveyed by exit code, with the
+error envelope on failure. To be expanded once `compose-core` and `pkg-tar`
+pin a shared bundle-result type.
+
+## `pkg sign <manifest> --key <key>`
+
+```
+{
+  "ok": true,
+  "manifest":   "<path>",
+  "public_key": "<hex-64>",
+  "signature":  "<hex-128>"
+}
+```
+
+The manifest at `<path>` is rewritten in canonical form with the new
+`[signature]` table.
+
+## `pkg verify-sig <manifest>`
+
+```
+{
+  "ok": true,
+  "manifest":   "<path>",
+  "public_key": "<hex-64>",
+  "valid":      true
+}
+```
+
+A failed verification exits non-zero with the error envelope.
+
+## `pkg verify <name>`
+
+Currently exits non-zero with:
+
+```
+{ "ok": false, "error": "not implemented: ..." }
+```
+
+Will gain a structured payload once a library exposes on-disk content
+reverification.

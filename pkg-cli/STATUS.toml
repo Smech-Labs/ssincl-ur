@@ -1,42 +1,49 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 40
+progress_pct = 55
 last_updated = "2026-05-15"
 notes = """
-Scaffold + initial wiring. Clap-based `pkg` binary with the full subcommand
-surface from the spec: install / remove / upgrade / search / query / verify /
-info / compose {slice,oci,image} / bundle {create,install} / sign / verify-sig.
-Global `--json`, `--dry-run`, `--state-root`, `--repo`, `--payload-dir`.
+Scaffold + wiring + tests + JSON schema doc. Clap-based `pkg` binary with
+the full subcommand surface from the spec. Global `--json`, `--dry-run`,
+`--state-root`, `--repo`, `--payload-dir`.
 
 Wired against current library surface:
-  - install/remove/upgrade -> pkg-install Engine::plan/apply (apply bottoms out
-    in pkg-install's own NotImplemented until that crate finishes wiring).
-  - search/query/info     -> pkg-format / pkg-state / pkg-resolve directly.
-  - compose slice/oci/image -> compose-core::compose against the three backend
-    composers. oci/disk backends still return Unimplemented from their own
-    methods; the CLI surfaces that as a compose error.
-  - bundle create/install -> pkg-tar write_bundle / read_bundle; create needs a
-    --tuf-dir holding {targets,snapshot,timestamp}.json.
-  - sign / verify-sig     -> pkg-sign; sign rewrites the manifest atomically
-    (write to .tmp + rename).
-  - verify                -> NotImplemented: no library exposes on-disk content
-    reverification yet.
+  - install/remove/upgrade -> pkg-install Engine::plan/apply (apply bottoms
+    out in pkg-install's own NotImplemented until that crate finishes
+    wiring). `plan` output now also surfaces `closure.upgrade`.
+  - search/query/info      -> pkg-format / pkg-state / pkg-resolve.
+  - compose slice/oci/image -> compose-core::compose against each backend.
+    oci/disk backends still return Unimplemented; the CLI surfaces that
+    as a compose error.
+  - bundle create/install  -> pkg-tar write_bundle / read_bundle.
+  - sign / verify-sig      -> pkg-sign; sign rewrites the manifest
+    atomically (write to .tmp + rename).
+  - verify                 -> NotImplemented (no library exposes it).
 
-Tests (progress_pct 25 -> 40):
-  - 18 trycmd help/usage snapshots: one per leaf subcommand plus the
-    compose/bundle parents, plus the missing-argument error path.
-  - 9 e2e fixture tests in tests/e2e.rs against a tempdir repo + state:
-    search hit, search JSON shape, info text, info JSON shape, query of an
-    installed package, query-missing error, sign + verify-sig roundtrip,
-    install --dry-run plan output, verify reports not-implemented.
-  - 3 json_error tests covering the global --json error shape.
+Tests (progress_pct 40 -> 55):
+  - 18 trycmd help/usage snapshots (one per leaf subcommand).
+  - 24 e2e fixture tests across tests/e2e.rs and tests/e2e_more.rs:
+    search/query/info/sign+verify-sig roundtrip, install/remove/upgrade
+    --dry-run text + JSON output shapes, compose slice/oci/image
+    --dry-run, error paths for bad layout / bad trust key / bad key size
+    / bad signature / missing bundle / missing tuf dir, spec parsing for
+    name=ver and name/subpkg=ver.
+  - 3 json_error tests for the global --json error shape.
+  - Coverage: 67% lines (`cargo llvm-cov -p pkg-cli`). Gap to 85% MVP
+    target is mostly the apply paths blocked on pkg-install, the real
+    compose paths blocked on compose-oci/disk, and the bundle-create
+    happy path which needs real TUF metadata.
 
-Out of scope for this scaffold: real transport for payload fetching (the
-FilesystemStore assumes blobs are already on disk), TUF root distribution
-for compose, `--force` to override gc blockers, end-to-end tests for
-compose / bundle create (need TUF metadata and payload blobs on disk),
-documented `--json` schema doc, coverage measurement.
+Documentation:
+  - pkg-cli/JSON.md pins the `--json` schema (acceptance criterion
+    \"`--json` output is stable and documented\"). Lives in-crate
+    because docs/ is shared-file territory.
+
+Out of scope for this scaffold: real transport for payload fetching, TUF
+root distribution for compose, `--force` to override gc blockers,
+single-envelope JSON for apply (currently emits plan + tx-result back to
+back), structured success payload for `bundle` / `compose`.
 """
 
 [blockers]
