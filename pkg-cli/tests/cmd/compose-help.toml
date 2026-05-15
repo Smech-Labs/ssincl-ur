@@ -1,0 +1,22 @@
+bin.name = "pkg"
+args = ["compose", "--help"]
+status.code = 0
+stdout = """
+Compose a deployable artifact from a closure
+
+Usage: pkg compose [OPTIONS] <COMMAND>
+
+Commands:
+  slice  Compose an immutable signed erofs slice
+  oci    Compose an OCI image
+  image  Compose a bootable disk image
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

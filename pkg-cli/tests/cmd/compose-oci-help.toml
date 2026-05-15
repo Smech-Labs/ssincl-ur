@@ -1,0 +1,21 @@
+bin.name = "pkg"
+args = ["compose", "oci", "--help"]
+status.code = 0
+stdout = """
+Compose an OCI image
+
+Usage: pkg compose oci [OPTIONS] --output <OUTPUT> --closure <CLOSURE> --trust-key <TRUST_KEY>
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --output <OUTPUT>            
+      --closure <CLOSURE>          
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --trust-key <TRUST_KEY>      
+      --layout <LAYOUT>            Layer layout: merged | per-slice [default: merged]
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+      --dry-run                    
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

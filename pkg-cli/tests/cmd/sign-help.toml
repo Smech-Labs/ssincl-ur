@@ -1,0 +1,20 @@
+bin.name = "pkg"
+args = ["sign", "--help"]
+status.code = 0
+stdout = """
+Sign a pkg-meta manifest
+
+Usage: pkg sign [OPTIONS] --key <KEY> <MANIFEST>
+
+Arguments:
+  <MANIFEST>  Path to a pkg-meta TOML file
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --key <KEY>                  Ed25519 private key file (32 raw bytes)
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

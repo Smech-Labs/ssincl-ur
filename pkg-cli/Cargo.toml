@@ -35,3 +35,7 @@ sha2 = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 trycmd = "0.15"
+serde_json = { workspace = true }
+pkg-format = { path = "../pkg-format" }
+pkg-state = { path = "../pkg-state" }
+pkg-sign = { path = "../pkg-sign" }

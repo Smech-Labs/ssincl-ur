@@ -1,7 +1,7 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 25
+progress_pct = 40
 last_updated = "2026-05-15"
 notes = """
 Scaffold + initial wiring. Clap-based `pkg` binary with the full subcommand
@@ -23,14 +23,20 @@ Wired against current library surface:
   - verify                -> NotImplemented: no library exposes on-disk content
     reverification yet.
 
-Tests: trycmd snapshot tests for `--help`, `install --help`, missing-arg
-error. Integration tests for the JSON output shape and an empty-repo
-`search`.
+Tests (progress_pct 25 -> 40):
+  - 18 trycmd help/usage snapshots: one per leaf subcommand plus the
+    compose/bundle parents, plus the missing-argument error path.
+  - 9 e2e fixture tests in tests/e2e.rs against a tempdir repo + state:
+    search hit, search JSON shape, info text, info JSON shape, query of an
+    installed package, query-missing error, sign + verify-sig roundtrip,
+    install --dry-run plan output, verify reports not-implemented.
+  - 3 json_error tests covering the global --json error shape.
 
 Out of scope for this scaffold: real transport for payload fetching (the
 FilesystemStore assumes blobs are already on disk), TUF root distribution
-for compose, `--force` to override gc blockers, structured snapshot tests
-per spec-listed subcommand (only a starter set is in place).
+for compose, `--force` to override gc blockers, end-to-end tests for
+compose / bundle create (need TUF metadata and payload blobs on disk),
+documented `--json` schema doc, coverage measurement.
 """
 
 [blockers]

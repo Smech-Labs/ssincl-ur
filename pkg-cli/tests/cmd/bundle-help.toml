@@ -1,0 +1,21 @@
+bin.name = "pkg"
+args = ["bundle", "--help"]
+status.code = 0
+stdout = """
+Produce or install an offline .pkgtar bundle
+
+Usage: pkg bundle [OPTIONS] <COMMAND>
+
+Commands:
+  create   Produce a .pkgtar bundle from a closure
+  install  Extract a .pkgtar bundle into the repo
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

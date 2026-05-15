@@ -1,0 +1,20 @@
+bin.name = "pkg"
+args = ["compose", "image", "--help"]
+status.code = 0
+stdout = """
+Compose a bootable disk image
+
+Usage: pkg compose image [OPTIONS] --output <OUTPUT> --closure <CLOSURE> --trust-key <TRUST_KEY>
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --output <OUTPUT>            
+      --closure <CLOSURE>          
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --trust-key <TRUST_KEY>      
+      --dry-run                    
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

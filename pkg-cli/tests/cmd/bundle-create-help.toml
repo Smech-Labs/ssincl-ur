@@ -1,0 +1,19 @@
+bin.name = "pkg"
+args = ["bundle", "create", "--help"]
+status.code = 0
+stdout = """
+Produce a .pkgtar bundle from a closure
+
+Usage: pkg bundle create [OPTIONS] --output <OUTPUT> --closure <CLOSURE> --tuf-dir <TUF_DIR>
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --output <OUTPUT>            
+      --closure <CLOSURE>          
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --tuf-dir <TUF_DIR>          Directory holding targets.json / snapshot.json / timestamp.json
+      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""
