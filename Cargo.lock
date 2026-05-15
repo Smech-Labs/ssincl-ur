@@ -232,6 +232,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "compose-oci"
+version = "0.0.0"
+dependencies = [
+ "compose-core",
+ "compose-slice",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "compose-slice"
 version = "0.0.0"
 dependencies = [
