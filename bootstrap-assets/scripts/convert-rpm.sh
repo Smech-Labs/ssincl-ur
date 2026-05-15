@@ -37,14 +37,13 @@
 # Output:
 #   <urlinux_name>-<urlinux_version>-<urlinux_release>.<urlinux_arch>.tar.zst
 #   <urlinux_name>-<urlinux_version>-<urlinux_release>.<urlinux_arch>.manifest
-#   <urlinux_name>-<urlinux_version>-<urlinux_release>.<urlinux_arch>.manifest.sig
 #
-# The .manifest is a pkg-format-compatible TOML manifest. The
-# [signature] block names the stage0 public key but pins value to
-# zero; the real signature is the detached .manifest.sig file
-# (raw 64-byte ed25519 over the manifest bytes). Reconciling with
-# pkg-format's canonical-bytes signing protocol is a separate step
-# on the implementing -> mvp path.
+# The .manifest is a pkg-format-compatible TOML manifest signed in
+# place: the [signature] block carries a real 64-byte ed25519
+# signature computed over the canonical bytes of the manifest with
+# signature.value temporarily cleared, matching pkg-sign's
+# signing_bytes protocol. scripts/sign-manifest.sh handles the
+# canonicalization + injection.
 
 set -euo pipefail
 
@@ -106,7 +105,6 @@ fi
 artifact_base="${urlinux_name}-${urlinux_version}-${urlinux_release}.${urlinux_arch}"
 payload_path="${out_dir}/${artifact_base}.tar.zst"
 manifest_path="${out_dir}/${artifact_base}.manifest"
-sig_path="${manifest_path}.sig"
 
 stage_dir=$(mktemp -d -p "${out_dir}" ".stage-${urlinux_name}.XXXXXX")
 manifest_files=$(mktemp)
@@ -135,9 +133,15 @@ echo "==> rpm2cpio -> ${stage_dir}"
 # from the RPM header below.
 chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
 
-# License pulled from RPM header. Pass-through; recalibration vs
-# strict SPDX happens in autobuilder-license downstream.
-spdx=$(rpm -qp --qf '%{LICENSE}' "${rpm_path}")
+# License pulled from RPM header. Most fc43 packages already use
+# uppercase SPDX boolean keywords (AND/OR/WITH); a handful (the
+# gettext family at least) ship lowercase "and"/"or"/"with" which
+# pkg-format's SPDX parser rejects. Uppercase only standalone
+# keywords -- the surrounding ( | |^|$|) anchors avoid touching
+# substrings like "or" inside "GPL-3.0-or-later". Anything more
+# subtle is autobuilder-license's job downstream.
+spdx=$(rpm -qp --qf '%{LICENSE}' "${rpm_path}" \
+    | sed -E 's/(^| |\()(and|or|with)([ )]|$)/\1\U\2\E\3/g')
 if [[ -z "${spdx}" || "${spdx}" == "(none)" ]]; then
     echo "error: RPM has no LICENSE header: ${rpm_path}" >&2
     exit 1
@@ -281,10 +285,8 @@ echo "==> manifest -> ${manifest_path}"
 } > "${manifest_path}.tmp"
 mv -- "${manifest_path}.tmp" "${manifest_path}"
 
-echo "==> detached ed25519 signature -> ${sig_path}"
-openssl pkeyutl -sign -inkey "${keys_dir}/id_ed25519" -rawin \
-    -in "${manifest_path}" -out "${sig_path}.tmp"
-mv -- "${sig_path}.tmp" "${sig_path}"
+echo "==> signing manifest in place (pkg-sign canonical-bytes protocol)"
+"${script_dir}/sign-manifest.sh" "${manifest_path}"
 
 manifest_sha=$(sha256sum "${manifest_path}" | awk '{print $1}')
 manifest_size=$(stat -c '%s' "${manifest_path}")
@@ -296,4 +298,3 @@ echo "  size_bytes: ${payload_size}"
 echo "manifest:     ${manifest_path}"
 echo "  sha256:     ${manifest_sha}"
 echo "  size_bytes: ${manifest_size}"
-echo "signature:    ${sig_path}"

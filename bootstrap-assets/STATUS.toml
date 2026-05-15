@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "../docs/design/buildroot.md"
-progress_pct = 75
+progress_pct = 88
 last_updated = "2026-05-15"
 notes = """
 Build-asset component. Produces the stage0 set of urlinux-format
@@ -17,10 +17,14 @@ Scope:
   public key committed at keys/fedora-43.asc (trust root for the
   upstream check).
 - Stage0 signing keypair: PKCS#8 PEM ed25519 under keys/id_ed25519,
-  generated locally per maintainer, gitignored. Manifest is signed via
-  detached openssl pkeyutl ed25519 signature (.manifest.sig). Path to
-  reconciling with pkg-format's in-manifest [signature] canonical-
-  bytes protocol stays on the implementing -> mvp track.
+  generated locally per maintainer, gitignored. Manifests are signed
+  IN PLACE: the [signature].value field carries a real 64-byte
+  ed25519 signature over the canonical bytes of the manifest with
+  value cleared -- exactly pkg-sign::signing_bytes' protocol, so a
+  pkg-sign-based verifier accepts stage0 manifests unmodified. The
+  detached .manifest.sig file is gone. Verified end-to-end: all 206
+  manifests pass pkg-sign::verify() (real ed25519-dalek crypto) via
+  an out-of-tree scratch harness.
 - Target package set: 206 RPMs (the dnf-resolved transitive Requires:
   closure of the 23-package toolchain seed list in bootstrap.toml,
   with install_weak_deps=False). Recipes are auto-generated from
@@ -62,11 +66,29 @@ End-to-end status (2026-05-15):
   payload and a [[files]]-less manifest; pkg-format still parses
   them.
 - Reproducibility: two back-to-back single-recipe builds produce
-  byte-identical payload + manifest + signature across recipes
-  exercising the edge cases (glibc, setup, filesystem, meson). The
-  N-times-byte-identical-across-runners gate is still owed.
+  byte-identical payload AND signed manifest (ed25519 is
+  deterministic: same key + same canonical bytes -> same 64-byte
+  signature) across recipes exercising the edge cases (glibc,
+  setup, filesystem, meson). The N-times-byte-identical-across-
+  runners CI gate is still owed.
 - Manifest parses cleanly through pkg-format's dump_canonical example
   for the recipes spot-checked.
+- scripts/sign-manifest.sh: implements the in-place signing protocol.
+  Canonicalizes the as-written manifest via pkg-format's
+  dump_canonical example, sed-clears the canonical `value = "<hex>"`
+  line to `value = ""` (pkg-format's parser rejects an empty value
+  at parse time, so the clear is done on canonical OUTPUT, not
+  input), signs with openssl pkeyutl ed25519, injects the hex back.
+  Has a built-in self-test that re-derives the signing bytes from
+  the signed manifest and openssl-verifies; drift in pkg-format's
+  canonical emission fails it loudly. dump_canonical is built once
+  and cached via URLINUX_DUMP_CANONICAL so build-all's 206 calls
+  skip per-invocation cargo overhead.
+- Fedora SPDX quirk handled: a few fc43 packages (the gettext
+  family) ship lowercase and/or/with boolean keywords that
+  pkg-format's SPDX parser rejects. convert-rpm.sh uppercases only
+  standalone keywords (anchored so "or" inside "GPL-3.0-or-later"
+  is untouched).
 - scripts/materialize.sh: takes a target dir + recipe list (in
   caller-supplied dependency order), verifies each payload against
   hashes.toml, tar -xpf into the target. End-to-end test 2026-05-15:
@@ -91,12 +113,14 @@ Phase exits:
 - design -> scaffolded: DONE (2026-05-14, commit a5c62b6).
 - scaffolded -> implementing: DONE (2026-05-14, commit 3beec9c).
 - implementing -> mvp: every recipe in recipes/ converts (DONE,
-  2026-05-15); hashes.toml pins every entry (DONE); verify.sh
-  passes on two runners (LOCAL only so far); conversion is
-  N-times-byte-identical across CI runners (OWED); in-manifest
-  [signature] block uses real canonical-bytes signatures, not the
-  zero-value placeholder (OWED). Remaining: cross-runner repro
-  gate + canonical-bytes signing reconciliation.
+  2026-05-15); hashes.toml pins every entry (DONE); in-manifest
+  [signature] uses real canonical-bytes ed25519 signatures
+  accepted by pkg-sign::verify (DONE, 2026-05-15); verify.sh
+  passes locally on every entry (DONE locally). The single
+  remaining gate is the cross-runner N-times-byte-identical
+  reproducibility CI check (OWED -- needs a CI provider; the
+  conversion is already locally reproducible including signed
+  manifests).
 """
 
 [blockers]
@@ -115,12 +139,10 @@ direct-unpack path (implemented and validated on the full 206- \
 package closure as of 2026-05-15; sunsets when compose-fhs.open_at \
 goes live).""",
     """\
-Manifest signing currently uses a detached openssl ed25519 signature \
-plus an in-manifest [signature] block whose value field is zeroed. \
-Reconciling with pkg-format's canonical-bytes signing protocol \
-(canonical_bytes(manifest with signature.value=zero) -> sign -> inject) \
-is required before implementing -> mvp. Need either an in-tree shim \
-that calls pkg-format::canonical_bytes from the build script, or a \
-small Rust helper binary alongside the shell scripts.""",
+Cross-runner reproducibility CI gate is the last implementing -> mvp \
+item. The conversion + signing is locally N-times-byte-identical; \
+what's missing is a CI provider running build-all.sh on two distinct \
+runners and byte-comparing every payload + signed manifest. Blocked \
+on the workspace picking a CI provider, not on this component.""",
 ]
 external = []
