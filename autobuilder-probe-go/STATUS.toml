@@ -1,9 +1,37 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level go.mod (file). Legacy GOPATH layouts without
+go.mod are rejected (modern modules-only).
+
+Build plan: single Install phase running `go install -mod=vendor
+-trimpath -buildvcs=false ./...`. GOBIN pinned to /usr/bin so the
+canonical install layer drops binaries at the FHS path. CGO_ENABLED=0
+to avoid implicit cgo toolchain dependencies; turn this back on via
+overrides for packages that genuinely need cgo. GOFLAGS=-mod=vendor
++ GO111MODULE=on enforce module-mode hermetic builds.
+
+net=None. -mod=vendor + the absence of a fetch phase means vendored
+deps must already be present in the tarball (autobuilder-fetch
+sidecar is the natural place to materialize `go mod vendor` output
+ahead of time).
+
+Owned files: /usr/bin/**. Go rarely installs non-binary artifacts
+to FHS paths; manpages / assets handled via overrides when needed.
+
+Open: cgo opt-in surface; multi-module repos (right now `./...`
+covers them but cross-module deps may need a sidecar fetch);
+ldflags pinning for reproducibility (-trimpath helps, but
+buildid still varies -- pkg-build canonical env should pin this).
+
+Corpus expansion: >=10 go-modules projects, >=10 negatives, >=3
+e2e.
+"""
 
 [blockers]
 internal = []
