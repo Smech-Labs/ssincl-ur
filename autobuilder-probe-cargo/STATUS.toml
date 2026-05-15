@@ -1,9 +1,45 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl lands alongside autotools.
+
+Detection: top-level Cargo.toml with a [package] block. Workspace-
+only manifests are rejected (their member crates are the real
+upstream artifacts, not the workspace root). Cargo.toml-as-directory
+is rejected.
+
+Build plan:
+  - Build = `/usr/bin/cargo build --release --locked --frozen`.
+  - Install = `/usr/bin/cargo install --path . --root=/usr --locked
+    --frozen --no-track`. DESTDIR is the canonical staging layer.
+  - No Configure / Check phase. Cargo's own test runner would
+    require network for many crates and is upstream-flaky; defer to
+    a later overrides-driven extra-check phase.
+  - net = NetMode::None. --locked + --frozen enforce no network
+    fetches; vendored deps must come from the upstream tarball or
+    via an autobuilder-fetch sidecar (out of scope for the probe).
+  - SOURCE_DATE_EPOCH + CARGO_TERM_COLOR=never propagated.
+
+Owned files: /usr/bin/** only. Library crates would also stage
+/usr/lib/**; that distinction needs Cargo.toml [lib] / [[bin]]
+inspection and is post-scaffold work.
+
+Open questions (pre-MVP):
+  - Vendored-deps story: real upstream tarballs need pre-vendored
+    `vendor/` + .cargo/config.toml or a pre-fetch phase. Probe
+    can't fix this alone -- autobuilder-core or a fetch sidecar
+    must materialize vendored deps before build.
+  - cdylib / staticlib targets: not yet handled in owned_files.
+  - Workspace tarballs: today rejected. If a real upstream ships
+    one, probe needs a workspace-aware variant (build all members
+    or a named member).
+
+Corpus expansion (post-scaffold): >=10 cargo-shaped real-world
+tarballs, >=10 negatives, >=3 end-to-end through autobuilder-core.
+"""
 
 [blockers]
 internal = []
