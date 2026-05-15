@@ -1,9 +1,45 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level package.json AND yarn.lock. The npm probe
+already defers when yarn.lock is present so there is no detection
+overlap.
+
+Build plan:
+  - Build = `/usr/bin/yarn install --frozen-lockfile --offline
+    --non-interactive --ignore-scripts --production`. Frozen-lockfile
+    + offline + production keep the install deterministic and
+    hermetic. --ignore-scripts blocks arbitrary dep install hooks.
+  - Install = `/usr/bin/npm install -g --prefix=/usr ...`. This is
+    intentional: yarn classic's global-install story diverges
+    sharply from yarn berry (PnP, plug'n'play), but the
+    node_modules layout yarn produces is universally understood by
+    npm. Using npm for the FHS install phase gives us one
+    consistent install path across npm/yarn ecosystems.
+
+Env: SOURCE_DATE_EPOCH propagated. YARN_ENABLE_TELEMETRY=0 +
+npm_config_{audit,fund,update_notifier}=false silence both
+ecosystems' noise channels.
+
+Owned files: /usr/bin/** + /usr/lib/node_modules/**. Identical to
+the npm probe -- they really are the same artifact shape.
+
+Open questions:
+  - yarn berry (v2+) PnP mode: doesn't produce node_modules in the
+    usual layout. Probe currently assumes yarn classic / yarn
+    nodeLinker=node-modules; berry-PnP packages need a separate
+    detection path.
+  - Native bindings handled the same way as npm: out of scope for
+    MVP, overrides territory.
+
+Corpus expansion: >=10 yarn-shaped real-world projects, >=10
+negatives, >=3 e2e.
+"""
 
 [blockers]
 internal = []
