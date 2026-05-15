@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "../docs/design/buildroot.md"
-progress_pct = 60
+progress_pct = 75
 last_updated = "2026-05-15"
 notes = """
 Build-asset component. Produces the stage0 set of urlinux-format
@@ -67,6 +67,17 @@ End-to-end status (2026-05-15):
   N-times-byte-identical-across-runners gate is still owed.
 - Manifest parses cleanly through pkg-format's dump_canonical example
   for the recipes spot-checked.
+- scripts/materialize.sh: takes a target dir + recipe list (in
+  caller-supplied dependency order), verifies each payload against
+  hashes.toml, tar -xpf into the target. End-to-end test 2026-05-15:
+  unpacking the entire 206-package closure into a fresh dir produces
+  a 993 MB FHS-shaped tree (17503 files, 2990 dirs, 6467 symlinks)
+  with every expected toolchain entry point (/usr/bin/rustc, cargo,
+  gcc, g++, ld, make, cmake, ninja, meson, pkgconf, perl, bash, etc.)
+  present with mode 0755. Tamper detection: a one-byte append to
+  out/bash-...tar.zst causes materialize.sh to exit 1 with a clear
+  pinned-vs-actual diff. Sunset condition still holds: this script
+  goes away once compose-fhs.open_at can produce the same tree.
 
 Out of scope:
 - Patching upstream RPMs. If a stage0 package needs a fix, pin a
@@ -99,9 +110,10 @@ file.""",
 compose-fhs target_root parameter (open_at) is the consumer-side API \
 for materializing stage0 sysroots. Spec'd in \
 docs/components/compose-fhs.md; compose-fhs implementation in \
-progress. Until open_at lands, scripts/materialize.sh provides a \
-documented temporary direct-unpack path (stubbed; bodies land with \
-the first stage0 materialization need).""",
+progress. scripts/materialize.sh provides a documented temporary \
+direct-unpack path (implemented and validated on the full 206- \
+package closure as of 2026-05-15; sunsets when compose-fhs.open_at \
+goes live).""",
     """\
 Manifest signing currently uses a detached openssl ed25519 signature \
 plus an in-manifest [signature] block whose value field is zeroed. \
