@@ -2,7 +2,7 @@
 
 **Layer:** Composition
 **Sizing:** M (~5 weeks)
-**Status:** Not started
+**Status:** Implementing
 
 ## Purpose
 
@@ -10,24 +10,53 @@ Builds an immutable, signed erofs slice from a package closure. Slices are the r
 
 ## Position in architecture
 
-- **Depends on:** compose-core, pkg-sign, triggers-runner (for prebake).
+- **Depends on:** compose-core, pkg-sign, triggers-runner (for prebake); pkg-install (re-uses `PayloadStore` -- see the payload seam note below), pkg-payload (extraction), pkg-format (`Manifest`), pkg-resolve (`Closure`/`RepoIndex`/`Selected`).
 - **Depended on by:** compose-disk (which composes a disk image around one or more slices), compose-oci (when sourced from slices), pkg-cli.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct SliceComposer {
-    pub staging_dir: PathBuf,
-    pub mode: SliceMode,                  // Base | Additive { base: SliceRef }
+pub struct SliceComposer<'r, 's> { /* staging_dir, mode, output, repo, store */ }
+
+pub enum SliceMode {
+    Base,
+    Additive { base: SliceRef },
 }
 
-pub fn open(staging_dir: &Path, mode: SliceMode) -> Result<SliceComposer, Error>;
+pub struct SliceRef { /* owned-path set, built from a base SliceManifest */ }
 
-impl Composer for SliceComposer { /* ... */ }
+impl SliceRef {
+    pub fn from_manifest(m: &SliceManifest) -> Self;
+}
+
+pub struct SliceManifest {
+    pub entries: BTreeMap<PathBuf, String>,   // rel path -> "sha256:<hex>" | "symlink:<target>"
+    pub erofs_sha256: String,
+    pub erofs_size: u64,
+}
+
+pub fn open<'r, 's>(
+    staging_dir: &Path,
+    mode: SliceMode,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<SliceComposer<'r, 's>, Error>;
+
+impl<'r, 's> Composer for SliceComposer<'r, 's> { /* ... */ }
 
 pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, Error>;
-pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Signature;
+pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Result<Signature, Error>;
 ```
+
+`repo` and `store` are the payload seam: `Composer::write_files(&Closure)` needs payload bytes, and a `Closure` only carries manifest refs. The shape mirrors compose-fhs's `open(state_root, repo, store)` -- the original sketch (`open(staging_dir, mode)`) is incompatible with the trait. `PayloadStore` is re-used from `pkg-install` so both backends share one trait rather than duplicating it; the dependency cost is small and the trait surface is exactly the one `pkg-payload::open` expects to be fed.
+
+`sign_slice` is fallible (reading the built image off disk to sign it can fail); the signature is over the raw erofs bytes via `pkg_sign::sign_bytes`.
+
+The erofs output path is derived in `open` as a sibling of `staging_dir` (`<parent>/<name>.erofs`) so the image is never nested inside the directory being imaged. `CompositionOutput.artifact` points at it. `SliceComposer::output_path()` exposes it pre-finalize for callers that need the path early.
+
+## apply_drops scope
+
+Drops (sysusers.d, tmpfiles.d, systemd-preset, factory) ship as ordinary files in package payloads and are already in the staged tree after `write_files`. The MVP `apply_drops` is a no-op: the staged drop files bake into the erofs as-is, which is sufficient for the base/additive mount+verify acceptance criteria. Pre-populating `/etc` and `/var` from them so a slice is self-contained at first boot is a tracked post-MVP refinement (see `compose-slice/STATUS.toml`); systemd activation against a mounted slice handles drops the same way an FHS install does.
 
 ## Key invariants
 
