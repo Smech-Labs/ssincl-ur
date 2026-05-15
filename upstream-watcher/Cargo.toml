@@ -18,23 +18,3 @@ ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 
 [dev-dependencies]
 tempfile = "3"
-
-# Temporary isolation block so the crate builds standalone via
-#   cargo build --manifest-path upstream-watcher/Cargo.toml
-# while it is being scaffolded. Removed in its own commit immediately
-# before the single isolated commit that adds this crate to the root
-# workspace `members` array. See ../CLAUDE.md.
-[workspace]
-
-[workspace.package]
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
-
-[workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", default-features = false, features = ["std"] }
-toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
