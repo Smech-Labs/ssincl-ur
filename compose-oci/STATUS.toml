@@ -1,10 +1,92 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-oci.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: scaffolded. Crate compiles standalone and is wired to be
+added to the workspace `members` array via a separate isolated commit
+(per the scaffold-workspace-last rule).
+
+Surface present (src/lib.rs):
+  - OciLayout { PerSlice, Merged }
+  - RegistryRef(String)            -- string placeholder for now
+  - OciImage { path }              -- handle returned by finalize
+  - OciComposer { layout, registry_target }
+  - open(OciLayout) -> OciComposer   (infallible scaffold)
+  - impl compose_core::Composer for OciComposer
+    -- every method returns Error::Unimplemented(method_name)
+  - write_image(image, dest) -> Result<(), Error>
+  - push(image, registry) -> Result<(), Error>
+
+Error surface (src/error.rs): Unimplemented(&'static str), Io { path,
+source }.
+
+Smoke tests (tests/smoke.rs, 4 tests):
+  - open_returns_composer_with_layout_and_no_registry
+  - write_image_is_unimplemented_in_scaffold
+  - push_is_unimplemented_in_scaffold
+  - composer_methods_are_unimplemented_in_scaffold
+
+Design questions blocking the move to `implementing`:
+
+  1. open() signature. Same compose-slice precedent: payload bytes
+     need a seam. Plan: lift to
+     `open(layout, repo, store) -> Result<_, Error>`. PerSlice mode
+     additionally needs a list of SliceRef/SliceManifest inputs --
+     either as a third arg, or via a separate
+     `OciComposer::add_slice(SliceManifest, erofs_path)` setter.
+     Recommendation: setter; keeps `open` lean and matches the
+     iterative way slice stacks are constructed in pkg-cli.
+
+  2. Output shape. write_image takes a `dest` Path. Is `dest` an
+     OCI image-layout directory or a `.tar` archive? Both are
+     legal OCI image-spec outputs. Recommendation: image-layout
+     directory by default (matches what skopeo + podman both read
+     natively); add an opt-in tar wrapper later if needed.
+
+  3. PerSlice layer hashing. Spec invariant: "layer hashes match
+     slice hashes." OCI layer digests are over the tar-of-the-layer
+     bytes; slice digests are over erofs bytes. The two will not
+     match unless the OCI layer for a slice IS the erofs blob (with
+     a custom mediaType), not a tar. Recommendation: emit slices
+     as `application/vnd.urlinux.slice.erofs.v1` media type; that
+     preserves the invariant. Need maintainer confirmation since
+     it diverges from how most OCI tooling builds layers.
+
+  4. Triggers in OCI mode. Per compose-core docs, OCI uses Prebake.
+     Need to decide where prebake caches land in PerSlice mode --
+     each slice already prebakes its own caches, but a merged
+     container may want a top-of-stack prebake pass. Likely just
+     "trust the slice prebakes" for PerSlice and "run once over
+     the merged staged tree" for Merged.
+
+  5. push() scope. The spec lists `push` as part of the public
+     surface. Is the MVP push really an HTTP client to a real
+     registry, or just "write the image and let skopeo push it"?
+     Recommendation: the latter for MVP. `push` becomes
+     thin-wrapping-skopeo or stays Unimplemented and the doc
+     softens. Cuts the dependency surface significantly.
+
+  6. registry_target field. Currently exposed but never read.
+     If push is out of MVP scope, drop the field for now and add
+     it back when push lands.
+
+Phase exits:
+  - design -> scaffolded: DONE (2026-05-15).
+  - scaffolded -> implementing: questions 1, 3, and 5 answered;
+    Merged-mode layer assembly + image-layout writer is the first
+    real-work chunk and only depends on (1) being settled.
+  - implementing -> mvp: docs/components/compose-oci.md acceptance:
+    podman run from closure + slice-stack; spec validation;
+    coverage >=90%. Spec-validation is most cleanly done by
+    shelling out to skopeo (or oci-image-tool) in an integration
+    test rather than writing a validator in-tree.
+
+[blockers] internal: depends on compose-slice for slice-layer
+inputs in PerSlice mode (compose-slice api_stable = false).
+"""
 
 [blockers]
-internal = []
+internal = ["compose-slice (api_stable = false; PerSlice layer input)"]
 external = []

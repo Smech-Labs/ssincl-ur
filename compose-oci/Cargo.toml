@@ -1,0 +1,18 @@
+[package]
+name = "compose-oci"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "OCI image composition backend for urlinux: builds an OCI-spec-compliant container image from a package closure or a stack of slices, driven through compose-core's Composer pipeline."
+
+[lib]
+
+[dependencies]
+compose-core = { path = "../compose-core" }
+compose-slice = { path = "../compose-slice" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
