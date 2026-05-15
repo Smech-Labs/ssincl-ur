@@ -1,9 +1,50 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 25
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level pom.xml (file, not directory).
+
+Build plan:
+  - Build = `mvn package --offline --batch-mode --no-transfer-progress
+    -DskipTests`. --offline forces use of the pre-staged local m2
+    cache. --batch-mode silences interactive prompts and color
+    codes. --no-transfer-progress hides progress bars (also reduces
+    log volume).
+  - Install = `mvn install --offline --batch-mode -DskipTests`.
+    Note: mvn install writes to the LOCAL m2 cache (~/.m2 by
+    default, redirected to ./.m2 here via MAVEN_OPTS), NOT to a
+    DESTDIR. The FHS handoff (target/<name>-<ver>.jar ->
+    /usr/share/java/<name>.jar) is overrides territory until we
+    grow a generic JVM-to-FHS install helper.
+
+Env: SOURCE_DATE_EPOCH propagated. MAVEN_OPTS pins
+maven.repo.local=./.m2 so the local cache lives inside the sandbox
+build dir (hermetic, reproducible) and silences slf4j timestamps.
+
+Owned files: /usr/bin/** + /usr/share/java/**. Same shape as
+gradle; same JVM-ecosystem caveat that pure-library outputs need
+an overrides-driven install copy.
+
+Open questions / hard caveats:
+  - Pre-population of the m2 cache: autobuilder-fetch sidecar's
+    job. Without it, --offline fails immediately.
+  - Multi-module projects: `mvn package` builds reactor-wide, which
+    is fine, but the install handoff (which module's jar goes
+    where) needs per-package configuration.
+  - mvn package vs mvn verify: verify runs the verify phase
+    (integration tests, signature checks). package stops at
+    packaging. We use package + skipTests to avoid
+    upstream-flaky integration tests; revisit per-package.
+  - jlink-based image building (Java 9+ jpackage / jlink) is out
+    of scope; overrides territory.
+
+Corpus expansion: >=10 maven projects (mix of single-module / multi-
+module, library / application), >=10 negatives, >=3 e2e.
+"""
 
 [blockers]
 internal = []
