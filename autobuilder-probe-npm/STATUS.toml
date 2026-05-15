@@ -1,9 +1,51 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level package.json AND no yarn.lock AND no
+pnpm-lock.yaml. yarn.lock yields to the yarn probe; pnpm-lock.yaml
+yields to a future pnpm probe (not currently scheduled but the
+check is cheap to keep). package-lock.json is welcome but not
+required for detection.
+
+Build plan:
+  - Build = `/usr/bin/npm ci --omit=dev --offline --no-audit
+    --no-fund --ignore-scripts`. `npm ci` insists on a matching
+    package-lock.json; this gives us deterministic, reproducible
+    dependency trees. `--offline` requires npm cache to be pre-
+    populated (autobuilder-fetch sidecar's job). `--ignore-scripts`
+    is intentional: arbitrary install-time JS in dependency
+    packages is a known supply-chain risk and isn't sandbox-safe.
+    Packages that legitimately need install scripts (native
+    bindings) handle that via overrides.
+  - Install = `/usr/bin/npm install -g --prefix=/usr ...` -- global
+    install routes binaries to /usr/bin and modules to
+    /usr/lib/node_modules.
+
+Env: SOURCE_DATE_EPOCH propagated. npm_config_{audit,fund,
+update_notifier}=false silence three noise channels that also
+hit the network when set to true. extra_env layered after.
+
+net=None throughout. `--offline` blocks any registry fetch attempt.
+
+Owned files: /usr/bin/** + /usr/lib/node_modules/**.
+
+Open questions:
+  - --ignore-scripts policy: should this be overridable? Probably
+    yes via overrides.toml at autobuilder-core level, but per-
+    package opt-in only.
+  - Native bindings (node-gyp): build sandbox must have python +
+    c-toolchain; deferred to corpus expansion.
+  - Workspaces: npm 7+ workspaces add complexity (multiple
+    publishable packages from one tarball). Out of scope for MVP.
+
+Corpus expansion: >=10 npm projects (CLI tools + libraries), >=10
+negatives, >=3 e2e.
+"""
 
 [blockers]
 internal = []
