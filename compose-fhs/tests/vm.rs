@@ -49,7 +49,6 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 
 use compose_core::Composer;
@@ -166,16 +165,62 @@ fn run_ok(vm: &mut Vm, cmd: &str) -> String {
     String::from_utf8_lossy(&r.stdout).trim().to_string()
 }
 
-fn tar_czf(archive: &Path, src_root: &Path) {
-    let status = Command::new("tar")
-        .arg("-C")
-        .arg(src_root)
-        .arg("-czf")
-        .arg(archive)
-        .arg(".")
-        .status()
-        .expect("spawn host tar");
-    assert!(status.success(), "host tar failed packing {src_root:?}");
+/// Push every entry under `host_root` into the guest at
+/// `guest_root`, preserving relative layout, file modes, and
+/// symlinks. The minimal mkosi fixture has no `tar`/`cpio`, so the
+/// transfer is plain scp (test-vm's copy_to) plus coreutils
+/// mkdir/chmod and ln, all of which the base image does ship.
+fn push_tree(vm: &mut Vm, host_root: &Path, guest_root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut ents: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        ents.sort();
+        for p in ents {
+            let meta = std::fs::symlink_metadata(&p).unwrap();
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                out.push(p.clone());
+                walk(root, &p, out);
+            } else {
+                out.push(p);
+            }
+        }
+        let _ = root;
+    }
+
+    let mut entries = Vec::new();
+    walk(host_root, host_root, &mut entries);
+
+    for path in entries {
+        let rel = path.strip_prefix(host_root).unwrap();
+        let dest = guest_root.join(rel);
+        let dest_str = dest.to_str().expect("ascii guest path");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            let parent = dest.parent().unwrap().to_str().unwrap();
+            run_ok(vm, &format!("mkdir -p {parent}"));
+            run_ok(
+                vm,
+                &format!(
+                    "ln -sfn {} {dest_str}",
+                    target.to_str().expect("ascii symlink target")
+                ),
+            );
+        } else if meta.is_dir() {
+            run_ok(vm, &format!("mkdir -p {dest_str}"));
+        } else {
+            let parent = dest.parent().unwrap().to_str().unwrap();
+            run_ok(vm, &format!("mkdir -p {parent}"));
+            vm.copy_to(&path, &dest).expect("scp file into guest");
+            let mode = meta.permissions().mode() & 0o7777;
+            run_ok(vm, &format!("chmod {mode:o} {dest_str}"));
+        }
+    }
 }
 
 #[test]
@@ -232,16 +277,10 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
         "buildroot must contain the materialized lib"
     );
 
-    // ---- Pack the materialized tree + the state DB. ----
-    let pack_dir = tempfile::tempdir().unwrap();
-    let payload_tgz = pack_dir.path().join("cf_payload.tgz");
-    let state_tgz = pack_dir.path().join("cf_state.tgz");
-    tar_czf(&payload_tgz, buildroot.path());
-    tar_czf(&state_tgz, state_root.path());
-
     // mock-pkg-cli: explicit stand-in for the not-yet-built pkg-cli
     // online glue. Scoped to this fixture (a /usr/lib/*.so.* file
     // matching the default ldconfig rule); see the module header.
+    let pack_dir = tempfile::tempdir().unwrap();
     let mock = pack_dir.path().join("mock-pkg-cli");
     std::fs::write(
         &mock,
@@ -259,10 +298,6 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
     // ---- Boot the guest and drive the scenario. ----
     let mut vm = boot(&image).expect("boot");
 
-    vm.copy_to(&payload_tgz, Path::new("/tmp/cf_payload.tgz"))
-        .expect("scp payload");
-    vm.copy_to(&state_tgz, Path::new("/tmp/cf_state.tgz"))
-        .expect("scp state");
     vm.copy_to(&mock, Path::new("/tmp/mock-pkg-cli"))
         .expect("scp mock");
 
@@ -273,11 +308,10 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
     // .so is ELF-valid enough to be cached.
     let cache_inode_before = run_ok(&mut vm, "stat -c %i /etc/ld.so.cache");
 
-    run_ok(&mut vm, "tar -C / -xzf /tmp/cf_payload.tgz");
-    run_ok(
-        &mut vm,
-        "mkdir -p /var/lib/pkg && tar -C /var/lib/pkg -xzf /tmp/cf_state.tgz",
-    );
+    // Materialized tree -> guest "/"; pkg-state DB -> /var/lib/pkg.
+    push_tree(&mut vm, buildroot.path(), Path::new("/"));
+    push_tree(&mut vm, state_root.path(), Path::new("/var/lib/pkg"));
+
     run_ok(&mut vm, "chmod +x /tmp/mock-pkg-cli && /tmp/mock-pkg-cli");
 
     // ---- Assertions against the live guest. ----

@@ -1,9 +1,35 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 95
+progress_pct = 100
 last_updated = "2026-05-15"
 notes = """
+2026-05-15 (2): Live-fixture VM run done -- the last acceptance
+criterion is now confirmed end-to-end, not just gate-clean.
+
+tests/vm.rs ran green against the real test-vm-assets
+fedora-x86_64-qcow2 fixture under KVM (TEST_VM_BASE_IMAGE +
+TEST_VM_SSH_KEY = test-vm-assets/keys/id_ed25519), 15.2s, the
+same fixture test-vm's own e2e uses. Full crate suite still green
+(15 tests + the gated vm test, which skips cleanly with the env
+unset).
+
+One change vs the 2026-05-15 (1) entry below: the minimal mkosi
+fixture ships no tar/cpio, so the host->guest transfer is no
+longer "tar + scp tarball + guest untar". tests/vm.rs now walks
+the materialized tree and pushes it entry-by-entry via test-vm's
+copy_to (scp) plus guest mkdir/chmod/ln -- coreutils + ldconfig
+are in the base image, tar is not. Same assertions, same honest
+mock-pkg-cli scope; only the transport changed. No src/ change;
+api_stable still false (vm.rs only consumes the existing public
+API). progress_pct 95 -> 100: all four
+docs/components/compose-fhs.md criteria met including the live
+run. Phase stays mvp; the next pivot is consumer-driven
+(pkg-cli / pkg-build hermetic mode) and is an api_stable concern,
+not an mvp one.
+
+---
+
 2026-05-15: VM integration test landed (the fourth and last
 docs/components/compose-fhs.md acceptance criterion). Cross-
 component work, maintainer-greenlit (compose-fhs + test-vm).
