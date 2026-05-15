@@ -66,8 +66,9 @@ Can all start on day one, in parallel.
 | `compose-fhs` | compose-core, pkg-install |
 | `compose-slice` | compose-core, pkg-sign |
 | `autobuilder-probe-*` (x11) | autobuilder-core, pkg-build, pkg-format |
+| `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `upstream-watcher` | autobuilder-core (CLI) |
-| `pr-autobuilder-runner` | autobuilder-core |
+| `pr-autobuilder-runner` | autobuilder-core, autobuilder-deps |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
 
@@ -179,7 +180,7 @@ Compressed from [`design/roadmap.md`](design/roadmap.md), filtered through this 
 | 1-6 | Tier 0 foundations: pkg-format, pkg-sandbox, pkg-sign, test-corpus, test-fuzz scaffolding. |
 | 6-14 | Tier 1-2 install path: pkg-state, pkg-resolve, pkg-payload, pkg-gc, pkg-install. pkg-tuf in parallel. |
 | 14-22 | Tier 1 build: pkg-build, pkg-lua; test-repro reproducibility CI gate. |
-| 22-34 | Tier 3 autobuilder: classify, license, patch, autobuilder-core, first 4 probes (autotools, cmake, meson, cargo). |
+| 22-34 | Tier 3 autobuilder: classify, license, patch, autobuilder-core, first 4 probes (autotools, cmake, meson, cargo), autobuilder-deps. |
 | 34-40 | Tier 3-5 composition: compose-core, compose-fhs, compose-slice, triggers-core, triggers-runner. |
 | 40-43 | Bootstrap dash: no new components; uses what exists to build a self-hosting OS image. |
 | Months 11-16 | Repo + ops: repo-server, upstream-watcher, pr-autobuilder-runner, manifest-diff-ui, signing-farm-controller. |

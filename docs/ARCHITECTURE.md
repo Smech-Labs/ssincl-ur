@@ -113,6 +113,8 @@ default                           -> <name>/main
 
 License discovery via askalono. Upstream tracking via release-monitoring.org -> opens PRs against the per-upstream git tree.
 
+A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Recipes declare their build-time deps in `overrides.toml [build_deps]`. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
+
 ## Composition
 
 Common pipeline; per-backend differs in `materialize` / `triggers` / `finalize`:

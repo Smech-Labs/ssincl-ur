@@ -16,7 +16,10 @@ Terminology used across Ur Linux design and code.
 | **`.pkg-meta`** | TOML manifest + Ed25519 signature. Standalone after payload strip; becomes installed-state record. |
 | **`.pkgtar`** | Offline bundle: tar wrapping `pkg-meta` files, `data/` blobs, and a frozen TUF metadata snapshot. Self-verifying. |
 | **probe** | Build-system detector. Identifies cargo / cmake / meson / etc. and emits build-phase plan + claimed file set. |
+| **recipe** | A per-upstream git tree (`sources.toml` + `overrides.toml` + `patches/`) telling the autobuilder how to build one source. |
+| **recipe registry** | A `registry.toml` plus a directory of recipes that an automated runner walks to produce a coherent build set (e.g., the bootstrap closure). Local or federated shapes; see [`design/recipes.md`](design/recipes.md). |
 | **release** | Monotonic integer suffix on a version. Bumped when the same upstream tarball is repackaged with patches/template fixes. |
+| **stage** | A pin on a recipe identifying which step of the bootstrap chain it belongs to (`stage0`, `stage1`, `stage2`, `native`). Used only for toolchain-core recipes that close the fixed-point proof (stage1 == stage2 bytes). |
 | **slice** | An immutable, signed erofs artifact composed from a closure of packages. Mountable directly; stackable. |
 | **subpackage** | A path-component subdivision of a package (e.g., `gcc/libs`, `gcc/devel`). `main` is the default and always present. |
 | **trigger ruleset** | A fixed, system-owned set of (path-watched -> command) rules that regenerate caches after package changes. Replaces RPM scriptlets that did the same. |
