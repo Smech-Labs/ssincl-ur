@@ -1,9 +1,74 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 35
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: First real probe lands. applies/owned_files/build_plan
+implemented against autobuilder-core's Probe trait + pkg-build's
+BuildPlan; 22 unit/smoke tests green.
+
+Detection (applies):
+  - configure (file) at root  -- generated/shipped script.
+  - configure.ac + Makefile.am -- autoreconf-required source shape.
+  - configure.in legacy variant accepted alongside Makefile.am.
+  - configure-as-directory rejected (must be a file).
+  - Plain Makefile, CMakeLists.txt, meson.build, Cargo.toml all
+    rejected.
+
+Build plan:
+  - Phases: Configure -> Build -> Install. No Check phase in MVP;
+    `make check` is upstream-quality-variable and routinely flaky in
+    sandboxed environments. Adding it (as opt-in via overrides) is a
+    later increment.
+  - Configure invokes <source_tree>/configure with FHS prefixes:
+    --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+    --libdir=/usr/lib --build=<arch>-pc-linux-gnu --host=same.
+  - Build = `/usr/bin/make` (no parallelism -- determinism over
+    speed for the autobuilder; `-jN` re-enabled once we have a
+    reproducibility regression suite).
+  - Install = `/usr/bin/make install`. DESTDIR is supplied by the
+    pkg-build install-phase canonical env layer, per pkg-build docs.
+  - net = NetMode::None throughout. Configure-time loopback is not
+    needed by autotools generally; if a specific upstream needs it
+    (libtool feature probes that try to bind a socket) we route via
+    override, not a default policy weakening.
+  - SOURCE_DATE_EPOCH propagated from BuildEnv verbatim. extra_env
+    layered after; reserved-key rejection is BuildPlan::validate's
+    job.
+
+Owned files:
+  - Conservative FHS coverage: /usr/**, /etc/**, /var/**. Autotools
+    install targets vary too widely to be more precise without
+    parsing each project's Makefile.am. Overlap with other applying
+    probes is expected to be the common case (cmake / meson would
+    own the same roots); the non-overlap check fires when two
+    applying probes both claim, and overrides resolve. autobuilder-
+    core enforces this; the probe just declares.
+
+Open design questions (pre-MVP):
+  - `make check` policy: opt-in flag in overrides, or skip entirely?
+    Recommendation: skip entirely in MVP; add `extra_check_phase`
+    override later if needed.
+  - configure args from overrides (e.g. --disable-static): currently
+    not threaded through; overrides.toml has no probe-specific block
+    yet. Defer until autobuilder-core grows that surface.
+  - Out-of-tree builds: autotools supports them; current plan runs
+    configure in-tree. Out-of-tree is more reproducible but needs
+    pkg-build to support a separate build_dir.
+  - Parallelism (-jN): currently -j1 implicit. Once repro CI is in
+    place this should become $(nproc) at run time.
+
+Corpus expansion (post-scaffold):
+  - >=10 real autotools tarballs that should detect.
+  - >=10 non-autotools trees that should not detect.
+  - >=3 end-to-end builds wired through autobuilder-core, producing
+    real manifests.
+
+Workspace-join: scaffold verified standalone via temp-add to root
+members; revert + isolated commit pattern (the same one used by
+compose-disk / compose-oci this session).
+"""
 
 [blockers]
 internal = []

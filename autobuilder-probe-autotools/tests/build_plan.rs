@@ -1,0 +1,121 @@
+//! Build-plan shape, ownership claims, and determinism.
+
+use std::path::PathBuf;
+
+use autobuilder_core::{BuildEnv, PathPattern, Probe};
+use autobuilder_probe_autotools::probe;
+use pkg_build::Phase;
+use pkg_sandbox::NetMode;
+
+fn env() -> BuildEnv {
+    BuildEnv {
+        extra_env: Vec::new(),
+        source_date_epoch: 1_700_000_000,
+        arch: "x86_64".to_string(),
+        staging: PathBuf::from("/staging"),
+    }
+}
+
+#[test]
+fn build_plan_has_configure_build_install_in_order() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    assert_eq!(p.phases.len(), 3);
+    assert!(matches!(p.phases[0], Phase::Configure(_)));
+    assert!(matches!(p.phases[1], Phase::Build(_)));
+    assert!(matches!(p.phases[2], Phase::Install(_)));
+}
+
+#[test]
+fn build_plan_source_tree_is_absolute_and_validates() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    p.validate().expect("plan must validate");
+    assert_eq!(p.source_tree, PathBuf::from("/src/foo"));
+}
+
+#[test]
+fn build_plan_net_is_none() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    assert!(matches!(p.net, NetMode::None));
+}
+
+#[test]
+fn build_plan_env_carries_source_date_epoch() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let sde = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "SOURCE_DATE_EPOCH")
+        .expect("SOURCE_DATE_EPOCH must be propagated");
+    assert_eq!(sde.1, "1700000000");
+}
+
+#[test]
+fn build_plan_env_layers_extra_env_after_source_date_epoch() {
+    let mut e = env();
+    e.extra_env.push(("CFLAGS".to_string(), "-O2".to_string()));
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    assert!(p.env.iter().any(|(k, v)| k == "CFLAGS" && v == "-O2"));
+}
+
+#[test]
+fn build_plan_is_deterministic() {
+    let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    assert_eq!(a.source_tree, b.source_tree);
+    assert_eq!(a.env, b.env);
+    assert_eq!(a.phases.len(), b.phases.len());
+    for (pa, pb) in a.phases.iter().zip(b.phases.iter()) {
+        match (pa, pb) {
+            (Phase::Configure(ca), Phase::Configure(cb))
+            | (Phase::Build(ca), Phase::Build(cb))
+            | (Phase::Install(ca), Phase::Install(cb)) => {
+                assert_eq!(ca, cb);
+            }
+            _ => panic!("phase shape diverged"),
+        }
+    }
+}
+
+#[test]
+fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.program, PathBuf::from("/src/foo/configure"));
+    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--sysconfdir=/etc"));
+    assert!(cmd.args.iter().any(|a| a == "--localstatedir=/var"));
+    assert!(cmd.args.iter().any(|a| a == "--libdir=/usr/lib"));
+}
+
+#[test]
+fn configure_phase_passes_build_and_host_triples_from_env_arch() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(cmd.args.iter().any(|a| a == "--build=x86_64-pc-linux-gnu"));
+    assert!(cmd.args.iter().any(|a| a == "--host=x86_64-pc-linux-gnu"));
+}
+
+#[test]
+fn install_phase_runs_make_install() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[2] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
+    assert_eq!(cmd.args, vec!["install".to_string()]);
+}
+
+#[test]
+fn owned_files_covers_fhs_install_roots() {
+    let claims = probe().owned_files(&PathBuf::from("/src/foo"));
+    assert!(claims.contains(&PathPattern::new("/usr/**")));
+    assert!(claims.contains(&PathPattern::new("/etc/**")));
+    assert!(claims.contains(&PathPattern::new("/var/**")));
+}
