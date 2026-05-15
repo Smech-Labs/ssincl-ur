@@ -1,0 +1,18 @@
+[package]
+name = "compose-disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Bootable disk-image composer for urlinux: GPT + ESP + signed erofs /usr + writable /etc and /var, driven through compose-core's Composer pipeline."
+
+[lib]
+
+[dependencies]
+compose-core = { path = "../compose-core" }
+compose-slice = { path = "../compose-slice" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

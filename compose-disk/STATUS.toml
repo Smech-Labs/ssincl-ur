@@ -1,10 +1,108 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 10
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: scaffolded. Crate compiles standalone and is wired to be
+added to the workspace `members` array via a separate isolated commit
+(per the scaffold-workspace-last rule).
+
+Surface present (src/lib.rs):
+  - DiskSize { Smallest, Bytes(u64) }
+  - Bootloader { SystemdBoot, Grub }       -- MVP = SystemdBoot
+  - PartitionLayout { Default }            -- one variant for now
+    (GPT + ESP + erofs /usr + writable /etc + /var, per spec)
+  - DiskImageSpec { size, bootloader, layout }  -- caller input
+  - DiskImageComposer { size, bootloader, layout }
+  - open(DiskImageSpec) -> DiskImageComposer   (infallible scaffold)
+  - impl compose_core::Composer for DiskImageComposer
+    -- every method returns Error::Unimplemented(method_name)
+  - write_image(out, composer) -> Result<(), Error>  (also stub)
+
+Error surface (src/error.rs): Unimplemented(&'static str), Io { path,
+source }. Both box into compose_core::Error::Backend via
+into_compose_core().
+
+Smoke tests (tests/smoke.rs, 3 tests):
+  - open_returns_composer_with_passed_through_fields
+  - write_image_is_unimplemented_in_scaffold
+  - composer_methods_are_unimplemented_in_scaffold
+
+Design questions blocking the move to `implementing` (need
+maintainer answers):
+
+  1. open() signature. compose-slice's `open` threads
+     (staging_dir, mode, repo, &dyn PayloadStore). compose-disk
+     needs to extract payloads too -- presumably the same seam. The
+     current spec sketch (`open(DiskImageSpec)`) won't suffice once
+     write_files actually runs. Plan: lift to
+     `open(spec, repo, store) -> Result<_, Error>`. Mirrors compose-
+     slice's accepted divergence and `docs/components/compose-disk.md`
+     would need the same reconciliation flag.
+
+  2. Slice consumption. /usr is supposed to come from a built slice.
+     Does compose-disk:
+       (a) call compose-slice itself to build the slice as part of
+           its pipeline, or
+       (b) take an already-built SliceManifest + erofs path as
+           input (compose-disk = pure assembler), or
+       (c) accept either via an enum (UsrSource::Compose(closure) |
+           UsrSource::Prebuilt { erofs, signature, manifest })?
+     Recommendation: (c). Lets us write image tests against the
+     existing compose-slice fixture without re-running the slice
+     pipeline each time; keeps the door open to the integrated
+     `pkg image` flow.
+
+  3. Bootloader scope. Spec lists both systemd-boot (UEFI) and
+     GRUB (BIOS). The MVP qemu boot tests are duplicated for both.
+     Recommendation: MVP = systemd-boot only; GRUB pushed to
+     post-MVP. UEFI is the default for everything new and writing
+     a determinism-clean GRUB embed needs a separate dependency
+     story.
+
+  4. Kernel + initramfs from closure. Spec says they come from
+     the closure as packages, no special-case bootloader package.
+     Open questions: which paths in the staged tree to scan
+     (/usr/lib/modules/<ver>/ + /usr/lib/initramfs.img?), where
+     does the initramfs actually come from (we have no
+     initramfs builder in-tree yet), and is dracut-equivalent
+     functionality a separate component or in pkg-build?
+     This is the biggest cross-component unknown -- likely
+     needs its own design pass before implementing.
+
+  5. dm-verity. References section mentions "erofs + dm-verity
+     for read-only /usr integrity," but acceptance criteria do
+     not require it. Recommendation: NOT in MVP; track as a
+     follow-up.
+
+  6. Reproducibility. Embedded UUIDs (disk GUID, partition GUIDs)
+     must be hash-derived per the spec's reproducibility line.
+     Likely SHA-256 of the closure + bootloader + layout, with
+     a fixed-namespace UUIDv5. Confirm before implementing.
+
+  7. Coverage gate. Spec says >=85% (lower than the workspace
+     default 90% for compose-slice). Carry that forward; the
+     QEMU-driven boot tests are most of the validation here and
+     are CI-gated separately.
+
+Phase exits:
+  - design -> scaffolded: DONE (2026-05-15).
+  - scaffolded -> implementing: questions 1-2 + 4 above answered;
+    a written design for kernel+initramfs sourcing in particular
+    needed before any real work makes sense. The other questions
+    can be deferred to first-cut implementation.
+  - implementing -> mvp: docs/components/compose-disk.md acceptance
+    criteria: qemu UEFI boot to login; reproducibility byte-compare;
+    coverage >=85%. (BIOS/GRUB and systemd-firstboot are MVP-listed
+    but tracked here as candidates for post-MVP per question 3.)
+
+[blockers] internal: depends on compose-slice for /usr generation;
+compose-slice is implementing / api_stable = false; depending on the
+answer to question 2, that is either a hard dep (option (a)) or just
+a tooling dep on the fixture/manifest shape (option (c)).
+"""
 
 [blockers]
-internal = []
+internal = ["compose-slice (api_stable = false; /usr source)"]
 external = []
