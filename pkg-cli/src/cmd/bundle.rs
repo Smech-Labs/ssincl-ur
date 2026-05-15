@@ -1,0 +1,100 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+use pkg_resolve::{Goal, Resolver};
+use pkg_tar::{Closure, Sha256, TufSnapshot};
+
+use crate::cli::{BundleCreateArgs, BundleInstallArgs};
+use crate::cmd::{Ctx, Error, parse_spec};
+use crate::common::repo;
+
+pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
+    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let goals: Vec<Goal> = args
+        .closure
+        .iter()
+        .map(|s| parse_spec(s).map(Goal::Install))
+        .collect::<Result<_, _>>()?;
+    let resolved = Resolver::from_repo(&repo_idx)
+        .resolve(&goals)
+        .map_err(|e| Error::Resolve(e.to_string()))?;
+
+    let mut manifests = Vec::with_capacity(resolved.install.len());
+    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    for selected in &resolved.install {
+        let mset = repo_idx.candidates(&selected.id);
+        let m = mset
+            .iter()
+            .find(|m| m.package.version == selected.version)
+            .ok_or_else(|| {
+                Error::Resolve(format!(
+                    "selected {}/{} {} missing from repo index",
+                    selected.id.name, selected.id.subpkg, selected.version
+                ))
+            })?;
+        let mut sha = [0u8; 32];
+        let raw = hex::decode(&m.payload.sha256)
+            .map_err(|e| Error::Bundle(format!("decode payload sha256: {}", e)))?;
+        if raw.len() != 32 {
+            return Err(Error::Bundle("payload sha256 not 32 bytes".into()));
+        }
+        sha.copy_from_slice(&raw);
+        let blob_path = ctx.payload_dir.join(format!("{}.pkg-data", m.payload.sha256));
+        let bytes = std::fs::read(&blob_path).map_err(|e| Error::Io {
+            path: blob_path.clone(),
+            source: e,
+        })?;
+        data_blobs.insert(sha, bytes);
+        manifests.push(m.clone());
+    }
+
+    let snapshot = read_tuf(&args.tuf_dir)?;
+    let closure = Closure { manifests, data_blobs };
+
+    let out = File::create(&args.output).map_err(|e| Error::Io {
+        path: args.output.clone(),
+        source: e,
+    })?;
+    pkg_tar::write_bundle(&closure, &snapshot, BufWriter::new(out))
+        .map_err(|e| Error::Bundle(e.to_string()))?;
+    if !ctx.json {
+        println!("wrote bundle: {}", args.output.display());
+    }
+    Ok(())
+}
+
+pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
+    let f = File::open(&args.bundle).map_err(|e| Error::Io {
+        path: args.bundle.clone(),
+        source: e,
+    })?;
+    let mut reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    reader
+        .extract_to_repo(&ctx.repo_dir)
+        .map_err(|e| Error::Bundle(e.to_string()))?;
+    if !ctx.json {
+        println!(
+            "extracted bundle: {} -> {}",
+            args.bundle.display(),
+            ctx.repo_dir.display()
+        );
+    }
+    Ok(())
+}
+
+fn read_tuf(dir: &Path) -> Result<TufSnapshot, Error> {
+    let one = |name: &str| {
+        let p = dir.join(name);
+        std::fs::read(&p).map_err(|e| Error::Io {
+            path: p.clone(),
+            source: e,
+        })
+    };
+    Ok(TufSnapshot {
+        targets: one("targets.json")?,
+        snapshot: one("snapshot.json")?,
+        timestamp: one("timestamp.json")?,
+    })
+}

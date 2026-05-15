@@ -1,0 +1,126 @@
+use std::path::Path;
+
+use pkg_resolve::{Goal, Resolver};
+use pkg_sign::PublicKey;
+
+use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeSliceArgs};
+use crate::cmd::{Ctx, Error, parse_spec};
+use crate::common::{repo, store::FilesystemStore};
+
+fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
+    hex_keys
+        .iter()
+        .map(|s| pkg_sign::decode_pubkey(s).map_err(|e| Error::Compose(format!("trust key: {}", e))))
+        .collect()
+}
+
+fn resolve_closure(
+    repo_idx: &pkg_resolve::RepoIndex,
+    specs: &[String],
+) -> Result<pkg_resolve::Closure, Error> {
+    let goals: Vec<Goal> = specs
+        .iter()
+        .map(|s| parse_spec(s).map(Goal::Install))
+        .collect::<Result<_, _>>()?;
+    let resolver = Resolver::from_repo(repo_idx);
+    resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
+}
+
+pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
+    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let trusted = parse_keys(&args.trust_key)?;
+    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    print_closure(&closure, ctx.json, &args.output);
+    if args.dry_run {
+        return Ok(());
+    }
+    let store = FilesystemStore { dir: ctx.payload_dir.clone() };
+    let composer = compose_slice::open(
+        &args.output,
+        compose_slice::SliceMode::Base,
+        &repo_idx,
+        &store,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    let _out = compose_core::compose(
+        composer,
+        closure,
+        compose_core::TriggerMode::Prebake,
+        &repo_idx,
+        &trusted,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    if !ctx.json {
+        println!("composed slice: {}", args.output.display());
+    }
+    Ok(())
+}
+
+pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
+    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let trusted = parse_keys(&args.trust_key)?;
+    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    print_closure(&closure, ctx.json, &args.output);
+    if args.dry_run {
+        return Ok(());
+    }
+    let layout = match args.layout.as_str() {
+        "merged" => compose_oci::OciLayout::Merged,
+        "per-slice" | "perslice" => compose_oci::OciLayout::PerSlice,
+        other => return Err(Error::InvalidArg(format!("unknown oci layout '{}'", other))),
+    };
+    let composer = compose_oci::open(layout);
+    let _out = compose_core::compose(
+        composer,
+        closure,
+        compose_core::TriggerMode::Prebake,
+        &repo_idx,
+        &trusted,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    Ok(())
+}
+
+pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
+    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let trusted = parse_keys(&args.trust_key)?;
+    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    print_closure(&closure, ctx.json, &args.output);
+    if args.dry_run {
+        return Ok(());
+    }
+    let spec = compose_disk::DiskImageSpec {
+        size: compose_disk::DiskSize::Smallest,
+        bootloader: compose_disk::Bootloader::SystemdBoot,
+        layout: compose_disk::PartitionLayout::Default,
+    };
+    let composer = compose_disk::open(spec);
+    let _out = compose_core::compose(
+        composer,
+        closure,
+        compose_core::TriggerMode::Prebake,
+        &repo_idx,
+        &trusted,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    Ok(())
+}
+
+fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
+    if json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "compose-plan",
+            "output": output.display().to_string(),
+            "install": c.install.iter().map(|s| serde_json::json!({
+                "name": s.id.name, "subpkg": s.id.subpkg, "version": s.version,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        return;
+    }
+    println!("compose closure ({} package(s)) -> {}", c.install.len(), output.display());
+    for s in &c.install {
+        println!("  + {}/{} {}", s.id.name, s.id.subpkg, s.version);
+    }
+}

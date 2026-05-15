@@ -1,0 +1,37 @@
+[package]
+name = "pkg-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Thin user-facing CLI for urlinux package management and composition."
+
+[[bin]]
+name = "pkg"
+path = "src/main.rs"
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+pkg-state = { path = "../pkg-state" }
+pkg-resolve = { path = "../pkg-resolve" }
+pkg-install = { path = "../pkg-install" }
+pkg-gc = { path = "../pkg-gc" }
+pkg-tar = { path = "../pkg-tar" }
+pkg-tuf = { path = "../pkg-tuf" }
+pkg-sign = { path = "../pkg-sign" }
+pkg-payload = { path = "../pkg-payload" }
+compose-core = { path = "../compose-core" }
+compose-slice = { path = "../compose-slice" }
+compose-oci = { path = "../compose-oci" }
+compose-disk = { path = "../compose-disk" }
+clap = { version = "4", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+trycmd = "0.15"

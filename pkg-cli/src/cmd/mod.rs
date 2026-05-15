@@ -1,0 +1,106 @@
+use std::path::PathBuf;
+
+use crate::cli::{Cli, Command, ComposeBackend, BundleAction};
+
+mod bundle;
+mod compose;
+mod info;
+mod install;
+mod query;
+mod remove;
+mod search;
+mod sign;
+mod upgrade;
+mod verify;
+mod verify_sig;
+
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    #[error("I/O at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("manifest at {path}: {source}")]
+    Manifest {
+        path: PathBuf,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("resolve: {0}")]
+    Resolve(String),
+    #[error("install: {0}")]
+    Install(String),
+    #[error("state: {0}")]
+    State(String),
+    #[error("compose: {0}")]
+    Compose(String),
+    #[error("bundle: {0}")]
+    Bundle(String),
+    #[error("sign: {0}")]
+    Sign(String),
+    #[error("invalid argument: {0}")]
+    InvalidArg(String),
+    #[error("not implemented: {0}")]
+    NotImplemented(&'static str),
+}
+
+pub struct Ctx {
+    pub state_root: PathBuf,
+    pub repo_dir: PathBuf,
+    pub payload_dir: PathBuf,
+    pub json: bool,
+}
+
+pub fn dispatch(cli: Cli) -> Result<(), Error> {
+    let ctx = Ctx {
+        state_root: cli.state_root,
+        repo_dir: cli.repo,
+        payload_dir: cli.payload_dir,
+        json: cli.json,
+    };
+    match cli.command {
+        Command::Install(a) => install::run(&ctx, a),
+        Command::Remove(a) => remove::run(&ctx, a),
+        Command::Upgrade(a) => upgrade::run(&ctx, a),
+        Command::Search(a) => search::run(&ctx, a),
+        Command::Query(a) => query::run(&ctx, a),
+        Command::Verify(a) => verify::run(&ctx, a),
+        Command::Info(a) => info::run(&ctx, a),
+        Command::Compose(a) => match a.backend {
+            ComposeBackend::Slice(s) => compose::slice(&ctx, s),
+            ComposeBackend::Oci(o) => compose::oci(&ctx, o),
+            ComposeBackend::Image(i) => compose::image(&ctx, i),
+        },
+        Command::Bundle(a) => match a.action {
+            BundleAction::Create(c) => bundle::create(&ctx, c),
+            BundleAction::Install(i) => bundle::install(&ctx, i),
+        },
+        Command::Sign(a) => sign::run(&ctx, a),
+        Command::VerifySig(a) => verify_sig::run(&ctx, a),
+    }
+}
+
+pub(crate) fn parse_spec(s: &str) -> Result<pkg_resolve::PackageSpec, Error> {
+    let (name, version) = match s.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (s, None),
+    };
+    let (name, subpkg) = match name.split_once('/') {
+        Some((n, s)) => (n.to_string(), s.to_string()),
+        None => (name.to_string(), "main".to_string()),
+    };
+    let id = pkg_resolve::PackageId::new(name, subpkg);
+    Ok(match version {
+        Some(v) => pkg_resolve::PackageSpec::exact(id, v),
+        None => pkg_resolve::PackageSpec::any(id),
+    })
+}
+
+pub(crate) fn parse_name(s: &str) -> pkg_resolve::PackageId {
+    match s.split_once('/') {
+        Some((n, sub)) => pkg_resolve::PackageId::new(n, sub),
+        None => pkg_resolve::PackageId::new(s, "main"),
+    }
+}

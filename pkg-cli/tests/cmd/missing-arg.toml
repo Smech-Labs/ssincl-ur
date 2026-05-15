@@ -1,0 +1,11 @@
+bin.name = "pkg"
+args = ["install"]
+status.code = 2
+stderr = """
+error: the following required arguments were not provided:
+  <SPECS>...
+
+Usage: pkg install <SPECS>...
+
+For more information, try '--help'.
+"""

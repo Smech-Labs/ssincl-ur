@@ -1,0 +1,217 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "pkg",
+    version,
+    about = "urlinux package and composition CLI",
+    propagate_version = true
+)]
+pub struct Cli {
+    #[arg(long, global = true, help = "Emit JSON output instead of human text")]
+    pub json: bool,
+
+    #[arg(
+        long,
+        global = true,
+        default_value = "/var/lib/urlinux",
+        help = "Root directory holding pkg-state (installed/, installed.staging/, index/)"
+    )]
+    pub state_root: PathBuf,
+
+    #[arg(
+        long,
+        global = true,
+        default_value = "/var/lib/urlinux/repo",
+        help = "Directory containing pkg-meta manifests (*.pkg-meta) for the repo index"
+    )]
+    pub repo: PathBuf,
+
+    #[arg(
+        long,
+        global = true,
+        default_value = "/var/lib/urlinux/payloads",
+        help = "Directory holding <sha256>.pkg-data payload blobs"
+    )]
+    pub payload_dir: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    #[command(about = "Install one or more packages")]
+    Install(InstallArgs),
+    #[command(about = "Remove one or more installed packages")]
+    Remove(RemoveArgs),
+    #[command(about = "Upgrade installed packages")]
+    Upgrade(UpgradeArgs),
+    #[command(about = "Search the repo by name")]
+    Search(SearchArgs),
+    #[command(about = "Print details of an installed package")]
+    Query(QueryArgs),
+    #[command(about = "Verify the on-disk state of an installed package")]
+    Verify(VerifyArgs),
+    #[command(about = "Print details of a manifest file")]
+    Info(InfoArgs),
+
+    #[command(about = "Compose a deployable artifact from a closure")]
+    Compose(ComposeArgs),
+
+    #[command(about = "Produce or install an offline .pkgtar bundle")]
+    Bundle(BundleArgs),
+
+    #[command(about = "Sign a pkg-meta manifest")]
+    Sign(SignArgs),
+    #[command(about = "Verify the signature on a pkg-meta manifest")]
+    VerifySig(VerifySigArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct InstallArgs {
+    #[arg(required = true, help = "Package specs (name or name=version)")]
+    pub specs: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RemoveArgs {
+    #[arg(required = true, help = "Installed package names")]
+    pub names: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UpgradeArgs {
+    #[arg(help = "Optional package names to limit the upgrade to")]
+    pub names: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    #[arg(required = true)]
+    pub query: String,
+}
+
+#[derive(Args, Debug)]
+pub struct QueryArgs {
+    #[arg(required = true)]
+    pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct VerifyArgs {
+    #[arg(required = true)]
+    pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct InfoArgs {
+    #[arg(required = true, help = "Path to a pkg-meta TOML file")]
+    pub manifest: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeArgs {
+    #[command(subcommand)]
+    pub backend: ComposeBackend,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ComposeBackend {
+    #[command(about = "Compose an immutable signed erofs slice")]
+    Slice(ComposeSliceArgs),
+    #[command(about = "Compose an OCI image")]
+    Oci(ComposeOciArgs),
+    #[command(about = "Compose a bootable disk image")]
+    Image(ComposeImageArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeSliceArgs {
+    #[arg(long, required = true)]
+    pub output: PathBuf,
+    #[arg(long = "closure", required = true, help = "Package specs forming the closure")]
+    pub closure: Vec<String>,
+    #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
+    pub trust_key: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not write")]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeOciArgs {
+    #[arg(long, required = true)]
+    pub output: PathBuf,
+    #[arg(long = "closure", required = true)]
+    pub closure: Vec<String>,
+    #[arg(long, required = true)]
+    pub trust_key: Vec<String>,
+    #[arg(long, default_value = "merged", help = "Layer layout: merged | per-slice")]
+    pub layout: String,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeImageArgs {
+    #[arg(long, required = true)]
+    pub output: PathBuf,
+    #[arg(long = "closure", required = true)]
+    pub closure: Vec<String>,
+    #[arg(long, required = true)]
+    pub trust_key: Vec<String>,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct BundleArgs {
+    #[command(subcommand)]
+    pub action: BundleAction,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BundleAction {
+    #[command(about = "Produce a .pkgtar bundle from a closure")]
+    Create(BundleCreateArgs),
+    #[command(about = "Extract a .pkgtar bundle into the repo")]
+    Install(BundleInstallArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BundleCreateArgs {
+    #[arg(long, required = true)]
+    pub output: PathBuf,
+    #[arg(long = "closure", required = true)]
+    pub closure: Vec<String>,
+    #[arg(long, required = true, help = "Directory holding targets.json / snapshot.json / timestamp.json")]
+    pub tuf_dir: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct BundleInstallArgs {
+    #[arg(required = true)]
+    pub bundle: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct SignArgs {
+    #[arg(required = true, help = "Path to a pkg-meta TOML file")]
+    pub manifest: PathBuf,
+    #[arg(long, required = true, help = "Ed25519 private key file (32 raw bytes)")]
+    pub key: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct VerifySigArgs {
+    #[arg(required = true, help = "Path to a pkg-meta TOML file")]
+    pub manifest: PathBuf,
+}

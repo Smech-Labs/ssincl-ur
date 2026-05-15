@@ -1,10 +1,42 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 25
+last_updated = "2026-05-15"
+notes = """
+Scaffold + initial wiring. Clap-based `pkg` binary with the full subcommand
+surface from the spec: install / remove / upgrade / search / query / verify /
+info / compose {slice,oci,image} / bundle {create,install} / sign / verify-sig.
+Global `--json`, `--dry-run`, `--state-root`, `--repo`, `--payload-dir`.
+
+Wired against current library surface:
+  - install/remove/upgrade -> pkg-install Engine::plan/apply (apply bottoms out
+    in pkg-install's own NotImplemented until that crate finishes wiring).
+  - search/query/info     -> pkg-format / pkg-state / pkg-resolve directly.
+  - compose slice/oci/image -> compose-core::compose against the three backend
+    composers. oci/disk backends still return Unimplemented from their own
+    methods; the CLI surfaces that as a compose error.
+  - bundle create/install -> pkg-tar write_bundle / read_bundle; create needs a
+    --tuf-dir holding {targets,snapshot,timestamp}.json.
+  - sign / verify-sig     -> pkg-sign; sign rewrites the manifest atomically
+    (write to .tmp + rename).
+  - verify                -> NotImplemented: no library exposes on-disk content
+    reverification yet.
+
+Tests: trycmd snapshot tests for `--help`, `install --help`, missing-arg
+error. Integration tests for the JSON output shape and an empty-repo
+`search`.
+
+Out of scope for this scaffold: real transport for payload fetching (the
+FilesystemStore assumes blobs are already on disk), TUF root distribution
+for compose, `--force` to override gc blockers, structured snapshot tests
+per spec-listed subcommand (only a starter set is in place).
+"""
 
 [blockers]
-internal = []
+internal = [
+  "pkg-install: apply still NotImplemented for the fetch/extract/commit path",
+  "compose-oci: every Composer method returns Unimplemented",
+  "compose-disk: every Composer method returns Unimplemented",
+]
 external = []
