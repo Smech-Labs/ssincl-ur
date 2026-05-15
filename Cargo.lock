@@ -147,6 +147,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-gradle"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "autobuilder-probe-maven"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-meson"
 version = "0.0.0"
 dependencies = [
@@ -178,6 +198,16 @@ dependencies = [
 
 [[package]]
 name = "autobuilder-probe-setuptools"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "autobuilder-probe-yarn"
 version = "0.0.0"
 dependencies = [
  "autobuilder-core",
