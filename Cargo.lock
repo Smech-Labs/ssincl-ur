@@ -107,6 +107,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-autotools"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
