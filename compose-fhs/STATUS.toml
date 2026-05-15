@@ -1,9 +1,79 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
-progress_pct = 90
-last_updated = "2026-05-14"
+progress_pct = 95
+last_updated = "2026-05-15"
 notes = """
+2026-05-15: VM integration test landed (the fourth and last
+docs/components/compose-fhs.md acceptance criterion). Cross-
+component work, maintainer-greenlit (compose-fhs + test-vm).
+
+New gated test tests/vm.rs:
+  fhs_buildroot_materializes_and_triggers_on_a_real_guest
+    Gated on TEST_VM_BASE_IMAGE (same convention as test-vm's
+    tests/integration.rs): unset -> returns immediately, so
+    fixture-less CI stays green. Unit-suite run confirms it
+    compiles and skips cleanly; full crate suite still green
+    (11 tests across 4 suites + the gated one).
+
+  Shape: host-materialize a real closure (a /usr/lib/libfoo.so.1
+  fake-ELF + a /usr/bin/foo-tool exe) via the reproducible
+  open_at buildroot path (target_root != "/", triggers
+  suppressed host-side by design -- the path the unit suite
+  already proves byte-reproducible). tar the staged tree + the
+  pkg-state DB, scp both into a real Fedora guest, unpack at "/"
+  and "/var/lib/pkg/", run mock-pkg-cli, then assert against the
+  live guest kernel:
+    - /usr/lib/libfoo.so.1 + /usr/bin/foo-tool present with
+      sha256 == the materialized payload bytes; bin is +x
+    - /var/lib/pkg/installed/foo/main/manifest.toml present and
+      well-formed (canonical TOML carrying the package identity,
+      readable by the guest's own tooling)
+    - the trigger actually ran on the live system: mock left its
+      marker AND /etc/ld.so.cache was rebuilt (fresh inode --
+      reliable independent of 1s mtime granularity and of the
+      fake fixture .so's ELF validity)
+
+  mock-pkg-cli scope (honest): an explicitly-labelled stand-in
+  for the not-yet-built pkg-cli online-install glue (pkg-cli is
+  0% design). NOT a triggers-runner reimplementation. It is
+  scoped to this fixture: the closure ships a /usr/lib/*.so.*
+  matching the default ldconfig rule, so it dispatches that one
+  trigger. Real path-rule trigger matching remains triggers-
+  runner's responsibility (its own suite + pkg-install's
+  install_of_lib_path_matches_ldconfig_rule_and_records_result);
+  wiring the online path to it remains pkg-cli's job. This
+  test's contribution is the end-to-end guest plumbing: a
+  compose-fhs buildroot, unpacked onto a real root, is usable by
+  a real distribution and the implied trigger command succeeds
+  against a live kernel.
+
+New dev-dep: test-vm = { path = "../test-vm" } (compose-fhs's
+own manifest; in-lane).
+
+Acceptance criteria from docs/components/compose-fhs.md -- all
+four now addressed:
+  [x] Composer interface delegates correctly to pkg-install
+      (chunk 3: beeefcf.)
+  [x] VM integration test passes
+      (2026-05-15: tests/vm.rs; gate-clean + crate suite green.
+      One live-fixture run under KVM is the remaining
+      confirmation -- needs the test-vm-assets fedora-x86_64
+      qcow2 + TEST_VM_BASE_IMAGE, mirroring how test-vm phrases
+      its own e2e. progress_pct held at 95, not 100, for that.)
+  [x] open_at materializes correctly into a non-/ target;
+      buildroot reproducibility test passes
+      (chunk 4: c74c736; chunk 5: aa28170.)
+  [x] Coverage >=85%
+      (chunk 7: 93.02% region / 96.51% line.)
+
+progress_pct 90 -> 95. Phase stays mvp; api_stable still false
+(no surface change -- vm.rs only consumes the existing public
+API). The 95 (not 100) reflects the one outstanding live-fixture
+run; the test itself is written, compiles, and is gate-clean.
+
+---
+
 2026-05-14 (7): Coverage + mutation gates measured. Both met.
 
 cargo llvm-cov -p compose-fhs
