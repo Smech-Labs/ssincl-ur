@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["autobuilder-classify", "autobuilder-core", "autobuilder-license", "autobuilder-patch", "autobuilder-probe-autotools", "compose-core", "compose-fhs", "compose-disk", "compose-oci", "compose-slice", "pkg-build", "pkg-format", "pkg-gc", "pkg-install", "pkg-lua", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tar", "pkg-tuf", "test-coverage/gate", "test-mutation/gate", "test-repro", "test-vm", "triggers-core", "triggers-runner"]
+members = ["autobuilder-classify", "autobuilder-core", "autobuilder-license", "autobuilder-patch", "autobuilder-probe-autotools", "autobuilder-probe-cargo", "autobuilder-probe-cmake", "autobuilder-probe-go", "autobuilder-probe-meson", "autobuilder-probe-setuptools", "compose-core", "compose-fhs", "compose-disk", "compose-oci", "compose-slice", "pkg-build", "pkg-format", "pkg-gc", "pkg-install", "pkg-lua", "pkg-payload", "pkg-resolve", "pkg-sandbox", "pkg-sign", "pkg-state", "pkg-tar", "pkg-tuf", "test-coverage/gate", "test-mutation/gate", "test-repro", "test-vm", "triggers-core", "triggers-runner"]
 
 [workspace.package]
 version = "0.0.0"
