@@ -1,0 +1,78 @@
+use thiserror::Error;
+
+/// Errors surfaced by the registry loader and DAG builder.
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("not implemented")]
+    NotImplemented,
+
+    #[error("read {path}: {source}")]
+    Read {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("parse {path}: {source}")]
+    Parse {
+        path: String,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("registry.toml missing at {path}")]
+    RegistryMissing { path: String },
+
+    #[error("registry recipe {name} declared at {path} but directory missing")]
+    RecipeMissing { name: String, path: String },
+
+    #[error(
+        "registry recipe {name}: registry.toml version {registry} != sources.toml version {sources}"
+    )]
+    VersionMismatch {
+        name: String,
+        registry: String,
+        sources: String,
+    },
+
+    #[error(
+        "registry recipe {name}: registry.toml sha256 {registry} != sources.toml primary sha256 {sources}"
+    )]
+    Sha256Mismatch {
+        name: String,
+        registry: String,
+        sources: String,
+    },
+
+    #[error("registry recipe {name} listed twice in registry.toml")]
+    RecipeDuplicate { name: String },
+
+    #[error("recipe {recipe} build_dep references unknown recipe {dep}")]
+    UnknownDep { recipe: String, dep: String },
+
+    #[error("build_deps cycle: {chain}")]
+    Cycle { chain: String },
+
+    #[error("recipe {recipe}: stage_max {max} < stage_min {min}")]
+    StageInversion {
+        recipe: String,
+        min: String,
+        max: String,
+    },
+
+    #[error(
+        "recipe {recipe} (stage_min {recipe_stage}) depends on {dep} (stage_max {dep_stage}); stage_max < stage_min on the edge"
+    )]
+    StageIncompatible {
+        recipe: String,
+        recipe_stage: String,
+        dep: String,
+        dep_stage: String,
+    },
+
+    #[error("recipe {recipe}: unknown stage value {value}")]
+    StageUnknown { recipe: String, value: String },
+
+    #[error(transparent)]
+    Core(#[from] autobuilder_core::Error),
+}

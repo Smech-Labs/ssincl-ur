@@ -1,0 +1,68 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/autobuilder-deps.md"
+progress_pct = 10
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Crate scaffolded.
+
+Public surface pinned so downstream consumers (pr-autobuilder-
+runner, signing-farm-controller) can compile against it while the
+parser + DAG land:
+
+  - Registry / RegistryToml / RegistryHeader / RegistryRecipeEntry
+    (parse + cross-check shape)
+  - RecipeRef (one loaded recipe; wraps autobuilder_core::UpstreamTree
+    plus build_deps_needed / build_deps_host_only / stage_min /
+    stage_max)
+  - RecipeName (newtype around String to keep API positions typed)
+  - BuildOrder (Vec<Vec<RecipeName>>)
+  - ManifestRef (opaque pointer the runner round-trips through
+    ClosureResolver; never inspected here)
+  - Stage (Stage0 < Stage1 < Stage2 < Native, total ordering)
+  - ClosureResolver trait (impl'd by pkg-resolve in the runner;
+    keeps autobuilder-deps from linking pkg-resolve directly)
+  - Error (NotImplemented + the diagnostics the upcoming
+    parser/DAG will raise)
+
+Entry points stub'd:
+
+  - load(root)                        -> Err(NotImplemented)
+  - order(registry, stage)            -> Err(NotImplemented)
+  - closure(registry, recipe, resolv) -> Err(NotImplemented)
+
+Standalone-buildable via the temporary [workspace] block in
+Cargo.toml (cargo build --manifest-path autobuilder-deps/Cargo.toml).
+The block is dropped in its own commit immediately before the
+isolated commit that adds the crate to the root workspace members.
+
+Smoke test (tests/smoke.rs, 10 cases) confirms:
+
+  - Stage::from_str / Display round-trip for all four values.
+  - Stage total order matches the bootstrap chain.
+  - Stage::MIN_DEFAULT == Stage0, MAX_DEFAULT == Native.
+  - Stage::from_str on an unknown value yields Error::StageUnknown.
+  - RecipeName round-trips through &str/String.
+  - load / order / closure all return Error::NotImplemented.
+  - BuildOrder + ManifestRef PartialEq are value-based.
+
+Phase exits:
+  - design -> scaffolded: DONE (2026-05-15). Surface compiles
+    standalone; smoke tests green.
+  - scaffolded -> implementing: load() parses a real registry +
+    cross-checks vs sources.toml; first DAG end-to-end (linear
+    chain, then diamond).
+  - implementing -> mvp:
+      [ ] load() round-trips a registry tree without loss.
+      [ ] order() produces deterministic layers, rejects cycles.
+      [ ] closure() correct against a stub resolver.
+      [ ] Stage compatibility checked.
+      [ ] Coverage >=90%.
+      [ ] Determinism: identical input -> identical output bytes.
+
+[blockers] cleared at scaffold; reassess at implementing.
+"""
+
+[blockers]
+internal = []
+external = []
