@@ -1,33 +1,44 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 12
+progress_pct = 18
 last_updated = "2026-05-15"
 notes = """
-2026-05-15: Tree-state file I/O landed.
+2026-05-15: poll_once skeleton + tree-state file I/O.
 
-`src/state.rs` reads and writes `<git_tree>/.upstream-watcher/
-state.toml` (a tiny TOML record: `last_seen = "..."`) via
-atomic rename through a sibling `.tmp` file. `load()` returns
-`Ok(None)` for the never-polled case (file absent), so callers
-distinguish missing-state from parse failure. `store()` rejects
-an empty `last_seen` up front (no half-written state on disk on
-invalid input) and `fsync`s the tmp file before the rename.
+`poll_once()` now does the read-side flow end-to-end:
 
-Nine unit tests via `tempfile`: round-trip, overwrite, missing-
-file -> None, missing-state-dir auto-created, empty last_seen
-rejected on both load and store, parse error surfaces, no
-leftover tmp file after a successful store, and the state path
-shape.
+  1. Load `<git_tree>/.upstream-watcher/state.toml` (None when
+     never polled, parse-error surfaces cleanly).
+  2. Dispatch to a per-source-kind `poll_source()` helper -- a
+     match across all five `SourceKind` variants, each currently
+     returning `Error::NotImplemented`.
+  3. Filter the observed `NewVersion` against the prior
+     `last_seen` via `filter_new()`: returns `Some(_)` only when
+     observed differs from last-seen, `None` otherwise.
 
-This is the foundation for idempotency: the watch loop reads
-state fresh per poll, dispatches to a source-kind backend, and
-writes new state only after a successful PR-open.
+`filter_new()` is intentionally string-equality for now -- it
+over-fires on a regression (upstream rolled back) and never
+under-fires. Real ordered comparator slots in once a real
+upstream-version corpus exists (this mirrors the
+autobuilder-license four-knob recalibration problem; same
+shape, defer until empirical data is available).
 
-Public API additions: `TreeState`, `load_state`, `store_state`,
-`state_path`. `watch()` / `poll_once()` still return
-`Error::NotImplemented` until the first source-kind backend
-lands.
+`poll_once()` is read-only: it does NOT persist state. The
+caller -- the eventual `watch()` loop -- decides whether to
+open a PR and records the new `last_seen` only on PR-open
+success. That keeps the idempotency invariant local to the
+write site.
+
+Seven new unit tests in `watch::tests` covering the skeleton
+flow (state-loaded-before-dispatch via a corrupted state.toml
+proof; missing-state path; prior-state path) and the
+`filter_new()` matrix (match / differ / no-prior / no-observed
+x both prior states). All 16 tests green.
+
+`watch()` still NotImplemented -- it lands with the first real
+source-kind backend (likely GithubReleases next; smallest API,
+best fixture story).
 
 Still scaffolded with a temporary [workspace] block.
 """
