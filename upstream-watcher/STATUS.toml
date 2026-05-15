@@ -1,46 +1,46 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 38
+progress_pct = 40
 last_updated = "2026-05-15"
 notes = """
-2026-05-15: Forge-PR abstraction landed.
+2026-05-15: Joined the workspace.
 
-`src/forge.rs` ships:
+Temporary [workspace] block dropped (commit aa62efa) and the
+crate is now a member of the root workspace (commit 66d95df).
+Per-crate commands are now:
 
-  - `trait Forge { open_pr(&self, &PrRequest) -> Result<PrInfo> }`
-  - `PrRequest { remote_url, branch, default_branch, title, body }`
-  - `PrInfo { url, number }`
-  - `RecordingForge` in-memory impl: monotonically increasing PR
-    numbers, captures every request for assertion, optional
-    one-shot failure injection via `fail_next()`.
+  cargo build -p upstream-watcher
+  cargo test  -p upstream-watcher
+  cargo llvm-cov -p upstream-watcher
 
-Contract calls out the idempotency rule the watch loop will
-depend on: opening a PR for an already-open-PR branch returns
-the existing PR's info instead of failing. That keeps a retry
-after a transient PR-open network error from multiplying PRs.
+State summary:
 
-No concrete forge backend (gitea / forgejo / gitlab) yet -- the
-trait + the recorder are the contract; concrete backends slot
-in once the bump-and-push pipeline exists for them to consume.
+  - Public surface pinned: WatchConfig, SourceKind (x5),
+    NewVersion, Fetcher / UreqFetcher / HttpResponse,
+    Forge / PrRequest / PrInfo / RecordingForge, TreeState +
+    load/store/state_path, watch / poll_once /
+    poll_once_with, full Error enum.
+  - poll_once is end-to-end for GithubReleases: load state,
+    fetch via Fetcher, parse releases/latest, filter against
+    last_seen (string-equality placeholder).
+  - GitlabReleases / ReleaseMonitoringOrg / FtpIndex / Rss
+    backends still return Error::NotImplemented.
+  - Forge trait + RecordingForge in place; no concrete forge
+    backend yet.
+  - watch() still returns Error::NotImplemented.
+  - 31 unit tests green; cargo test never hits the network.
 
-`RecordingForge` is public so embedding integration tests can
-drive the eventual `watch()` loop without standing up a real
-forge.
+Next: the bump pipeline -- read sources.toml from the git
+tree, rewrite the version (and source URL / sha256) for the
+observed NewVersion, commit on a fresh branch, push, then call
+the Forge. The bump module keeps a local minimal sources.toml
+schema (just enough to locate the version / url / sha256
+fields) rather than depending on autobuilder-core, per the
+crate's no-coupling-to-autobuilder-core invariant.
 
-Tests: 5 new in `forge::tests` (increasing numbers, request
-payload capture, PR URL composition, trailing-slash remote URL,
-one-shot failure injection + recovery + non-record on failure).
-31 total tests green.
-
-Still scaffolded with a temporary [workspace] block.
-
-Next: bump pipeline -- read sources.toml from the git tree,
-rewrite the version (and URL / sha256) for the new version,
-commit on a branch, push, then call into the forge. Bump logic
-keeps a local minimal sources.toml schema (just enough to find
-the version/url/sha256 fields) rather than depending on
-autobuilder-core.
+After that, a concrete forge backend (gitea is the most
+permissive API for testing) wires watch() end-to-end.
 """
 
 [blockers]
