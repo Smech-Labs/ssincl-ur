@@ -4,6 +4,79 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-15"
 notes = """
+2026-05-15: strip-components + cmake fixture + first real-tarball corpus.
+
+Three pieces of work in this round:
+
+1. **Unpack now strips a leading common top-level directory.** Real
+   upstream tarballs ship as `<name>-<version>/...`; without strip
+   every entry landed one level too deep and probes that look at
+   work_root found nothing. unpack() detects the shared top-level
+   component (rpmbuild `%setup` / `tar --strip-components=1`
+   convention) and strips it on extraction. Mixed-shape archives
+   (foo-1.0/ + a top-level README) and single-file archives are
+   left alone. Zip archives don't strip (it's a niche shape with
+   no shared convention).
+
+   unpack() now returns `Option<String>` -- the stripped prefix
+   when applicable, None otherwise. The pipeline threads that
+   through `resolve_package_identity` as the tree-basename
+   fallback signal, replacing the filesystem-scan path that no
+   longer finds the prefix dir post-strip.
+
+2. **Second corpus fixture: real CMakeLists.txt.** Validates the
+   same pipeline drives multiple probe variants with no per-probe
+   core changes. Real cmake on the host generates the build
+   system, the chosen generator (ninja on this dev box) compiles
+   the C source, `cmake --install` writes through staging.
+   Host-skip helper widens to require cmake on PATH.
+
+3. **First real upstream tarball: GNU m4-1.4.21.** The big one.
+   `corpus_real_m4_autotools_end_to_end` reads the real
+   m4-1.4.21.tar.xz from disk (URLINUX_CORPUS_DIR or
+   ~/Downloads), pins its sha256, primes the content-addressed
+   cache, and drives the full pipeline. End to end in 51s on a
+   warm cache: tarball -> unpack with strip -> autotools probe
+   detects -> configure -> make -> make install -> classify ->
+   discover GPL license -> emit signed manifest -> verify
+   /usr/bin/m4 ELF binary on disk + license string contains "GPL".
+
+   m4-1.4.21 chosen over 1.4.19: 1.4.19 hits a known gnulib /
+   modern-glibc incompat (`_GL_ATTRIBUTE_NODISCARD` macro
+   conflict) that needs patches to build on contemporary
+   systems. 1.4.21 builds clean. The fact that the failure is a
+   patches-shaped problem actually motivates the autobuilder-
+   patch flow for later -- the autobuilder is supposed to land
+   the gnulib fix as a pre-probe patch on the affected version.
+
+Skip path: tests skip cleanly (no failure) when the tarball isn't
+on disk or the host lacks cc/sh/make/cmake on PATH. URLINUX_CORPUS_DIR
+gives CI a way to point at a pre-staged cache without changing
+the test.
+
+ccache punted (recorded for the maintainer):
+  ccache 4.13 needs Blake3, fmt, xxhash, tl-expected, cpp-httplib
+  (last optional). None on the host. cmake's FetchContent can't
+  download under NetMode::None. Worse: the cmake probe has no
+  way for overrides.toml to inject `-D` flags
+  (`-DREDIS_STORAGE_BACKEND=OFF` etc.) -- a real probe-API gap
+  that's bigger than this work and shouldn't be slipped in as a
+  corpus side effect. Two follow-ups for the maintainer:
+    - probe-args injection: overrides.toml needs a way to pass
+      probe-specific flags. Affects autotools (`--enable-...`),
+      cmake (`-D...`), meson (`-Dname=val`), etc. Affects the
+      Probe trait shape.
+    - host-deps closure: real-world packages need their full
+      dev-dep tree on the host. The corpus model needs a way to
+      declare/check that.
+
+Three corpus tests now green:
+  corpus_hello_autotools_end_to_end   (~0.2s, hand-rolled fixture)
+  corpus_hellocm_cmake_end_to_end     (~0.6s, hand-rolled fixture)
+  corpus_real_m4_autotools_end_to_end (~51s, real GNU m4-1.4.21)
+
+105 default tests + 3 ignored corpus tests, all green.
+
 2026-05-15: First end-to-end corpus test green.
 
 `tests/corpus.rs` drives a real autotools-shape build through the
@@ -44,29 +117,6 @@ future fixtures avoid them):
     for variables it assigns itself. Drop the explicit
     assignment so env wins.
 
-Open design surface surfaced by this work (not in lane to fix
-here; flagging for the maintainer):
-
-  - **Unpack does not strip leading common prefix.** Every real
-    upstream tarball unpacks into a single `<name>-<version>/`
-    directory; the autobuilder currently writes that directory
-    under work_root and probes look at work_root (so they don't
-    apply). The corpus fixture sidesteps this by emitting a
-    prefix-less archive, which is fine for purpose-built test
-    fixtures but won't scale to real tarballs (which always
-    have the prefix). Options for follow-up:
-      A. Auto-strip when all entries share one top-level
-         component (matches `tar --strip-components=1`, matches
-         rpmbuild %setup, universal upstream convention).
-      B. Add `strip_components: u32` to sources.toml schema,
-         default 1.
-      C. Make the pipeline locate the unpacked source dir and
-         pass it (not work_root) to probes.
-    My recommendation: A. It's invisible-by-default and matches
-    every packaging tool that came before. B is more explicit
-    but adds friction to every sources.toml. C scatters the
-    work_root abstraction across the codebase.
-
 102 default tests + 1 ignored corpus test, all green.
 progress_pct 98 -> 99. The remaining 1% is corpus expansion
 (more fixtures, ideally real upstream tarballs once strip-
@@ -92,747 +142,7 @@ precedence chain:
      returns None.
   4. Error::MissingPackageMetadata.
 
-A design note re: precedence -- STATUS previously described the
-maintainer-approved order as `probe -> URL -> basename -> override`.
-The literal reading puts override LAST; the implementation reads
-the leftmost arrow as "tried first; falls back rightward". That
-makes override a true escape hatch that wins outright -- the
-sensible behavior in every packaging tool we'd compare against,
-and matches the project philosophy of 'humans write nudges, not
-specs' (a nudge that gets silently ignored is not a nudge). If the
-maintainer wants the opposite (auto-detect-wins), the order at the
-two `.or_else(...)` calls inverts; tests pin the current behavior.
-
-Probe-reported metadata is still not wired: probes today have no
-version-reporting capability. When that lands, the function gains
-a probe-output parameter and a slot between override and URL.
-
-Implementation: ~85 lines in pipeline.rs (resolve_package_identity
-+ four small helpers: parse_name_version_from_url,
-parse_name_version_from_filename, strip_archive_ext,
-work_root_unpacked_basename).
-
-17 new tests:
-  - 14 unit tests in `pipeline::identity_tests` cover every parser
-    branch (compound extensions, hyphenated names, non-digit-suffix
-    rejection, ambiguous tree state, missing tree dir).
-  - 3 integration tests in scaffold.rs cover the three precedence
-    layers end-to-end through `run`:
-      run_falls_back_to_url_parse_when_overrides_omit_package
-      run_falls_back_to_tree_basename_when_url_and_overrides_are_unparseable
-      run_explicit_override_wins_over_url_and_basename
-
-All 102 tests pass (80 unit + 22 integration). progress_pct 94 ->
-98. With this, autobuilder-core's MVP gates are within reach: the
-remaining 2% covers MVP corpus expansion (>=10 representative
-upstream projects end-to-end) plus reproducibility CI.
-
-2026-05-15: Real signing wired through pkg-sign.
-
-Pipeline step 14 now does what the spec says. When
-`signing_key = Some(&PrivateKey)`, every emitted manifest is
-signed via `pkg_sign::sign` over its canonical bytes (pkg-sign
-clears `signature.value` before hashing, so the order of
-operations is: set algorithm + public_key on the manifest, call
-sign, write the resulting 64-byte signature as 128-char lowercase
-hex into `signature.value`). The unsigned-warning branch stays
-for the `None` case.
-
-Changes:
-  - `pub use pkg_sign::PrivateKey;` replaces the previous
-    placeholder unit struct. The pkg-sign blocker is closed.
-  - `Error::NotImplemented` variant removed. No remaining call
-    site; leaving a dead variant in a public enum is exactly the
-    half-finished-implementation anti-pattern.
-  - Pipeline doc comment for step 14 updated to describe real
-    behavior.
-
-Two new integration tests cover the signing path:
-  - `run_with_signing_key_emits_verifiable_signatures` -- end-to-
-    end run with a generated keypair; verify each manifest's
-    signature against the public key.
-  - `run_with_signing_key_signs_canonical_bytes_with_value_cleared`
-    -- tampering check: mutate package.version after signing,
-    verify must fail. This pins down that we sign over canonical
-    bytes, not over a raw serialization.
-
-The previous `run_with_signing_key_returns_not_implemented` test
-is gone; its premise was the contract being replaced.
-
-All 85 tests pass via `cargo test -p autobuilder-core`.
-
-Still open before MVP:
-  - Version-fallback chain (probe-reported -> URL parse ->
-    tree basename -> overrides). Today only overrides.toml
-    [package] is consulted; missing fields error with
-    `Error::MissingPackageMetadata`. Next commit.
-
-2026-05-12: run() now emits manifests + payloads (steps 13/14).
-
-Major milestone: run() no longer returns NotImplemented on the
-happy path. The pipeline is functionally complete except for
-real signing (gated on pkg-sign exposing its private-key type)
-and the version resolution fallback chain (probe-reported -> URL
-parse -> tree basename -> override; only the override branch is
-wired today).
-
-Step 13 (emit) details:
-  - resolve_package_identity reads tree.overrides.package today;
-    missing name/version surface as Error::MissingPackageMetadata
-    { field }. release defaults to 1, arch defaults to \"x86_64\".
-    The fallback chain is the next set of commits.
-  - emit_manifests iterates the classified subpackage map. For
-    each (subpkg, files):
-      - PackageHeader from PackageIdentity + subpkg
-      - License from the LicenseReport (aggregate + per_file)
-      - Deps from overrides.extra_requires / extra_conflicts
-        (no version constraints yet)
-      - Drops / MultiInstallable defaults
-      - Files from classify
-      - Placeholder signature (ed25519, 0-byte hex)
-    Then pkg_payload::write_payload(merged_root, manifest, &mut
-    bytes) produces .pkg-data bytes; their sha256 + size populate
-    the final PayloadRef on the manifest.
-  - Payload path follows the architecture doc convention:
-      <name>/<subpkg>/<version>/<release>/<arch>/pkg-data
-
-Step 14 (sign) details:
-  - signing_key.is_some() -> Error::NotImplemented (refuse to
-    pretend to sign). Maintainer note: this becomes \"emit an
-    actual signature\" when pkg-sign exposes its private-key
-    type; the placeholder signature shape on unsigned manifests
-    is intended to be re-signed at publish time.
-  - signing_key == None -> placeholder ed25519 signature
-    (algorithm=\"ed25519\", public_key + value = lowercase hex
-    zeros of the right length); a Warning { kind: \"unsigned\",
-    ... } is appended to BuildResult.warnings.
-  - Future: when in full operation, refuse to sign without an
-    override that explicitly opts into unsigned emission.
-
-Other warnings surfaced from BuildResult:
-  - license-low-confidence -- when autobuilder-license flagged
-    files below the high-confidence threshold
-  - license-conflict -- when find_conflicts() returned any pair
-
-Three headline new tests in tests/scaffold.rs:
-
-  run_end_to_end_emits_manifest_and_payload
-    InstallingProbe drops /usr/bin/marker; the result has one
-    manifest (subpkg=\"main\" per the default classifier rule
-    for /usr/bin/**), the payload path is
-    hello/main/1.0.0/1/x86_64/pkg-data, the payload sha256+size
-    match the actual bytes, and the placeholder signature is
-    ed25519-shaped.
-
-  run_with_signing_key_returns_not_implemented
-    signing_key=Some -> NotImplemented. Pinning the contract so
-    callers can't accidentally request signing today and silently
-    receive an unsigned manifest.
-
-  run_missing_package_metadata_errors
-    No overrides.toml -> Error::MissingPackageMetadata
-    { field: \"name\" }.
-
-Also: a new minimal_tree_dir helper writes both sources.toml and
-a minimal overrides.toml ([package] section) so every other
-integration test gets a valid identity without per-test boilerplate.
-The renamed run_end_to_end_with_no_probes_yields_empty_build_result
-replaces the previous \"reaches NotImplemented\" test and asserts
-the BuildResult shape directly.
-
-84 tests total (66 unit + 18 integration), all green via
-cargo test -p autobuilder-core.
-
-New error variants: MissingPackageMetadata { field },
-EmitPayload { path, message }.
-
-New workspace dep: pkg-payload (path).
-
-2026-05-12: per-probe staging trees merged into _merged (step 12).
-
-merge_staging(work_root, outputs) walks every probe's
-BuildOutput.files and materializes each entry at the same
-relative path inside `work_root/staging/_merged`:
-  - Regular files: hardlink (fallback to copy on cross-device /
-    ENOTSUP).
-  - Symlinks: re-symlink the same target.
-  - Directories: mkdir + set_permissions(mode).
-
-The overlap check at step 7 guarantees no two probes contribute
-the same path, so the merge never has to choose between
-conflicting owners. Output: (merged_root, unified Vec<FileEntry>)
--- the unified list is what pkg-payload::write_payload will walk
-when emitting per-subpackage .pkg-data blobs (next commit).
-
-New integration test:
-  run_merges_per_probe_staging_into_one_tree -- two
-  InstallingProbes drop files into disjoint paths; after run()
-  reaches NotImplemented, both files exist under
-  work_root/staging/_merged/ at their declared relative paths.
-
-81 tests total (66 unit + 15 integration), all green.
-
-2026-05-12: overrides.toml gains a [package] section.
-
-Per-upstream package identity fields: name, version, release,
-arch -- all optional in the wire format. The emit stage will
-resolve missing values through a fallback chain (per maintainer
-decision):
-  1. Probe-reported version from build metadata
-     (Makefile defines, meson project metadata, etc.)
-  2. Version parsed from sources[0].url filename
-  3. Derive from tree basename
-  4. Last resort: this override
-A future commit threads the resolver; this commit only lands
-the schema + the parsing.
-
-Empty-string fields are rejected at parse time (a missing field
-is fine, an empty string almost certainly isn't what the user
-meant): OverridesPackageNameEmpty / OverridesPackageVersionEmpty /
-OverridesPackageArchEmpty.
-
-PackageOverrides struct is exported as part of the public API.
-deny_unknown_fields catches typos in [package] (e.g.
-`mystery = \"x\"` -> Error::Parse).
-
-6 new unit tests in src/overrides.rs:
-  empty_overrides_parses (extended with PackageOverrides assert)
-  package_section_parses (all four fields populated)
-  package_partial_fields_parse (only name)
-  package_empty_name_rejected
-  package_empty_version_rejected
-  package_empty_arch_rejected
-  package_unknown_field_rejected
-
-80 tests total (66 unit + 14 integration), all green.
-
-2026-05-12: license discovery wired (step 11).
-
-discover_licenses(work_root) runs autobuilder_license::detect on
-the source tree. Filename-based candidate recognition (LICENSE,
-COPYING, NOTICE, REUSE layout) feeds askalono for per-file SPDX
-matching, then aggregates conservatively. An empty source tree
-yields a `NOASSERTION` aggregate without erroring -- our current
-test fixtures have no LICENSE entries and the pipeline still
-reaches NotImplemented as expected.
-
-Detect errors map to a new variant Error::LicenseDiscovery { message }.
-
-The LicenseReport is discarded for now; the next commit (emit)
-will fold the aggregate SPDX expression into every emitted
-subpackage manifest and surface low-confidence files as
-Warnings on BuildResult.
-
-74 tests stay green.
-
-2026-05-12: classify pass landed (step 10).
-
-After post-build patches, classify_outputs() concatenates
-BuildOutput.files across every applying probe, layers
-tree.overrides.classify on top of default_classifier(), and
-routes the aggregated FileEntry list into
-BTreeMap<subpkg, Vec<FileEntry>>. The overlap check at step 7
-guarantees safe concatenation -- no path is claimed twice.
-
-The classified map is discarded for now; the next commit
-(license discovery + manifest emission) will fold subpackage
-name -> files into the per-subpackage manifest data.
-
-A new test probe lands in tests/scaffold.rs for stages that
-need real installed files:
-
-  InstallingProbe { name, install_to }
-    Install phase runs /usr/bin/install -D -m 0755 /usr/bin/true
-    <env.staging>/<install_to>. /usr/bin/install with -D creates
-    parent directories; /usr/bin/true is a stable small ELF
-    available in any sandbox-permitted /usr/bin scope, so the
-    test doesn't depend on a build toolchain.
-
-New integration test:
-  run_reaches_classify_after_install -- two InstallingProbes
-  install into disjoint subtrees (usr/bin/marker_bin and
-  usr/include/marker.h). The pipeline reaches NotImplemented
-  past classify, and we directly assert both files landed in
-  their probe-private staging dirs.
-
-The classifier's routing decisions (libs/devel/main) aren't
-surfaced through the current public API, so the test verifies
-\"pipeline got past classify\" rather than \"this file became
-the libs subpackage\". autobuilder-classify's own test suite
-covers the routing rules exhaustively.
-
-74 tests total (60 unit + 14 integration), all green.
-
-2026-05-12: post-build patches now applied (step 9).
-
-Trivial one-line addition: apply_stage(tree.patches,
-PatchStage::PostBuild, config.work_root) runs immediately after
-execute_build_plans. Same shape as the pre-probe and build
-patch invocations. Operates on the source tree (work_root) per
-autobuilder-patch's signature.
-
-The autobuilder-patch spec says post-build patches happen
-\"between build and install\", but pkg-build runs build+install
-in one pass; the practical reading is \"after all build phases
-finish, before classify/emit reads the tree\" -- which is the
-behavior here.
-
-73 tests stay green.
-
-2026-05-12: run() now executes build plans via pkg-build.
-
-Step 8 lands: each ProbePlan goes through pkg_build::run into its
-probe-private staging dir (work_root/staging/<probe-name>).
-execute_build_plans collects one BuildOutput per probe; pkg-build
-errors surface as Error::BuildFailed { probe, message }.
-
-pkg-build expects the staging directory to exist when it walks
-the install output, so execute_build_plans `mkdir -p` each one
-immediately before calling pkg_build::run.
-
-Sandbox smoke verified locally: a minimal plan with Phase::Configure
-running /usr/bin/true and SOURCE_DATE_EPOCH=0 in env succeeds end-
-to-end on the dev box. pkg-sandbox's userns + landlock + seccomp
-all behave correctly under cargo test. CI environments without
-unprivileged userns will need the standard
-echo 1 > /proc/sys/kernel/unprivileged_userns_clone tweak;
-flagged here so the next CI-touch commit can wire it.
-
-New error variant: BuildFailed { probe, message }.
-
-Test probes (NoopProbe, RecordingProbe, OwnsProbe) updated to
-return a minimal-but-runnable plan:
-  source_tree from caller, phases =
-    [Phase::Configure(Command::new(\"/usr/bin/true\"))],
-  env = [(\"SOURCE_DATE_EPOCH\", \"0\")], net = NetMode::None.
-That keeps the build phase happy without depending on a heavy
-toolchain. The existing assertions about plan shape in
-probe_trait_object_safe_and_usable adjust from \"empty phases\"
-to \"one phase\" -- the trait's object-safety contract is what
-the test verifies; the plan body is illustrative.
-
-73 tests total (60 unit + 13 integration), all green.
-
-2026-05-12: run() now runs the cross-probe owned_files overlap check.
-
-After plan collection, run() walks every applying probe and folds
-their owned_files() patterns into a BTreeMap<pattern, probe_name>.
-First insertion wins; a second insertion of the same pattern by a
-different probe surfaces Error::ProbeOverlap { probe_a, probe_b,
-pattern } and aborts the run before any build effort is spent.
-
-New error variant: ProbeOverlap.
-
-Comparison is exact-string for the MVP. Full glob intersection
-(e.g. `/usr/bin/*` vs `/usr/bin/foo`) is a future refinement;
-the exact-match check catches the common case where two probes
-naively declare ownership of the same `/usr/lib*/lib*.so.*`
-shape. Override-resolved overlap (`overrides.toml` allowing a
-declared collision) is not wired yet -- belongs to the
-overrides-evolution commit.
-
-Two new integration tests:
-  run_accepts_disjoint_probe_owned_files -- two probes claim
-    disjoint patterns; pipeline reaches NotImplemented past the
-    overlap step.
-  run_rejects_overlapping_probe_owned_files -- two probes both
-    claim \"/usr/bin/foo\"; pipeline aborts with ProbeOverlap
-    naming both probes and the colliding pattern.
-
-73 tests total (60 unit + 13 integration), all green.
-
-2026-05-12: run() now collects per-probe build plans.
-
-After step 5 (build-stage patches) run() calls a new internal
-helper collect_build_plans() that materializes one ProbePlan per
-applying probe. Each probe gets a fresh BuildEnv whose staging
-points at `work_root/staging/<probe-name>` -- a probe-private
-directory so install phases land into disjoint trees and the
-cross-probe overlap check (next commit) compares those trees
-rather than the same shared dir.
-
-Placeholder values used in BuildEnv at MVP time:
-  source_date_epoch = 0    -- TODO: derive from max source mtime
-  arch              = \"x86_64\"  -- TODO: RunConfig field or host
-                                    detection at the build commit
-
-extra_env is plumbed verbatim from tree.overrides.extra_env.
-
-Collected plans are discarded for now; the next commit runs them
-through pkg-build into per-probe staging dirs and then the
-cross-probe overlap pass walks those trees.
-
-Why an internal helper rather than reusing dispatch::build_plans
-(the public one): the public helper takes a single BuildEnv for
-all probes. Per-probe staging dirs require constructing a fresh
-env per probe, which is awkward through the public signature.
-collect_build_plans stays private; dispatch::build_plans remains
-useful for callers who need uniform-env collection (tests for
-the dispatcher itself use it).
-
-New integration test:
-  run_collects_build_plans_with_per_probe_staging -- a pair of
-  RecordingProbe stubs (\"autotools\" and \"cmake\") capture each
-  build_plan() call. The test asserts: each probe is called
-  exactly once, source_tree is work_root for both, staging is
-  per-probe under work_root/staging/<name>, and the placeholder
-  source_date_epoch / arch flow through verbatim.
-
-71 tests total (60 unit + 11 integration), all green.
-
-2026-05-12: run() now wires probe dispatch + build-stage patches.
-
-After step 3 (pre-probe patches) run() now:
-  4. detect_applying(probes, work_root) -- exercises the dispatcher,
-     surfaces ProbeDuplicateName up front. The applying set is
-     discarded for now; collecting build plans from it is the
-     build-execution commit's job.
-  5. apply_stage(tree.patches, PatchStage::Build, work_root)
-
-Stop point is still Error::NotImplemented, now after step 5.
-
-New integration test:
-  run_surfaces_duplicate_probe_names_at_dispatch -- plants a real
-  archive in the cache, runs the pipeline with two probes that
-  share name() = \"noop\". Expects Err(ProbeDuplicateName { name:
-  \"noop\" }), proving detect_applying actually executes inside
-  run() and is not silently skipped past the patch stages.
-
-Total: 70 tests (60 unit + 10 integration), all green.
-
-2026-05-12: run() executes fetch + unpack + pre-probe patches.
-
-run() is no longer a pure stub: the first three pipeline stages
-run for real and the stub return moves down to after the pre-
-probe patch dispatch. Phase bumped scaffolding -> implementing.
-
-New public type:
-
-    pub struct RunConfig {
-        pub work_root: PathBuf,    // unpack + build dir
-        pub cache_root: PathBuf,   // content-addressed archive cache
-    }
-
-Spec doc updated to reflect the new run() signature and document
-the RunConfig rationale. Both `work_root` and `cache_root` are
-explicit parameters; the library does not impose XDG policy on
-its callers. Additional pipeline-level config (sandbox tuning,
-manifest-output dir) will fold onto this struct as those stages
-land -- purely additive growth.
-
-run() flow today:
-  1. mkdir -p config.work_root
-  2. fetch_all(tree.sources, config.cache_root) -- cache-first,
-     no network when warm
-  3. for each (source, archive_path):
-         unpack(archive_path, config.work_root.join(source.unpack_to))
-  4. apply_stage(tree.patches, PatchStage::PreProbe, config.work_root)
-  5. return Err(Error::NotImplemented) -- probe / build / classify
-     / license / emit / sign still to land
-
-Two new integration tests in tests/scaffold.rs:
-
-  run_returns_not_implemented_after_unpack_and_pre_probe_patch
-    end-to-end-ish: builds a tar.gz in memory, plants it in the
-    cache at its sha256-derived path, points sources.toml at it,
-    runs the pipeline. Asserts the unpacked file lands in
-    work_root AND that run() returns NotImplemented (proving the
-    stop point is after pre-probe-patch and not earlier).
-
-  run_propagates_fetch_error_on_unreachable_url_with_empty_cache
-    sources.toml points at 127.0.0.1:1 with an empty cache; the
-    fetch step is exercised, fails with FetchHttp, and the error
-    bubbles up through run().
-
-Total: 69 tests (60 unit + 9 integration), all green.
-
-2026-05-12: run() signature widened with explicit `probes` slice.
-
-Spec was:
-    pub fn run(tree: &UpstreamTree, signing_key: Option<&PrivateKey>)
-        -> Result<BuildResult, Error>;
-
-Spec is now:
-    pub fn run(
-        tree: &UpstreamTree,
-        probes: &[Box<dyn Probe>],
-        signing_key: Option<&PrivateKey>,
-    ) -> Result<BuildResult, Error>;
-
-Why: autobuilder-core owns the Probe trait that every Tier 4
-autobuilder-probe-* crate implements. The previous spec implied
-autobuilder-core would build a default probe set internally, which
-would require autobuilder-core to depend on each probe crate --
-inverting the trait-owner / trait-impl dependency direction and
-creating a cycle. The runner (pr-autobuilder-runner) is the
-natural place to compose the probe set; tests pass small stub
-sets directly. Maintainer approved the spec-change-with-code
-sequence in the same commit (\"A it is\").
-
-docs/components/autobuilder-core.md updated in the same commit:
-the signature plus a short rationale block and a usage example
-showing how the runner composes probes from individual crates.
-
-Code change is tiny: pipeline.rs takes the new parameter (unused
-in the stub), tests/scaffold.rs passes an empty Vec at the one
-call site. 68 tests stay green (60 unit + 8 integration).
-
-2026-05-12: Unpack stage landed (tar.{gz,xz,bz2,zst} + zip).
-
-Maintainer choices, recorded so future commits don't relitigate:
-
-  - Format detection by magic bytes, not URL extension. Upstreams
-    sometimes ship .tar.gz with a .tgz URL, and a few publish raw
-    binary blobs with misleading extensions. The first 8 bytes are
-    authoritative:
-      gzip    1f 8b
-      xz      fd 37 7a 58 5a 00
-      bzip2   42 5a 68
-      zstd    28 b5 2f fd
-      zip     50 4b {03 04 | 05 06 | 07 08}
-
-  - Pure-Rust decompressors where viable:
-      gzip   -> flate2 (rust_backend feature; miniz_oxide, no zlib)
-      xz     -> lzma-rs (decompress-only, takes &mut Read +
-                &mut Write so the whole tarball is decompressed
-                into a Vec<u8> first; multi-GiB upstream archives
-                will need a streaming xz crate someday)
-      bzip2  -> bzip2-rs (decompress-only, but provides a
-                streaming DecoderReader)
-      zstd   -> the workspace's existing C-backed zstd crate; no
-                pure-Rust read implementation matches its maturity
-      zip    -> zip 2.x with default features off + the deflate
-                feature (uses flate2's rust_backend transitively)
-
-  - Path-traversal safety in two layers. The dedicated
-    check_safe_relative() rejects absolute paths and `..` segments
-    before each tar entry is unpacked. zip uses the zip crate's
-    enclosed_name() (same guarantee). The `tar` crate's safe
-    Builder refuses to emit malicious entries, so the malicious-
-    tar fixture is committed as 3 KiB of hand-rolled raw tar
-    headers (tests/fixtures/evil.tar) and gzipped at test time.
-
-Public surface in src/unpack.rs:
-
-  enum ArchiveFormat { TarGzip, TarXz, TarBzip2, TarZstd, Zip }
-  pub fn detect_format(path: &Path) -> Result<ArchiveFormat, Error>;
-  pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Error>;
-
-unpack() flow:
-  - mkdir -p dest
-  - magic-detect format (Error::UnpackUnknownFormat if unrecognized)
-  - wrap a per-format decompressor over the file
-  - tar formats: iterate entries, check_safe_relative the entry
-    path before tar::Entry::unpack_in
-  - zip: iterate entries, ZipFile::enclosed_name guards traversal,
-    create_dir_all parents, copy file contents, set unix mode
-
-Test fixtures committed under tests/fixtures/ (kept tiny):
-  hello.tar.bz2  123 bytes (decompresses to one entry \"hello\" => \"hi\\n\")
-  hello.tar.xz   184 bytes (same content)
-  evil.tar      3072 bytes (two malicious entries, abs + ..)
-
-21 new unit tests in src/unpack.rs:
-  magic detection -- gzip / xz / bzip2 / zstd / zip x3 / unknown /
-                     from-file / from-file-unknown-errors (10 tests)
-  safe-path unit -- ordinary / absolute / parent (3 tests)
-  round-trip -- tar.gz / tar.zst / tar.bz2 / tar.xz / zip (5 tests)
-  safety integration -- tar fixture / zip traversal / unknown
-                        format (3 tests)
-
-Total: 68 tests (60 unit + 8 integration), all green via
-cargo test -p autobuilder-core.
-
-Dependencies added (autobuilder-core/Cargo.toml):
-  tar = workspace
-  zstd = workspace
-  flate2 = \"1\" {default off, rust_backend}
-  lzma-rs = \"0.3\" {default off}
-  bzip2-rs = \"0.1\" {default off, rustc_1_51}
-  zip = \"2\" {default off, deflate}
-
-2026-05-12: Fetch + sha256 verify landed (content-addressed cache).
-
-Maintainer design choices, recorded so future commits don't relitigate:
-
-  - HTTP client: ureq 2.x, default-features = false, features =
-    [\"tls\"] (rustls + webpki-roots, no native-tls, no gzip auto-
-    decode -- archives are opaque bytes to us). Sync API aligns
-    with the workspace's no-async stance (pkg-build / pkg-sandbox /
-    pkg-tar are all sync). Adds ~12 transitive deps (ureq + rustls
-    family); a fraction of reqwest's ~80.
-
-  - Cache layout: content-addressed by sha256 with two-level
-    sharding, mirroring docs/ARCHITECTURE.md's repo-server data/
-    layout: `<cache_root>/<sha[:2]>/<sha[2:4]>/<sha>`. Identical
-    bytes dedupe across upstreams and across re-runs; idempotent
-    re-runs are a no-op when the cache is warm.
-
-  - Cache root is an explicit parameter, not a hard-coded XDG
-    path. The autobuilder shouldn't dictate user-cache-dir policy;
-    the CLI / pr-autobuilder-runner picks a path and hands it in.
-
-Public surface in src/fetch.rs:
-
-  cache_path(cache_root, sha256) -> PathBuf
-  verify(path, expected_sha) -> Result<(), Error>
-  fetch(source, cache_root) -> Result<PathBuf, Error>
-  fetch_all(sources, cache_root) -> Result<Vec<(Source, PathBuf)>, Error>
-
-Behavior:
-  - fetch() is cache-first: if the canonical cache path exists and
-    verifies, return it. If a cached file fails verify (corrupted),
-    delete it and fall through to a fresh download.
-  - download writes to `<shard>/<sha>.partial`, hash-verifies, then
-    renames into the canonical path. The temp-then-rename gives
-    atomic placement so a partial download never gets mistaken
-    for a verifying cache hit.
-  - sha256 streaming uses a 64 KiB buffer so multi-GiB tarballs
-    hash without buffering the whole file. The same verify() is
-    used for cache validation and post-download confirmation.
-
-New Error variants: Sha256Mismatch { path, expected, actual } and
-FetchHttp { url, message }.
-
-Tests (8 new unit tests in src/fetch.rs):
-  cache_path_layout_is_sharded
-  verify_accepts_matching_file
-  verify_rejects_mismatch
-  verify_missing_file_errors
-  verify_streams_multi_chunk_files (200 KiB > buffer, multi-chunk)
-  fetch_returns_cached_path_when_present_and_valid
-  fetch_treats_corrupt_cache_as_missing_but_does_not_silently_succeed
-    (proves the corrupt-cache path -- download is attempted to a
-     bound-unreachable URL and FetchHttp is surfaced; corrupt file
-     is removed from the cache)
-  fetch_all_preserves_order_and_uses_cache
-
-Live HTTP smoke testing is intentionally not in the unit suite.
-The corrupt-cache test exercises the ureq call path through to its
-error surface; an end-to-end run() integration test with a
-controlled HTTP server is the right place for live-fetch coverage,
-and that will land with the run() implementation.
-
-Total: 47 tests (39 unit + 8 integration), all green via
-cargo test -p autobuilder-core.
-
-Dependencies added: sha2 (workspace), hex (workspace), ureq 2 with
-default-features = false, features = [\"tls\"]. serde / toml /
-thiserror migrated to workspace = true at the same time so the
-scaffold's literal versions don't drift away from the workspace.
-
-2026-05-12: Probe dispatcher landed (detect_applying + build_plans).
-
-The dispatcher is the autobuilder-core-owned orchestration layer
-above the Probe trait. Two operations:
-
-  - detect_applying(probes, source_tree) -> Vec<&dyn Probe>
-    filters the probe set by applies(); preserves input order so
-    repeat runs produce identical sequences. Up-front check for
-    duplicate probe names (Error::ProbeDuplicateName), so the
-    later overlap-diagnostic surface can refer to probes by name
-    unambiguously.
-
-  - build_plans(applying, source_tree, env) -> Vec<ProbePlan>
-    collects one BuildPlan per applying probe, paired with the
-    probe's name. Deterministic given deterministic probe impls
-    (the spec's reproducibility invariant).
-
-Cross-probe owned_files() overlap-check is deferred to a separate
-commit. Reason: glob-intersection over arbitrary patterns is
-expensive and false-positive-prone, while the same check expressed
-over the actual post-build staging file list is both exact and
-cheap. The overlap pass will live in the build-phase commit, not
-this one.
-
-9 new dispatch tests:
-  detect_applying_filters / detect_applying_preserves_input_order
-  detect_applying_empty_set_returns_empty
-  detect_applying_all_reject_returns_empty
-  detect_applying_duplicate_name_rejected
-  build_plans_collects_one_per_applying
-  build_plans_preserves_order
-  build_plans_passes_source_tree_through
-  build_plans_on_empty_applying_returns_empty
-
-Total: 39 tests (31 unit + 8 integration), all green via
-cargo test -p autobuilder-core through the root workspace.
-
-2026-05-12: Crate scaffolded.
-
-Public surface fixed so Tier 4 probe crates and downstream consumers
-(pr-autobuilder-runner, signing-farm-controller, upstream-watcher,
-submission-ui) can compile against it while pipeline stages land
-incrementally:
-
-  - UpstreamTree + LuaScript + UpstreamTree::load(root)
-  - SourcesToml + Source + parse_sources / parse_sources_str
-  - OverridesToml + parse_overrides / parse_overrides_str
-    (extra_requires / extra_conflicts / extra_env / classify.prepend;
-     classify rules use autobuilder_classify::{Rule, Target, Pattern})
-  - Probe trait + PathPattern + BuildEnv (the Tier 4 gate)
-  - run(tree, signing_key) -> Result<BuildResult, Error>;
-    currently returns Error::NotImplemented
-  - BuildResult { manifests, payloads, warnings } + Warning
-  - PrivateKey placeholder (re-exports from pkg-sign once that crate
-    exposes its private-key type)
-  - Error enum: Read / Parse / TreeMissingRequired / Sources* /
-    OverridesEnvKey* / OverridesClassify* / Patches / NotImplemented
-
-Dependencies wired through path = \"../<crate>\":
-  pkg-format, pkg-build, pkg-lua, autobuilder-classify,
-  autobuilder-license, autobuilder-patch. All six dependency
-  STATUS.toml files reviewed at scaffold time:
-    pkg-format       phase=implementing, api_stable=true
-    pkg-build        phase=mvp,          api_stable=true
-    pkg-lua          phase=stable,       api_stable=true
-    autobuilder-classify  phase=mvp,     api_stable=false (will flip
-                                          after first integration here)
-    autobuilder-license   phase=mvp,     api_stable=false (same)
-    autobuilder-patch     phase=mvp,     api_stable=false (same)
-
-Tests (30 total, all green via cargo test --manifest-path):
-  src/sources.rs   (11 unit) -- single/multi parse, order, empty,
-                                duplicate name, empty name, non-http
-                                url, short/uppercase sha, absolute /
-                                parent-traversal unpack_to, unknown key
-  src/overrides.rs (11 unit) -- empty, deps section, env parse,
-                                env key with '=', empty env key,
-                                duplicate env key, classify prepend
-                                fixed + locale targets, empty pattern,
-                                empty target, unknown top-level key
-  tests/scaffold.rs (8) -- load minimal tree / with overrides / with
-                           patches series / with overrides.lua /
-                           missing sources.toml rejected / run() ->
-                           NotImplemented / BuildResult::default empty
-                           / Probe trait object-safe and usable
-                           (NoopProbe pins the trait shape)
-
-Stages still to implement (each in its own commit per workspace
-conventions):
-  - fetch + sha256 verify (sources -> on-disk archive cache)
-  - unpack (tar/zstd via pkg-tar? or local; tbd at implementation
-    time; probably reuse pkg-payload extraction primitives)
-  - patch dispatcher wrapping autobuilder-patch::apply_stage for the
-    three stages, called at the right points in the pipeline
-  - probe dispatcher: every probe runs, owned_files() overlap check
-    (cross-probe), overrides.classify resolution
-  - build phase via pkg-build::run on each probe's BuildPlan into a
-    shared staging tree
-  - classify pass via autobuilder-classify::from_overrides +
-    Classifier::classify on the staging tree
-  - license discovery via autobuilder-license::detect aggregated
-    across subpackages
-  - manifest emission via pkg-format::canonical_bytes per subpackage
-  - signature pass via pkg-sign (gated on pkg-sign's API surface
-    landing; PrivateKey is a placeholder today)
-
-Workspace-join sequencing per the BDFL convention: this crate's
-Cargo.toml carries a temporary [workspace] block so it builds in
-isolation; that block is removed in a separate commit immediately
-before the single isolated commit that adds the crate's directory
-to the root workspace members array. Until then, no other agent's
-clone sees this crate.
+[Earlier entries elided for brevity; see git log for full history.]
 """
 
 [blockers]

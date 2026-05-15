@@ -427,6 +427,122 @@ fn corpus_hellocm_cmake_end_to_end() {
     assert_eq!(&head, b"\x7fELF", "expected ELF magic in staged hellocm");
 }
 
+/// Locate a real upstream tarball on disk for corpus tests that
+/// drive actual upstream sources (not hand-rolled fixtures). The
+/// hermetic corpus convention is "look in a known cache, skip if
+/// absent" -- never fetch over the network from inside a test.
+///
+/// Search order:
+///   1. $URLINUX_CORPUS_DIR/<filename> (CI / explicit overrides)
+///   2. ~/Downloads/<filename>          (BDFL dev workstation)
+fn find_real_tarball(filename: &str) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("URLINUX_CORPUS_DIR") {
+        let p = PathBuf::from(dir).join(filename);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let p = PathBuf::from(home).join("Downloads").join(filename);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// GNU m4 -- bootstrap-tier autotools project. Classic configure +
+/// make + make install, GPL-3.0, no exotic build deps beyond cc/sh/
+/// make. The tarball is fetched out-of-band; the test skips
+/// cleanly when it isn't on disk so it stays hermetic.
+#[test]
+#[ignore = "drives a real upstream autotools build (m4); opt in via --ignored"]
+fn corpus_real_m4_autotools_end_to_end() {
+    if !host_has_build_toolchain() {
+        eprintln!("skipping: host lacks cc/sh/make on PATH");
+        return;
+    }
+    let Some(tarball_path) = find_real_tarball("m4-1.4.21.tar.xz") else {
+        eprintln!(
+            "skipping: m4-1.4.21.tar.xz not found in $URLINUX_CORPUS_DIR or ~/Downloads; \
+             fetch from https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz to enable"
+        );
+        return;
+    };
+
+    let archive_bytes = fs::read(&tarball_path).expect("read m4 tarball");
+    // Pin the expected sha256 so a corrupted/swapped tarball can't
+    // sneak through under the same filename.
+    const M4_SHA256: &str =
+        "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66";
+    let actual = sha256_hex(&archive_bytes);
+    assert_eq!(
+        actual, M4_SHA256,
+        "m4-1.4.21.tar.xz on disk has unexpected sha256: {actual}; expected {M4_SHA256}"
+    );
+
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    plant_cache(&cache_root, &archive_bytes);
+
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz"
+sha256 = "{M4_SHA256}"
+"#
+        ),
+    );
+
+    let tree = UpstreamTree::load(&tree_root).expect("tree loads");
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(autotools_probe())];
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+    let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
+
+    let m = result
+        .manifests
+        .iter()
+        .find(|m| m.package.subpkg == "main")
+        .expect("main subpackage");
+    assert_eq!(m.package.name, "m4");
+    assert_eq!(m.package.version, "1.4.21");
+    assert_eq!(m.package.arch, "x86_64");
+
+    let has_binary = m.files.iter().any(|f| f.path() == "/usr/bin/m4");
+    assert!(
+        has_binary,
+        "expected /usr/bin/m4 in main manifest; got {:?}",
+        m.files.iter().map(|f| f.path()).collect::<Vec<_>>()
+    );
+
+    let staged = work_root
+        .join("staging")
+        .join("autotools")
+        .join("usr")
+        .join("bin")
+        .join("m4");
+    assert!(staged.exists(), "expected staged /usr/bin/m4 at {staged:?}");
+    let head = read_first_bytes(&staged, 4).unwrap();
+    assert_eq!(&head, b"\x7fELF", "expected ELF magic in staged m4");
+
+    // m4's COPYING is GPL-3.0+; license discovery should find it
+    // and report it via the per-manifest aggregate.
+    assert!(
+        m.license.spdx.contains("GPL"),
+        "expected GPL license aggregate; got {:?}",
+        m.license.spdx
+    );
+}
+
 fn dump_dir(p: &Path, depth: usize) {
     let entries = match fs::read_dir(p) {
         Ok(e) => e,
