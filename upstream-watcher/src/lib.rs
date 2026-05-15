@@ -1,0 +1,25 @@
+#![forbid(unsafe_code)]
+//! Upstream release-feed watcher for urlinux.
+//!
+//! Polls upstream release feeds (release-monitoring.org, GitHub /
+//! GitLab releases, FTP directory indices, RSS) on a configured
+//! interval and opens PRs against per-upstream git trees with a
+//! bumped `sources.toml`. Fully automated; humans review the
+//! resulting PR diffs.
+//!
+//! Status: scaffold. Public types are pinned so the surface is
+//! stable for early consumers; [`watch`] and [`poll_once`] return
+//! [`Error::NotImplemented`] until each source-kind backend and the
+//! PR-opening path land.
+//!
+//! Authoritative spec: `docs/components/upstream-watcher.md`.
+
+mod config;
+mod error;
+mod version;
+mod watch;
+
+pub use config::{SourceKind, WatchConfig};
+pub use error::Error;
+pub use version::NewVersion;
+pub use watch::{poll_once, watch};

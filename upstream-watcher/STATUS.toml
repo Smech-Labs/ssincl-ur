@@ -1,9 +1,26 @@
-phase = "design"
+phase = "scaffolding"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 5
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Crate scaffolded.
+
+Pinned the public surface (WatchConfig, SourceKind, NewVersion,
+watch, poll_once, Error) per the component spec; watch() and
+poll_once() return Error::NotImplemented. URL and regex fields are
+String in the scaffold and move to url::Url / regex::Regex when
+the first polling backend is implemented.
+
+No tests yet -- the surface compiles and is all that is pinned.
+Tests land per source-kind backend (GitHub releases first is the
+likely target; smallest API + best fixture story).
+
+Built in isolation via a temporary [workspace] block in
+Cargo.toml; per workspace convention, that block is dropped in
+its own commit immediately before a separate single-line commit
+adds upstream-watcher to the root Cargo.toml workspace members.
+"""
 
 [blockers]
 internal = []

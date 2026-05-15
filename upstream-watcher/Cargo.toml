@@ -1,0 +1,34 @@
+[package]
+name = "upstream-watcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and opens PRs against per-upstream git trees with a bumped sources.toml."
+
+[lib]
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+# Temporary isolation block so the crate builds standalone via
+#   cargo build --manifest-path upstream-watcher/Cargo.toml
+# while it is being scaffolded. Removed in its own commit immediately
+# before the single isolated commit that adds this crate to the root
+# workspace `members` array. See ../CLAUDE.md.
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
