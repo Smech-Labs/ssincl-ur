@@ -1,9 +1,49 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 88
-last_updated = "2026-05-12"
+progress_pct = 94
+last_updated = "2026-05-15"
 notes = """
+2026-05-15: Real signing wired through pkg-sign.
+
+Pipeline step 14 now does what the spec says. When
+`signing_key = Some(&PrivateKey)`, every emitted manifest is
+signed via `pkg_sign::sign` over its canonical bytes (pkg-sign
+clears `signature.value` before hashing, so the order of
+operations is: set algorithm + public_key on the manifest, call
+sign, write the resulting 64-byte signature as 128-char lowercase
+hex into `signature.value`). The unsigned-warning branch stays
+for the `None` case.
+
+Changes:
+  - `pub use pkg_sign::PrivateKey;` replaces the previous
+    placeholder unit struct. The pkg-sign blocker is closed.
+  - `Error::NotImplemented` variant removed. No remaining call
+    site; leaving a dead variant in a public enum is exactly the
+    half-finished-implementation anti-pattern.
+  - Pipeline doc comment for step 14 updated to describe real
+    behavior.
+
+Two new integration tests cover the signing path:
+  - `run_with_signing_key_emits_verifiable_signatures` -- end-to-
+    end run with a generated keypair; verify each manifest's
+    signature against the public key.
+  - `run_with_signing_key_signs_canonical_bytes_with_value_cleared`
+    -- tampering check: mutate package.version after signing,
+    verify must fail. This pins down that we sign over canonical
+    bytes, not over a raw serialization.
+
+The previous `run_with_signing_key_returns_not_implemented` test
+is gone; its premise was the contract being replaced.
+
+All 85 tests pass via `cargo test -p autobuilder-core`.
+
+Still open before MVP:
+  - Version-fallback chain (probe-reported -> URL parse ->
+    tree basename -> overrides). Today only overrides.toml
+    [package] is consulted; missing fields error with
+    `Error::MissingPackageMetadata`. Next commit.
+
 2026-05-12: run() now emits manifests + payloads (steps 13/14).
 
 Major milestone: run() no longer returns NotImplemented on the
@@ -673,8 +713,5 @@ clone sees this crate.
 """
 
 [blockers]
-internal = [
-    "pkg-sign (PrivateKey placeholder; need pkg-sign to expose its private-key type before the signature pass can land)",
-    "pkg-tar or equivalent (unpack stage will reuse tar+zstd extraction; deferring choice until the unpack stage lands)",
-]
+internal = []
 external = []

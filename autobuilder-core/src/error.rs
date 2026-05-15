@@ -112,7 +112,4 @@ pub enum Error {
 
     #[error("emit payload {path}: {message}")]
     EmitPayload { path: String, message: String },
-
-    #[error("autobuilder pipeline run() not yet implemented")]
-    NotImplemented,
 }

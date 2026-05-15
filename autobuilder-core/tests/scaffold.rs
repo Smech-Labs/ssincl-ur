@@ -585,20 +585,67 @@ fn run_end_to_end_emits_manifest_and_payload() {
 }
 
 #[test]
-fn run_with_signing_key_returns_not_implemented() {
+fn run_with_signing_key_emits_verifiable_signatures() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
     let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
-    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let config = RunConfig { work_root, cache_root };
-    let key = autobuilder_core::PrivateKey;
+    let (pubkey, privkey) = pkg_sign::generate();
 
-    match run(&tree, &probes, &config, Some(&key)) {
-        Err(Error::NotImplemented) => {}
-        other => panic!("expected NotImplemented when signing requested, got {other:?}"),
+    let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
+    assert!(
+        !result.warnings.iter().any(|w| w.kind == "unsigned"),
+        "unsigned warning must not appear when signing_key is provided"
+    );
+    assert!(!result.manifests.is_empty(), "expected at least one manifest");
+
+    for m in &result.manifests {
+        assert_eq!(m.signature.algorithm, "ed25519");
+        assert_eq!(m.signature.public_key, pkg_sign::encode_pubkey(&pubkey));
+        let sig_bytes_vec = hex::decode(&m.signature.value).expect("hex");
+        assert_eq!(sig_bytes_vec.len(), 64);
+        let mut sig_arr = [0u8; 64];
+        sig_arr.copy_from_slice(&sig_bytes_vec);
+        let sig = pkg_sign::Signature::from_bytes(sig_arr);
+        pkg_sign::verify(&pubkey, m, &sig).expect("signature verifies against public key");
     }
+}
+
+#[test]
+fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
+    // Tampering check: mutate one byte of the signed manifest and
+    // verification must fail. This nails down that we sign over
+    // canonical bytes (pkg-sign clears signature.value before
+    // hashing), not over an arbitrary serialization.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig { work_root, cache_root };
+    let (pubkey, privkey) = pkg_sign::generate();
+
+    let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
+    let mut tampered = result.manifests[0].clone();
+    tampered.package.version = "9.9.9".to_string();
+    let sig_bytes_vec = hex::decode(&tampered.signature.value).unwrap();
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(&sig_bytes_vec);
+    let sig = pkg_sign::Signature::from_bytes(sig_arr);
+    assert!(
+        pkg_sign::verify(&pubkey, &tampered, &sig).is_err(),
+        "tampering with a signed manifest must invalidate the signature"
+    );
 }
 
 #[test]

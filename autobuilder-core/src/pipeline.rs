@@ -27,14 +27,7 @@ use crate::result::BuildResult;
 use crate::tree::UpstreamTree;
 use crate::unpack::unpack;
 
-/// Opaque private-key handle for signing emitted manifests.
-///
-/// Scaffold placeholder. Once `pkg-sign` exposes its private-key
-/// type, this becomes a re-export and `run()` learns to dispatch the
-/// signature step through it. Until then, `run()` only accepts
-/// `None` and returns `Error::NotImplemented` at the signing stage.
-#[derive(Debug)]
-pub struct PrivateKey;
+pub use pkg_sign::PrivateKey;
 
 /// Pipeline-level paths the caller supplies.
 ///
@@ -111,13 +104,13 @@ pub struct RunConfig {
 ///      is not wired yet; missing fields error with
 ///      `Error::MissingPackageMetadata`). Payload bytes are
 ///      `pkg-payload::write_payload`'s tar.zst output.
-///  14. Signing: not implemented yet. When `signing_key` is
-///      `None`, every manifest carries a zero-byte ed25519-shaped
-///      placeholder signature and a `Warning { kind: "unsigned" }`
-///      is appended to `BuildResult.warnings`. When
-///      `signing_key` is `Some`, returns
-///      `Error::NotImplemented` until `pkg-sign` exposes its
-///      private-key type.
+///  14. Signing: when `signing_key` is `Some`, each emitted manifest
+///      is signed via `pkg_sign::sign` over its canonical bytes;
+///      `signature.algorithm` / `public_key` / `value` are filled
+///      from the supplied key. When `signing_key` is `None`, every
+///      manifest carries a zero-byte ed25519-shaped placeholder
+///      signature and a `Warning { kind: "unsigned" }` is appended
+///      to `BuildResult.warnings`.
 ///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
@@ -162,23 +155,25 @@ pub fn run(
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
 
-    if signing_key.is_some() {
-        // Real signing is gated on pkg-sign exposing its private-key
-        // type. Until then, refusing-when-asked-to-sign keeps the
-        // contract honest: callers that opt in get an explicit
-        // NotImplemented, not a silently unsigned manifest.
-        return Err(Error::NotImplemented);
-    }
-
     let identity = resolve_package_identity(&tree.overrides.package)?;
-    let (manifests, payloads) =
+    let (mut manifests, payloads) =
         emit_manifests(&identity, &subpackages, &licenses, &merged_root, &tree.overrides)?;
 
     let mut warnings = Vec::new();
-    warnings.push(Warning::new(
-        "unsigned",
-        "signing is not yet implemented; manifests carry a placeholder ed25519 signature and must be re-signed by pkg-sign before publication. Today, autobuilder-core does not accept a real signing_key; surfacing this as a Warning rather than a hard error lets pipeline integration tests proceed.",
-    ));
+    if let Some(key) = signing_key {
+        let pubkey_hex = pkg_sign::encode_pubkey(&key.public_key());
+        for manifest in manifests.iter_mut() {
+            manifest.signature.algorithm = "ed25519".to_string();
+            manifest.signature.public_key = pubkey_hex.clone();
+            let sig = pkg_sign::sign(key, manifest);
+            manifest.signature.value = hex::encode(sig.as_bytes());
+        }
+    } else {
+        warnings.push(Warning::new(
+            "unsigned",
+            "no signing_key supplied; manifests carry a placeholder ed25519 signature and must be re-signed before publication.",
+        ));
+    }
     if !licenses.low_confidence.is_empty() {
         warnings.push(Warning::new(
             "license-low-confidence",

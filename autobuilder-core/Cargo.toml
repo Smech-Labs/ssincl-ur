@@ -17,6 +17,7 @@ autobuilder-classify = { path = "../autobuilder-classify" }
 autobuilder-license = { path = "../autobuilder-license" }
 autobuilder-patch = { path = "../autobuilder-patch" }
 pkg-payload = { path = "../pkg-payload" }
+pkg-sign = { path = "../pkg-sign" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
