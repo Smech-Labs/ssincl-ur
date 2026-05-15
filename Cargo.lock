@@ -157,6 +157,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-npm"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "autobuilder-probe-pep517"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-setuptools"
 version = "0.0.0"
 dependencies = [
