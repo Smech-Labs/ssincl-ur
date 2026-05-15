@@ -1,9 +1,55 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-slice.md"
-progress_pct = 30
+progress_pct = 55
 last_updated = "2026-05-15"
 notes = """
+2026-05-15 (2): scaffolded -> implementing. Phase-exit condition
+from the (1) entry below (trait wired end-to-end + first real-
+payload test green) is met:
+
+  - Composer pipeline drives the full closure end-to-end via
+    compose_core::compose: signature-verify -> write_files
+    (pkg-payload extract + per-file hash) -> apply_drops -> prebake
+    triggers -> additive-conflict check -> mkfs.erofs ->
+    SliceManifest. 7 tests green.
+  - Reproducibility criterion already passing empirically:
+    build_erofs_is_byte_identical_across_runs (same staging tree
+    -> byte-identical erofs across two runs under -T1 / -U <zero
+    uuid> / --all-root).
+  - Workspace-members commit landed (fc0b477) after the crate
+    commit (4d358da). cargo test -p compose-slice and cargo build
+    --workspace both green.
+
+What still owes implementing -> mvp, per
+docs/components/compose-slice.md acceptance criteria:
+  [x] Trait wired correctly (compose-fhs is the precedent;
+      compose-slice's Composer impl drives the pipeline end-to-end
+      against compose-core::compose). Pinned by
+      compose_base_slice_via_pipeline_builds_signed_image_and_dispatches_prebake.
+  [x] Reproducibility test passes (build_erofs_is_byte_identical_
+      across_runs). The N-times-across-runners CI gate is a
+      workspace-level concern (same CI-provider blocker bootstrap-
+      assets surfaced); the local repro contract is met.
+  [ ] Base slice composes + mounts + verifies. Mount is real-
+      kernel work via test-vm; the unit-side surface is ready and
+      asserts the artifact + ownership-map shape. Cross-component
+      VM test analogous to compose-fhs's tests/vm.rs is the
+      remaining gate.
+  [ ] Additive composes + both mountable via overlayfs. Conflict
+      detection is unit-tested
+      (additive_slice_conflicting_with_base_is_rejected_before_image_build);
+      the overlayfs-mount-and-verify part is also test-vm work.
+  [ ] Coverage >=90% measured. cargo llvm-cov -p compose-slice
+      not yet run; surface is small (~290 LoC) and the 7-test
+      suite covers most branches incl. error paths.
+
+progress_pct 30 -> 55: trait + repro + conflict + sign are all
+done and green; remaining 45% is the VM mount/overlay gates +
+coverage measurement.
+
+---
+
 2026-05-15: Crate scaffolded and implemented in one pass. Cross-
 component work (compose-slice is a new crate consuming compose-
 core/pkg-install/pkg-payload/pkg-sign/triggers-*), maintainer-
