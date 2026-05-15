@@ -1,9 +1,31 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level CMakeLists.txt file (not directory, not nested).
+
+Build plan: Configure (out-of-tree `build/`) -> Build -> Install,
+all via `/usr/bin/cmake`. FHS prefixes pinned at configure time
+(-DCMAKE_INSTALL_PREFIX=/usr, SYSCONFDIR=/etc, LOCALSTATEDIR=/var,
+LIBDIR=lib). No Check phase in MVP (ctest skipped). net=None.
+SOURCE_DATE_EPOCH propagated; extra_env layered.
+
+Owned files: /usr/**, /etc/**. Tighter than autotools (no /var/**)
+since CMake's CMAKE_INSTALL_LOCALSTATEDIR is mostly informational.
+
+Open questions: ninja vs make generator (default = Unix Makefiles;
+revisit once we measure repro determinism with ninja); cross-build
+toolchain files; out-of-tree build_dir leaks into source_tree path
+(works because pkg-build runs in sandbox; clean once pkg-build
+grows separate build_dir).
+
+Corpus expansion: >=10 cmake real-world projects, >=10 negatives,
+>=3 e2e.
+"""
 
 [blockers]
 internal = []
