@@ -349,3 +349,82 @@ fn online_mode_against_a_slice_yields_no_triggers() {
 
 #[allow(dead_code)]
 fn _types_are_public(_: SliceManifest) {}
+
+#[test]
+fn output_path_is_a_sibling_of_staging_dir() {
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("base");
+    std::fs::create_dir_all(&stage).unwrap();
+    let composer = open(&stage, SliceMode::Base, &repo, &store).unwrap();
+    assert_eq!(composer.output_path(), t.path().join("base.erofs"));
+}
+
+#[test]
+fn write_files_propagates_store_open_failure() {
+    // The store maps every sha to NotFound. We must see that error
+    // wrapped as Error::Store on the way back out through compose-core.
+    let (manifest, _payload, _pk) = fixture();
+    let empty_store = MapStore::default(); // no inserts
+    let sel = Selected::from_manifest(&manifest);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("s");
+    std::fs::create_dir_all(&stage).unwrap();
+    let mut composer = open(&stage, SliceMode::Base, &repo, &empty_store).unwrap();
+    let err = composer
+        .write_files(&closure)
+        .expect_err("store miss must propagate");
+    let msg = err.to_string();
+    assert!(msg.contains("backend error"), "got: {msg}");
+}
+
+#[test]
+fn build_erofs_overwrites_a_stale_output_file() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("s");
+    stage_fixed(&s);
+    let o = t.path().join("s.erofs");
+    // Pre-create a bogus image so the remove_file branch fires.
+    std::fs::write(&o, b"stale-junk").unwrap();
+    let m = build_erofs(&s, &o).expect("rebuild over stale");
+    let on_disk = std::fs::read(&o).unwrap();
+    assert_ne!(on_disk, b"stale-junk", "stale content must be replaced");
+    assert_eq!(on_disk.len() as u64, m.erofs_size);
+}
+
+#[test]
+fn sign_slice_errors_when_the_image_is_missing() {
+    let t = tempfile::tempdir().unwrap();
+    let (_pk, sk) = pkg_sign::generate();
+    let r = sign_slice(&t.path().join("not-there.erofs"), &sk);
+    assert!(matches!(r, Err(Error::Io { .. })));
+}
+
+#[test]
+fn build_erofs_surfaces_mkfs_failure() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    // mkfs.erofs refuses to write inside a path whose parent does not
+    // exist; this drives the non-zero-exit branch of build_erofs.
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("s");
+    stage_fixed(&s);
+    let bogus = t.path().join("does/not/exist/out.erofs");
+    let err = build_erofs(&s, &bogus).expect_err("mkfs must fail on bad output path");
+    assert!(
+        matches!(&err, Error::Mkfs { .. }),
+        "expected Mkfs failure, got: {err:?}"
+    );
+}

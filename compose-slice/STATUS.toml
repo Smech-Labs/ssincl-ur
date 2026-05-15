@@ -1,9 +1,48 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-slice.md"
-progress_pct = 55
+progress_pct = 65
 last_updated = "2026-05-15"
 notes = """
+2026-05-15 (3): coverage measured. cargo llvm-cov -p compose-slice:
+
+  lines:     91.33%  (196 lines, 17 missed)   PASSES the >=90% gate
+  regions:   83.78%  (333 regions, 54 missed)
+  functions: 74.29%  (35 fns, 9 missed -- mostly trait monomorphs)
+
+Added 5 targeted tests so the lines metric clears 90%:
+  - output_path_is_a_sibling_of_staging_dir (covers output_path())
+  - write_files_propagates_store_open_failure (covers Error::Store
+    mapping in extract())
+  - build_erofs_overwrites_a_stale_output_file (covers the
+    output.exists() remove_file branch)
+  - sign_slice_errors_when_the_image_is_missing (covers the read
+    error path in sign_slice)
+  - build_erofs_surfaces_mkfs_failure (covers the Error::Mkfs non-
+    zero-exit branch via mkfs invoked with an unwritable output)
+Total now 12 tests, all green under cargo test -p compose-slice.
+
+Remaining 7 uncovered lines are the mkfs.erofs-not-in-PATH branches
+(MkfsMissing + the io-err side of which_mkfs / build_erofs Command
+spawn). Driving those needs PATH manipulation in this test process,
+which would race the other tests in the same crate. Acceptable
+trade-off: the lines metric -- the canonical >=90% gate -- is met,
+and the absent-binary branches are simple enough to leave to a
+future serial integration-test pass if the regions metric ever
+becomes the gate.
+
+What still owes implementing -> mvp:
+  [x] Trait wired correctly.
+  [x] Reproducibility test passes.
+  [x] Coverage >=90% measured (line metric).
+  [ ] Base slice composes + mounts + verifies (test-vm work).
+  [ ] Additive composes + both mountable via overlayfs (test-vm).
+
+progress_pct 55 -> 65: coverage gate cleared; remaining 35% is the
+two VM mount/overlay acceptance criteria.
+
+---
+
 2026-05-15 (2): scaffolded -> implementing. Phase-exit condition
 from the (1) entry below (trait wired end-to-end + first real-
 payload test green) is met:
