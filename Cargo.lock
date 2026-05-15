@@ -141,6 +141,7 @@ dependencies = [
  "autobuilder-license",
  "autobuilder-patch",
  "autobuilder-probe-autotools",
+ "autobuilder-probe-cmake",
  "bzip2-rs",
  "flate2",
  "hex",

@@ -23,6 +23,7 @@ use std::{fs, io};
 
 use autobuilder_core::{Probe, RunConfig, UpstreamTree, cache_path, run};
 use autobuilder_probe_autotools::probe as autotools_probe;
+use autobuilder_probe_cmake::probe as cmake_probe;
 use sha2::{Digest, Sha256};
 use tempfile::{TempDir, tempdir};
 
@@ -336,6 +337,94 @@ fn corpus_hello_autotools_end_to_end() {
         unexpected.is_empty(),
         "unexpected warning kinds: {unexpected:?}"
     );
+}
+
+/// Minimal real CMake project. Unlike the autotools fixture (which
+/// hand-rolls a fake configure script), this is a genuine
+/// `CMakeLists.txt` that exercises real cmake on the host: cmake
+/// generates the build system, ninja-or-make compiles it, and
+/// `cmake --install` lays out staging via `CMAKE_INSTALL_PREFIX=/usr`.
+fn hello_cmake_fixture() -> Fixture {
+    let cmakelists = br#"cmake_minimum_required(VERSION 3.10)
+project(hellocm C)
+add_executable(hellocm hellocm.c)
+install(TARGETS hellocm RUNTIME DESTINATION bin)
+"#
+    .to_vec();
+
+    let hellocm_c = br#"#include <stdio.h>
+
+int main(void) {
+    puts("hello, cmake urlinux");
+    return 0;
+}
+"#
+    .to_vec();
+
+    Fixture {
+        name: "hellocm",
+        version: "2.1.0",
+        files: vec![
+            ("CMakeLists.txt", cmakelists, 0o644),
+            ("hellocm.c", hellocm_c, 0o644),
+        ],
+    }
+}
+
+fn host_has_cmake_toolchain() -> bool {
+    host_has_build_toolchain() && which("cmake").is_some()
+}
+
+#[test]
+#[ignore = "runs real cmake+cc in a sandbox; opt in via --ignored"]
+fn corpus_hellocm_cmake_end_to_end() {
+    if !host_has_cmake_toolchain() {
+        eprintln!(
+            "skipping: host lacks cmake/cc/sh/make on PATH (corpus test requires the full cmake build toolchain)"
+        );
+        return;
+    }
+
+    let fixture = hello_cmake_fixture();
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(cmake_probe())];
+    let runres = run_fixture(&fixture, probes);
+
+    let result = &runres.result;
+    if result.manifests.is_empty() {
+        eprintln!("warnings: {:?}", result.warnings);
+        dump_dir(&runres.work_root, 0);
+        panic!("pipeline must emit at least one manifest");
+    }
+
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "hellocm");
+    assert_eq!(m.package.version, "2.1.0");
+    assert_eq!(m.package.arch, "x86_64");
+
+    let main = result
+        .manifests
+        .iter()
+        .find(|m| m.package.subpkg == "main")
+        .expect("main subpackage present");
+    assert!(
+        main.files.iter().any(|f| f.path() == "/usr/bin/hellocm"),
+        "expected /usr/bin/hellocm in main manifest; got {:?}",
+        main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
+    );
+
+    let staged = runres
+        .work_root
+        .join("staging")
+        .join("cmake")
+        .join("usr")
+        .join("bin")
+        .join("hellocm");
+    assert!(
+        staged.exists(),
+        "expected staged /usr/bin/hellocm on disk at {staged:?}"
+    );
+    let head = read_first_bytes(&staged, 4).unwrap();
+    assert_eq!(&head, b"\x7fELF", "expected ELF magic in staged hellocm");
 }
 
 fn dump_dir(p: &Path, depth: usize) {
