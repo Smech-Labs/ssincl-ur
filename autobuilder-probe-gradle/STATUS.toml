@@ -1,9 +1,57 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 25
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: any of build.gradle, build.gradle.kts, settings.gradle,
+settings.gradle.kts at root (file, not directory). Both groovy and
+kotlin DSL flavours covered.
+
+Build plan:
+  - Build = `gradle assemble --offline --no-daemon --no-watch-fs
+    -Dorg.gradle.parallel=false`. --offline forces use of the
+    pre-populated maven/gradle caches that an autobuilder-fetch
+    sidecar must materialize ahead of time. --no-daemon is
+    critical inside a one-shot sandbox -- the daemon lives across
+    invocations and breaks reproducibility. parallel=false pins
+    task ordering for determinism (revisit once a repro CI exists
+    to measure whether parallel=true actually destabilises output).
+  - Install = `gradle installDist`. This requires the application
+    plugin to be applied in the project; the plugin's installDist
+    task assembles a distribution into build/install/<name>/. We
+    do NOT have a generic JVM->FHS install path -- pure library
+    .jar outputs (no application plugin) need an overrides-driven
+    copy into /usr/share/java.
+
+Env: SOURCE_DATE_EPOCH propagated. GRADLE_OPTS sets daemon=false
+and welcome=never. extra_env layered after.
+
+Owned files: /usr/bin/** + /usr/share/java/**. The JVM ecosystem
+doesn't have a clean FHS install convention; this is the
+conservative path used by Debian/Fedora packaging.
+
+Hard limits / caveats:
+  - JVM build sandbox needs JDK available; autobuilder-core
+    pre-stages this, not the probe.
+  - Gradle wrapper (./gradlew) is the typical upstream invocation
+    but pinning it to a specific gradle version inside the
+    wrapper-managed cache breaks hermeticity. We invoke the
+    system gradle and pre-pin the version via overrides if the
+    upstream requires a specific gradle version.
+  - Dependency cache (~/.gradle/caches) must be pre-populated by
+    the fetch sidecar. Without that, --offline fails.
+
+Open questions: pure-library projects without application plugin
+need a different install task (`publishToMavenLocal` -> copy from
+m2 cache) or an overrides-driven copy. ABI / module-path concerns
+with Java 9+ jlink-style images are out of scope.
+
+Corpus expansion: >=10 gradle projects (mix of application/library,
+groovy/kotlin DSL), >=10 negatives, >=3 e2e.
+"""
 
 [blockers]
 internal = []
