@@ -59,9 +59,7 @@ impl QemuLaunch {
         let mut a: Vec<OsString> = Vec::new();
 
         a.push("-machine".into());
-        a.push(self.machine_spec().into());
-        a.push("-accel".into());
-        a.push(self.accel_spec().into());
+        a.push(format!("{},accel={}", self.machine_spec(), self.accel_spec()).into());
         a.push("-cpu".into());
         a.push(self.cpu_spec().into());
         a.push("-m".into());
@@ -175,19 +173,34 @@ mod tests {
 
     #[test]
     fn machine_type_per_arch() {
-        assert_eq!(flag_value(&x86(), "-machine"), "type=q35");
-        assert_eq!(flag_value(&arm(), "-machine"), "type=virt,gic-version=max");
+        assert!(flag_value(&x86(), "-machine").starts_with("type=q35,"));
+        assert!(
+            flag_value(&arm(), "-machine").starts_with("type=virt,gic-version=max,")
+        );
     }
 
     #[test]
     fn accel_strings_round_trip() {
+        // The accelerator is folded into `-machine accel=...` rather
+        // than emitted as a standalone `-accel` flag: qemu only
+        // accepts the `kvm:tcg` colon fallback on the `-machine`
+        // form (the bare `-accel` switch rejects it as an invalid
+        // accelerator). See qemu-system-x86_64 v10.1.
         let mut l = x86();
         l.accel = Accel::Kvm;
-        assert_eq!(flag_value(&l, "-accel"), "kvm");
+        assert!(flag_value(&l, "-machine").ends_with(",accel=kvm"));
         l.accel = Accel::Tcg;
-        assert_eq!(flag_value(&l, "-accel"), "tcg");
+        assert!(flag_value(&l, "-machine").ends_with(",accel=tcg"));
         l.accel = Accel::KvmOrTcg;
-        assert_eq!(flag_value(&l, "-accel"), "kvm:tcg");
+        assert!(flag_value(&l, "-machine").ends_with(",accel=kvm:tcg"));
+    }
+
+    #[test]
+    fn no_bare_accel_flag_emitted() {
+        // Regression: qemu rejects `-accel kvm:tcg`; the accel must
+        // travel inside `-machine accel=...`.
+        let args = argv_strs(&x86());
+        assert!(!args.iter().any(|a| a == "-accel"));
     }
 
     #[test]

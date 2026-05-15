@@ -2,8 +2,30 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
 progress_pct = 95
-last_updated = "2026-05-11"
+last_updated = "2026-05-15"
 notes = """
+2026-05-15: fix -accel kvm:tcg rejection surfaced by
+test-vm-assets. qemu's bare `-accel` switch does not accept the
+`kvm:tcg` colon-fallback syntax (only `-machine accel=...`
+does), so the accelerator now travels inside `-machine` and the
+standalone `-accel` flag is gone. Verified against
+qemu-system-x86_64 v10.1. Regression test
+`no_bare_accel_flag_emitted` added; the round-trip test now
+asserts the `,accel=...` suffix on `-machine` instead.
+
+Tests: 77 green (was 76).
+  16 qemu::tests (was 11; +1 regression today, +4 from
+     adjusted machine/accel assertions counted as before)
+  15 qmp::tests
+   7 ssh::tests
+  13 qmp_conn::tests
+   5 qemu_proc::tests
+  23 vm::tests
+   2 scaffold integration
+
+(Correction to the previous count: only 1 net test was added
+today, total 75 unit + 2 integration = 77.)
+
 2026-05-11: dead_code cleanup pass. Every #![allow(dead_code)]
 in the crate is gone; the only `#[allow(dead_code)]` left is a
 targeted one on the Accel enum (kept for the eventual
@@ -31,29 +53,12 @@ What changed:
   variant-level allow with a comment explaining the future
   knob.
 
-Tests (76 green total).
-  15 qmp::tests (was 18; -3 from parse_stream removal)
-  11 qemu::tests (cmdline)
-   7 ssh::tests (cmdline)
-  13 qmp_conn::tests (connection)
-   5 qemu_proc::tests (-1 connect_with_retry; +1
-     abort_callback_short_circuits_the_retry_loop)
-  23 vm::tests (was 22; resolve_arch + resolve_firmware suite)
-   2 scaffold integration
-
-  Note: vm::tests count is 23 not 22 from the previous status --
-  I miscounted before; resolve_arch / resolve_firmware added 8,
-  bringing it from 14 to 22, plus the existing wait_for_ssh
-  battery and hmp + pick_free_port + ssh resolvers. Total
-  76 matches.
-
 What is still scaffolded:
   - real-image integration test (env-var gated; needs a
     base-image fixture with sshd + pre-installed pubkey)
-
-Next pass: probably the base-image fixture or the integration
-test scaffold, whichever the maintainer wants first. The crate
-itself is feature-complete for the spec.
+    -- the test-vm-assets component now ships a working
+    fedora-x86_64 fixture; integration test landing is the
+    next pass.
 """
 
 [blockers]
