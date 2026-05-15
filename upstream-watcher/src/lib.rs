@@ -17,6 +17,7 @@
 mod config;
 mod error;
 mod fetcher;
+mod forge;
 mod github;
 mod state;
 mod version;
@@ -25,6 +26,7 @@ mod watch;
 pub use config::{SourceKind, WatchConfig};
 pub use error::Error;
 pub use fetcher::{Fetcher, HttpResponse, UreqFetcher};
+pub use forge::{Forge, PrInfo, PrRequest, RecordingForge};
 pub use state::{TreeState, load as load_state, state_path, store as store_state};
 pub use version::NewVersion;
 pub use watch::{poll_once, poll_once_with, watch};

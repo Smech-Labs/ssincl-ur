@@ -1,50 +1,46 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 32
+progress_pct = 38
 last_updated = "2026-05-15"
 notes = """
-2026-05-15: First polling backend -- GithubReleases.
+2026-05-15: Forge-PR abstraction landed.
 
-`src/github.rs` polls `{api_base}/repos/{owner}/{repo}/releases/
-latest` and returns `NewVersion { raw: tag_name, artifact_url:
-tarball_url }`. 404 -> `Ok(None)` (legitimately "no releases
-yet" for fresh repos or upstreams that don't tag); 5xx and
-other non-2xx -> `Error::HttpStatus`. Missing/empty `tag_name`
-or `tarball_url` -> `Error::BadResponse` so the watch loop can
-distinguish "no upstream activity" from "upstream is broken
-right now". Trailing slash on `api_base` is trimmed.
+`src/forge.rs` ships:
 
-Network is behind a small `Fetcher` trait (src/fetcher.rs):
+  - `trait Forge { open_pr(&self, &PrRequest) -> Result<PrInfo> }`
+  - `PrRequest { remote_url, branch, default_branch, title, body }`
+  - `PrInfo { url, number }`
+  - `RecordingForge` in-memory impl: monotonically increasing PR
+    numbers, captures every request for assertion, optional
+    one-shot failure injection via `fail_next()`.
 
-  - `trait Fetcher { get(&self, url) -> Result<HttpResponse> }`
-  - `UreqFetcher` is the real impl, sets User-Agent
-    `upstream-watcher/{CARGO_PKG_VERSION}`.
-  - `poll_once` instantiates `UreqFetcher` and calls into
-    `poll_once_with(config, &dyn Fetcher)`; the variant is
-    public so tests (and any embedding harness) can inject a
-    mock. `cargo test` never touches the network.
+Contract calls out the idempotency rule the watch loop will
+depend on: opening a PR for an already-open-PR branch returns
+the existing PR's info instead of failing. That keeps a retry
+after a transient PR-open network error from multiplying PRs.
 
-`watch::poll_source()` now dispatches GithubReleases through
-the backend; the other four source kinds still return
-`Error::NotImplemented`.
+No concrete forge backend (gitea / forgejo / gitlab) yet -- the
+trait + the recorder are the contract; concrete backends slot
+in once the bump-and-push pipeline exists for them to consume.
 
-Error type grew four variants: `Http`, `Json`, `BadResponse`,
-`HttpStatus`. All carry the request URL so failures are
-self-locating in logs.
+`RecordingForge` is public so embedding integration tests can
+drive the eventual `watch()` loop without standing up a real
+forge.
 
-Tests: 10 new in `github::tests` (parse OK, trailing-slash
-normalize, 404 -> None, 5xx -> HttpStatus, transport error
-passthrough, malformed JSON, missing required field, empty
-tag_name, empty tarball_url) + 4 rewritten in `watch::tests`
-(state-loaded-before-fetch via a mock that'd panic on call,
-github dispatch end-to-end, filter against prior state,
-other-variants still NotImplemented). 26 tests green, zero
-network access.
+Tests: 5 new in `forge::tests` (increasing numbers, request
+payload capture, PR URL composition, trailing-slash remote URL,
+one-shot failure injection + recovery + non-record on failure).
+31 total tests green.
 
-`watch()` itself still returns `Error::NotImplemented` until
-the PR-open backend exists. Still scaffolded with a temporary
-[workspace] block.
+Still scaffolded with a temporary [workspace] block.
+
+Next: bump pipeline -- read sources.toml from the git tree,
+rewrite the version (and URL / sha256) for the new version,
+commit on a branch, push, then call into the forge. Bump logic
+keeps a local minimal sources.toml schema (just enough to find
+the version/url/sha256 fields) rather than depending on
+autobuilder-core.
 """
 
 [blockers]
