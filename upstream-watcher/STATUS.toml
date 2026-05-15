@@ -1,46 +1,50 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 18
+progress_pct = 32
 last_updated = "2026-05-15"
 notes = """
-2026-05-15: poll_once skeleton + tree-state file I/O.
+2026-05-15: First polling backend -- GithubReleases.
 
-`poll_once()` now does the read-side flow end-to-end:
+`src/github.rs` polls `{api_base}/repos/{owner}/{repo}/releases/
+latest` and returns `NewVersion { raw: tag_name, artifact_url:
+tarball_url }`. 404 -> `Ok(None)` (legitimately "no releases
+yet" for fresh repos or upstreams that don't tag); 5xx and
+other non-2xx -> `Error::HttpStatus`. Missing/empty `tag_name`
+or `tarball_url` -> `Error::BadResponse` so the watch loop can
+distinguish "no upstream activity" from "upstream is broken
+right now". Trailing slash on `api_base` is trimmed.
 
-  1. Load `<git_tree>/.upstream-watcher/state.toml` (None when
-     never polled, parse-error surfaces cleanly).
-  2. Dispatch to a per-source-kind `poll_source()` helper -- a
-     match across all five `SourceKind` variants, each currently
-     returning `Error::NotImplemented`.
-  3. Filter the observed `NewVersion` against the prior
-     `last_seen` via `filter_new()`: returns `Some(_)` only when
-     observed differs from last-seen, `None` otherwise.
+Network is behind a small `Fetcher` trait (src/fetcher.rs):
 
-`filter_new()` is intentionally string-equality for now -- it
-over-fires on a regression (upstream rolled back) and never
-under-fires. Real ordered comparator slots in once a real
-upstream-version corpus exists (this mirrors the
-autobuilder-license four-knob recalibration problem; same
-shape, defer until empirical data is available).
+  - `trait Fetcher { get(&self, url) -> Result<HttpResponse> }`
+  - `UreqFetcher` is the real impl, sets User-Agent
+    `upstream-watcher/{CARGO_PKG_VERSION}`.
+  - `poll_once` instantiates `UreqFetcher` and calls into
+    `poll_once_with(config, &dyn Fetcher)`; the variant is
+    public so tests (and any embedding harness) can inject a
+    mock. `cargo test` never touches the network.
 
-`poll_once()` is read-only: it does NOT persist state. The
-caller -- the eventual `watch()` loop -- decides whether to
-open a PR and records the new `last_seen` only on PR-open
-success. That keeps the idempotency invariant local to the
-write site.
+`watch::poll_source()` now dispatches GithubReleases through
+the backend; the other four source kinds still return
+`Error::NotImplemented`.
 
-Seven new unit tests in `watch::tests` covering the skeleton
-flow (state-loaded-before-dispatch via a corrupted state.toml
-proof; missing-state path; prior-state path) and the
-`filter_new()` matrix (match / differ / no-prior / no-observed
-x both prior states). All 16 tests green.
+Error type grew four variants: `Http`, `Json`, `BadResponse`,
+`HttpStatus`. All carry the request URL so failures are
+self-locating in logs.
 
-`watch()` still NotImplemented -- it lands with the first real
-source-kind backend (likely GithubReleases next; smallest API,
-best fixture story).
+Tests: 10 new in `github::tests` (parse OK, trailing-slash
+normalize, 404 -> None, 5xx -> HttpStatus, transport error
+passthrough, malformed JSON, missing required field, empty
+tag_name, empty tarball_url) + 4 rewritten in `watch::tests`
+(state-loaded-before-fetch via a mock that'd panic on call,
+github dispatch end-to-end, filter against prior state,
+other-variants still NotImplemented). 26 tests green, zero
+network access.
 
-Still scaffolded with a temporary [workspace] block.
+`watch()` itself still returns `Error::NotImplemented` until
+the PR-open backend exists. Still scaffolded with a temporary
+[workspace] block.
 """
 
 [blockers]

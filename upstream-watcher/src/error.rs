@@ -43,4 +43,28 @@ pub enum Error {
 
     #[error("tree state {path}: last_seen must be non-empty")]
     StateLastSeenEmpty { path: PathBuf },
+
+    #[error("http {url}: {source}")]
+    Http {
+        url: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
+    #[error("json {url}: {source}")]
+    Json {
+        url: String,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// Upstream returned a 2xx response that we could not interpret
+    /// as a release record (missing tag, unexpected shape, etc).
+    #[error("bad response from {url}: {message}")]
+    BadResponse { url: String, message: String },
+
+    /// Upstream returned a non-2xx status that the backend treats as
+    /// a hard error (rather than e.g. 404-as-empty).
+    #[error("http {status} from {url}")]
+    HttpStatus { url: String, status: u16 },
 }
