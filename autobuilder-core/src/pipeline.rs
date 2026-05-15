@@ -130,9 +130,16 @@ pub fn run(
     })?;
 
     let fetched = fetch_all(&tree.sources, &config.cache_root)?;
+    let mut stripped_prefix: Option<String> = None;
     for (source, archive_path) in &fetched {
         let dest = config.work_root.join(&source.unpack_to);
-        unpack(archive_path, &dest)?;
+        let prefix = unpack(archive_path, &dest)?;
+        // Capture the prefix of the first source only -- the primary
+        // tarball drives package identity. Secondary sources (auxiliary
+        // archives) shouldn't shadow it.
+        if stripped_prefix.is_none() && source.unpack_to == std::path::PathBuf::from(".") {
+            stripped_prefix = prefix;
+        }
     }
 
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
@@ -155,8 +162,12 @@ pub fn run(
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
 
-    let identity =
-        resolve_package_identity(&tree.sources, &tree.overrides.package, &config.work_root)?;
+    let identity = resolve_package_identity(
+        &tree.sources,
+        &tree.overrides.package,
+        &config.work_root,
+        stripped_prefix.as_deref(),
+    )?;
     let (mut manifests, payloads) =
         emit_manifests(&identity, &subpackages, &licenses, &merged_root, &tree.overrides)?;
 
@@ -235,13 +246,21 @@ fn resolve_package_identity(
     sources: &crate::sources::SourcesToml,
     package: &PackageOverrides,
     work_root: &Path,
+    unpacked_basename: Option<&str>,
 ) -> Result<PackageIdentity, Error> {
     let url_parsed = sources
         .sources
         .first()
         .and_then(|s| parse_name_version_from_url(&s.url));
 
-    let tree_parsed = work_root_unpacked_basename(work_root)
+    // Prefer the unpacked top-level prefix recorded by the unpack
+    // stage (e.g. `hello-1.0.0` stripped from `hello-1.0.0/...`).
+    // Fall back to scanning work_root for a single top-level dir
+    // (handles zip archives + the no-strip case).
+    let tree_basename = unpacked_basename
+        .map(|s| s.to_string())
+        .or_else(|| work_root_unpacked_basename(work_root));
+    let tree_parsed = tree_basename
         .as_deref()
         .and_then(parse_name_version_from_filename);
 

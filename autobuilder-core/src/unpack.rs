@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -81,7 +82,13 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 /// `Archive::unpack` and zip's `enclosed_name` provide the same
 /// guarantees underneath; the explicit pre-checks here keep the
 /// guarantee visible at this layer.
-pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Error> {
+/// On success, returns the leading directory component that was
+/// stripped (the rpmbuild `%setup` convention, when every entry
+/// shares a single top-level directory). Returns `None` when no
+/// strip applied (mixed-shape archive, single-file archive, or
+/// zip). Callers can use the stripped name as a name-version
+/// fallback for package-identity resolution.
+pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
     fs::create_dir_all(dest).map_err(|source| Error::Read {
         path: dest.to_path_buf(),
         source,
@@ -91,24 +98,17 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Error> {
         path: archive.to_path_buf(),
         source,
     })?;
-    match fmt {
-        ArchiveFormat::TarGzip => {
-            unpack_tar(flate2::read::GzDecoder::new(file), archive, dest)
-        }
+    let tar_bytes = match fmt {
+        ArchiveFormat::TarGzip => slurp(flate2::read::GzDecoder::new(file), archive)?,
         ArchiveFormat::TarZstd => {
             let dec = zstd::Decoder::new(file).map_err(|source| Error::Read {
                 path: archive.to_path_buf(),
                 source,
             })?;
-            unpack_tar(dec, archive, dest)
+            slurp(dec, archive)?
         }
-        ArchiveFormat::TarBzip2 => {
-            unpack_tar(bzip2_rs::DecoderReader::new(file), archive, dest)
-        }
+        ArchiveFormat::TarBzip2 => slurp(bzip2_rs::DecoderReader::new(file), archive)?,
         ArchiveFormat::TarXz => {
-            // lzma-rs has no streaming Reader; decompress to a Vec
-            // and feed it to tar. 99% of upstream tarballs fit
-            // happily in RAM at unpack time.
             let mut buffered = io::BufReader::new(file);
             let mut out = Vec::new();
             lzma_rs::xz_decompress(&mut buffered, &mut out).map_err(|e| {
@@ -117,39 +117,141 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Error> {
                     message: e.to_string(),
                 }
             })?;
-            unpack_tar(io::Cursor::new(out), archive, dest)
+            out
         }
-        ArchiveFormat::Zip => unpack_zip(archive, dest),
-    }
+        ArchiveFormat::Zip => {
+            unpack_zip(archive, dest)?;
+            return Ok(None);
+        }
+    };
+    unpack_tar(&tar_bytes, archive, dest)
 }
 
-fn unpack_tar<R: Read>(reader: R, archive: &Path, dest: &Path) -> Result<(), Error> {
-    let mut ar = tar::Archive::new(reader);
-    for entry in ar
-        .entries()
-        .map_err(|source| Error::Read {
-            path: archive.to_path_buf(),
-            source,
-        })?
-    {
+fn slurp<R: Read>(mut reader: R, archive: &Path) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).map_err(|source| Error::Read {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    Ok(out)
+}
+
+fn unpack_tar(
+    bytes: &[u8],
+    archive: &Path,
+    dest: &Path,
+) -> Result<Option<String>, Error> {
+    let (strip, prefix) = detect_strip_components(bytes, archive)?;
+    let mut ar = tar::Archive::new(io::Cursor::new(bytes));
+    for entry in ar.entries().map_err(|source| Error::Read {
+        path: archive.to_path_buf(),
+        source,
+    })? {
         let mut entry = entry.map_err(|source| Error::Read {
             path: archive.to_path_buf(),
             source,
         })?;
-        let entry_path = entry.path().map_err(|source| Error::Read {
-            path: archive.to_path_buf(),
-            source,
-        })?;
+        let entry_path = entry
+            .path()
+            .map_err(|source| Error::Read {
+                path: archive.to_path_buf(),
+                source,
+            })?
+            .into_owned();
         check_safe_relative(&entry_path).map_err(|_| Error::UnpackUnsafePath {
             archive: archive.to_path_buf(),
-            entry: entry_path.to_path_buf(),
+            entry: entry_path.clone(),
         })?;
-        entry.unpack_in(dest).map_err(|source| Error::Read {
+        let Some(rel) = strip_path(&entry_path, strip) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest.join(&rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|source| Error::Read {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        entry.unpack(&target).map_err(|source| Error::Read {
             path: archive.to_path_buf(),
             source,
         })?;
     }
-    Ok(())
+    Ok(prefix)
+}
+
+/// Determine whether all entries share a single top-level directory
+/// component (the rpmbuild `%setup` / `tar --strip-components=1`
+/// convention). Returns 1 when stripping is safe, 0 otherwise.
+///
+/// Requires both that the common top component matches across every
+/// entry and that at least one entry has children below it. A
+/// tarball whose only entry IS the top component (e.g. a single
+/// file `foo`) is left alone -- stripping would extract nothing.
+fn detect_strip_components(
+    bytes: &[u8],
+    archive: &Path,
+) -> Result<(usize, Option<String>), Error> {
+    let mut ar = tar::Archive::new(io::Cursor::new(bytes));
+    let mut top: Option<OsString> = None;
+    let mut has_nested = false;
+    for entry in ar.entries().map_err(|source| Error::Read {
+        path: archive.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| Error::Read {
+            path: archive.to_path_buf(),
+            source,
+        })?;
+        let p = entry.path().map_err(|source| Error::Read {
+            path: archive.to_path_buf(),
+            source,
+        })?;
+        check_safe_relative(&p).map_err(|_| Error::UnpackUnsafePath {
+            archive: archive.to_path_buf(),
+            entry: p.to_path_buf(),
+        })?;
+        let mut normals = p.components().filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_os_string()),
+            _ => None,
+        });
+        let Some(first) = normals.next() else { continue };
+        let has_more = normals.next().is_some();
+        match &top {
+            None => top = Some(first),
+            Some(existing) if *existing == first => {}
+            Some(_) => return Ok((0, None)),
+        }
+        if has_more {
+            has_nested = true;
+        }
+    }
+    if has_nested {
+        let name = top.and_then(|s| s.into_string().ok());
+        Ok((1, name))
+    } else {
+        Ok((0, None))
+    }
+}
+
+fn strip_path(p: &Path, n: usize) -> Option<PathBuf> {
+    if n == 0 {
+        return Some(p.to_path_buf());
+    }
+    let mut comps = p
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)));
+    for _ in 0..n {
+        comps.next()?;
+    }
+    let mut out = PathBuf::new();
+    for c in comps {
+        out.push(c.as_os_str());
+    }
+    Some(out)
 }
 
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), Error> {
@@ -502,6 +604,69 @@ mod tests {
             Err(Error::UnpackUnsafePath { .. }) => {}
             other => panic!("expected UnpackUnsafePath, got {other:?}"),
         }
+    }
+
+    // -- strip-components (rpmbuild %setup convention) --
+
+    #[test]
+    fn unpack_strips_common_top_level_directory() {
+        let tmp = tempdir().unwrap();
+        let tarball = build_tar(&[
+            ("foo-1.0/configure", b"#!/bin/sh\n"),
+            ("foo-1.0/Makefile.in", b"all:\n"),
+            ("foo-1.0/src/main.c", b"int main(){return 0;}\n"),
+        ]);
+        let archive = tmp.path().join("foo-1.0.tar.gz");
+        write(&archive, &gzip(&tarball));
+
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("configure")), b"#!/bin/sh\n");
+        assert_eq!(read(&dest.join("Makefile.in")), b"all:\n");
+        assert_eq!(read(&dest.join("src").join("main.c")), b"int main(){return 0;}\n");
+        assert!(!dest.join("foo-1.0").exists(), "top-level prefix must be stripped");
+    }
+
+    #[test]
+    fn unpack_skips_strip_when_top_levels_differ() {
+        let tmp = tempdir().unwrap();
+        let tarball = build_tar(&[
+            ("foo-1.0/configure", b"x"),
+            ("README", b"top-level file"),
+        ]);
+        let archive = tmp.path().join("mixed.tar.gz");
+        write(&archive, &gzip(&tarball));
+
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("foo-1.0").join("configure")), b"x");
+        assert_eq!(read(&dest.join("README")), b"top-level file");
+    }
+
+    #[test]
+    fn unpack_skips_strip_when_single_top_level_file() {
+        // A tarball whose only entry is a single file (not a
+        // directory): stripping would extract nothing. Leave it.
+        let tmp = tempdir().unwrap();
+        let tarball = build_tar(&[("solo", b"alone\n")]);
+        let archive = tmp.path().join("solo.tar.gz");
+        write(&archive, &gzip(&tarball));
+
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("solo")), b"alone\n");
+    }
+
+    #[test]
+    fn strip_path_drops_n_leading_normal_components() {
+        assert_eq!(strip_path(Path::new("a/b/c"), 0).unwrap(), Path::new("a/b/c"));
+        assert_eq!(strip_path(Path::new("a/b/c"), 1).unwrap(), Path::new("b/c"));
+        assert_eq!(strip_path(Path::new("a/b/c"), 2).unwrap(), Path::new("c"));
+        // Stripping every component leaves an empty path; caller
+        // skips empty-target entries (the directory header itself).
+        assert!(strip_path(Path::new("a"), 1).unwrap().as_os_str().is_empty());
+        // Stripping more components than the path has: None.
+        assert!(strip_path(Path::new("a"), 2).is_none());
     }
 
     // -- unknown format --

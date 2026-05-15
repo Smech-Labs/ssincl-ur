@@ -38,20 +38,20 @@ struct Fixture {
 }
 
 fn build_tar_gz(fixture: &Fixture) -> Vec<u8> {
-    // Intentionally NO `<name>-<version>/` prefix: real upstream
-    // tarballs use that convention, but autobuilder-core's `unpack`
-    // does not yet strip leading common components (open design
-    // question -- see STATUS). For the first corpus fixture we
-    // emit a prefix-less archive so the probe sees the files
-    // directly at work_root. Once strip-components lands, this
-    // helper grows the prefix back and the test stays green.
+    // Real upstream convention: every entry lives under
+    // `<name>-<version>/`. autobuilder-core's `unpack` detects that
+    // shared top-level component and strips it (rpmbuild `%setup`
+    // convention), so the probe sees the project files directly at
+    // work_root.
+    let prefix = format!("{}-{}", fixture.name, fixture.version);
     let mut ar = tar::Builder::new(Vec::new());
     for (rel, body, mode) in &fixture.files {
         let mut h = tar::Header::new_gnu();
         h.set_size(body.len() as u64);
         h.set_mode(*mode);
         h.set_cksum();
-        ar.append_data(&mut h, rel, body.as_slice()).unwrap();
+        let full = format!("{prefix}/{rel}");
+        ar.append_data(&mut h, &full, body.as_slice()).unwrap();
     }
     let raw = ar.into_inner().unwrap();
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
