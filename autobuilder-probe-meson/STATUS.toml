@@ -1,9 +1,30 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level meson.build (file, not directory).
+
+Build plan: `meson setup build <src>` -> `meson compile -C build`
+-> `meson install -C build --no-rebuild`. FHS prefixes pinned at
+setup: --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+--libdir=lib --buildtype=release. --wrap-mode=nodownload disables
+meson's network fetch of subprojects (hermetic). No Check phase
+(meson test) in MVP. net=None. SOURCE_DATE_EPOCH propagated;
+extra_env layered.
+
+Owned files: /usr/**, /etc/**, /var/**.
+
+Open: subprojects with wraps need pre-staged vendored content
+(autobuilder-fetch or upstream tarball). Cross-build via
+--cross-file deferred.
+
+Corpus expansion: >=10 meson real-world projects, >=10 negatives,
+>=3 e2e.
+"""
 
 [blockers]
 internal = []
