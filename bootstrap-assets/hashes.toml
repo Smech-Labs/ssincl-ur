@@ -1,20 +1,1242 @@
 # Pinned sha256 + size + recipe pointer for each artifact this
-# component produces. Populated by ./scripts/build.sh on first
-# successful reproducible generation; verified by ./scripts/verify.sh
-# thereafter.
+# component produces. Regenerated wholesale by
+# scripts/build-all.sh; do not hand-edit.
 #
 # Schema lives in ../docs/design/build-assets.md.
-#
-# Each entry names a converted urlinux package (tar.zst payload) whose
-# recipe is the matching recipes/<name>.toml. The accompanying
-# .manifest and .manifest.sig are derived deterministically from the
-# payload + the stage0 keypair, but only the payload is pinned here
-# (the manifest's payload-sha256 + payload-size already pin those
-# bytes transitively, and the detached .sig is reproducible from a
-# fixed keypair).
+
+[alternatives]
+sha256       = "27a8ac452de057caba6d14d21591d71b9373be1aaba9bbd6a7c662354309c7c5"
+size_bytes   = 28764
+recipe       = "recipes/alternatives.toml"
+generated_by = "scripts/build.sh"
+
+[audit-libs]
+sha256       = "81e73b3b14553bc10737b1acd44c073ea5c1f43bfa0fff2f4e29e509949faa51"
+size_bytes   = 129321
+recipe       = "recipes/audit-libs.toml"
+generated_by = "scripts/build.sh"
+
+[autoconf]
+sha256       = "a94b666eae10e900aa644a7b245eae5f276bfd62430f125a82aab334e91ca438"
+size_bytes   = 815939
+recipe       = "recipes/autoconf.toml"
+generated_by = "scripts/build.sh"
+
+[automake]
+sha256       = "c88aa3c762e6d34d0d8ce7316af4da8cd255637e1b2964114877e10219cf59f9"
+size_bytes   = 691143
+recipe       = "recipes/automake.toml"
+generated_by = "scripts/build.sh"
+
+[bash]
+sha256       = "ae7470543ccb96baffedfa34a71ebfc53125ad0cddc97371930d46d6bf3e659b"
+size_bytes   = 1907902
+recipe       = "recipes/bash.toml"
+generated_by = "scripts/build.sh"
+
+[binutils]
+sha256       = "a0c3f134cfc34fedb8b9623c212fc7d1668388b9bf6c930b213790875bb46e1f"
+size_bytes   = 6044332
+recipe       = "recipes/binutils.toml"
+generated_by = "scripts/build.sh"
+
+[bison]
+sha256       = "5f4381bb55e3e82c94149a1e54e60a5e1c74069fe9feabed87e03041ca42529e"
+size_bytes   = 978809
+recipe       = "recipes/bison.toml"
+generated_by = "scripts/build.sh"
+
+[bzip2-devel]
+sha256       = "736a9483cb636b356ca980e78fc880d15c8ce5f21f9b8bd72eebcb44a23756e3"
+size_bytes   = 210057
+recipe       = "recipes/bzip2-devel.toml"
+generated_by = "scripts/build.sh"
+
+[bzip2-libs]
+sha256       = "9fbda95a85a3cdd9010666d84a7c6c2209aed9054f05169728aef51eb3d504fe"
+size_bytes   = 35361
+recipe       = "recipes/bzip2-libs.toml"
+generated_by = "scripts/build.sh"
+
+[ca-certificates]
+sha256       = "612b05a9f4e8e884304f139bd2dd56a0650309e59145fb6c62ac57656800abdf"
+size_bytes   = 902344
+recipe       = "recipes/ca-certificates.toml"
+generated_by = "scripts/build.sh"
+
+[cargo]
+sha256       = "b3610e31a6efa66911e70290ee964f94b8e729277059eec50c03535f9ae72ac4"
+size_bytes   = 8024521
+recipe       = "recipes/cargo.toml"
+generated_by = "scripts/build.sh"
+
+[cmake-data]
+sha256       = "a73456fb20a8f31efe6bc8f32fd252b6f186d5d9f527ee7cf7cb235520e7b214"
+size_bytes   = 1435803
+recipe       = "recipes/cmake-data.toml"
+generated_by = "scripts/build.sh"
+
+[cmake-filesystem]
+sha256       = "b273d8901bf9e1ceb7c786abd35be34928008949aa49290378a38d79f02cadbd"
+size_bytes   = 786
+recipe       = "recipes/cmake-filesystem.toml"
+generated_by = "scripts/build.sh"
+
+[cmake]
+sha256       = "3eba2f9ee742c6d9b23f8eddbd8991379cd552f666c36cbd9694241830ba7bb6"
+size_bytes   = 8944234
+recipe       = "recipes/cmake.toml"
+generated_by = "scripts/build.sh"
+
+[coreutils-common]
+sha256       = "aa9a236cf23b24e7a6790c87d40ada422e20d25f7ed71d92ee3224347e4dfcee"
+size_bytes   = 2129085
+recipe       = "recipes/coreutils-common.toml"
+generated_by = "scripts/build.sh"
+
+[coreutils]
+sha256       = "34a4158d544152b284451cd84e2145f5088e5abf4e4ef5e86847766d413dc40e"
+size_bytes   = 1104231
+recipe       = "recipes/coreutils.toml"
+generated_by = "scripts/build.sh"
+
+[cpp]
+sha256       = "dda060739642d436074debe58869ac86b1bfde9948fed148633c612434974da8"
+size_bytes   = 13326384
+recipe       = "recipes/cpp.toml"
+generated_by = "scripts/build.sh"
+
+[crypto-policies]
+sha256       = "2b58eccbb302ddbd234d17a3d75a8b2f67321c8844989767e1b810628b687398"
+size_bytes   = 30767
+recipe       = "recipes/crypto-policies.toml"
+generated_by = "scripts/build.sh"
+
+[cyrus-sasl-lib]
+sha256       = "25bbb2d68af042d86b2b1bbf4060ba4a76de73b4aec13e46e759de55dde71ef3"
+size_bytes   = 790636
+recipe       = "recipes/cyrus-sasl-lib.toml"
+generated_by = "scripts/build.sh"
+
+[diffutils]
+sha256       = "dd1c65fbf24db14b30e79509559bac08a15ff152ea3f4de7fef8ac75002bf4ce"
+size_bytes   = 370831
+recipe       = "recipes/diffutils.toml"
+generated_by = "scripts/build.sh"
+
+[ed]
+sha256       = "de32dbbb44a1cea12629dd3ac0c62ea37065800b2924eace8f7a529bfac1b4d9"
+size_bytes   = 74439
+recipe       = "recipes/ed.toml"
+generated_by = "scripts/build.sh"
+
+[elfutils-debuginfod-client]
+sha256       = "959f9c581611b774ba840085c28984c882aae75d40b2c3a259abdb950273fa7c"
+size_bytes   = 32803
+recipe       = "recipes/elfutils-debuginfod-client.toml"
+generated_by = "scripts/build.sh"
+
+[elfutils-default-yama-scope]
+sha256       = "28849c54f024e23825cd1481fc41a5aa41cfc65a6a37ba772d1bbf944ff2f8a5"
+size_bytes   = 1025
+recipe       = "recipes/elfutils-default-yama-scope.toml"
+generated_by = "scripts/build.sh"
+
+[elfutils-libelf]
+sha256       = "f5ca713a578328c99641e7d11177d02924d7f66e4705c6dea3876f0242f2dcfc"
+size_bytes   = 198856
+recipe       = "recipes/elfutils-libelf.toml"
+generated_by = "scripts/build.sh"
+
+[elfutils-libs]
+sha256       = "1b39d96dac18f7816a149e7957f3fa0eee9c23bcc79b4ae5e68790e121b5f768"
+size_bytes   = 263210
+recipe       = "recipes/elfutils-libs.toml"
+generated_by = "scripts/build.sh"
+
+[emacs-filesystem]
+sha256       = "30edf7b2481b135a3c07cb113b29516881c2aaaa198dbddf94cca5a565834302"
+size_bytes   = 115
+recipe       = "recipes/emacs-filesystem.toml"
+generated_by = "scripts/build.sh"
+
+[expat]
+sha256       = "46820618142e9c216628fddd2eff755c4b74e6bdfebac23c5329cbf479a9041c"
+size_bytes   = 111319
+recipe       = "recipes/expat.toml"
+generated_by = "scripts/build.sh"
+
+[fedora-gpg-keys]
+sha256       = "8df46e952041a416b5593b977136e15b52040c768ec55b939920a0beee82dedf"
+size_bytes   = 86634
+recipe       = "recipes/fedora-gpg-keys.toml"
+generated_by = "scripts/build.sh"
+
+[fedora-release-common]
+sha256       = "4f65aeb587c7052d39a8e0d127d7841cb384af9e8bf64a29c91c89f2287f58ea"
+size_bytes   = 7012
+recipe       = "recipes/fedora-release-common.toml"
+generated_by = "scripts/build.sh"
+
+[fedora-release-identity-basic]
+sha256       = "42cb77f4088cbfb2fb254c0ddfda0cd5e5dff01912021b85d67102619629ab24"
+size_bytes   = 417
+recipe       = "recipes/fedora-release-identity-basic.toml"
+generated_by = "scripts/build.sh"
+
+[fedora-release]
+sha256       = "40c8329c9307b7ebd134f9c0a374fe30bd7352eeee5a2e8255e6259ce6d99601"
+size_bytes   = 21
+recipe       = "recipes/fedora-release.toml"
+generated_by = "scripts/build.sh"
+
+[fedora-repos]
+sha256       = "64813f1c3abf6ddb3439bfc1fb910e57bf3cc7d2af060e11dd2364e98f8238e8"
+size_bytes   = 730
+recipe       = "recipes/fedora-repos.toml"
+generated_by = "scripts/build.sh"
+
+[filesystem]
+sha256       = "6500da4d377fab390588a7a67fc189731f0a4180d4ec29feaaf87c4b3e7b8c89"
+size_bytes   = 9863
+recipe       = "recipes/filesystem.toml"
+generated_by = "scripts/build.sh"
+
+[findutils]
+sha256       = "d56f85670224f1d11e83b47682f17e877c5771619219f8413884b54c03770af5"
+size_bytes   = 532416
+recipe       = "recipes/findutils.toml"
+generated_by = "scripts/build.sh"
+
+[flex]
+sha256       = "882c1cd949c99ed2ca709d5898aa1c9aad57022c82d5a291506fbac5995ee99b"
+size_bytes   = 285122
+recipe       = "recipes/flex.toml"
+generated_by = "scripts/build.sh"
+
+[gcc-c++]
+sha256       = "3920822c18bcec0671f99960378302b2bf827f43d2f9b4d5cde8420170c80877"
+size_bytes   = 15811006
+recipe       = "recipes/gcc-c++.toml"
+generated_by = "scripts/build.sh"
+
+[gcc]
+sha256       = "a7d387a6a35b4bff09f86dcd941874b2c5ad40d14a1f47fd92e7a090a13cc746"
+size_bytes   = 35856628
+recipe       = "recipes/gcc.toml"
+generated_by = "scripts/build.sh"
+
+[gdbm-libs]
+sha256       = "598fe3718e0791ffbff67ccaac203165a97e695372e18ffffe066d12c164a70b"
+size_bytes   = 48363
+recipe       = "recipes/gdbm-libs.toml"
+generated_by = "scripts/build.sh"
+
+[gettext-common-devel]
+sha256       = "16e6bdfc57699884e17c6ae38921ef27330530629538a73690d57d0fae6f3a4b"
+size_bytes   = 607315
+recipe       = "recipes/gettext-common-devel.toml"
+generated_by = "scripts/build.sh"
+
+[gettext-devel]
+sha256       = "210f9fc9b155ffa6766a016edefda0d52fea2df73fec437a8830694911fb95a5"
+size_bytes   = 255695
+recipe       = "recipes/gettext-devel.toml"
+generated_by = "scripts/build.sh"
+
+[gettext-envsubst]
+sha256       = "c571fc57b095cd66adc990fa43f45d718be502ba503931ca6b7b91e1a5ff6f38"
+size_bytes   = 27751
+recipe       = "recipes/gettext-envsubst.toml"
+generated_by = "scripts/build.sh"
+
+[gettext-libs]
+sha256       = "531e2cbfa6938f6891a9553d707d38d60a93a13c0fcfea49248bb254e130b65f"
+size_bytes   = 796839
+recipe       = "recipes/gettext-libs.toml"
+generated_by = "scripts/build.sh"
+
+[gettext-runtime]
+sha256       = "f4c56a2781bb577af39e6046de385af28d22ce5df956b9c937df4ce061976844"
+size_bytes   = 90026
+recipe       = "recipes/gettext-runtime.toml"
+generated_by = "scripts/build.sh"
+
+[gettext]
+sha256       = "6810c3b8307ff590cdd4f061b1e24d2eec940083a933bdef47418bb62b35a286"
+size_bytes   = 1655272
+recipe       = "recipes/gettext.toml"
+generated_by = "scripts/build.sh"
+
+[glibc-common]
+sha256       = "718e009a951ed0acc0014a9c3393678a74b4c6144bb6f7137141dd693f174f13"
+size_bytes   = 275157
+recipe       = "recipes/glibc-common.toml"
+generated_by = "scripts/build.sh"
+
+[glibc-devel]
+sha256       = "cc46f1f6e46c88d30d9ac779b3b2e40dece890636dd68ba9f0bae49a8ff9e142"
+size_bytes   = 392410
+recipe       = "recipes/glibc-devel.toml"
+generated_by = "scripts/build.sh"
+
+[glibc-minimal-langpack]
+sha256       = "40c8329c9307b7ebd134f9c0a374fe30bd7352eeee5a2e8255e6259ce6d99601"
+size_bytes   = 21
+recipe       = "recipes/glibc-minimal-langpack.toml"
+generated_by = "scripts/build.sh"
 
 [glibc]
-sha256       = "05cf0a9bf02eb62d6a66003811c0516f0cdaceb86c470a627848aba58a6509a1"
-size_bytes   = 2230461
+sha256       = "a4668cfecc02d0c03d1c5b9a5bb04a66cd3cbb8105ca0ef5b6977d13ccbf849a"
+size_bytes   = 2232138
 recipe       = "recipes/glibc.toml"
 generated_by = "scripts/build.sh"
+
+[gmp]
+sha256       = "4fa744cc199b20d92a9d190652af1239384ea6cb8d1d5b181b6c4e6d58c4227a"
+size_bytes   = 316479
+recipe       = "recipes/gmp.toml"
+generated_by = "scripts/build.sh"
+
+[gnulib-l10n]
+sha256       = "780639ece0958d2d65a4bf8850f95b5655d04f78d73ce58b213f2389cda6bbe9"
+size_bytes   = 130621
+recipe       = "recipes/gnulib-l10n.toml"
+generated_by = "scripts/build.sh"
+
+[grep]
+sha256       = "b4c0fa09241c9c3418fc6ce13b14418e5ee0790c984e9bb1a7470e4b305c2cc1"
+size_bytes   = 276141
+recipe       = "recipes/grep.toml"
+generated_by = "scripts/build.sh"
+
+[groff-base]
+sha256       = "68fb6f735b53603c4a30bcef70d93a707b3626823f7f9074bd7f585fb7ac9e48"
+size_bytes   = 1081498
+recipe       = "recipes/groff-base.toml"
+generated_by = "scripts/build.sh"
+
+[jansson]
+sha256       = "559992937945eb6a3d36bfba01a00f416f706530381f82644c92c56796dc80c6"
+size_bytes   = 37019
+recipe       = "recipes/jansson.toml"
+generated_by = "scripts/build.sh"
+
+[json-c]
+sha256       = "93ab4bafdd46324a485f97dd4e5b04ccd241c38197e62f9d6bb5600c87d4fec8"
+size_bytes   = 35945
+recipe       = "recipes/json-c.toml"
+generated_by = "scripts/build.sh"
+
+[jsoncpp]
+sha256       = "a96e1aa84867e9db3ed4be5d6039f4b44c3622fbbad8af3bac8c7a4dd391f9d8"
+size_bytes   = 93610
+recipe       = "recipes/jsoncpp.toml"
+generated_by = "scripts/build.sh"
+
+[kernel-headers]
+sha256       = "a37288e0a04a2e60822d3f435041a168d755aef7386fcf3abfa44c769285c0eb"
+size_bytes   = 1514694
+recipe       = "recipes/kernel-headers.toml"
+generated_by = "scripts/build.sh"
+
+[keyutils-libs]
+sha256       = "4f207350a77c5105888b05cc0c9dd0828910d73d55924cb7c654a4393a712c55"
+size_bytes   = 22173
+recipe       = "recipes/keyutils-libs.toml"
+generated_by = "scripts/build.sh"
+
+[krb5-libs]
+sha256       = "258656d034831ab405fa11ba1bb5bf7ce8ce4c9aa8e44adebdb2205792823d78"
+size_bytes   = 761237
+recipe       = "recipes/krb5-libs.toml"
+generated_by = "scripts/build.sh"
+
+[libacl]
+sha256       = "a3d22bf9f8bd4f2ab55a336b0f0891ed77651e9fc094074db851a0b78dfc747f"
+size_bytes   = 15487
+recipe       = "recipes/libacl.toml"
+generated_by = "scripts/build.sh"
+
+[libarchive]
+sha256       = "f48befe6db89bba5d55ead596878e7678f6716900feec58c85b449a0809ec3a9"
+size_bytes   = 419959
+recipe       = "recipes/libarchive.toml"
+generated_by = "scripts/build.sh"
+
+[libattr]
+sha256       = "1a0d7daf8b234fc5994acad51ffb582df41fce7e5a9a9f158fced51e10c78d06"
+size_bytes   = 9092
+recipe       = "recipes/libattr.toml"
+generated_by = "scripts/build.sh"
+
+[libbrotli]
+sha256       = "f04fec659ae7511c5f8742ba1cdd2cd08fc5c6b09c0fcfd7fb5ce51c10291ecb"
+size_bytes   = 346026
+recipe       = "recipes/libbrotli.toml"
+generated_by = "scripts/build.sh"
+
+[libcap-ng]
+sha256       = "606c495eb912fba6833de40263ed49c7e51f9b34fd640e8eb68edb20ad4c217e"
+size_bytes   = 23699
+recipe       = "recipes/libcap-ng.toml"
+generated_by = "scripts/build.sh"
+
+[libcap]
+sha256       = "2c42a04c3facab1042323ee5118dfc7a3d9cca7f1d0ec3e13589835f5490708e"
+size_bytes   = 72764
+recipe       = "recipes/libcap.toml"
+generated_by = "scripts/build.sh"
+
+[libcom_err]
+sha256       = "1db38e9293a35300e6cfa7d73e87298c6f2d6bc655657f5b89c18804406d1d2f"
+size_bytes   = 17418
+recipe       = "recipes/libcom_err.toml"
+generated_by = "scripts/build.sh"
+
+[libcurl]
+sha256       = "977fbafd36350bbb76e7b448c1a94c78c22ec64f9c2754aad7f93e90b830ee1f"
+size_bytes   = 398559
+recipe       = "recipes/libcurl.toml"
+generated_by = "scripts/build.sh"
+
+[libeconf]
+sha256       = "650ed8c376875948c6708d229e6e8e8f32e9423f0302ce8cdc65ca43442dc381"
+size_bytes   = 25526
+recipe       = "recipes/libeconf.toml"
+generated_by = "scripts/build.sh"
+
+[libedit]
+sha256       = "903a19d48dbee172d28c16e62b49eedf8b76e9a0113cb862a7770229810c16ee"
+size_bytes   = 97253
+recipe       = "recipes/libedit.toml"
+generated_by = "scripts/build.sh"
+
+[libevent]
+sha256       = "3ac4f1f7d487dfcd3a055a363bf72e362a072f397eb980c944985a9a2ea6927d"
+size_bytes   = 250992
+recipe       = "recipes/libevent.toml"
+generated_by = "scripts/build.sh"
+
+[libffi]
+sha256       = "1f704cb78acae4ca0ddddaeef9345b963b9432f32fb75386d51047eb0bfee26d"
+size_bytes   = 30124
+recipe       = "recipes/libffi.toml"
+generated_by = "scripts/build.sh"
+
+[libgcc]
+sha256       = "6c91487d9fc41e7fccf5e2fd576e02a853cec237857f946143582b51b3e323a3"
+size_bytes   = 100807
+recipe       = "recipes/libgcc.toml"
+generated_by = "scripts/build.sh"
+
+[libgit2]
+sha256       = "204d2a5e93c8577f9c7dd5a538eae4b77b8cbe70a5418cf2fdbf06afe4eb16b7"
+size_bytes   = 582235
+recipe       = "recipes/libgit2.toml"
+generated_by = "scripts/build.sh"
+
+[libgomp]
+sha256       = "4e198001be8ed6a6ab94b7c8abf0b24e4f8e4783147d097ba67de38c3242861a"
+size_bytes   = 345585
+recipe       = "recipes/libgomp.toml"
+generated_by = "scripts/build.sh"
+
+[libidn2]
+sha256       = "527ec820e75a2c8f1c0f851843a95ae96eef9b33fe8a30037576b09145de70b0"
+size_bytes   = 157566
+recipe       = "recipes/libidn2.toml"
+generated_by = "scripts/build.sh"
+
+[libmpc]
+sha256       = "6156fe0aadbecbac5fb58c08218978b1b801aa304b295c645452ebd5ea5934c1"
+size_bytes   = 62680
+recipe       = "recipes/libmpc.toml"
+generated_by = "scripts/build.sh"
+
+[libnghttp2]
+sha256       = "1184f17b21a5809a890f1fcd3d47784277ed58a323d4198ce1266be8ee0f4436"
+size_bytes   = 63730
+recipe       = "recipes/libnghttp2.toml"
+generated_by = "scripts/build.sh"
+
+[libpkgconf]
+sha256       = "a5fe59d83a21e3afbfd5184e71c500153d04258d2cd49cca6735690aae333a66"
+size_bytes   = 29510
+recipe       = "recipes/libpkgconf.toml"
+generated_by = "scripts/build.sh"
+
+[libpsl]
+sha256       = "0f9c409ee7606f1d607da5e3d0d57f6bd2b0768218b39c6287bf1fdd28dea251"
+size_bytes   = 56620
+recipe       = "recipes/libpsl.toml"
+generated_by = "scripts/build.sh"
+
+[libselinux]
+sha256       = "7ab234a7b1d179c1dc1d33178313a062c91251336625c97eb6b04857423fa587"
+size_bytes   = 86860
+recipe       = "recipes/libselinux.toml"
+generated_by = "scripts/build.sh"
+
+[libsepol]
+sha256       = "e037d4feaa0b0d622910bde09a4546529a7f6f3608b9c9e13f0728014173a6d8"
+size_bytes   = 342700
+recipe       = "recipes/libsepol.toml"
+generated_by = "scripts/build.sh"
+
+[libssh-config]
+sha256       = "8eaf8987b11cd989aef47ccd487d53ea0b89d4308d6dc40235e6f7ad25794cf6"
+size_bytes   = 241
+recipe       = "recipes/libssh-config.toml"
+generated_by = "scripts/build.sh"
+
+[libssh]
+sha256       = "0b0be07aa08c68dd827d1e5b99c2a5d49d620341c5ae57ec11925688202a5cf0"
+size_bytes   = 226812
+recipe       = "recipes/libssh.toml"
+generated_by = "scripts/build.sh"
+
+[libssh2]
+sha256       = "f4382d55c14e8c8d18e680806080db4499e70b31eca4afe4479078c336b07dbf"
+size_bytes   = 135810
+recipe       = "recipes/libssh2.toml"
+generated_by = "scripts/build.sh"
+
+[libstdc++-devel]
+sha256       = "988fef29fa5620371447939ae604a4b0ff3fc183329937f61259305d7c3e9c58"
+size_bytes   = 4443367
+recipe       = "recipes/libstdc++-devel.toml"
+generated_by = "scripts/build.sh"
+
+[libstdc++]
+sha256       = "d004723b139efc17f526f8e183cd4b61a50a9d01ce165369a2ebd63029ecd129"
+size_bytes   = 903052
+recipe       = "recipes/libstdc++.toml"
+generated_by = "scripts/build.sh"
+
+[libtasn1]
+sha256       = "89d08bf9d5c42e7d1e13a722c48d7fb2a8dad84b91038a884d951a1163bf958d"
+size_bytes   = 66438
+recipe       = "recipes/libtasn1.toml"
+generated_by = "scripts/build.sh"
+
+[libtextstyle]
+sha256       = "8ac7bc7895b123f387d4426c085673a111ea4df534286403ae54a6dfa9e20c98"
+size_bytes   = 83451
+recipe       = "recipes/libtextstyle.toml"
+generated_by = "scripts/build.sh"
+
+[libtool-ltdl]
+sha256       = "ced94d3bb57267871312cee50b459afca035177a59e678652951b902455635f6"
+size_bytes   = 27261
+recipe       = "recipes/libtool-ltdl.toml"
+generated_by = "scripts/build.sh"
+
+[libtool]
+sha256       = "4a3e3541d1ceec9a4fde269c4e4e683c178d2b68069d939af97ba557f2845d2d"
+size_bytes   = 617403
+recipe       = "recipes/libtool.toml"
+generated_by = "scripts/build.sh"
+
+[libunistring]
+sha256       = "814253a277b7a208af974ddb59d487922a96b5e3ba09aadd6852cb1ff6715805"
+size_bytes   = 545610
+recipe       = "recipes/libunistring.toml"
+generated_by = "scripts/build.sh"
+
+[libuuid]
+sha256       = "57bb51ad1d07c281c77fd3fca98cb55a7508e583ffe652cc37f809289322bd8a"
+size_bytes   = 17222
+recipe       = "recipes/libuuid.toml"
+generated_by = "scripts/build.sh"
+
+[libuv]
+sha256       = "95fddd1ec053aee6c35498333cca7cc81ebfe1123c04587681a82b391c3c4c87"
+size_bytes   = 259779
+recipe       = "recipes/libuv.toml"
+generated_by = "scripts/build.sh"
+
+[libverto]
+sha256       = "55fe9cec914e03c3b3230940d1a99ed1ddbded64ed89e04d09007845c5a5479f"
+size_bytes   = 11126
+recipe       = "recipes/libverto.toml"
+generated_by = "scripts/build.sh"
+
+[libxcrypt-devel]
+sha256       = "af451c6cf32c1fe1ecdd4231be80aba809f8a5649457e477747c80ec9149ded2"
+size_bytes   = 17570
+recipe       = "recipes/libxcrypt-devel.toml"
+generated_by = "scripts/build.sh"
+
+[libxcrypt]
+sha256       = "1c0fad422ca86184f20697f39284f720b064700d5c51e20c00b9123a4a513123"
+size_bytes   = 116198
+recipe       = "recipes/libxcrypt.toml"
+generated_by = "scripts/build.sh"
+
+[libxml2]
+sha256       = "9c7bc688026b6747942d2d0b229998e278416030ee531541835763e759233060"
+size_bytes   = 692404
+recipe       = "recipes/libxml2.toml"
+generated_by = "scripts/build.sh"
+
+[libzstd]
+sha256       = "53a6bbe1f31a3743859e6d5425ca96e897aed38e1a3ce6cf2fb1f25e309fe7fb"
+size_bytes   = 313118
+recipe       = "recipes/libzstd.toml"
+generated_by = "scripts/build.sh"
+
+[llhttp]
+sha256       = "fe4f15ff622f33b905b7c04ba7688605978949053ae658a2d67982d194a14972"
+size_bytes   = 28551
+recipe       = "recipes/llhttp.toml"
+generated_by = "scripts/build.sh"
+
+[llvm-filesystem]
+sha256       = "ba017aacad77ea6a96ba2f209358129df295965c15e2720f68d7969989ce734e"
+size_bytes   = 157
+recipe       = "recipes/llvm-filesystem.toml"
+generated_by = "scripts/build.sh"
+
+[llvm-libs]
+sha256       = "a943f691ad962e02006ff1023508b89f157e1f57a6e5dffcbaf4a3a25e209ac0"
+size_bytes   = 36100479
+recipe       = "recipes/llvm-libs.toml"
+generated_by = "scripts/build.sh"
+
+[lz4-libs]
+sha256       = "8ca7353febb57e0dda3a6ecacc3dc08b273db011aba748a522b0d087a55e7ecf"
+size_bytes   = 71033
+recipe       = "recipes/lz4-libs.toml"
+generated_by = "scripts/build.sh"
+
+[m4]
+sha256       = "be7c7ea21497d422949357f31e5d5a18edde22c89f56f9042250945e29ab5c94"
+size_bytes   = 329190
+recipe       = "recipes/m4.toml"
+generated_by = "scripts/build.sh"
+
+[make]
+sha256       = "c3d26be1af7b32dea4c74f31fc7c24389cf01dc28ba3c02f5f47ed0edcb41602"
+size_bytes   = 569600
+recipe       = "recipes/make.toml"
+generated_by = "scripts/build.sh"
+
+[meson]
+sha256       = "eef19153153c3744093f246f1881aaa7ae7f2219ecbc25929411ac0bc17ff28f"
+size_bytes   = 2274191
+recipe       = "recipes/meson.toml"
+generated_by = "scripts/build.sh"
+
+[mpdecimal]
+sha256       = "49dfe635a320b99a0b69292859c201ada52529244e501a97f8688ff331a5a5a5"
+size_bytes   = 89287
+recipe       = "recipes/mpdecimal.toml"
+generated_by = "scripts/build.sh"
+
+[mpfr]
+sha256       = "1af6362a65d1e28a2259d723291ca5e2f7dc78804e3af8ef4772dec652fae09e"
+size_bytes   = 344930
+recipe       = "recipes/mpfr.toml"
+generated_by = "scripts/build.sh"
+
+[ncurses-base]
+sha256       = "9853e855a3e6885e817405b16605171eee26643084229ba22a7ccc1c960b21d9"
+size_bytes   = 35672
+recipe       = "recipes/ncurses-base.toml"
+generated_by = "scripts/build.sh"
+
+[ncurses-libs]
+sha256       = "634bec8cc537faf3547f9e77bc5a717e19cee8439333efa395f85b972ae96395"
+size_bytes   = 323297
+recipe       = "recipes/ncurses-libs.toml"
+generated_by = "scripts/build.sh"
+
+[ncurses]
+sha256       = "244078b9837852fc19666e025597e1bbf9133c55b2ca09a7ee225d0123bb20f5"
+size_bytes   = 415158
+recipe       = "recipes/ncurses.toml"
+generated_by = "scripts/build.sh"
+
+[ninja-build]
+sha256       = "4a50b6ef504f183cc634095ab53e4c20ed87a13cfea09583421254db4e241feb"
+size_bytes   = 189828
+recipe       = "recipes/ninja-build.toml"
+generated_by = "scripts/build.sh"
+
+[openldap]
+sha256       = "04394bdd1feaa2681ba03be7b58bcb36e753d063b141e2dd8ae7886bd28e4c12"
+size_bytes   = 252316
+recipe       = "recipes/openldap.toml"
+generated_by = "scripts/build.sh"
+
+[openssl-devel]
+sha256       = "d7676e22c3f448e3862c1dc1a0831353353d77c0612f95e448cda57ba1032476"
+size_bytes   = 2265173
+recipe       = "recipes/openssl-devel.toml"
+generated_by = "scripts/build.sh"
+
+[openssl-libs]
+sha256       = "1cbb24dd20e544d40cd678f7daad57ada7229f83ea4857ed7fe322afff6675a0"
+size_bytes   = 2724461
+recipe       = "recipes/openssl-libs.toml"
+generated_by = "scripts/build.sh"
+
+[p11-kit-trust]
+sha256       = "1c2f09c388d990db150f810c9d96ab7dc36e989fcefd292bf3de882727e1e395"
+size_bytes   = 131883
+recipe       = "recipes/p11-kit-trust.toml"
+generated_by = "scripts/build.sh"
+
+[p11-kit]
+sha256       = "cf82080595bb047c844de1f29a50f578e63b0a819ef65e679676ff68dcf3bb93"
+size_bytes   = 507761
+recipe       = "recipes/p11-kit.toml"
+generated_by = "scripts/build.sh"
+
+[pam-libs]
+sha256       = "980daeb27b4568f2650453508292d60000a18296a8b7e22d49b22dde926b54d5"
+size_bytes   = 45304
+recipe       = "recipes/pam-libs.toml"
+generated_by = "scripts/build.sh"
+
+[patch]
+sha256       = "a2e80fc6392862e2c15884ff3aa36ca273ca669e3b5365570c4b354fe3449f81"
+size_bytes   = 106446
+recipe       = "recipes/patch.toml"
+generated_by = "scripts/build.sh"
+
+[pcre2-syntax]
+sha256       = "b280897d34f5f8f72744646ed4770d88801481f5703a5004406e9efd3d7d7c55"
+size_bytes   = 158005
+recipe       = "recipes/pcre2-syntax.toml"
+generated_by = "scripts/build.sh"
+
+[pcre2]
+sha256       = "95f6402290ff86bbf2baee0d73cb21ceab184d1c40f9f53593f3404ac47c2cdb"
+size_bytes   = 262538
+recipe       = "recipes/pcre2.toml"
+generated_by = "scripts/build.sh"
+
+[perl-AutoLoader]
+sha256       = "fb411a51ef01b3bc3e263b3664a177d980ef9c7e8d7f493b857d89ea85383ccd"
+size_bytes   = 11709
+recipe       = "recipes/perl-AutoLoader.toml"
+generated_by = "scripts/build.sh"
+
+[perl-B]
+sha256       = "b83c4d5b3b29b9cb132548adf4ffac1073cb5c3a62a7a9276cc4db177fca5ced"
+size_bytes   = 168112
+recipe       = "recipes/perl-B.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Carp]
+sha256       = "8b76c5ce3e9291c5c07a29dd5e10828d4244684b8db9b146cd35b5db7e7e5e7a"
+size_bytes   = 20107
+recipe       = "recipes/perl-Carp.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Class-Struct]
+sha256       = "e5193e1bc8a8196cd5ed55e54a5b454ece56ebcab81298d096629d4626bcc35c"
+size_bytes   = 12322
+recipe       = "recipes/perl-Class-Struct.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Data-Dumper]
+sha256       = "b6d027fa8f452cf9b5572e27431cd04fd2fca075eb5f053885d294efba01e04a"
+size_bytes   = 46785
+recipe       = "recipes/perl-Data-Dumper.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Digest-MD5]
+sha256       = "430717b00f16b44718ffd95d99f254cb20ceae0ed73984bd4eec787614e25001"
+size_bytes   = 26274
+recipe       = "recipes/perl-Digest-MD5.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Digest]
+sha256       = "63bd0b29d6fc1f402f30c627a90161012a133157278f1c758a2b59156b27b599"
+size_bytes   = 15582
+recipe       = "recipes/perl-Digest.toml"
+generated_by = "scripts/build.sh"
+
+[perl-DynaLoader]
+sha256       = "39f647b20c51f0e0ea8345742885c653cb5cc746889ffb9e82ca5aafe04a2e96"
+size_bytes   = 16404
+recipe       = "recipes/perl-DynaLoader.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Encode]
+sha256       = "dfa4b9eb7bac3185b24e75e8cf86ae2e1156a03b31f5929ecf3f1b84671fda90"
+size_bytes   = 1065960
+recipe       = "recipes/perl-Encode.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Errno]
+sha256       = "ffac6af9fa717b643bf8c44a17b190a227ed0777dbeab3619e8817832e713569"
+size_bytes   = 5111
+recipe       = "recipes/perl-Errno.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Exporter]
+sha256       = "9673d6fd60bb197d223707dba6a35d431416a20bcf803c94cf84e434f252bc28"
+size_bytes   = 22071
+recipe       = "recipes/perl-Exporter.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Fcntl]
+sha256       = "9136ad0d3576612c1d72e581d2fd4feba60788b91a95f2f68ee25627ec6e257c"
+size_bytes   = 19677
+recipe       = "recipes/perl-Fcntl.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Basename]
+sha256       = "c354c431b88dd3c32241036f6b3d720b4286b54dbdd5ee8d54f8a3b0aa22472b"
+size_bytes   = 7418
+recipe       = "recipes/perl-File-Basename.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Compare]
+sha256       = "daf7d33c5f9291120c4da9d12bfd8071db46d998d8c13b942d5476860f8055f0"
+size_bytes   = 3440
+recipe       = "recipes/perl-File-Compare.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Copy]
+sha256       = "6bcbb3c9264af16e98bc0b3f99cf54d326a6f398bec6ebc0db86f27fe44064ec"
+size_bytes   = 10341
+recipe       = "recipes/perl-File-Copy.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Find]
+sha256       = "a1218cd98db370440f41c191cd09453c4bf638a83bdbbd83ab28574b48743107"
+size_bytes   = 15643
+recipe       = "recipes/perl-File-Find.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Path]
+sha256       = "882c2bce784ade700bed351ce5cefe53dfc3c33877a87310e2b1156901c3121c"
+size_bytes   = 26945
+recipe       = "recipes/perl-File-Path.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-Temp]
+sha256       = "5312bc5eab381e0f86a1ebd1e2fbe77c8771394746888ed84aecd3ea1853fd28"
+size_bytes   = 50241
+recipe       = "recipes/perl-File-Temp.toml"
+generated_by = "scripts/build.sh"
+
+[perl-File-stat]
+sha256       = "701594c22bcfb78f2b9da109713400c2ace3a2a60def1903aa81c9fe37f0e05a"
+size_bytes   = 7112
+recipe       = "recipes/perl-File-stat.toml"
+generated_by = "scripts/build.sh"
+
+[perl-FileHandle]
+sha256       = "1f6080e36532953c57084f905c9e6ff13f3e72e3ccfc9e3c964e7a5683717150"
+size_bytes   = 5786
+recipe       = "recipes/perl-FileHandle.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Getopt-Long]
+sha256       = "401dba97ca0902993072203c5663432a2811dc6fa3e89961366634353b8ce31d"
+size_bytes   = 53761
+recipe       = "recipes/perl-Getopt-Long.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Getopt-Std]
+sha256       = "22fd12817b24ded2e2715a8dc5b212ebe28c743262871c1457832705d2325e67"
+size_bytes   = 5870
+recipe       = "recipes/perl-Getopt-Std.toml"
+generated_by = "scripts/build.sh"
+
+[perl-HTTP-Tiny]
+sha256       = "7f1d520639a637b3c19d90b68a5cd23b01b70e4f0126b2bddfdf7407c9403c14"
+size_bytes   = 47005
+recipe       = "recipes/perl-HTTP-Tiny.toml"
+generated_by = "scripts/build.sh"
+
+[perl-IO-Socket-IP]
+sha256       = "53c5c202c3f936b83f74dfb492e0e0e17dbf3721ffa96cdea1a0941a124b07bb"
+size_bytes   = 33160
+recipe       = "recipes/perl-IO-Socket-IP.toml"
+generated_by = "scripts/build.sh"
+
+[perl-IO-Socket-SSL]
+sha256       = "ab289176a2b124d627bec7dbd658c52ac25b11aa472d4b54f07db07c5e9d1d39"
+size_bytes   = 222736
+recipe       = "recipes/perl-IO-Socket-SSL.toml"
+generated_by = "scripts/build.sh"
+
+[perl-IO]
+sha256       = "65fc93cfc94d5dd050bae55aa1a1b0b54b7e9e6ff5415948edfa81006f60d7e9"
+size_bytes   = 65062
+recipe       = "recipes/perl-IO.toml"
+generated_by = "scripts/build.sh"
+
+[perl-IPC-Open3]
+sha256       = "f230d37e2416d361d671063f69f609b97c76b0f2e0e43101acf0c56fa313cbb0"
+size_bytes   = 13855
+recipe       = "recipes/perl-IPC-Open3.toml"
+generated_by = "scripts/build.sh"
+
+[perl-MIME-Base32]
+sha256       = "9b0b41dc9f68a4a09e71b5f5255a6081a225deda332077d0aae5f26f5f194488"
+size_bytes   = 11862
+recipe       = "recipes/perl-MIME-Base32.toml"
+generated_by = "scripts/build.sh"
+
+[perl-MIME-Base64]
+sha256       = "151723683e901a50b0c199df2c84c0d5e698fd90acfe74d30aca4f855bab00e2"
+size_bytes   = 19719
+recipe       = "recipes/perl-MIME-Base64.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Net-SSLeay]
+sha256       = "03777a0c157d2aedc515d9d96a4bffa228043f9c0d7a7a56cf0bef91b41a5fb3"
+size_bytes   = 337848
+recipe       = "recipes/perl-Net-SSLeay.toml"
+generated_by = "scripts/build.sh"
+
+[perl-POSIX]
+sha256       = "88e1d4ee98a18f52ecdc4b14426f948e710578e3d5c374376a838d1b10e0a85c"
+size_bytes   = 87334
+recipe       = "recipes/perl-POSIX.toml"
+generated_by = "scripts/build.sh"
+
+[perl-PathTools]
+sha256       = "84c69c7d9438ba6f54e536e651485b348b878d84406028a6691e93fc6471f593"
+size_bytes   = 71874
+recipe       = "recipes/perl-PathTools.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Pod-Escapes]
+sha256       = "5cfb0aeaa687ee79e332e92d85d38435b1145ffed853daf69dce6174bc0e663c"
+size_bytes   = 11279
+recipe       = "recipes/perl-Pod-Escapes.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Pod-Perldoc]
+sha256       = "7b05c6d9a1d29058a715d87c76534daee181f12edc504a555690152514d0eb01"
+size_bytes   = 65611
+recipe       = "recipes/perl-Pod-Perldoc.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Pod-Simple]
+sha256       = "f5241eb966e308144a9dc4db30e541d92d818f09f015538ad7c99aec9c95b62c"
+size_bytes   = 196603
+recipe       = "recipes/perl-Pod-Simple.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Pod-Usage]
+sha256       = "b07a73e01ebe2bd7427139811bd76d419fdb6a404533f3d7af2884e09cb94476"
+size_bytes   = 31255
+recipe       = "recipes/perl-Pod-Usage.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Scalar-List-Utils]
+sha256       = "698ce936b587b47fe33a387236827102129a6826b047357fefc7744a23b3dc55"
+size_bytes   = 64005
+recipe       = "recipes/perl-Scalar-List-Utils.toml"
+generated_by = "scripts/build.sh"
+
+[perl-SelectSaver]
+sha256       = "64bb6059eaa8b3583d3f0eccd4e8aec2dfbe96307a76adb26f6c391d3f717dde"
+size_bytes   = 1922
+recipe       = "recipes/perl-SelectSaver.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Socket]
+sha256       = "ef1f326827f58422f0fed7dc76be133888627232d326bf9c2e7fd378c3b99247"
+size_bytes   = 45313
+recipe       = "recipes/perl-Socket.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Storable]
+sha256       = "880b3b9b43f8f8d9ef799cbd1ce7e0cde611b355e3be6c721edb1c7bba69cf79"
+size_bytes   = 90796
+recipe       = "recipes/perl-Storable.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Symbol]
+sha256       = "a3c52703b82fd65efb2eb8a60627b284b0ae5a8384ecc9dc774e32744b0e45c3"
+size_bytes   = 4620
+recipe       = "recipes/perl-Symbol.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Term-ANSIColor]
+sha256       = "310e589c823223e9efde9de22eed7af625240f151a480d22bff2ae2f11f8b000"
+size_bytes   = 38929
+recipe       = "recipes/perl-Term-ANSIColor.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Term-Cap]
+sha256       = "6325623b88936d7f9bf4a0405cbbff52f9095778639ba812ef7a9e3451e76939"
+size_bytes   = 13299
+recipe       = "recipes/perl-Term-Cap.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Text-ParseWords]
+sha256       = "4014fde74ff5ad7cbb0edeb5092cb61d67d96a17cab6c38dd9af798fb389bedf"
+size_bytes   = 7397
+recipe       = "recipes/perl-Text-ParseWords.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Text-Tabs+Wrap]
+sha256       = "3cee0db95a5c9d84703ca2830f44feb95001b247d66b0bb872f3e4e5de2a870e"
+size_bytes   = 12656
+recipe       = "recipes/perl-Text-Tabs+Wrap.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Thread-Queue]
+sha256       = "67231b3a587aa8af6e92da6408728db6b5af6437204324e0f69fcce0098035a0"
+size_bytes   = 12473
+recipe       = "recipes/perl-Thread-Queue.toml"
+generated_by = "scripts/build.sh"
+
+[perl-Time-Local]
+sha256       = "581195880ee3ef9618d98c38592b5e80bc9a5f99f9e8a63267d0f0974e72d717"
+size_bytes   = 25385
+recipe       = "recipes/perl-Time-Local.toml"
+generated_by = "scripts/build.sh"
+
+[perl-URI]
+sha256       = "e90c0bc0faa373c11cb3e8a91cbd1b45f53c73898fbc7426479825d86244d573"
+size_bytes   = 111620
+recipe       = "recipes/perl-URI.toml"
+generated_by = "scripts/build.sh"
+
+[perl-base]
+sha256       = "fb3381e414804fcd7e4a95366438e414a7541797e460a6122cf8543179fa844c"
+size_bytes   = 6485
+recipe       = "recipes/perl-base.toml"
+generated_by = "scripts/build.sh"
+
+[perl-constant]
+sha256       = "bec9c94934a36a85389a8606e318511dcfd97f29775d7182c715a95a9fb2dcdf"
+size_bytes   = 13525
+recipe       = "recipes/perl-constant.toml"
+generated_by = "scripts/build.sh"
+
+[perl-if]
+sha256       = "056cf62be18ab4ee111079e83e906fd90c24066bcfe66be061bf50111f889bd1"
+size_bytes   = 4466
+recipe       = "recipes/perl-if.toml"
+generated_by = "scripts/build.sh"
+
+[perl-interpreter]
+sha256       = "1dd8c26258d5a526e57815bf3aee3ebc46830ca683ededb68b0ba64e98c629e3"
+size_bytes   = 61340
+recipe       = "recipes/perl-interpreter.toml"
+generated_by = "scripts/build.sh"
+
+[perl-libnet]
+sha256       = "f0bca8047016b45437b6d46e214f64a5d3dfc1e1847a364e1df21f27be4596a3"
+size_bytes   = 111574
+recipe       = "recipes/perl-libnet.toml"
+generated_by = "scripts/build.sh"
+
+[perl-libs]
+sha256       = "2cb9564395809549e1e5b16db0fb1dd62f855f9b2822dcc988aa19f5a9d842f3"
+size_bytes   = 2450270
+recipe       = "recipes/perl-libs.toml"
+generated_by = "scripts/build.sh"
+
+[perl-locale]
+sha256       = "246d5214f6b51ca8fddcb41a0c4b85c4da5855c17d9e86ffb65ee97577c40baf"
+size_bytes   = 3600
+recipe       = "recipes/perl-locale.toml"
+generated_by = "scripts/build.sh"
+
+[perl-mro]
+sha256       = "f6ff32b26f280456e93001283a90819b5df181e4208e8483aef7b7c552d36967"
+size_bytes   = 19589
+recipe       = "recipes/perl-mro.toml"
+generated_by = "scripts/build.sh"
+
+[perl-overload]
+sha256       = "ba7d3b766da36720bd868096e8682eb76125d46751c66afcad2f57a698cb9d21"
+size_bytes   = 36578
+recipe       = "recipes/perl-overload.toml"
+generated_by = "scripts/build.sh"
+
+[perl-overloading]
+sha256       = "e45ac7e742ed69d4d6f59882ce4f2da0a8f2d546e0d0f640063d37dc8e95c136"
+size_bytes   = 2982
+recipe       = "recipes/perl-overloading.toml"
+generated_by = "scripts/build.sh"
+
+[perl-parent]
+sha256       = "f894b3e919c7ef6cce0511e8685947b8e82875bae346d42620e7a0979abfc7fa"
+size_bytes   = 5884
+recipe       = "recipes/perl-parent.toml"
+generated_by = "scripts/build.sh"
+
+[perl-podlators]
+sha256       = "c6232c2d61298a8cc095c25bac9f09f15a44d62c170afcccfe33e612a358f33c"
+size_bytes   = 114782
+recipe       = "recipes/perl-podlators.toml"
+generated_by = "scripts/build.sh"
+
+[perl-threads-shared]
+sha256       = "c650527bcb8bf971b8fd84bb9ee01eb33d8d833f6e5c7d9c1f95ed407ff6c7e3"
+size_bytes   = 34679
+recipe       = "recipes/perl-threads-shared.toml"
+generated_by = "scripts/build.sh"
+
+[perl-threads]
+sha256       = "d46054b4ed83515536dfb68d68a4f8829027fb782142d1b0877f7bb92e892daa"
+size_bytes   = 48408
+recipe       = "recipes/perl-threads.toml"
+generated_by = "scripts/build.sh"
+
+[perl-vars]
+sha256       = "397e7401c26f279745f02c1a9164a73490d2811d502af7e0938634f6c3933a3e"
+size_bytes   = 3026
+recipe       = "recipes/perl-vars.toml"
+generated_by = "scripts/build.sh"
+
+[pkgconf-m4]
+sha256       = "2b6a1261ca66dafdd791888fd0af55b82579221382437303502fa5105d7648d1"
+size_bytes   = 5902
+recipe       = "recipes/pkgconf-m4.toml"
+generated_by = "scripts/build.sh"
+
+[pkgconf-pkg-config]
+sha256       = "172095077f15e166b462c4bb29e92a9bfaa197807d19598f95705dbe02454617"
+size_bytes   = 668
+recipe       = "recipes/pkgconf-pkg-config.toml"
+generated_by = "scripts/build.sh"
+
+[pkgconf]
+sha256       = "be91419efc7c3562d6464651ec54fd835f8db46acbcaf35319d50429e483ada8"
+size_bytes   = 34827
+recipe       = "recipes/pkgconf.toml"
+generated_by = "scripts/build.sh"
+
+[publicsuffix-list-dafsa]
+sha256       = "b585a9f33dfa89d9ed8dee9f4365038962143825db6982a7fb2efca3d3b79fa8"
+size_bytes   = 52927
+recipe       = "recipes/publicsuffix-list-dafsa.toml"
+generated_by = "scripts/build.sh"
+
+[python-pip-wheel]
+sha256       = "c56f5eb098cb4a0f7b65db06b72c1b9de871427f627efbb8c5817581e1971f12"
+size_bytes   = 1251485
+recipe       = "recipes/python-pip-wheel.toml"
+generated_by = "scripts/build.sh"
+
+[python3-libs]
+sha256       = "6f25fd07fdaad328375a1babb45df20181716a41266c251f09e721f489591f56"
+size_bytes   = 8612821
+recipe       = "recipes/python3-libs.toml"
+generated_by = "scripts/build.sh"
+
+[python3-setuptools]
+sha256       = "39075c4d25e38eb7d57e86c9dd00f5627897602e4b3da7c7048bd89bebfd5afb"
+size_bytes   = 1856650
+recipe       = "recipes/python3-setuptools.toml"
+generated_by = "scripts/build.sh"
+
+[python3]
+sha256       = "d5f2093de02fd2d84e37526743dca4057c066654e7fae32dc482bb8cc72c0638"
+size_bytes   = 15751
+recipe       = "recipes/python3.toml"
+generated_by = "scripts/build.sh"
+
+[readline]
+sha256       = "1a3ec0b1d01934a0585f57f3cb2ea69828a5eb05bcbc37c88634a08050e8843c"
+size_bytes   = 218828
+recipe       = "recipes/readline.toml"
+generated_by = "scripts/build.sh"
+
+[rhash]
+sha256       = "023da4004a7aefe6d1b75ec4b1164c9c60af3a8b892872938e8f502433bdf874"
+size_bytes   = 189670
+recipe       = "recipes/rhash.toml"
+generated_by = "scripts/build.sh"
+
+[rust-std-static]
+sha256       = "413fcd3bb186c53bd98e15f804b6cc7bd58fa0e1f6a8bee77eb044fe10399944"
+size_bytes   = 39815578
+recipe       = "recipes/rust-std-static.toml"
+generated_by = "scripts/build.sh"
+
+[rust]
+sha256       = "d2664e09e4fd28c45eae067e8d98eedf786341c6f42b12607bfc2e854d6fb827"
+size_bytes   = 30824028
+recipe       = "recipes/rust.toml"
+generated_by = "scripts/build.sh"
+
+[sed]
+sha256       = "64d99adb299b6c8c5153c27c3d945bf3c482159de8611e2f422fc4910cfd81d7"
+size_bytes   = 298253
+recipe       = "recipes/sed.toml"
+generated_by = "scripts/build.sh"
+
+[setup]
+sha256       = "6a3450db139f13bd92d4ac746d084acfc35de10b4053c4d726ac97456ade2bd4"
+size_bytes   = 135534
+recipe       = "recipes/setup.toml"
+generated_by = "scripts/build.sh"
+
+[sqlite-libs]
+sha256       = "a5545e54020424c56d6204ad42cf783503abcaf2666014ab188db74bf068e1b4"
+size_bytes   = 766247
+recipe       = "recipes/sqlite-libs.toml"
+generated_by = "scripts/build.sh"
+
+[systemd-libs]
+sha256       = "1d997916df0fcf0c91c7529fb49c9ddb0f599a597d0c621f73546c70e68c2034"
+size_bytes   = 825754
+recipe       = "recipes/systemd-libs.toml"
+generated_by = "scripts/build.sh"
+
+[tar]
+sha256       = "837052770ce14c92086dafc4ff80b9ea730c59a7155f2c14f3899c58f57548b6"
+size_bytes   = 840019
+recipe       = "recipes/tar.toml"
+generated_by = "scripts/build.sh"
+
+[tzdata]
+sha256       = "cea2fcf3db37d122026ada4256a91e6ece98013c38b9912d4f2bf9475affafac"
+size_bytes   = 202429
+recipe       = "recipes/tzdata.toml"
+generated_by = "scripts/build.sh"
+
+[vim-filesystem]
+sha256       = "7f9e3e561287265eab3b57a2ff2374dea46486e144e5579dbb67c13d02ba1c5f"
+size_bytes   = 476
+recipe       = "recipes/vim-filesystem.toml"
+generated_by = "scripts/build.sh"
+
+[xz-devel]
+sha256       = "5ed6bb89bf083fedfe91fc349b59d7d9b39da10c8cbdddab82212776b5857e12"
+size_bytes   = 51547
+recipe       = "recipes/xz-devel.toml"
+generated_by = "scripts/build.sh"
+
+[xz-libs]
+sha256       = "dcf55bc2b2943b4a22d990efea588aff442812ac04c55ac848479ef311fe8edd"
+size_bytes   = 104653
+recipe       = "recipes/xz-libs.toml"
+generated_by = "scripts/build.sh"
+
+[xz]
+sha256       = "3dbcb702c5212aec3af9b57b0846b105a05126e9f3316728ffe44a83980c51fd"
+size_bytes   = 540771
+recipe       = "recipes/xz.toml"
+generated_by = "scripts/build.sh"
+
+[zlib-ng-compat-devel]
+sha256       = "de532ea6c0c1402b8bd621f4e422a7e9b6be29d6c6be9890a65d5830cd2a7d56"
+size_bytes   = 28247
+recipe       = "recipes/zlib-ng-compat-devel.toml"
+generated_by = "scripts/build.sh"
+
+[zlib-ng-compat]
+sha256       = "f8a839a97c0f036a51bae920a6285d6269434c5778b0f78dba7355ace2687239"
+size_bytes   = 80242
+recipe       = "recipes/zlib-ng-compat.toml"
+generated_by = "scripts/build.sh"
+

@@ -6,14 +6,32 @@
 #
 # Usage: ./scripts/convert-rpm.sh <rpm-path> <recipe-path> <out-dir>
 #
+# Manifest source of truth is the RPM header, not the extracted
+# stage tree:
+#
+#   - FILEMODES / FILESIZES / FILEDIGESTS / FILELINKTOS / FILEFLAGS
+#     are read once via `rpm -qp --qf '...'`. Per-file sha256 comes
+#     from FILEDIGESTS; per-file mode from FILEMODES (lower 12 bits);
+#     symlink targets from FILELINKTOS; ghost files (FILEFLAGS & 64)
+#     are skipped (they are declared in the RPM but never packaged).
+#
+#   - The extracted stage tree is used ONLY to feed tar; the script
+#     never sha256sums or stats files on disk, so RPMs with mode-0000
+#     entries (e.g. setup's /etc/gshadow) convert without elevation.
+#     A chmod -R u+rwX makes the stage tree readable so tar can
+#     archive it regardless of the original owner-perm bits.
+#
 # Deterministic by construction:
 #   - rpm2cpio is a pure transform of RPM payload bytes.
-#   - cpio extraction is followed by re-archival with
-#     `tar --sort=name --owner=0 --group=0 --numeric-owner
-#          --mtime=@$SOURCE_DATE_EPOCH --format=ustar
-#          --no-xattrs --no-acls --no-selinux`.
+#   - tar: --sort=name --owner=0 --group=0 --numeric-owner
+#          --mtime=@$SOURCE_DATE_EPOCH --format=pax
+#          --pax-option=delete=atime,delete=ctime
+#          --no-xattrs --no-acls --no-selinux
+#     (pax instead of ustar to lift the 100-char hardlink-name limit
+#     that ustar enforces; pax-option delete=atime,ctime keeps the
+#     extended headers deterministic.)
 #   - Compression: `zstd --long -19` (fixed level).
-#   - Manifest: [[files]] sorted by path; per-file sha256 in that order.
+#   - Manifest: [[files]] in LC_ALL=C path-sorted order.
 #   - SOURCE_DATE_EPOCH is the RPM BuildTime header (set by caller).
 #
 # Output:
@@ -78,10 +96,6 @@ for field in urlinux_name urlinux_version urlinux_release urlinux_arch; do
     fi
 done
 
-# release in the manifest is an integer in the pkg-format schema.
-# stage0 imports use a non-numeric tag (e.g. "stage0.1") in the
-# recipe; map that to a deterministic integer here by stripping
-# the "stage0." prefix.
 release_int="${urlinux_release#stage0.}"
 if ! [[ "${release_int}" =~ ^[0-9]+$ ]]; then
     echo "error: cannot map urlinux_release='${urlinux_release}' to integer" >&2
@@ -95,13 +109,31 @@ manifest_path="${out_dir}/${artifact_base}.manifest"
 sig_path="${manifest_path}.sig"
 
 stage_dir=$(mktemp -d -p "${out_dir}" ".stage-${urlinux_name}.XXXXXX")
-trap 'rm -rf "${stage_dir}"' EXIT
+manifest_files=$(mktemp)
+trap '
+    chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
+    rm -rf "${stage_dir}"
+    rm -f "${manifest_files}" "${manifest_files}.paths"
+' EXIT
+
+# Confirm the RPM uses sha256 digests. rpm digest algos: 1=md5,
+# 2=sha1, 8=sha256. Stage0 must be sha256 for the manifest contract.
+digest_algo=$(rpm -qp --qf '%{FILEDIGESTALGO}' "${rpm_path}")
+if [[ "${digest_algo}" != "8" ]]; then
+    echo "error: ${rpm_path} uses FILEDIGESTALGO=${digest_algo}; expected 8 (sha256)" >&2
+    exit 1
+fi
 
 echo "==> rpm2cpio -> ${stage_dir}"
 (
     cd "${stage_dir}"
     rpm2cpio "${rpm_path}" | cpio -idm --quiet
 )
+
+# Make every entry under the stage tree readable by us so tar can
+# archive it. Does NOT affect the manifest -- manifest modes come
+# from the RPM header below.
+chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
 
 # License pulled from RPM header. Pass-through; recalibration vs
 # strict SPDX happens in autobuilder-license downstream.
@@ -111,41 +143,84 @@ if [[ -z "${spdx}" || "${spdx}" == "(none)" ]]; then
     exit 1
 fi
 
-# Walk the stage tree in path-sorted order. cpio extracts each
-# path as ./usr/... (relative); we re-anchor to /usr/... in the
-# manifest.
-manifest_files=$(mktemp)
-(
-    cd "${stage_dir}"
-    find . -mindepth 1 \( -type f -o -type l -o -type d \) -printf '%P\n' \
-        | LC_ALL=C sort > "${manifest_files}.paths"
-)
+# Pull the authoritative file table from the RPM header. Tab-
+# separated columns: path, mode (decimal, includes type bits),
+# size, linkto, sha256, flags (decimal). Awk strips the FILEFLAGS &
+# 64 (GHOST) rows, sorts the rest by path, and writes both the
+# manifest [[files]] body and the tar --files-from list.
+#
+# Zero-file packages are legitimate: a handful of Fedora RPMs
+# (e.g. fedora-release, glibc-minimal-langpack) ship no payload
+# and exist only to anchor virtual Provides: in the dep graph.
+# Pre-create both outputs so awk writing zero rows is not an error.
+: > "${manifest_files}"
+: > "${manifest_files}.paths"
 
-> "${manifest_files}"
-while IFS= read -r rel; do
-    abs="/${rel}"
-    full="${stage_dir}/${rel}"
-    if [[ -L "${full}" ]]; then
-        target=$(readlink -- "${full}")
-        printf '[[files]]\npath   = "%s"\ntype   = "symlink"\ntarget = "%s"\n\n' \
-            "${abs}" "${target}" >> "${manifest_files}"
-    elif [[ -d "${full}" ]]; then
-        mode=$(stat -c '%a' -- "${full}")
-        printf -v mode_str '%04d' "${mode}"
-        printf '[[files]]\npath = "%s"\ntype = "directory"\nmode = "%s"\n\n' \
-            "${abs}" "${mode_str}" >> "${manifest_files}"
-    elif [[ -f "${full}" ]]; then
-        mode=$(stat -c '%a' -- "${full}")
-        printf -v mode_str '%04d' "${mode}"
-        size=$(stat -c '%s' -- "${full}")
-        sha=$(sha256sum -- "${full}" | awk '{print $1}')
-        printf '[[files]]\npath   = "%s"\ntype   = "regular"\nmode   = "%s"\nsha256 = "%s"\nsize   = %s\n\n' \
-            "${abs}" "${mode_str}" "${sha}" "${size}" >> "${manifest_files}"
-    else
-        echo "error: unsupported file type at ${full}" >&2
-        exit 1
-    fi
-done < "${manifest_files}.paths"
+rpm -qp --qf '[%{FILENAMES}\t%{FILEMODES}\t%{FILESIZES}\t%{FILELINKTOS}\t%{FILEDIGESTS}\t%{FILEFLAGS}\n]' "${rpm_path}" \
+    | LC_ALL=C awk -F'\t' -v manifest="${manifest_files}" -v paths="${manifest_files}.paths" '
+        function fail(msg) {
+            printf("error: %s\n", msg) > "/dev/stderr"
+            exit_code = 1
+            exit 1
+        }
+        {
+            path  = $1
+            mode  = $2 + 0
+            size  = $3 + 0
+            link  = $4
+            sha   = $5
+            flags = $6 + 0
+            if (and(flags, 64)) next                       # GHOST
+            if (path == "") fail("empty FILENAMES entry")
+            if (path !~ /^\//) fail("non-absolute path: " path)
+            records[++n] = path "\t" mode "\t" size "\t" link "\t" sha
+            paths_arr[n] = path
+        }
+        END {
+            if (exit_code) exit exit_code
+            asort(paths_arr, sorted)
+            # Build a path -> record map for ordered emit.
+            for (i = 1; i <= n; i++) {
+                split(records[i], fields, "\t")
+                by_path[fields[1]] = records[i]
+            }
+            for (i = 1; i <= n; i++) {
+                rec = by_path[sorted[i]]
+                split(rec, f, "\t")
+                path = f[1]; mode = f[2] + 0; size = f[3] + 0
+                link = f[4]; sha = f[5]
+                perms = mode % 4096        # mode & 07777
+                type_bits = int(mode / 4096) * 4096
+                # 0o040000=16384 dir, 0o100000=32768 reg, 0o120000=40960 link
+                if (type_bits == 16384) {
+                    kind = "directory"
+                } else if (type_bits == 32768) {
+                    kind = "regular"
+                } else if (type_bits == 40960) {
+                    kind = "symlink"
+                } else {
+                    fail(sprintf("unsupported file type 0%o at %s", type_bits, path))
+                }
+                # tar --files-from wants relative paths (without leading /).
+                rel = substr(path, 2)
+                print rel >> paths
+                printf("[[files]]\n") >> manifest
+                printf("path   = \"%s\"\n", path) >> manifest
+                printf("type   = \"%s\"\n", kind) >> manifest
+                if (kind == "symlink") {
+                    printf("target = \"%s\"\n", link) >> manifest
+                } else {
+                    printf("mode   = \"%04o\"\n", perms) >> manifest
+                    if (kind == "regular") {
+                        printf("sha256 = \"%s\"\n", sha) >> manifest
+                        printf("size   = %d\n", size) >> manifest
+                    }
+                }
+                printf("\n") >> manifest
+            }
+            close(manifest); close(paths)
+        }
+    '
 
 echo "==> tar + zstd -> ${payload_path}"
 (
@@ -154,7 +229,8 @@ echo "==> tar + zstd -> ${payload_path}"
         --sort=name \
         --owner=0 --group=0 --numeric-owner \
         --mtime="@${SOURCE_DATE_EPOCH}" \
-        --format=ustar \
+        --format=pax \
+        --pax-option=delete=atime,delete=ctime \
         --no-xattrs --no-acls --no-selinux \
         --no-recursion \
         --files-from "${manifest_files}.paths" \
@@ -165,9 +241,6 @@ mv -- "${payload_path}.tmp" "${payload_path}"
 payload_sha=$(sha256sum "${payload_path}" | awk '{print $1}')
 payload_size=$(stat -c '%s' "${payload_path}")
 
-# Extract stage0 public key bytes (32 bytes raw ed25519) for the
-# manifest's [signature].public_key field. PKCS#8 PEM -> DER ->
-# strip 12-byte ASN.1 prefix to expose the raw 32-byte point.
 pubkey_hex=$(openssl pkey -in "${keys_dir}/id_ed25519.pub" -pubin -outform DER \
     | tail -c 32 | xxd -p -c 64)
 if [[ ${#pubkey_hex} -ne 64 ]]; then
@@ -207,8 +280,6 @@ echo "==> manifest -> ${manifest_path}"
     printf 'value      = "%s"\n' "$(printf '00%.0s' {1..64})"
 } > "${manifest_path}.tmp"
 mv -- "${manifest_path}.tmp" "${manifest_path}"
-
-rm -f "${manifest_files}" "${manifest_files}.paths"
 
 echo "==> detached ed25519 signature -> ${sig_path}"
 openssl pkeyutl -sign -inkey "${keys_dir}/id_ed25519" -rawin \

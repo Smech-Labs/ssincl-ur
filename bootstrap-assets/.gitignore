@@ -12,6 +12,9 @@ out/
 # keys/fedora-*.asc on first build.
 .rpmdb/
 
+# Per-recipe build logs from scripts/build-all.sh.
+.build-logs/
+
 # Stage0 signing keypair: generated locally per maintainer, never
 # committed. README.md and the pinned upstream public keys ARE
 # committed (they are public material that anchors trust).
