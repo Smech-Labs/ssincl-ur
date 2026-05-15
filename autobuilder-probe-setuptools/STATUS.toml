@@ -1,9 +1,42 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Real Probe impl.
+
+Detection: top-level setup.py AND no pyproject.toml. When both are
+present, the pep517 probe takes over (modern path). This single
+rule keeps applies() non-overlapping for the common case without
+needing autobuilder-core's overlap-resolution machinery.
+
+Build plan: `python3 setup.py build` -> `python3 setup.py install
+--prefix=/usr --root=/ --single-version-externally-managed`. DESTDIR
+is layered by pkg-build's install canonical env; --root=/ is the
+relative-to-DESTDIR root setuptools expects. net=None.
+
+Reproducibility env: PYTHONDONTWRITEBYTECODE=1 (no .pyc files mixed
+into staging), PYTHONHASHSEED=0 (deterministic dict ordering for
+code that leaks hash order into install layout).
+
+Owned files: /usr/bin/** + /usr/lib/python*/**. The glob alphabet
+supports `*` within a segment, so `python*` matches `python3.13`,
+`python3.14`, etc. without committing to a specific version.
+
+Open questions: Python interpreter pinning -- /usr/bin/python3 is
+the canonical name, but build sandbox has to provide it. Wheel
+building (`bdist_wheel`) vs install: setup.py install is
+deprecated upstream; this probe targets the long tail of projects
+that haven't migrated. New projects go through pep517.
+
+Note: project-level rule is 'no Python anywhere' in urlinux itself,
+but the autobuilder still has to build upstream packages that DO
+use Python -- that's an upstream-build-time toolchain dependency,
+not a runtime dependency of urlinux.
+
+Corpus expansion: >=10 setuptools projects, >=10 negatives, >=3 e2e.
+"""
 
 [blockers]
 internal = []
