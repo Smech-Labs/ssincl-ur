@@ -217,7 +217,26 @@ dependencies = [
  "pkg-resolve",
  "sha2",
  "tempfile",
+ "test-vm",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "compose-slice"
+version = "0.0.0"
+dependencies = [
+ "compose-core",
+ "hex",
+ "pkg-format",
+ "pkg-install",
+ "pkg-payload",
+ "pkg-resolve",
+ "pkg-sign",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "triggers-core",
+ "triggers-runner",
 ]
 
 [[package]]
