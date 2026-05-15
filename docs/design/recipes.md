@@ -37,12 +37,18 @@ needed = [
     "m4",
 ]
 
-# Probe-system-specific deps:
-# autotools recipes may declare bootstrap-only tools that aren't
-# needed at runtime; the runner uses these only when staging the
-# sandbox, never when computing install-time deps for the produced
-# manifests.
-autoreconf = false
+# Optional. Build-time tools that must be installed in the sandbox
+# rootfs but must NOT propagate as Requires on the produced
+# manifests. Use sparingly -- almost everything belongs in `needed`.
+# Canonical example: autoreconf-generation tools used to regenerate
+# configure before the build phase. The configure output is in the
+# tarball, so the produced binaries don't link to autotools, and
+# autotools should not become an install-time Requires.
+host_only = [
+    "autoconf",
+    "automake",
+    "libtool",
+]
 ```
 
 Semantics:
@@ -51,11 +57,17 @@ Semantics:
   is implicit -- the runner pulls `main` plus any subpackage required
   to satisfy DT_NEEDED / probe-input expectations (see `pkg-resolve`
   for the resolution algorithm; recipes do not specify subpackages).
+- `host_only` is also a flat list of urlinux package names. Identical
+  staging behavior to `needed`; the difference is purely manifest-side.
+  The autobuilder must NOT emit Requires entries for `host_only` deps.
 - An empty or missing `[build_deps]` table means "no urlinux build-time
   deps." This is rare in practice (even `make` needs `cc` somewhere)
   but valid for leaf bootstrap targets that the seed sysroot provides.
 - The recipe declares the *minimal* set. The runner expands it by
   walking pkg-resolve closures of the listed packages.
+- DAG edges are drawn from both `needed` and `host_only`. The
+  distinction is only about *runtime* deps on the produced output, not
+  about build ordering.
 
 ### `[stage]`
 
