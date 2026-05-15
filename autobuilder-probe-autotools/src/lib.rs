@@ -56,7 +56,8 @@ impl Probe for AutotoolsProbe {
             .arg("--localstatedir=/var")
             .arg("--libdir=/usr/lib")
             .arg(format!("--build={}-pc-linux-gnu", env.arch))
-            .arg(format!("--host={}-pc-linux-gnu", env.arch));
+            .arg(format!("--host={}-pc-linux-gnu", env.arch))
+            .args(env.probe_args.iter().cloned());
 
         let make = Command::new("/usr/bin/make");
         let make_install = Command::new("/usr/bin/make").arg("install");
