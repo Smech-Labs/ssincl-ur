@@ -1,0 +1,351 @@
+//! compose-slice behavior tests.
+//!
+//! erofs-dependent tests skip cleanly (early return) when
+//! `mkfs.erofs` is absent, so a checkout without erofs-utils still
+//! goes green -- same fixture-less-CI philosophy as test-vm's gated
+//! integration test. erofs-utils is a declared build dependency of
+//! this backend (spec References); where it is present these tests
+//! exercise the real image path.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+
+use compose_core::{Composer, TriggerMode, compose};
+use compose_slice::{
+    Error, RepoIndex, SliceManifest, SliceMode, SliceRef, build_erofs, open, sign_slice,
+};
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_resolve::{Closure, Selected};
+use sha2::{Digest, Sha256};
+
+fn mkfs_available() -> bool {
+    Command::new("mkfs.erofs")
+        .arg("--help")
+        .output()
+        .map(|_| true)
+        .unwrap_or(false)
+}
+
+#[derive(Default)]
+struct MapStore {
+    by_sha: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MapStore {
+    fn insert(&self, sha256: impl Into<String>, bytes: Vec<u8>) {
+        self.by_sha.lock().unwrap().insert(sha256.into(), bytes);
+    }
+}
+
+impl compose_slice::PayloadStore for MapStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let b = self
+            .by_sha
+            .lock()
+            .unwrap()
+            .get(sha256)
+            .cloned()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, format!("no payload {sha256}"))
+            })?;
+        Ok(Box::new(Cursor::new(b)))
+    }
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(b);
+    hex::encode(h.finalize())
+}
+
+fn manifest_with(name: &str, files: &[(&str, &[u8], u32)]) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "main".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: files
+            .iter()
+            .map(|(p, c, m)| {
+                FileEntry::Regular(RegularFile {
+                    path: (*p).into(),
+                    mode: *m,
+                    sha256: sha256_hex(c),
+                    size: c.len() as u64,
+                })
+            })
+            .collect(),
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_payload(mut m: Manifest, files: &[(&str, &[u8], u32)]) -> (Manifest, Vec<u8>) {
+    let staging = tempfile::tempdir().unwrap();
+    for (p, c, _) in files {
+        let staged = staging.path().join(p.trim_start_matches('/'));
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, c).unwrap();
+    }
+    let mut buf = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
+    m.payload.size = buf.len() as u64;
+    m.payload.sha256 = sha256_hex(&buf);
+    (m, buf)
+}
+
+/// Sign `m` in place so compose-core's verify step accepts it, and
+/// return the trust anchor key alongside.
+fn sign(m: &mut Manifest) -> pkg_sign::PublicKey {
+    let (pk, sk) = pkg_sign::generate();
+    m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+    m.signature.value = pkg_sign::sign(&sk, m).to_hex();
+    pk
+}
+
+const LIB: &str = "/usr/lib/libfoo.so.1";
+const BIN: &str = "/usr/bin/foo-tool";
+
+fn fixture() -> (Manifest, Vec<u8>, pkg_sign::PublicKey) {
+    let files: &[(&str, &[u8], u32)] = &[
+        (LIB, b"\x7fELF\x02\x01\x01\x00slice-fixture-lib", 0o644),
+        (BIN, b"#!/bin/sh\necho hi\n", 0o755),
+    ];
+    let (m, payload) = build_payload(manifest_with("foo", files), files);
+    let mut m = m;
+    let pk = sign(&mut m);
+    (m, payload, pk)
+}
+
+#[test]
+fn compose_base_slice_via_pipeline_builds_signed_image_and_dispatches_prebake() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let (manifest, payload, pk) = fixture();
+    let store = MapStore::default();
+    store.insert(manifest.payload.sha256.clone(), payload);
+    let sel = Selected::from_manifest(&manifest);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+
+    let staging = tempfile::tempdir().unwrap();
+    let stage_root = staging.path().join("base");
+    std::fs::create_dir_all(&stage_root).unwrap();
+
+    let composer = open(&stage_root, SliceMode::Base, &repo, &store).unwrap();
+    let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
+
+    let img = std::fs::metadata(&out.artifact).expect("erofs image exists");
+    assert!(img.len() > 0, "erofs image must be non-empty");
+    assert_eq!(out.artifact.extension().unwrap(), "erofs");
+
+    // Prebake wiring: the fixture ships /usr/lib/libfoo.so.1, which
+    // matches the default ldconfig rule, so the pipeline must have
+    // dispatched it. We assert dispatch (a result row for the rule),
+    // not exec success -- the sandbox launcher may not have privileges
+    // in every test environment, but the rule-match + dispatch path
+    // is what compose-slice owns.
+    assert!(
+        out.triggers
+            .results
+            .iter()
+            .any(|r| r.rule_name.contains("ldconfig")),
+        "prebake must dispatch the ldconfig trigger; got {:?}",
+        out.triggers
+            .results
+            .iter()
+            .map(|r| &r.rule_name)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Hand-stage a fixed tree (no payload path) so this isolates erofs
+/// determinism from extraction.
+fn stage_fixed(dir: &Path) {
+    std::fs::create_dir_all(dir.join("usr/bin")).unwrap();
+    std::fs::create_dir_all(dir.join("usr/lib")).unwrap();
+    std::fs::write(dir.join("usr/bin/a"), b"alpha").unwrap();
+    std::fs::write(dir.join("usr/lib/b.so"), b"beta-bytes").unwrap();
+    std::os::unix::fs::symlink("a", dir.join("usr/bin/a-link")).unwrap();
+}
+
+#[test]
+fn build_erofs_is_byte_identical_across_runs() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let s1 = t.path().join("s1");
+    let s2 = t.path().join("s2");
+    stage_fixed(&s1);
+    stage_fixed(&s2);
+    let o1 = t.path().join("one.erofs");
+    let o2 = t.path().join("two.erofs");
+
+    let m1 = build_erofs(&s1, &o1).expect("build 1");
+    let m2 = build_erofs(&s2, &o2).expect("build 2");
+
+    assert_eq!(m1.entries, m2.entries, "ownership map must match");
+    assert_eq!(
+        m1.erofs_sha256, m2.erofs_sha256,
+        "erofs image bytes must be reproducible across runs"
+    );
+    assert_eq!(m1.erofs_size, m2.erofs_size);
+    assert_eq!(
+        std::fs::read(&o1).unwrap(),
+        std::fs::read(&o2).unwrap(),
+        "on-disk images must be byte-identical"
+    );
+    // Ownership set excludes directories; includes file + symlink.
+    assert!(m1.entries.contains_key(Path::new("usr/bin/a")));
+    assert!(m1.entries.contains_key(Path::new("usr/bin/a-link")));
+    assert!(!m1.entries.keys().any(|p| p == Path::new("usr")));
+}
+
+#[test]
+fn additive_slice_conflicting_with_base_is_rejected_before_image_build() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+
+    // Base owns usr/bin/a.
+    let base_stage = t.path().join("base");
+    stage_fixed(&base_stage);
+    let base_out = t.path().join("base.erofs");
+    let base_manifest = build_erofs(&base_stage, &base_out).unwrap();
+
+    // Additive stages a tree that also contains usr/bin/a -> conflict.
+    let add_stage = t.path().join("add");
+    std::fs::create_dir_all(add_stage.join("usr/bin")).unwrap();
+    std::fs::write(add_stage.join("usr/bin/a"), b"different").unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let composer = open(
+        &add_stage,
+        SliceMode::Additive {
+            base: SliceRef::from_manifest(&base_manifest),
+        },
+        &repo,
+        &store,
+    )
+    .unwrap();
+
+    let err = composer.finalize().expect_err("overlap must be rejected");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("conflicts with base") && msg.contains("usr/bin/a"),
+        "expected additive-conflict on usr/bin/a, got: {msg}"
+    );
+
+    // Non-overlapping additive succeeds.
+    let add2 = t.path().join("add2");
+    std::fs::create_dir_all(add2.join("usr/share")).unwrap();
+    std::fs::write(add2.join("usr/share/new.dat"), b"fresh").unwrap();
+    let c2 = open(
+        &add2,
+        SliceMode::Additive {
+            base: SliceRef::from_manifest(&base_manifest),
+        },
+        &repo,
+        &store,
+    )
+    .unwrap();
+    let out = c2.finalize().expect("non-overlapping additive composes");
+    assert!(out.artifact.exists());
+}
+
+#[test]
+fn sign_slice_roundtrips_under_pkg_sign() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("s");
+    stage_fixed(&s);
+    let o = t.path().join("s.erofs");
+    build_erofs(&s, &o).unwrap();
+
+    let (pk, sk) = pkg_sign::generate();
+    let sig = sign_slice(&o, &sk).expect("sign");
+    let bytes = std::fs::read(&o).unwrap();
+    pkg_sign::verify_bytes(&pk, &bytes, &sig).expect("signature must verify over erofs bytes");
+}
+
+#[test]
+fn write_files_errors_when_repo_lacks_a_selected_manifest() {
+    // Direct trait use: a Selected with no manifest in the repo. The
+    // compose-core pipeline would catch this at verify; this guards
+    // direct callers and pins the error mapping.
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("s");
+    std::fs::create_dir_all(&stage).unwrap();
+    let mut composer = open(&stage, SliceMode::Base, &repo, &store).unwrap();
+
+    let sel = Selected::from_manifest(&manifest_with("ghost", &[]));
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+    let err = composer.write_files(&closure).expect_err("missing manifest");
+    assert!(err.to_string().contains("backend error"));
+}
+
+#[test]
+fn open_rejects_a_staging_dir_without_a_parent() {
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let r = open(Path::new("/"), SliceMode::Base, &repo, &store);
+    assert!(matches!(r, Err(Error::Io { .. })));
+}
+
+#[test]
+fn online_mode_against_a_slice_yields_no_triggers() {
+    // Slices are offline; an Online request is a defensive no-op.
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("s");
+    std::fs::create_dir_all(&stage).unwrap();
+    let mut composer = open(&stage, SliceMode::Base, &repo, &store).unwrap();
+    let res = composer.run_triggers(TriggerMode::Online).unwrap();
+    assert!(res.results.is_empty());
+}
+
+#[allow(dead_code)]
+fn _types_are_public(_: SliceManifest) {}

@@ -1,9 +1,83 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-slice.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 30
+last_updated = "2026-05-15"
+notes = """
+2026-05-15: Crate scaffolded and implemented in one pass. Cross-
+component work (compose-slice is a new crate consuming compose-
+core/pkg-install/pkg-payload/pkg-sign/triggers-*), maintainer-
+directed; full build-out requested.
+
+Surface (src/lib.rs):
+  - SliceMode { Base, Additive { base: SliceRef } }
+  - SliceRef::from_manifest(&SliceManifest) -- owned file/symlink
+    path set for the additive conflict check (dirs are structural,
+    excluded -- /usr/bin may legitimately exist in base + additive)
+  - SliceManifest { entries: BTreeMap<rel, sig>, erofs_sha256,
+    erofs_size } -- deterministic ownership + image digest
+  - open(staging_dir, mode, repo, &dyn PayloadStore) -> SliceComposer
+  - impl compose_core::Composer for SliceComposer
+  - build_erofs(staging_dir, output) -> SliceManifest
+  - sign_slice(slice, &PrivateKey) -> Result<Signature, Error>
+
+Composer flow:
+  - write_files: extract install + upgrade.new payloads into the
+    staging tree via pkg_payload::open(store.open(sha256), manifest)
+    .extract_to(). pkg-payload hashes per file during extraction --
+    that Ok(()) is the step-2 verification signal compose-core's
+    pipeline relies on. closure.remove ignored (a slice is built
+    fresh, never mutated).
+  - apply_drops: MVP no-op. Drop files ship in payloads and are
+    already staged; pre-populating /etc + /var from them so the
+    slice is self-contained at first boot is a tracked post-MVP
+    refinement, not needed for the base/additive mount+verify
+    criteria.
+  - run_triggers: Prebake only. Walks the staged tree, derives
+    logical changed paths, filters triggers_core::default_ruleset()
+    to matching rules, runs them via triggers_runner Prebake rooted
+    at staging_dir. Generated caches land in the staged tree before
+    finalize, so they bake into the erofs (spec invariant).
+    Online request -> empty results (defensive; slices are offline).
+  - finalize: additive conflict check (any staged file/symlink path
+    present in base.owned -> Error::AdditiveConflict, before the
+    image is built), then build_erofs. Returns empty TriggerResults;
+    the pipeline backfills the prebake results from run_triggers
+    (compose-core/pipeline.rs merge).
+
+Determinism: mkfs.erofs invoked -T1 -U <zero-uuid> --all-root, no
+compression; erofs orders dir entries itself. Empirical byte-
+identical gate is the next chunk (spec reproducibility criterion).
+
+Spec divergences (maintainer-approved 2026-05-15, AskUserQuestion):
+  1. open() threads repo + PayloadStore (spec sketch:
+     open(staging_dir, mode)). A closure carries only manifest
+     refs; payload bytes need a seam. Same shape compose-fhs uses.
+  2. PayloadStore is re-used from pkg-install -- adds a dependency
+     the compose-slice spec's dependency list omits (it names only
+     compose-core/pkg-sign/triggers-runner). Chosen explicitly over
+     a crate-local payload trait.
+  3. sign_slice returns Result (sketch: -> Signature); reading the
+     built image to sign it is fallible.
+  docs/components/compose-slice.md is FLAGGED for maintainer
+  reconciliation (deps list + planned surface). NOT edited here --
+  it is a shared doc and the AskUserQuestion that approved divergence
+  2 did not grant the doc edit.
+
+Phase exits:
+  - design -> scaffolded: DONE (2026-05-15). Crate builds standalone
+    (verified via temporary [workspace] block, then removed; the
+    isolated workspace-members commit lands separately).
+  - scaffolded -> implementing: trait wired end-to-end + first
+    real-payload test green (NEXT chunk).
+  - implementing -> mvp: docs/components/compose-slice.md criteria:
+    base slice composes + mounts + verifies; additive composes +
+    both mount via overlayfs; reproducibility (build twice, byte-
+    compare); coverage >=90%. Mount+overlay verification is real-
+    kernel work (test-vm) -- tracked like compose-fhs's VM gate.
+
+[blockers] cleared at scaffold; reassess at implementing.
+"""
 
 [blockers]
 internal = []
