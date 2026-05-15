@@ -1,9 +1,50 @@
 phase = "implementing"
-api_stable = false
+api_stable = true
 spec = "docs/components/compose-core.md"
-progress_pct = 55
-last_updated = "2026-05-11"
+progress_pct = 60
+last_updated = "2026-05-15"
 notes = """
+2026-05-15: api_stable false -> true. Cross-component review,
+maintainer-directed.
+
+The 2026-05-11 entry below set the explicit precondition: "api_
+stable flip waits for the first backend (compose-fhs) to consume
+the API and report back." That is now satisfied. compose-fhs is
+mvp / progress_pct 100 (its STATUS, 2026-05-15) and consumes the
+full surface unmodified -- compose_core::{Closure, Composer,
+CompositionOutput, TriggerMode, TriggerResults, Error} (see
+compose-fhs/src/lib.rs:42 + the Composer impl). compose-fhs
+reports the surface stable since its 8d2670e; no shape change was
+needed across compose-fhs reaching mvp, including its live-VM
+acceptance test. compose-core's own surface is feature-complete
+and gate-clean (verify + pipeline wired; 99.06% region / 100%
+line cov; 100% mutation kill on viable mutants -- see the
+2026-05-11 entry, still current; cargo test -p compose-core green
+on 2026-05-15, 19 cases).
+
+Re-export decision held: pkg_sign::PublicKey is still NOT
+re-exported from the crate root. The deferred note's condition
+("until at least one backend asks") is unmet -- compose-fhs's
+Composer impl does not call compose() or touch PublicKey
+(trusted_keys is the caller's concern), so no backend has yet
+needed it. Revisit when a caller wiring compose() finds the
+pkg-sign import noisy.
+
+progress_pct 55 -> 60. Phase stays implementing, NOT mvp: the
+spec's first acceptance criterion ("all four composition backends
+implement the trait correctly") is 1/4 (compose-fhs only). That
+criterion is satisfied by the compose-slice / compose-oci /
+compose-disk crates, not by compose-core's own code, which has no
+remaining library work. The modest bump reflects api_stable +
+compose-fhs validating the surface end-to-end, not new code here.
+
+Per the dependency graph (docs/dependency-graph.md:88-89,134-135)
+compose-oci AND compose-disk both depend on compose-slice, as
+does pkg-cli -- so compose-slice is the keystone unblocking the
+rest of the composition pillar and the next-criterion work.
+
+---
+
 2026-05-11: Signature-verification phase (pipeline step 1) wired.
 
 `compose()` now takes a `&RepoIndex` and a `&[pkg_sign::PublicKey]`
