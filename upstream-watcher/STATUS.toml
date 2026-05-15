@@ -1,25 +1,35 @@
-phase = "scaffolding"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 5
+progress_pct = 12
 last_updated = "2026-05-15"
 notes = """
-2026-05-15: Crate scaffolded.
+2026-05-15: Tree-state file I/O landed.
 
-Pinned the public surface (WatchConfig, SourceKind, NewVersion,
-watch, poll_once, Error) per the component spec; watch() and
-poll_once() return Error::NotImplemented. URL and regex fields are
-String in the scaffold and move to url::Url / regex::Regex when
-the first polling backend is implemented.
+`src/state.rs` reads and writes `<git_tree>/.upstream-watcher/
+state.toml` (a tiny TOML record: `last_seen = "..."`) via
+atomic rename through a sibling `.tmp` file. `load()` returns
+`Ok(None)` for the never-polled case (file absent), so callers
+distinguish missing-state from parse failure. `store()` rejects
+an empty `last_seen` up front (no half-written state on disk on
+invalid input) and `fsync`s the tmp file before the rename.
 
-No tests yet -- the surface compiles and is all that is pinned.
-Tests land per source-kind backend (GitHub releases first is the
-likely target; smallest API + best fixture story).
+Nine unit tests via `tempfile`: round-trip, overwrite, missing-
+file -> None, missing-state-dir auto-created, empty last_seen
+rejected on both load and store, parse error surfaces, no
+leftover tmp file after a successful store, and the state path
+shape.
 
-Built in isolation via a temporary [workspace] block in
-Cargo.toml; per workspace convention, that block is dropped in
-its own commit immediately before a separate single-line commit
-adds upstream-watcher to the root Cargo.toml workspace members.
+This is the foundation for idempotency: the watch loop reads
+state fresh per poll, dispatches to a source-kind backend, and
+writes new state only after a successful PR-open.
+
+Public API additions: `TreeState`, `load_state`, `store_state`,
+`state_path`. `watch()` / `poll_once()` still return
+`Error::NotImplemented` until the first source-kind backend
+lands.
+
+Still scaffolded with a temporary [workspace] block.
 """
 
 [blockers]
