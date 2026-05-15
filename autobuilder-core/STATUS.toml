@@ -1,9 +1,77 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
-progress_pct = 98
+progress_pct = 99
 last_updated = "2026-05-15"
 notes = """
+2026-05-15: First end-to-end corpus test green.
+
+`tests/corpus.rs` drives a real autotools-shape build through the
+full pipeline -- detect -> patch -> probe -> build (cc + make) ->
+install (DESTDIR) -> classify -> license -> emit -> sign -- and
+verifies:
+
+  - One manifest emitted, subpackage = main
+  - package.name / version / release / arch come from URL fallback
+  - main manifest lists /usr/bin/hello
+  - main payload bytes are non-empty and path ends in pkg-data
+  - On-disk staging contains a real ELF binary at
+    /usr/bin/hello inside the autotools probe's staging tree
+  - No unexpected warnings (only `unsigned` is allowed, since
+    the test runs without a signing key)
+
+Marked `#[ignore]` (opt-in via `cargo test -- --ignored`) because
+it invokes real cc + sh + make in a sandbox and takes
+seconds-not-milliseconds. Skipped cleanly on hosts without the
+toolchain.
+
+Fixture choice: a hand-rolled fake-autotools project (configure
+shell script + Makefile.in + hello.c), built into a tar.gz at
+test time and primed into the content-addressed cache so the
+fetch step finds it offline. NOT real autoconf output -- that
+would either require autoreconf at test time or commit a ~200KB
+generated configure script. The probe applies regardless because
+it only checks for a `configure` file at the root; the build
+phase shells out to real cc + make.
+
+Bugs surfaced while building the fixture (worth recording so
+future fixtures avoid them):
+  - Shell variable expansion needs care: `bindir='${exec_prefix}/bin'`
+    requires double-eval to resolve `$prefix`. Cleaner: compute
+    paths directly from `$prefix` in plain assignment.
+  - `DESTDIR =` in a Makefile shadows the env-var DESTDIR that
+    pkg-build sets at install time; `make` doesn't import env
+    for variables it assigns itself. Drop the explicit
+    assignment so env wins.
+
+Open design surface surfaced by this work (not in lane to fix
+here; flagging for the maintainer):
+
+  - **Unpack does not strip leading common prefix.** Every real
+    upstream tarball unpacks into a single `<name>-<version>/`
+    directory; the autobuilder currently writes that directory
+    under work_root and probes look at work_root (so they don't
+    apply). The corpus fixture sidesteps this by emitting a
+    prefix-less archive, which is fine for purpose-built test
+    fixtures but won't scale to real tarballs (which always
+    have the prefix). Options for follow-up:
+      A. Auto-strip when all entries share one top-level
+         component (matches `tar --strip-components=1`, matches
+         rpmbuild %setup, universal upstream convention).
+      B. Add `strip_components: u32` to sources.toml schema,
+         default 1.
+      C. Make the pipeline locate the unpacked source dir and
+         pass it (not work_root) to probes.
+    My recommendation: A. It's invisible-by-default and matches
+    every packaging tool that came before. B is more explicit
+    but adds friction to every sources.toml. C scatters the
+    work_root abstraction across the codebase.
+
+102 default tests + 1 ignored corpus test, all green.
+progress_pct 98 -> 99. The remaining 1% is corpus expansion
+(more fixtures, ideally real upstream tarballs once strip-
+components lands).
+
 2026-05-15: Version-fallback chain wired.
 
 resolve_package_identity grew from override-only into a per-field

@@ -140,6 +140,7 @@ dependencies = [
  "autobuilder-classify",
  "autobuilder-license",
  "autobuilder-patch",
+ "autobuilder-probe-autotools",
  "bzip2-rs",
  "flate2",
  "hex",

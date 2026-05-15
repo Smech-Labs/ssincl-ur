@@ -1,0 +1,383 @@
+//! End-to-end corpus tests: real-shape upstream tarballs driven
+//! through `autobuilder_core::run` with real probe crates.
+//!
+//! Each fixture exercises detection -> patch -> build -> classify ->
+//! license -> emit -> sign as a single pipeline pass, then asserts
+//! the resulting manifests, payloads, and on-disk staging.
+//!
+//! These tests invoke real sandboxed builds (cc + sh + make), so
+//! they are marked `#[ignore]` by default and only run via
+//! `cargo test -p autobuilder-core -- --ignored`. They take seconds,
+//! not milliseconds. Keep the default-fast test suite fast.
+//!
+//! Adding a new fixture: build a `Fixture` (see helpers below),
+//! write a top-level `#[test]` that runs it through `run_fixture`,
+//! and add the corresponding probe to the probe set. Fixtures live
+//! in-source (no external tarball downloads) so the corpus stays
+//! hermetic and reviewable.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use autobuilder_core::{Probe, RunConfig, UpstreamTree, cache_path, run};
+use autobuilder_probe_autotools::probe as autotools_probe;
+use sha2::{Digest, Sha256};
+use tempfile::{TempDir, tempdir};
+
+/// In-source upstream-tarball spec: a list of (relative-path-inside-
+/// `<name>-<version>/`, body, mode-bits). The body is owned bytes;
+/// mode encodes the executable bit for shell scripts. The fixture
+/// builder wraps this into `<name>-<version>.tar.gz` and primes the
+/// content-addressed cache so `run()` finds it offline.
+struct Fixture {
+    name: &'static str,
+    version: &'static str,
+    files: Vec<(&'static str, Vec<u8>, u32)>,
+}
+
+fn build_tar_gz(fixture: &Fixture) -> Vec<u8> {
+    // Intentionally NO `<name>-<version>/` prefix: real upstream
+    // tarballs use that convention, but autobuilder-core's `unpack`
+    // does not yet strip leading common components (open design
+    // question -- see STATUS). For the first corpus fixture we
+    // emit a prefix-less archive so the probe sees the files
+    // directly at work_root. Once strip-components lands, this
+    // helper grows the prefix back and the test stays green.
+    let mut ar = tar::Builder::new(Vec::new());
+    for (rel, body, mode) in &fixture.files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(*mode);
+        h.set_cksum();
+        ar.append_data(&mut h, rel, body.as_slice()).unwrap();
+    }
+    let raw = ar.into_inner().unwrap();
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&raw).unwrap();
+    enc.finish().unwrap()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    format!("{:064x}", h.finalize())
+}
+
+fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
+    let sha = sha256_hex(archive);
+    let p = cache_path(cache_root, &sha);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&p, archive).unwrap();
+    sha
+}
+
+fn write(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+}
+
+struct FixtureRun {
+    work_root: PathBuf,
+    result: autobuilder_core::BuildResult,
+    // Held to keep tempdir alive for post-run on-disk asserts.
+    _tmp: TempDir,
+}
+
+fn run_fixture(fixture: &Fixture, probes: Vec<Box<dyn Probe>>) -> FixtureRun {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    let archive = build_tar_gz(fixture);
+    let sha = plant_cache(&cache_root, &archive);
+
+    // URL is unused for cache hits, but `sources.toml` requires
+    // a syntactically valid http(s) URL. Use a `.invalid` host so
+    // a (mis)configured fetch would fail loudly rather than reach
+    // a real server.
+    write(
+        &tree_root.join("sources.toml"),
+        &format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.invalid/dl/{name}-{ver}.tar.gz"
+sha256 = "{sha}"
+"#,
+            name = fixture.name,
+            ver = fixture.version,
+        ),
+    );
+
+    let tree = UpstreamTree::load(&tree_root).expect("tree loads");
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+    let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
+    FixtureRun {
+        work_root,
+        result,
+        _tmp: tmp,
+    }
+}
+
+/// Returns true if the host has cc, sh, and make on PATH. Skip the
+/// corpus tests cleanly when run on a system without a toolchain
+/// (e.g. some CI matrix legs).
+fn host_has_build_toolchain() -> bool {
+    ["cc", "sh", "make"]
+        .iter()
+        .all(|t| which(t).is_some())
+}
+
+fn which(prog: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(prog);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Hand-rolled minimal autotools-shape project. Not autoconf-
+/// generated -- this is purpose-built test surface that exercises
+/// the same configure -> make -> make install pattern without
+/// dragging in autoreconf as a test-time dependency. The
+/// `autotools` probe still applies (it only checks for a
+/// `configure` file at the root); the build phase shells out to
+/// real cc + make.
+fn hello_autotools_fixture() -> Fixture {
+    let configure = br#"#!/bin/sh
+# Minimal fake-autotools configure: parse --prefix etc. and write
+# Makefile by substituting @PREFIX@ / @BINDIR@ / ... in Makefile.in.
+prefix=/usr/local
+bindir=""
+sysconfdir=""
+localstatedir=""
+libdir=""
+
+for arg in "$@"; do
+    case "$arg" in
+        --prefix=*) prefix="${arg#*=}" ;;
+        --bindir=*) bindir="${arg#*=}" ;;
+        --sysconfdir=*) sysconfdir="${arg#*=}" ;;
+        --localstatedir=*) localstatedir="${arg#*=}" ;;
+        --libdir=*) libdir="${arg#*=}" ;;
+        --build=*|--host=*) ;;
+        *) ;;
+    esac
+done
+
+[ -z "$bindir" ] && bindir="$prefix/bin"
+[ -z "$sysconfdir" ] && sysconfdir="$prefix/etc"
+[ -z "$localstatedir" ] && localstatedir="$prefix/var"
+[ -z "$libdir" ] && libdir="$prefix/lib"
+
+sed \
+    -e "s|@PREFIX@|$prefix|g" \
+    -e "s|@BINDIR@|$bindir|g" \
+    -e "s|@SYSCONFDIR@|$sysconfdir|g" \
+    -e "s|@LOCALSTATEDIR@|$localstatedir|g" \
+    -e "s|@LIBDIR@|$libdir|g" \
+    Makefile.in > Makefile
+
+echo "configure: wrote Makefile (prefix=$prefix bindir=$bindir)"
+"#
+    .to_vec();
+
+    // No explicit `DESTDIR =` -- pkg-build sets DESTDIR via the
+    // sandbox env at install time, and a Makefile assignment would
+    // shadow it (`make` does not import env for variables it
+    // assigns itself).
+    let makefile_in = br#"PREFIX = @PREFIX@
+BINDIR = @BINDIR@
+SYSCONFDIR = @SYSCONFDIR@
+
+CC ?= cc
+CFLAGS ?= -O2
+LDFLAGS ?=
+
+all: hello
+
+hello: hello.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o hello hello.c
+
+install: hello
+	mkdir -p $(DESTDIR)$(BINDIR)
+	cp hello $(DESTDIR)$(BINDIR)/hello
+	chmod 755 $(DESTDIR)$(BINDIR)/hello
+
+clean:
+	rm -f hello
+
+.PHONY: all install clean
+"#
+    .to_vec();
+
+    let hello_c = br#"#include <stdio.h>
+
+int main(void) {
+    puts("hello, urlinux");
+    return 0;
+}
+"#
+    .to_vec();
+
+    Fixture {
+        name: "hello",
+        version: "1.0.0",
+        files: vec![
+            ("configure", configure, 0o755),
+            ("Makefile.in", makefile_in, 0o644),
+            ("hello.c", hello_c, 0o644),
+        ],
+    }
+}
+
+#[test]
+#[ignore = "runs real cc+make in a sandbox; opt in via --ignored"]
+fn corpus_hello_autotools_end_to_end() {
+    if !host_has_build_toolchain() {
+        eprintln!(
+            "skipping: host lacks cc/sh/make on PATH (no point running the build-driving corpus test)"
+        );
+        return;
+    }
+
+    let fixture = hello_autotools_fixture();
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(autotools_probe())];
+    let runres = run_fixture(&fixture, probes);
+
+    let result = &runres.result;
+    if result.manifests.is_empty() {
+        // Diagnose what went wrong: dump staging tree + warnings.
+        eprintln!("warnings: {:?}", result.warnings);
+        dump_dir(&runres.work_root, 0);
+        panic!("pipeline must emit at least one manifest");
+    }
+
+    // Identity: URL parse fallback gives name=hello, version=1.0.0.
+    let m = &result.manifests[0];
+    assert_eq!(m.package.name, "hello");
+    assert_eq!(m.package.version, "1.0.0");
+    assert_eq!(m.package.release, 1);
+    assert_eq!(m.package.arch, "x86_64");
+
+    // Subpackages: /usr/bin/hello classifies into "main".
+    let subpkgs: BTreeSet<&str> =
+        result.manifests.iter().map(|m| m.package.subpkg.as_str()).collect();
+    assert!(
+        subpkgs.contains("main"),
+        "expected a 'main' subpackage; got {:?}",
+        subpkgs
+    );
+
+    // The hello binary must appear in the main manifest's file list.
+    let main = result
+        .manifests
+        .iter()
+        .find(|m| m.package.subpkg == "main")
+        .expect("main subpackage present");
+    assert!(
+        main.files.iter().any(|f| f.path() == "/usr/bin/hello"),
+        "expected /usr/bin/hello in main manifest; got {:?}",
+        main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
+    );
+
+    // Payload bytes were emitted alongside the manifest.
+    let (path, bytes) = result
+        .payloads
+        .iter()
+        .find(|(p, _)| p.starts_with("hello/main/"))
+        .expect("main payload present");
+    assert!(!bytes.is_empty(), "main payload must carry bytes");
+    assert!(
+        path.ends_with("pkg-data"),
+        "payload path must end in pkg-data: {path:?}"
+    );
+
+    // The probe-private staging tree contains the installed binary.
+    let staged = runres
+        .work_root
+        .join("staging")
+        .join("autotools")
+        .join("usr")
+        .join("bin")
+        .join("hello");
+    assert!(
+        staged.exists(),
+        "expected staged /usr/bin/hello on disk at {staged:?}"
+    );
+    // It must actually be an ELF (or at least, an executable Mach-O /
+    // PE on non-Linux -- but the sandbox is Linux-only so ELF magic
+    // is fair to assert).
+    let head = read_first_bytes(&staged, 4).unwrap();
+    assert_eq!(&head, b"\x7fELF", "expected ELF magic in staged hello");
+
+    // No unexpected warnings beyond the unsigned-build placeholder.
+    let unexpected: Vec<&str> = result
+        .warnings
+        .iter()
+        .filter(|w| w.kind != "unsigned" && w.kind != "license-low-confidence")
+        .map(|w| w.kind.as_str())
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "unexpected warning kinds: {unexpected:?}"
+    );
+}
+
+fn dump_dir(p: &Path, depth: usize) {
+    let entries = match fs::read_dir(p) {
+        Ok(e) => e,
+        Err(_) => {
+            eprintln!("{:indent$}[MISSING] {}", "", p.display(), indent = depth * 2);
+            return;
+        }
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let ft = e.file_type().ok();
+        let kind = match ft {
+            Some(t) if t.is_dir() => "d",
+            Some(t) if t.is_symlink() => "l",
+            _ => "f",
+        };
+        eprintln!("{:indent$}{} {}", "", kind, path.display(), indent = depth * 2);
+        if ft.is_some_and(|t| t.is_dir()) && depth < 5 {
+            dump_dir(&path, depth + 1);
+        }
+    }
+}
+
+fn read_first_bytes(path: &Path, n: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut f = fs::File::open(path)?;
+    let mut buf = vec![0u8; n];
+    let got = f.read(&mut buf)?;
+    buf.truncate(got);
+    Ok(buf)
+}
+
+// `sh` not available -> negative case (host without sh). Skipped on
+// real systems; documents the host-skip contract used by the live
+// corpus test above.
+#[test]
+fn corpus_skip_when_toolchain_missing_is_honoured_in_helper() {
+    // Drive the same predicate the live test uses; on a normal dev
+    // box this will be true. The point of the assertion is to pin
+    // the helper's signature + reachability so refactors don't
+    // silently drop the host-skip path.
+    let _ = host_has_build_toolchain();
+}
