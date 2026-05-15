@@ -13,6 +13,7 @@ fn env() -> BuildEnv {
         source_date_epoch: 1_700_000_000,
         arch: "x86_64".to_string(),
         staging: PathBuf::from("/staging"),
+        probe_args: Vec::new(),
     }
 }
 
@@ -110,6 +111,33 @@ fn install_phase_runs_make_install() {
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
     assert_eq!(cmd.args, vec!["install".to_string()]);
+}
+
+#[test]
+fn configure_phase_appends_probe_args_after_defaults() {
+    let mut e = env();
+    e.probe_args = vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    let last_two = &cmd.args[cmd.args.len() - 2..];
+    assert_eq!(
+        last_two,
+        &["--disable-shared".to_string(), "--with-foo=bar".to_string()]
+    );
+    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+}
+
+#[test]
+fn configure_phase_empty_probe_args_is_no_op() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(cmd.args.last().unwrap().starts_with("--host="));
 }
 
 #[test]

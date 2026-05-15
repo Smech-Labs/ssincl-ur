@@ -237,7 +237,7 @@ sha256 = "{sha}"
 /// passed the right paths in.
 struct RecordingProbe {
     name: &'static str,
-    plans_seen: Arc<Mutex<Vec<(PathBuf, PathBuf, u64, String)>>>,
+    plans_seen: Arc<Mutex<Vec<(PathBuf, PathBuf, u64, String, Vec<String>)>>>,
 }
 
 impl Probe for RecordingProbe {
@@ -256,6 +256,7 @@ impl Probe for RecordingProbe {
             env.staging.clone(),
             env.source_date_epoch,
             env.arch.clone(),
+            env.probe_args.clone(),
         ));
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
@@ -305,6 +306,61 @@ fn run_collects_build_plans_with_per_probe_staging() {
     // Placeholder source_date_epoch + arch flow through verbatim.
     assert_eq!(a[0].2, 0);
     assert_eq!(a[0].3, "x86_64");
+    // No probe_args override -> empty for both.
+    assert!(a[0].4.is_empty());
+    assert!(b[0].4.is_empty());
+}
+
+#[test]
+fn run_routes_per_probe_args_from_overrides_to_buildenv() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    // Layer an overrides.toml with per-probe args -- overwrites the
+    // helper's minimal overrides since both write to the same path.
+    write(
+        &tree_root.join("overrides.toml"),
+        r#"
+[package]
+name = "hello"
+version = "1.0.0"
+release = 1
+arch = "x86_64"
+
+[probe_args]
+autotools = ["--disable-shared", "--with-foo=bar"]
+cmake = ["-DBUILD_TESTING=OFF"]
+unused-probe = ["--should-not-reach-anyone"]
+"#,
+    );
+
+    let plans_a = Arc::new(Mutex::new(Vec::new()));
+    let plans_b = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: plans_a.clone(),
+        }),
+        Box::new(RecordingProbe {
+            name: "cmake",
+            plans_seen: plans_b.clone(),
+        }),
+    ];
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    let a = plans_a.lock().unwrap();
+    let b = plans_b.lock().unwrap();
+    assert_eq!(a[0].4, vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()]);
+    assert_eq!(b[0].4, vec!["-DBUILD_TESTING=OFF".to_string()]);
+    // The `unused-probe` entry simply doesn't reach anyone; no probe
+    // by that name is registered, so its args are silently dropped.
+    // (Verified by the explicit per-probe asserts above -- a[0].4
+    // and b[0].4 contain only their own args.)
 }
 
 /// Probe that claims a fixed set of `owned_files()` patterns,
@@ -878,6 +934,7 @@ fn probe_trait_object_safe_and_usable() {
         source_date_epoch: 1700000000,
         arch: "x86_64".into(),
         staging: tmp.path().join("staging"),
+        probe_args: Vec::new(),
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());

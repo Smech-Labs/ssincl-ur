@@ -667,6 +667,12 @@ fn collect_build_plans(
                 source_date_epoch: 0,
                 arch: "x86_64".to_string(),
                 staging: staging_root.join(p.name()),
+                probe_args: tree
+                    .overrides
+                    .probe_args
+                    .get(p.name())
+                    .cloned()
+                    .unwrap_or_default(),
             };
             ProbePlan {
                 probe: p.name().to_string(),

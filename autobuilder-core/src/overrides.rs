@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_classify::{ClassifyOverrides, Pattern, Rule, Target};
@@ -19,6 +19,14 @@ pub struct OverridesToml {
     pub extra_requires: Vec<String>,
     pub extra_conflicts: Vec<String>,
     pub extra_env: Vec<(String, String)>,
+    /// Probe-specific extra arguments. Map: probe name -> ordered
+    /// list of args appended verbatim to that probe's Configure
+    /// phase command. Empty when no `[probe_args]` table is present
+    /// in overrides.toml. Probes that don't know about the override
+    /// silently ignore the entry; the pipeline does not warn (the
+    /// override may legitimately target a probe that simply doesn't
+    /// apply to this source tree).
+    pub probe_args: BTreeMap<String, Vec<String>>,
     pub classify: ClassifyOverrides,
 }
 
@@ -44,6 +52,8 @@ struct RawOverridesToml {
     deps: RawDeps,
     #[serde(default)]
     env: Vec<RawEnv>,
+    #[serde(default)]
+    probe_args: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     classify: RawClassify,
 }
@@ -164,6 +174,19 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         }
     }
 
+    let mut probe_args: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (probe, args) in raw.probe_args {
+        if probe.is_empty() {
+            return Err(Error::OverridesProbeArgsProbeEmpty);
+        }
+        for a in &args {
+            if a.is_empty() {
+                return Err(Error::OverridesProbeArgsArgEmpty { probe: probe.clone() });
+            }
+        }
+        probe_args.insert(probe, args);
+    }
+
     Ok(OverridesToml {
         package: PackageOverrides {
             name: raw.package.name,
@@ -174,6 +197,7 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         extra_requires: raw.deps.extra_requires,
         extra_conflicts: raw.deps.extra_conflicts,
         extra_env,
+        probe_args,
         classify: ClassifyOverrides { prepend },
     })
 }
@@ -391,6 +415,60 @@ target = ""
             parse_overrides_str(text),
             Err(Error::OverridesClassifyTargetEmpty)
         ));
+    }
+
+    #[test]
+    fn probe_args_section_parses() {
+        let text = r#"
+[probe_args]
+cmake = ["-DREDIS_STORAGE_BACKEND=OFF", "-DHTTP_STORAGE_BACKEND=OFF"]
+autotools = ["--disable-shared"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.probe_args.len(), 2);
+        assert_eq!(
+            o.probe_args.get("cmake").unwrap(),
+            &vec![
+                "-DREDIS_STORAGE_BACKEND=OFF".to_string(),
+                "-DHTTP_STORAGE_BACKEND=OFF".to_string(),
+            ]
+        );
+        assert_eq!(
+            o.probe_args.get("autotools").unwrap(),
+            &vec!["--disable-shared".to_string()]
+        );
+    }
+
+    #[test]
+    fn probe_args_empty_list_parses() {
+        // An explicit empty list is fine -- semantically equivalent
+        // to omitting the entry, but tolerate it.
+        let text = r#"
+[probe_args]
+cmake = []
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.probe_args.get("cmake").unwrap(), &Vec::<String>::new());
+    }
+
+    #[test]
+    fn probe_args_empty_arg_string_rejected() {
+        let text = r#"
+[probe_args]
+cmake = ["-DFOO=1", ""]
+"#;
+        match parse_overrides_str(text) {
+            Err(Error::OverridesProbeArgsArgEmpty { probe }) => {
+                assert_eq!(probe, "cmake");
+            }
+            other => panic!("expected probe args empty-arg rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn probe_args_missing_section_defaults_empty() {
+        let o = parse_overrides_str("").unwrap();
+        assert!(o.probe_args.is_empty());
     }
 
     #[test]

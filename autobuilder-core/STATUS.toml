@@ -4,6 +4,61 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-15"
 notes = """
+2026-05-15: probe-args injection via overrides.toml.
+
+Closes the gap surfaced by the ccache punt. overrides.toml gains a
+`[probe_args]` table -- a map from probe name to a list of args
+appended verbatim to that probe's Configure phase:
+
+  [probe_args]
+  cmake = [\"-DREDIS_STORAGE_BACKEND=OFF\", \"-DBUILD_TESTING=OFF\"]
+  autotools = [\"--disable-shared\", \"--with-foo=bar\"]
+  meson = [\"-Dauto_features=disabled\"]
+
+BuildEnv grew a `probe_args: Vec<String>` field, pre-filtered to
+the current probe's args. Probes that don't consume the field
+silently ignore it (consistent with the principle that overrides
+shouldn't fail when they overshoot). Args targeting an unregistered
+probe name are silently dropped (probe-set composition lives in
+the runner, not the autobuilder).
+
+Schema validation: probe name non-empty, individual arg strings
+non-empty. Empty arg list is fine (semantically equivalent to
+omitting the entry).
+
+autotools + cmake probes wire probe_args into their Configure
+command via `.args(env.probe_args.iter().cloned())` -- appended
+after defaults so overrides win on conflicting flags (cmake's
+later `-D` wins, autotools' later `--enable-X`/`--disable-X` wins).
+Other probe crates have not been touched -- they accept the
+expanded BuildEnv shape (a mechanical Vec::new() in their test
+helpers) but don't consume the field yet. Each of those probes
+picks it up on its next touch; the trait surface is open for them.
+
+Tests added:
+  - overrides parser: probe_args section parses, empty list ok,
+    empty arg string rejected, missing section defaults empty.
+  - autotools build_plan: probe_args appended after defaults,
+    empty probe_args is no-op.
+  - cmake build_plan: probe_args appended after defaults.
+  - pipeline integration: run_routes_per_probe_args_from_
+    overrides_to_buildenv -- two probes get two distinct arg sets
+    from overrides.toml; a third (unregistered) entry is silently
+    dropped.
+
+This unblocks ccache and similar real-world packages whose builds
+need a handful of cmake `-D` flags to skip optional dependencies
+or features. The host-deps-closure question (separate gap noted
+last round) is unaffected -- still needs a separate design pass.
+
+Cross-component note: this round touches the workspace's probe
+test files (`autobuilder-probe-*/tests/build_plan.rs`) to add the
+new BuildEnv field. The edit is mechanical (one literal struct
+field add) -- forced by the BuildEnv API extension to keep the
+workspace green. Substantive autotools + cmake probe changes
+(probe_args consumption) ship in a separate commit so the lane-
+discipline boundary stays visible in history.
+
 2026-05-15: strip-components + cmake fixture + first real-tarball corpus.
 
 Three pieces of work in this round:

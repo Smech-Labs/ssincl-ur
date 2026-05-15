@@ -56,6 +56,12 @@ pub enum Error {
     #[error("overrides.toml: classify rule target is empty")]
     OverridesClassifyTargetEmpty,
 
+    #[error("overrides.toml: [probe_args] key (probe name) must be non-empty")]
+    OverridesProbeArgsProbeEmpty,
+
+    #[error("overrides.toml: [probe_args].{probe:?} contains an empty argument string")]
+    OverridesProbeArgsArgEmpty { probe: String },
+
     #[error("overrides.toml: [package].name is empty")]
     OverridesPackageNameEmpty,
 

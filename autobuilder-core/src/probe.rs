@@ -46,6 +46,15 @@ pub struct BuildEnv {
     /// directory; probes only need to know the path to emit
     /// install-phase commands.
     pub staging: PathBuf,
+
+    /// Probe-specific extra arguments from `overrides.toml`
+    /// `[probe_args].<this-probe>`. Already filtered to this
+    /// probe's name by the pipeline. Probes append these verbatim
+    /// to their Configure phase command (cmake: `-D...`,
+    /// autotools: `--enable-...`, meson: `-D...`, etc.) so
+    /// real-world packages can be tuned without forking the probe
+    /// crate. Empty by default.
+    pub probe_args: Vec<String>,
 }
 
 /// Build-system detector. Each `autobuilder-probe-*` crate exposes

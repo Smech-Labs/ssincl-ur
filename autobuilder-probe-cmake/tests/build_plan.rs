@@ -11,6 +11,7 @@ fn env() -> BuildEnv {
         source_date_epoch: 1_700_000_000,
         arch: "x86_64".to_string(),
         staging: PathBuf::from("/staging"),
+        probe_args: Vec::new(),
     }
 }
 
@@ -89,6 +90,29 @@ fn plan_is_deterministic() {
     let a = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
+}
+
+#[test]
+fn configure_phase_appends_probe_args_after_defaults() {
+    let mut e = env();
+    e.probe_args = vec![
+        "-DREDIS_STORAGE_BACKEND=OFF".to_string(),
+        "-DENABLE_TESTING=OFF".to_string(),
+    ];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    let last_two = &cmd.args[cmd.args.len() - 2..];
+    assert_eq!(
+        last_two,
+        &[
+            "-DREDIS_STORAGE_BACKEND=OFF".to_string(),
+            "-DENABLE_TESTING=OFF".to_string()
+        ]
+    );
+    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_INSTALL_PREFIX=/usr"));
 }
 
 #[test]
