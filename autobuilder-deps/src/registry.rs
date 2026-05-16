@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use autobuilder_core::UpstreamTree;
 use serde::Deserialize;
@@ -109,12 +110,130 @@ pub trait ClosureResolver {
 }
 
 /// Load a registry from disk. Reads `registry.toml`, parses each named
-/// recipe's `sources.toml` and `overrides.toml`, and cross-checks
-/// versions + sha256 against the registry manifest.
+/// recipe's `sources.toml` and `overrides.toml` via
+/// `autobuilder_core::UpstreamTree::load`, and cross-checks the
+/// registry-level pins against what each recipe declares:
 ///
-/// Scaffold: returns [`Error::NotImplemented`].
-pub fn load(_root: &Path) -> Result<Registry, Error> {
-    Err(Error::NotImplemented)
+/// - `sha256`: must equal the recipe's primary source sha256 (first
+///   entry in `sources.toml`). Mismatch -> `Error::Sha256Mismatch`.
+/// - `version`: if `overrides.toml [package].version` is set, it must
+///   equal the registry pin. If unset, the cross-check is skipped
+///   (the autobuilder resolves version through URL parsing / tree
+///   basename later in the pipeline; recipes.md does not require
+///   `[package].version` to be present).
+///
+/// Duplicate `[[recipe]]` names in `registry.toml` are rejected with
+/// `Error::RecipeDuplicate`. Recipe directories named by `registry.toml`
+/// but missing on disk surface as `Error::RecipeMissing`.
+pub fn load(root: &Path) -> Result<Registry, Error> {
+    let manifest_path = root.join("registry.toml");
+    let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::RegistryMissing {
+                path: manifest_path.display().to_string(),
+            }
+        } else {
+            Error::Read {
+                path: manifest_path.display().to_string(),
+                source: e,
+            }
+        }
+    })?;
+    let manifest: RegistryToml = toml::from_str(&text).map_err(|source| Error::Parse {
+        path: manifest_path.display().to_string(),
+        source,
+    })?;
+
+    let mut recipes: BTreeMap<RecipeName, RecipeRef> = BTreeMap::new();
+    for entry in &manifest.recipes {
+        let name = RecipeName::from(entry.name.as_str());
+        if recipes.contains_key(&name) {
+            return Err(Error::RecipeDuplicate { name: entry.name.clone() });
+        }
+        let recipe_root = root.join(&entry.path);
+        if !recipe_root.is_dir() {
+            return Err(Error::RecipeMissing {
+                name: entry.name.clone(),
+                path: recipe_root.display().to_string(),
+            });
+        }
+        let tree = UpstreamTree::load(&recipe_root)?;
+
+        // autobuilder-core rejects an empty sources.toml, so by the time
+        // UpstreamTree::load has returned Ok there is at least one source.
+        let primary = &tree.sources.sources[0];
+        if primary.sha256 != entry.sha256 {
+            return Err(Error::Sha256Mismatch {
+                name: entry.name.clone(),
+                registry: entry.sha256.clone(),
+                sources: primary.sha256.clone(),
+            });
+        }
+
+        if let Some(v) = tree.overrides.package.version.as_deref() {
+            if v != entry.version {
+                return Err(Error::VersionMismatch {
+                    name: entry.name.clone(),
+                    registry: entry.version.clone(),
+                    sources: v.to_string(),
+                });
+            }
+        }
+
+        let stage_min = match tree.overrides.stage.min.as_deref() {
+            Some(s) => Stage::from_str(s).map_err(|e| stage_with_recipe(e, &entry.name))?,
+            None => Stage::MIN_DEFAULT,
+        };
+        let stage_max = match tree.overrides.stage.max.as_deref() {
+            Some(s) => Stage::from_str(s).map_err(|e| stage_with_recipe(e, &entry.name))?,
+            None => Stage::MAX_DEFAULT,
+        };
+
+        let build_deps_needed = tree
+            .overrides
+            .build_deps
+            .needed
+            .iter()
+            .map(|s| RecipeName::from(s.as_str()))
+            .collect();
+        let build_deps_host_only = tree
+            .overrides
+            .build_deps
+            .host_only
+            .iter()
+            .map(|s| RecipeName::from(s.as_str()))
+            .collect();
+
+        recipes.insert(
+            name.clone(),
+            RecipeRef {
+                name,
+                version: entry.version.clone(),
+                sha256: entry.sha256.clone(),
+                tree,
+                build_deps_needed,
+                build_deps_host_only,
+                stage_min,
+                stage_max,
+            },
+        );
+    }
+
+    Ok(Registry {
+        root: root.to_path_buf(),
+        manifest,
+        recipes,
+    })
+}
+
+fn stage_with_recipe(err: Error, recipe: &str) -> Error {
+    match err {
+        Error::StageUnknown { value, .. } => Error::StageUnknown {
+            recipe: recipe.to_string(),
+            value,
+        },
+        other => other,
+    }
 }
 
 /// Build the build-time DAG over the registry's recipes and partition

@@ -1,12 +1,10 @@
-//! Surface smoke: scaffold compiles, public types link, the
-//! still-unimplemented `load()` returns `Error::NotImplemented`.
-//! Real DAG / closure behavior is exercised in `tests/order.rs` and
-//! `tests/closure.rs`.
+//! Surface smoke: public types link, value-equality contracts hold.
+//! Real DAG / closure / load behavior is exercised in `tests/order.rs`,
+//! `tests/closure.rs`, and `tests/load.rs`.
 
-use std::path::PathBuf;
 use std::str::FromStr;
 
-use autobuilder_deps::{BuildOrder, Error, ManifestRef, RecipeName, Stage, load};
+use autobuilder_deps::{BuildOrder, Error, ManifestRef, RecipeName, Stage};
 
 #[test]
 fn stage_round_trips_via_string() {
@@ -39,12 +37,6 @@ fn stage_unknown_value_errors() {
 fn recipe_name_round_trips() {
     let n: RecipeName = "m4".into();
     assert_eq!(n.as_str(), "m4");
-}
-
-#[test]
-fn load_is_unimplemented() {
-    let err = load(&PathBuf::from("/nonexistent")).unwrap_err();
-    assert!(matches!(err, Error::NotImplemented));
 }
 
 #[test]
