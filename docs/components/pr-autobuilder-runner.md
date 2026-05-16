@@ -27,25 +27,48 @@ What's deferred to MVP:
 - inotify-based live tail for `/log` (currently 200ms file-poll).
 - Daemon-side `WorkerMode::Subprocess` as default (currently `Noop`; flips when the real pipeline lands).
 
+What's deferred to post-MVP (catalog-driven reframing):
+
+- Catalog-driven configuration: replace inline `registries` / `stage_repos` in the daemon TOML with a [catalog](../design/catalog.md) URL/ref pair, parsed via the [`catalog`](catalog.md) crate. Inline config remains supported during the transition; catalog wins when present.
+- Image-registry walking and composition dispatch via [`compose-registry`](compose-registry.md) and the `compose-*` backends, alongside the existing recipe-side flow.
+- Per-host config shape: per catalog.md, the daemon owns only `catalog.{url,ref,local_path}` and `hosts.stage_root`; everything else (which registries to walk, which trust roots to load, which signing endpoint to hit) cascades from the catalog.
+
 ## Purpose
 
-The orchestrator daemon for the autobuilder pipeline. Consumes a
-[recipe registry](../design/recipes.md), dispatches per-recipe builds
-in dependency order, supervises worker subprocesses, publishes outputs
-to a [stage repo](../design/stage-repo.md), drives the
-[bootstrap rebuild](../design/bootstrap-rebuild.md), and exposes the
-HTTP+SSE API defined by [`autobuilder-api`](autobuilder-api.md).
+The orchestrator daemon for both halves of the urlinux pipeline. At
+startup it loads a signed [catalog](../design/catalog.md) -- the
+single source of truth for every external input it consumes -- and
+then walks two parallel paths:
 
-This component is the integration point of the autobuilder pipeline:
-nearly every other autobuilder-side crate is consumed here.
-Authoritative orchestration spec lives in
+- **Build side.** For each `[[recipe_registry]]` in the catalog,
+  consumes a [recipe registry](../design/recipes.md), dispatches
+  per-recipe builds in dependency order via
+  [`autobuilder-deps`](autobuilder-deps.md), supervises worker
+  subprocesses, publishes outputs to a
+  [stage repo](../design/stage-repo.md), and drives the
+  [bootstrap rebuild](../design/bootstrap-rebuild.md).
+- **Composition side.** For each `[[image_registry]]` in the catalog,
+  consumes an [image registry](../design/images.md), dispatches
+  per-image compositions in dependency order via
+  [`compose-registry`](compose-registry.md), and dispatches typed
+  `CompositionJob`s to the appropriate `compose-*` backend.
+
+Both paths share scheduler / worker / state / API machinery; only the
+job kind (build vs compose) and the dispatch target differ. The
+HTTP+SSE API defined by [`autobuilder-api`](autobuilder-api.md) is
+exposed throughout.
+
+This component is the integration point of the urlinux orchestration
+plane: nearly every autobuilder-side and composition-side crate is
+consumed here. Authoritative orchestration spec lives in
 [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md);
-this document specifies how the spec is realised in code.
+this document specifies how that spec is realised in code.
 
 PR-runner functionality (running the autobuilder on PR diffs against
-per-upstream git trees) is one **triggering source** in the new role,
-not the whole purpose. Earlier drafts of this document framed the
-crate as a CI integration only; that framing is superseded.
+per-upstream git trees) is one **triggering source** in the larger
+role, not the whole purpose. Earlier drafts of this document framed
+the crate as a CI integration only; that framing is superseded by the
+catalog-driven reframing above.
 
 ## Position in architecture
 
@@ -53,12 +76,21 @@ Tier 4 in the dependency graph.
 
 - **Depends on:**
   - `autobuilder-api` -- wire types and OpenAPI contract.
-  - `autobuilder-deps` -- registry parsing and DAG order.
+  - `catalog` -- catalog parser/validator, loaded at startup
+    (post-MVP; the inline-config path remains during the transition).
+  - `autobuilder-deps` -- recipe-registry parsing and DAG order.
   - `autobuilder-core` -- per-recipe build pipeline (invoked from the
     worker subprocess; the daemon imports its types).
+  - `compose-registry` -- image-registry parsing, closure resolution,
+    composition DAG order (post-MVP).
+  - `compose-core` -- `Composer` trait and shared composition pipeline
+    types; concrete backends are pulled in transitively by the
+    compose-worker subprocess, not by the daemon.
   - `pkg-format` -- manifest types for stage-repo publishing.
+  - `pkg-resolve` -- closure expansion (via `compose-registry`'s
+    `ClosureResolver` trait).
   - `pkg-sign` -- signing service interface (hot v0; airgap-retrofittable).
-  - `pkg-tuf` -- stage-repo TUF metadata reads and writes.
+  - `pkg-tuf` -- stage-repo and release-repo TUF metadata reads and writes.
   - `repo-server` -- stage-repo backing implementation (path-shared
     in v0; HTTP-fronted later).
   - Runtime: an async runtime (tokio), an HTTP server (axum), an
@@ -79,22 +111,35 @@ post-MVP refactor decision.
 
 | Module       | Responsibility                                              |
 | ------------ | ----------------------------------------------------------- |
-| `config`     | Load and validate the daemon TOML config; bind paths and    |
-|              | retention defaults.                                         |
+| `config`     | Load and validate the daemon TOML config (per-host shape:   |
+|              | catalog pointer + stage_root); fetch the catalog repo and   |
+|              | hand its path to the `catalog` crate.                       |
+| `catalog`    | Wrapper around the `catalog` crate: hold the loaded         |
+|              | `Catalog` value, expose lookups by name, react to refresh   |
+|              | (re-fetch + re-validate; refuse to apply on validation      |
+|              | failure).                                                   |
 | `state`      | SQLite-backed state store: runs, jobs, layer_state,         |
-|              | log_pointers, tokens, audit, signatures.                    |
-| `scheduler`  | Consume `BuildOrder`, dispatch layer-by-layer, supervise    |
-|              | per-layer barriers, write run records.                      |
-| `worker`     | Spawn `pr-autobuilder-runner worker --job <id>` subprocess; |
-|              | capture stdout/stderr to log files; tail event stream.      |
-| `publisher`  | Stage-repo writes: content-addressed blobs, pkg-meta,       |
-|              | TUF roll-forward, run-record write. Uses `pkg-tuf` for      |
-|              | metadata; takes the advisory FS lock against GC.            |
+|              | log_pointers, tokens, audit, signatures. Job rows carry a   |
+|              | discriminant (build vs compose).                            |
+| `scheduler`  | Consume `BuildOrder` (from `autobuilder-deps`) or           |
+|              | `ComposeOrder` (from `compose-registry`); dispatch          |
+|              | layer-by-layer; supervise per-layer barriers; write run     |
+|              | records. Build and compose runs are first-class peers.      |
+| `worker`     | Spawn `pr-autobuilder-runner worker --job <id>` subprocess  |
+|              | for both job kinds; the subcommand discriminates internally |
+|              | on the persisted job's kind. Capture stdout/stderr to log   |
+|              | files; tail event stream.                                   |
+| `publisher`  | Stage-repo writes for build jobs: content-addressed blobs,  |
+|              | pkg-meta, TUF roll-forward, run-record write. Compose jobs  |
+|              | write to their backend's output directory; the publisher    |
+|              | does not handle composed artifacts in v0.                   |
 | `api`        | HTTP+JSON+SSE server: routes, request handlers, SSE         |
 |              | streams over `tokio::sync::broadcast`.                      |
 | `auth`       | PASETO v4 public token verification; role + scope checks.   |
-| `signing`    | Local signing service interface (hot key in v0); single    |
-|              | trait, airgap retrofit swaps the backend.                  |
+| `signing`    | Local signing service interface (hot key in v0); single     |
+|              | trait, airgap retrofit swaps the backend. Endpoint URL is   |
+|              | read from the catalog's `[signing]` table once catalog-     |
+|              | driven config lands.                                        |
 | `daemon`     | Top-level wiring: build the runtime, start the API server,  |
 |              | start the scheduler, install signal handlers.               |
 
@@ -128,6 +173,13 @@ pr-autobuilder-runner check-config PATH
     Parse and validate a runner TOML config without starting the
     daemon. Exits 0 on success, prints a diagnostic on failure.
 
+pr-autobuilder-runner catalog-validate PATH [--owner-key HEX] [--schema N]
+    Parse and validate a checked-out catalog directory via the
+    `catalog` crate. Defaults: owner key from the compiled-in
+    fingerprint; schema from the daemon's compiled-in expectation.
+    Used by catalog-repo CI and by operators verifying a candidate
+    catalog before deploying it.
+
 pr-autobuilder-runner version
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
@@ -149,11 +201,38 @@ test doubles and future backend swaps stay clean.
 pub struct Config {
     pub socket_path: PathBuf,
     pub state_dir: PathBuf,
+
+    // Catalog-driven config (post-MVP). When `catalog` is Some, the
+    // daemon fetches the catalog repo to `catalog.local_path` at
+    // startup, validates it via the `catalog` crate, and ignores the
+    // inline registries/stage_repos fields. When `catalog` is None
+    // (v0), the daemon falls back to inline configuration.
+    pub catalog: Option<CatalogConfig>,
+
+    // Per-host shape. When catalog-driven, stage repos declared in the
+    // catalog are mapped to local paths under `hosts.stage_root` by
+    // convention (<stage_root>/<name>).
+    pub hosts: HostsConfig,
+
+    // Inline configuration (v0; kept during transition). Ignored when
+    // `catalog` is set.
     pub registries: Vec<RegistryConfig>,
     pub stage_repos: Vec<StageRepoConfig>,
+
     pub max_parallel_builds: usize,
+    pub max_parallel_composes: usize,
     pub auth_verify_key_hex: String,
     // ...
+}
+
+pub struct CatalogConfig {
+    pub url:        String,
+    pub git_ref:    String,
+    pub local_path: PathBuf,
+}
+
+pub struct HostsConfig {
+    pub stage_root: PathBuf,
 }
 
 pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_path: PathBuf, pub default_stage_repo: String, pub default_mode: BuildMode }
@@ -174,6 +253,7 @@ pub trait StateStore: Send + Sync {
 
 pub trait Scheduler: Send + Sync {
     fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error>;
+    fn dispatch_compose(&self, req: ComposeDispatchRequest) -> Result<RunId, Error>;
     fn cancel_run(&self, id: &RunId) -> Result<(), Error>;
 }
 
@@ -181,6 +261,12 @@ pub struct DispatchRequest {
     pub registry: RegistryName,
     pub recipe: Option<RecipeName>,    // None = full closure
     pub mode: BuildMode,
+    pub trigger: Trigger,
+}
+
+pub struct ComposeDispatchRequest {
+    pub registry: RegistryName,
+    pub image: Option<ImageName>,      // None = every image in registry
     pub trigger: Trigger,
 }
 
@@ -222,9 +308,15 @@ shapes.
 
 - **Single-machine in v0.** Multi-builder coordination is future
   work; the v0 API is shaped to grow into it without breaking.
-- **Subprocess builds only.** The daemon never executes build code
-  in-process; every recipe build is a fresh subprocess. A panic in
-  the build path cannot kill the orchestrator.
+- **Catalog is the source of truth (post-MVP).** Once catalog-driven
+  config is enabled, the orchestrator's view of the world is
+  determined entirely by the loaded `Catalog`. No per-host overrides
+  add registries, stage repos, or trust roots not declared in the
+  catalog; the orchestrator refuses to start if validation fails.
+- **Subprocess work only.** The daemon never executes build or
+  composition code in-process; every recipe build and every image
+  composition is a fresh subprocess. A panic in either path cannot
+  kill the orchestrator.
 - **Stage repo is source of truth.** No in-memory cache of "built
   artefacts." Re-asking the stage repo is always allowed.
 - **Reproducibility gate is binary build-pass.** Divergence is a
@@ -243,9 +335,14 @@ shapes.
   a separate trait; in v0 it holds the hot key, but the daemon's
   scheduler never sees raw key bytes.
 
-## Data flow at MVP
+## Data flow at MVP (build side)
 
 ```
+[startup]   load per-host config; if catalog.url is set, fetch the
+            catalog repo and validate via the `catalog` crate;
+            otherwise fall back to inline Config registries/stage_repos.
+    |
+    v
 [trigger]   registry push / scheduled / manual API request
     |
     v
@@ -272,8 +369,42 @@ shapes.
 [end of run] write run record; emit bootstrap attestation if applicable
 ```
 
+## Data flow at MVP (composition side, post-MVP)
+
+```
+[trigger]   image-registry update / scheduled / manual API request
+    |
+    v
+[scheduler] resolve image-registry git sha, call compose-registry::load,
+            resolve closures against the registry's repo_snapshot via
+            pkg-resolve, call compose-registry::order, persist Run +
+            per-image Jobs (kind=Compose) in SQLite
+    |
+    v
+[per-layer loop]
+    spawn N worker subprocesses (one per image in this layer)
+        each worker:
+            dispatch to the right compose-* backend based on image kind
+            backend runs the compose-core pipeline:
+                verify each pkg-meta signature
+                write_files (per-file payload hash verified)
+                apply_drops
+                run_triggers (prebake for offline kinds)
+                finalize_and_sign
+            stream events back via the per-job event file
+            exit 0 on success
+    wait for all workers in layer to exit
+    record the composed artifact under output_dir
+    loop
+    |
+    v
+[end of run] write run record; no stage-repo publish (composition
+            outputs are terminal artifacts, not packages).
+```
+
 The API server runs throughout, exposing job/run state in real time
-and serving SSE event/log streams to subscribed clients.
+and serving SSE event/log streams to subscribed clients regardless of
+job kind.
 
 ## Test requirements
 
@@ -302,6 +433,16 @@ and serving SSE event/log streams to subscribed clients.
 - **Reproducibility:** Two identical dispatches against the same
   registry git sha produce byte-identical run records (modulo run
   ids and timestamps).
+- **Catalog (post-MVP):** Daemon refuses to start with a catalog
+  whose signature fails / schema doesn't match / cross-references
+  dangle / trust-root sha mismatches. Hot-reload via
+  `POST /catalog/refresh` re-validates and atomically swaps; a
+  validation failure keeps the prior catalog active.
+- **Compose (post-MVP):** End-to-end against a 3-image synthetic
+  registry (one base slice + one additive on top + one pkgtar);
+  verify each artifact lands in its output directory and matches its
+  manifest. Determinism: identical inputs -> identical output bytes
+  per backend.
 
 ## Acceptance criteria for MVP
 
@@ -344,7 +485,15 @@ and serving SSE event/log streams to subscribed clients.
   this daemon's HTTP API.
 - **Browser-shaped auth (cookies, OAuth).** PASETO bearer only in
   v0; a separate session layer for browsers is post-MVP.
-- **Cross-registry dependencies.** Each run targets one registry.
+- **Cross-registry dependencies.** Each run targets one registry; the
+  catalog ties multiple registries together at the orchestrator level
+  but does not introduce cross-registry runs in v0.
+- **Catalog-driven config.** Inline `registries` / `stage_repos` in
+  Config remain the v0 path. Catalog-driven config is the post-MVP
+  direction; the two coexist during transition.
+- **Composition dispatch.** Image registries, `compose-registry`
+  walking, and `compose-*` worker subprocesses are post-MVP; v0 is
+  build-side only.
 
 ## Phase exits
 
@@ -359,3 +508,15 @@ and serving SSE event/log streams to subscribed clients.
   lands, the bootstrap-rebuild + reproducibility-gate acceptance
   rows above flip green and `WorkerMode` default flips to
   `Subprocess`.
+- **MVP -> catalog-driven:** Add `Config.catalog` and the `catalog`
+  module wrapping the `catalog` crate. Daemon optionally loads the
+  catalog at startup; when present, it overrides inline registries
+  and stage repos. `POST /catalog/refresh` re-validates and swaps.
+  Existing inline-config paths keep working; the test matrix grows
+  to cover both shapes.
+- **Catalog-driven -> compose-capable:** Add `compose-registry`
+  parsing, `ComposeDispatchRequest`, `Scheduler::dispatch_compose`,
+  per-image worker subprocess that dispatches to the right
+  `compose-*` backend, and the `kind` discriminant on Job rows.
+  Bootstrap acceptance criteria stay green for build side; new
+  acceptance criteria for composition side.
