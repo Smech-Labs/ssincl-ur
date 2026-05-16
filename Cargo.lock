@@ -126,6 +126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-api"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "autobuilder-classify"
 version = "0.0.0"
 dependencies = [
