@@ -1,0 +1,637 @@
+//! SQLite-backed [`StateStore`] implementation.
+//!
+//! Embeds SQLite via `rusqlite` with the `bundled` feature, so there
+//! is no host-side libsqlite3 dependency. WAL mode + foreign-key
+//! enforcement are enabled on every open; a single [`rusqlite::Connection`]
+//! is held behind a [`Mutex`] (SQLite serialises writes internally,
+//! and the orchestrator's per-machine throughput does not justify a
+//! pool).
+//!
+//! Schema versioning is via `PRAGMA user_version`. Version 0 is a
+//! fresh DB; bootstrap creates every table and bumps to 1. Future
+//! migrations append to [`MIGRATIONS`] in order.
+//!
+//! Composite wire types (`Trigger`, `JobEvent`, `Vec<ArtifactRef>`)
+//! are stored as JSON TEXT columns. Simple enums (`BuildMode`,
+//! `JobState`) are stored as their lowercase wire strings via
+//! [`enum_str`] helpers, not JSON, so SQL queries can filter on them
+//! without parsing.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use autobuilder_api::{
+    ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, RecipeName, RegistryName, Run, RunId,
+    RunSummary, StageRepoName, Trigger,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::Error;
+use crate::state::{AuditEntry, JobFilter, StateStore};
+
+/// SQLite-backed state store.
+pub struct SqliteStateStore {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+}
+
+impl std::fmt::Debug for SqliteStateStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteStateStore")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Each step bootstraps `user_version` from N-1 to N. Index in the
+/// array is `version - 1`; element 0 takes a fresh DB to version 1.
+///
+/// New schema changes append a new entry; existing entries are frozen.
+const MIGRATIONS: &[&str] = &[
+    // v1: initial schema.
+    "CREATE TABLE runs (
+        id              TEXT    PRIMARY KEY NOT NULL,
+        trigger_kind    TEXT    NOT NULL,
+        trigger_payload TEXT    NOT NULL,
+        mode            TEXT    NOT NULL,
+        registry        TEXT    NOT NULL,
+        registry_sha    TEXT    NOT NULL,
+        stage_repo      TEXT    NOT NULL,
+        started_at      TEXT    NOT NULL,
+        finished_at     TEXT,
+        layers_total    INTEGER NOT NULL,
+        layers_done     INTEGER NOT NULL,
+        recipes_total   INTEGER NOT NULL,
+        recipes_ok      INTEGER NOT NULL,
+        recipes_fail    INTEGER NOT NULL,
+        recipes_skip    INTEGER NOT NULL
+    );
+    CREATE INDEX idx_runs_stage_repo ON runs(stage_repo);
+    CREATE INDEX idx_runs_registry   ON runs(registry);
+
+    CREATE TABLE jobs (
+        id          TEXT    PRIMARY KEY NOT NULL,
+        run_id      TEXT    NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        recipe      TEXT    NOT NULL,
+        layer       INTEGER NOT NULL,
+        state       TEXT    NOT NULL,
+        started_at  TEXT,
+        finished_at TEXT,
+        duration_s  INTEGER,
+        artifacts   TEXT    NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX idx_jobs_run   ON jobs(run_id);
+    CREATE INDEX idx_jobs_state ON jobs(state);
+
+    CREATE TABLE job_events (
+        id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT    NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        ts     TEXT    NOT NULL,
+        event  TEXT    NOT NULL
+    );
+    CREATE INDEX idx_job_events_job ON job_events(job_id);
+
+    CREATE TABLE audit (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts                TEXT    NOT NULL,
+        subject           TEXT    NOT NULL,
+        action            TEXT    NOT NULL,
+        target            TEXT    NOT NULL,
+        token_claims_hash TEXT    NOT NULL
+    );
+    CREATE INDEX idx_audit_ts ON audit(ts);
+    ",
+];
+
+impl SqliteStateStore {
+    /// Open the store rooted at `state_dir`. The database file lives
+    /// at `<state_dir>/orchestrator.db`; the directory must already
+    /// exist. PRAGMAs (`journal_mode = WAL`, `foreign_keys = ON`,
+    /// `synchronous = NORMAL`) are applied on every open. Schema is
+    /// migrated up to the latest version automatically.
+    pub fn open(state_dir: &Path) -> Result<Self, Error> {
+        let path = state_dir.join("orchestrator.db");
+        let conn = Connection::open(&path)?;
+        Self::apply_pragmas(&conn)?;
+        Self::migrate(&conn)?;
+        Ok(SqliteStateStore {
+            conn: Mutex::new(conn),
+            path,
+        })
+    }
+
+    /// Open an in-memory store. Tests use this; the orchestrator
+    /// never does.
+    pub fn open_in_memory() -> Result<Self, Error> {
+        let conn = Connection::open_in_memory()?;
+        Self::apply_pragmas(&conn)?;
+        Self::migrate(&conn)?;
+        Ok(SqliteStateStore {
+            conn: Mutex::new(conn),
+            path: PathBuf::from(":memory:"),
+        })
+    }
+
+    /// Path the store backs to. `":memory:"` for in-memory stores.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn apply_pragmas(conn: &Connection) -> Result<(), Error> {
+        // WAL mode returns a row ("wal") on success; use query_row to
+        // consume it. Foreign keys + synchronous are silent.
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        Ok(())
+    }
+
+    fn migrate(conn: &Connection) -> Result<(), Error> {
+        let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let target = MIGRATIONS.len() as i64;
+        if current > target {
+            return Err(Error::State {
+                message: format!(
+                    "database schema version {current} is newer than this build's max {target}; \
+                     refusing to downgrade"
+                ),
+            });
+        }
+        for (idx, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+            let next = (idx + 1) as i64;
+            conn.execute_batch(sql)?;
+            // Cannot bind parameters in a PRAGMA; build the SQL inline.
+            // `next` is locally computed from a fixed array length, not user input.
+            conn.execute_batch(&format!("PRAGMA user_version = {next};"))?;
+        }
+        Ok(())
+    }
+
+    /// Current schema version, as recorded in `PRAGMA user_version`.
+    /// Useful for operator diagnostics and for tests that want to
+    /// verify migrations ran.
+    pub fn schema_version(&self) -> Result<i64, Error> {
+        let conn = self.lock_conn()?;
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Ok(v)
+    }
+
+    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, Error> {
+        self.conn.lock().map_err(|e| Error::State {
+            message: format!("state store mutex poisoned: {e}"),
+        })
+    }
+}
+
+// -- Enum <-> string conversions for SQL TEXT columns. ---------------
+
+fn build_mode_str(m: BuildMode) -> &'static str {
+    match m {
+        BuildMode::Bootstrap => "bootstrap",
+        BuildMode::Release => "release",
+    }
+}
+
+fn parse_build_mode(s: &str) -> Result<BuildMode, Error> {
+    match s {
+        "bootstrap" => Ok(BuildMode::Bootstrap),
+        "release" => Ok(BuildMode::Release),
+        other => Err(Error::State {
+            message: format!("invalid build_mode in db: {other}"),
+        }),
+    }
+}
+
+fn job_state_str(s: JobState) -> &'static str {
+    match s {
+        JobState::Pending => "pending",
+        JobState::Running => "running",
+        JobState::Succeeded => "succeeded",
+        JobState::Failed => "failed",
+        JobState::Skipped => "skipped",
+        JobState::Cancelled => "cancelled",
+    }
+}
+
+fn parse_job_state(s: &str) -> Result<JobState, Error> {
+    match s {
+        "pending" => Ok(JobState::Pending),
+        "running" => Ok(JobState::Running),
+        "succeeded" => Ok(JobState::Succeeded),
+        "failed" => Ok(JobState::Failed),
+        "skipped" => Ok(JobState::Skipped),
+        "cancelled" => Ok(JobState::Cancelled),
+        other => Err(Error::State {
+            message: format!("invalid job_state in db: {other}"),
+        }),
+    }
+}
+
+fn trigger_kind_str(t: &Trigger) -> &'static str {
+    match t {
+        Trigger::RegistryPush { .. } => "registry-push",
+        Trigger::Scheduled => "scheduled",
+        Trigger::Manual { .. } => "manual",
+    }
+}
+
+// -- Row mappers. ----------------------------------------------------
+
+fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
+    let id: String = row.get("id")?;
+    let trigger_payload: String = row.get("trigger_payload")?;
+    let mode_str: String = row.get("mode")?;
+    let registry: String = row.get("registry")?;
+    let registry_sha: String = row.get("registry_sha")?;
+    let stage_repo: String = row.get("stage_repo")?;
+    let started_at: String = row.get("started_at")?;
+    let finished_at: Option<String> = row.get("finished_at")?;
+    let layers_total: u32 = row.get("layers_total")?;
+    let layers_done: u32 = row.get("layers_done")?;
+    let recipes_total: u32 = row.get("recipes_total")?;
+    let recipes_ok: u32 = row.get("recipes_ok")?;
+    let recipes_fail: u32 = row.get("recipes_fail")?;
+    let recipes_skip: u32 = row.get("recipes_skip")?;
+
+    Ok((|| -> Result<Run, Error> {
+        let trigger: Trigger = serde_json::from_str(&trigger_payload)?;
+        let mode = parse_build_mode(&mode_str)?;
+        Ok(Run {
+            id: RunId(id),
+            trigger,
+            mode,
+            registry: RegistryName(registry),
+            registry_sha,
+            stage_repo: StageRepoName(stage_repo),
+            started_at,
+            finished_at,
+            summary: RunSummary {
+                layers_total,
+                layers_done,
+                recipes_total,
+                recipes_ok,
+                recipes_fail,
+                recipes_skip,
+            },
+        })
+    })())
+}
+
+fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
+    let id: String = row.get("id")?;
+    let run_id: String = row.get("run_id")?;
+    let recipe: String = row.get("recipe")?;
+    let layer: u32 = row.get("layer")?;
+    let state_str: String = row.get("state")?;
+    let started_at: Option<String> = row.get("started_at")?;
+    let finished_at: Option<String> = row.get("finished_at")?;
+    let duration_s: Option<u64> = row.get("duration_s")?;
+    let artifacts_json: String = row.get("artifacts")?;
+
+    Ok((|| -> Result<Job, Error> {
+        let state = parse_job_state(&state_str)?;
+        let artifacts: Vec<ArtifactRef> = serde_json::from_str(&artifacts_json)?;
+        Ok(Job {
+            id: JobId(id),
+            run_id: RunId(run_id),
+            recipe: RecipeName(recipe),
+            layer,
+            state,
+            started_at,
+            finished_at,
+            duration_s,
+            artifacts,
+        })
+    })())
+}
+
+fn row_to_audit(row: &Row<'_>) -> rusqlite::Result<AuditEntry> {
+    Ok(AuditEntry {
+        ts: row.get("ts")?,
+        subject: row.get("subject")?,
+        action: row.get("action")?,
+        target: row.get("target")?,
+        token_claims_hash: row.get("token_claims_hash")?,
+    })
+}
+
+// -- StateStore impl. ------------------------------------------------
+
+impl StateStore for SqliteStateStore {
+    fn create_run(&self, run: &Run) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let trigger_payload = serde_json::to_string(&run.trigger)?;
+        conn.execute(
+            "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
+                stage_repo, started_at, finished_at, layers_total, layers_done, recipes_total,
+                recipes_ok, recipes_fail, recipes_skip)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                run.id.as_str(),
+                trigger_kind_str(&run.trigger),
+                trigger_payload,
+                build_mode_str(run.mode),
+                run.registry.as_str(),
+                run.registry_sha,
+                run.stage_repo.as_str(),
+                run.started_at,
+                run.finished_at,
+                run.summary.layers_total,
+                run.summary.layers_done,
+                run.summary.recipes_total,
+                run.summary.recipes_ok,
+                run.summary.recipes_fail,
+                run.summary.recipes_skip,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn create_job(&self, job: &Job) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let artifacts_json = serde_json::to_string(&job.artifacts)?;
+        conn.execute(
+            "INSERT INTO jobs (id, run_id, recipe, layer, state, started_at, finished_at,
+                duration_s, artifacts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                job.id.as_str(),
+                job.run_id.as_str(),
+                job.recipe.as_str(),
+                job.layer,
+                job_state_str(job.state),
+                job.started_at,
+                job.finished_at,
+                job.duration_s,
+                artifacts_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE jobs SET state = ?1
+             WHERE id = ?2
+               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
+            params![job_state_str(new), id.as_str()],
+        )?;
+        if n == 1 {
+            return Ok(true);
+        }
+        // Rowcount 0: either the job is in a terminal state, or it
+        // doesn't exist at all. Distinguish via a follow-up SELECT.
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM jobs WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match exists {
+            Some(_) => Ok(false),
+            None => Err(Error::JobNotFound(id.as_str().to_string())),
+        }
+    }
+
+    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error> {
+        let conn = self.lock_conn()?;
+        let payload = serde_json::to_string(event)?;
+        let ts = event_ts(event);
+        conn.execute(
+            "INSERT INTO job_events (job_id, ts, event) VALUES (?1, ?2, ?3)",
+            params![id.as_str(), ts, payload],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error> {
+        let conn = self.lock_conn()?;
+        // Build the WHERE clause dynamically. Three optional filters,
+        // each constrained to a single named parameter -- always safe;
+        // never interpolated user data into the SQL itself.
+        let mut sql = String::from("SELECT * FROM jobs");
+        let mut clauses: Vec<&str> = Vec::new();
+        if filter.run_id.is_some() {
+            clauses.push("run_id = :run_id");
+        }
+        if filter.state.is_some() {
+            clauses.push("state = :state");
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY layer ASC, recipe ASC, id ASC");
+
+        let mut stmt = conn.prepare(&sql)?;
+
+        let run_id_str = filter.run_id.as_ref().map(|r| r.as_str().to_string());
+        let state_str = filter.state.map(job_state_str);
+
+        let mut params_vec: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+        if let Some(ref s) = run_id_str {
+            params_vec.push((":run_id", s));
+        }
+        if let Some(ref s) = state_str {
+            params_vec.push((":state", s));
+        }
+
+        let rows = stmt.query_map(&params_vec[..], row_to_job)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+
+        // Registry filter requires a join against runs; do it in Rust
+        // for v0 to avoid SQL gymnastics. The filter is rarely set.
+        if let Some(registry) = &filter.registry {
+            let registry_str = registry.as_str();
+            let conn = &*conn; // re-borrow
+            let mut keep = Vec::with_capacity(out.len());
+            for job in out {
+                let r: Option<String> = conn
+                    .query_row(
+                        "SELECT registry FROM runs WHERE id = ?1",
+                        params![job.run_id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if r.as_deref() == Some(registry_str) {
+                    keep.push(job);
+                }
+            }
+            out = keep;
+        }
+        Ok(out)
+    }
+
+    fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT * FROM jobs WHERE id = ?1")?;
+        let row = stmt
+            .query_row(params![id.as_str()], row_to_job)
+            .optional()?;
+        match row {
+            Some(Ok(j)) => Ok(Some(j)),
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT * FROM runs WHERE stage_repo = ?1 ORDER BY started_at DESC")?;
+        let rows = stmt.query_map(params![stage_repo.as_str()], row_to_run)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+        Ok(out)
+    }
+
+    fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT * FROM runs WHERE id = ?1")?;
+        let row = stmt
+            .query_row(params![id.as_str()], row_to_run)
+            .optional()?;
+        match row {
+            Some(Ok(r)) => Ok(Some(r)),
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET layers_total = ?1, layers_done = ?2, recipes_total = ?3,
+                recipes_ok = ?4, recipes_fail = ?5, recipes_skip = ?6 WHERE id = ?7",
+            params![
+                summary.layers_total,
+                summary.layers_done,
+                summary.recipes_total,
+                summary.recipes_ok,
+                summary.recipes_fail,
+                summary.recipes_skip,
+                id.as_str(),
+            ],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
+    fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET finished_at = ?1 WHERE id = ?2",
+            params![finished_at, id.as_str()],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
+    fn list_events(
+        &self,
+        job_id: &JobId,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, JobEvent)>, Error> {
+        let conn = self.lock_conn()?;
+        // The COALESCE turns a NULL `after_id` parameter into a sentinel
+        // -1 so the comparison `id > -1` matches every row. Avoids
+        // having to branch the SQL.
+        let mut stmt = conn.prepare(
+            "SELECT id, event FROM job_events
+             WHERE job_id = ?1 AND id > COALESCE(?2, -1)
+             ORDER BY id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![job_id.as_str(), after_id, limit as i64],
+            |row| {
+                let id: i64 = row.get(0)?;
+                let payload: String = row.get(1)?;
+                Ok((id, payload))
+            },
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, payload) = r?;
+            let event: JobEvent = serde_json::from_str(&payload)?;
+            out.push((id, event));
+        }
+        Ok(out)
+    }
+
+    fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO audit (ts, subject, action, target, token_claims_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                entry.ts,
+                entry.subject,
+                entry.action,
+                entry.target,
+                entry.token_claims_hash,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT * FROM audit ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit as i64], row_to_audit)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+fn event_ts(event: &JobEvent) -> &str {
+    match event {
+        JobEvent::StateChange { ts, .. }
+        | JobEvent::PhaseStart { ts, .. }
+        | JobEvent::PhaseEnd { ts, .. }
+        | JobEvent::ArtifactPublished { ts, .. }
+        | JobEvent::ReproduceFail { ts, .. }
+        | JobEvent::Diagnostic { ts, .. } => ts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round-trip a fresh DB's schema_version, exercising the migration
+    /// logic without writing rows.
+    #[test]
+    fn fresh_db_migrates_to_latest_version() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        let v = store.schema_version().expect("version");
+        assert_eq!(v as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn migration_is_idempotent_across_opens() {
+        // Open against a real temp directory; close; reopen; expect
+        // no migration to run a second time.
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let _ = SqliteStateStore::open(dir.path()).expect("first open");
+        }
+        let store = SqliteStateStore::open(dir.path()).expect("reopen");
+        assert_eq!(store.schema_version().unwrap() as usize, MIGRATIONS.len());
+    }
+}

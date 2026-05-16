@@ -766,6 +766,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatcher"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-api",
+ "autobuilder-core",
+ "autobuilder-deps",
+ "autobuilder-patch",
+ "autobuilder-probe-autotools",
+ "autobuilder-probe-cargo",
+ "autobuilder-probe-cmake",
+ "autobuilder-probe-go",
+ "autobuilder-probe-gradle",
+ "autobuilder-probe-maven",
+ "autobuilder-probe-meson",
+ "autobuilder-probe-npm",
+ "autobuilder-probe-pep517",
+ "autobuilder-probe-setuptools",
+ "autobuilder-probe-yarn",
+ "axum",
+ "ed25519-dalek",
+ "hex",
+ "http-body-util",
+ "pkg-format",
+ "pkg-sign",
+ "pkg-tuf",
+ "rusqlite",
+ "rusty_paseto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 1.0.69",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tower",
+ "ulid",
+ "zstd",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1709,49 +1752,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "pr-autobuilder-runner"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-core",
- "autobuilder-deps",
- "autobuilder-patch",
- "autobuilder-probe-autotools",
- "autobuilder-probe-cargo",
- "autobuilder-probe-cmake",
- "autobuilder-probe-go",
- "autobuilder-probe-gradle",
- "autobuilder-probe-maven",
- "autobuilder-probe-meson",
- "autobuilder-probe-npm",
- "autobuilder-probe-pep517",
- "autobuilder-probe-setuptools",
- "autobuilder-probe-yarn",
- "axum",
- "ed25519-dalek",
- "hex",
- "http-body-util",
- "pkg-format",
- "pkg-sign",
- "pkg-tuf",
- "rusqlite",
- "rusty_paseto",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 1.0.69",
- "time",
- "tokio",
- "tokio-stream",
- "toml",
- "tower",
- "ulid",
- "zstd",
 ]
 
 [[package]]

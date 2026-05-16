@@ -1,0 +1,60 @@
+use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
+
+use crate::Error;
+use crate::state::RunRecord;
+
+/// One artefact destined for the stage repo. The publisher
+/// trusts the manifest as canonical-bytes (signing happens earlier
+/// in the worker pipeline) and verifies that `payload_bytes`
+/// hashes to `artifact.sha256`.
+#[derive(Debug, Clone)]
+pub struct PublishItem {
+    /// Canonical-form pkg-meta TOML bytes (already signed by the
+    /// upstream worker via the [`SigningService`]).
+    pub manifest_bytes: Vec<u8>,
+    /// `.pkg-data` payload bytes (typically tar.zst).
+    pub payload_bytes: Vec<u8>,
+    /// Naming + integrity metadata. Drives the `pkgs/...` path; the
+    /// `sha256` field MUST hash-match `payload_bytes` (the publisher
+    /// will refuse to write otherwise).
+    pub artifact: ArtifactRef,
+}
+
+/// Outcome of a per-layer publish.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum PublishOutcome {
+    /// Every artefact in the layer landed; TUF rolled forward.
+    Committed { artefacts: usize },
+    /// Nothing landed because nothing was new (e.g., a fully
+    /// idempotent re-run against unchanged inputs).
+    NoOp,
+    /// Publish refused because at least one path-immutability invariant
+    /// would have been violated (a rebuild of the same name+ver+rel
+    /// produced byte-different content). Recipe must bump `release`.
+    Rejected { reason: String },
+}
+
+/// Stage-repo write surface. Concrete implementations use `pkg-tuf`
+/// for metadata roll-forward and the local filesystem for content-
+/// addressed blob writes.
+pub trait StageRepoPublisher: Send + Sync {
+    /// Publish a layer's successful artefacts. The v0 in-tree impl
+    /// writes data blobs (content-addressed) + pkg-meta manifests
+    /// (name-addressed) with atomic rename. TUF metadata roll-forward
+    /// lands as a follow-up; until then, visibility is per-file
+    /// rather than per-layer.
+    fn publish_layer(
+        &self,
+        stage_repo: &StageRepoName,
+        items: &[PublishItem],
+        run_id: &RunId,
+    ) -> Result<PublishOutcome, Error>;
+
+    /// Write the signed run record under `runs/<run-id>/manifest.toml`.
+    fn write_run_record(
+        &self,
+        stage_repo: &StageRepoName,
+        record: &RunRecord,
+    ) -> Result<(), Error>;
+}
+
