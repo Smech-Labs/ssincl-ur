@@ -75,12 +75,14 @@ owner_pub_hex="$(pubkey_hex "$KEYS/owner-dev.pem")"
 stage_pub_hex="$(pubkey_hex "$KEYS/stage-dev.pem")"
 stage_seed_hex="$(seed_hex "$KEYS/stage-dev.pem")"
 auth_pub_hex="$(pubkey_hex "$KEYS/auth-dev.pem")"
+auth_seed_hex="$(seed_hex "$KEYS/auth-dev.pem")"
 
 atomic_write "$owner_pub_hex"$'\n' "$KEYS/owner-dev.pub.hex"
 atomic_write "$stage_pub_hex"$'\n' "$KEYS/stage-dev.pub.hex"
 atomic_write "$auth_pub_hex"$'\n'  "$KEYS/auth-dev.pub.hex"
 atomic_write "$stage_seed_hex"$'\n' "$KEYS/stage-dev.seed.hex"
-chmod 600 "$KEYS/stage-dev.seed.hex"
+atomic_write "$auth_seed_hex"$'\n'  "$KEYS/auth-dev.seed.hex"
+chmod 600 "$KEYS/stage-dev.seed.hex" "$KEYS/auth-dev.seed.hex"
 
 # --- 2. stage-dev TUF trust root (parse-only valid) ------------------
 #
@@ -180,7 +182,7 @@ build_recipe_tarball_and_prime() {
 
     local sources_body="[[source]]
 name = \"main\"
-url = \"file:///nonexistent/$recipe-$version.tar.zst\"
+url = \"https://example.invalid/$recipe-$version.tar.zst\"
 sha256 = \"$sha\"
 unpack_to = \".\"
 "
@@ -201,6 +203,7 @@ build_recipe_tarball_and_prime hello 1.0.0
 registry_body="[registry]
 name = \"urlinux-dev\"
 description = \"Dev recipe registry\"
+seed = \"bootstrap-assets@dev-stub\"
 stage_max = \"stage2\"
 $registry_recipes"
 atomic_write "$registry_body" "$RECIPES/registry.toml"
@@ -218,11 +221,10 @@ dispatch_body="# Dev dispatcher config. Regenerated on each ./data/setup.sh run.
 socket_path = \"$STATE/api.sock\"
 state_dir   = \"$STATE\"
 worker_mode = \"subprocess\"
-# Empty dev registry has no fetchable sources, so the worker can't
-# actually run the real autobuilder pipeline yet; skip it. Flip to
-# true once at least one recipe with reachable sources lands under
-# data/recipes/dev/recipes/.
-worker_run_pipeline = false
+# The dev registry ships the hello recipe with its tarball primed
+# into the autobuilder cache (no fetch required), so the worker
+# can run the real autobuilder pipeline end-to-end.
+worker_run_pipeline = true
 # PASETO v4 public token-verification key. The matching secret stays
 # offline; daemon only verifies.
 auth_verify_key_hex = \"$auth_pub_hex\"

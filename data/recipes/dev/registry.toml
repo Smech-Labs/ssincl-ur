@@ -1,6 +1,7 @@
 [registry]
 name = "urlinux-dev"
 description = "Dev recipe registry"
+seed = "bootstrap-assets@dev-stub"
 stage_max = "stage2"
 
 [[recipe]]
