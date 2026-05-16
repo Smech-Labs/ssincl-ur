@@ -317,6 +317,56 @@ min = "prod"
 }
 
 #[test]
+fn malformed_registry_toml_errors_as_parse() {
+    let td = TempDir::new().unwrap();
+    write_registry(td.path(), "this is = not = valid = toml\n");
+    match load(td.path()) {
+        Err(Error::Parse { path, .. }) => {
+            assert!(path.ends_with("registry.toml"));
+        }
+        other => panic!("expected Parse, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_stage_max_value_errors_with_recipe_name() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        &format!(
+            r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+name = "m4"
+path = "recipes/m4"
+version = "1.4.21"
+sha256 = "{SHA_A}"
+"#
+        ),
+    );
+    write_recipe(
+        root,
+        "m4",
+        SHA_A,
+        r#"
+[stage]
+max = "wishful"
+"#,
+    );
+    match load(root) {
+        Err(Error::StageUnknown { recipe, value }) => {
+            assert_eq!(recipe, "m4");
+            assert_eq!(value, "wishful");
+        }
+        other => panic!("expected StageUnknown on max, got {other:?}"),
+    }
+}
+
+#[test]
 fn empty_registry_loads_to_empty_recipes() {
     let td = TempDir::new().unwrap();
     write_registry(

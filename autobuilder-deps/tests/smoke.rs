@@ -40,6 +40,12 @@ fn recipe_name_round_trips() {
 }
 
 #[test]
+fn recipe_name_from_owned_string() {
+    let n: RecipeName = String::from("gcc").into();
+    assert_eq!(n.as_str(), "gcc");
+}
+
+#[test]
 fn build_order_equality_is_by_layers() {
     let a = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };
     let b = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };

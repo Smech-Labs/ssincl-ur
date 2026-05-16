@@ -3,14 +3,15 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use autobuilder_core::UpstreamTree;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Stage};
 
 /// A urlinux package name (matches the `name` field of a produced
 /// manifest). Newtyped so misuse in API positions is a type error
 /// rather than a string-stringly bug.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct RecipeName(pub String);
 
 impl RecipeName {
@@ -85,7 +86,15 @@ pub struct RegistryRecipeEntry {
 /// Topologically ordered partition of the registry's recipes. Recipes
 /// within `layers[i]` have no inter-recipe build dependency and can be
 /// dispatched in parallel. Names within a single layer are sorted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Serialize` / `Deserialize` are derived so the runner can persist
+/// a `BuildOrder` and downstream tooling (a `--graph` dry-run, a
+/// signing-farm scheduler ledger) can round-trip it. With sorted
+/// layers and a `serde(transparent)` `RecipeName`, identical input
+/// produces byte-identical TOML output -- this underpins the
+/// reproducibility-of-orchestration invariant in
+/// docs/components/autobuilder-deps.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildOrder {
     pub layers: Vec<Vec<RecipeName>>,
 }
