@@ -1,0 +1,53 @@
+#![forbid(unsafe_code)]
+//! The autobuilder pipeline's orchestrator daemon.
+//!
+//! This crate owns:
+//!
+//! - The HTTP+SSE API server (wire types in [`autobuilder_api`]).
+//! - The DAG scheduler (graph from [`autobuilder_deps`]).
+//! - Worker subprocess supervision.
+//! - Stage-repo publishing.
+//! - PASETO-backed authn and audit.
+//! - The signing service interface (hot key in v0; airgap-retrofittable).
+//!
+//! ## Status
+//!
+//! Scaffold. The public surface is pinned -- traits declared, DTOs
+//! defined, the binary builds and accepts a `version` subcommand --
+//! but every operational entry point (the daemon's `run`, every trait
+//! method) currently returns [`Error::NotImplemented`]. Real backends
+//! (async runtime, HTTP server, SQLite, PASETO verifier, TUF stage-
+//! repo writer) land in the implementing phase.
+//!
+//! Authoritative spec: `docs/components/pr-autobuilder-runner.md`.
+//! Orchestration design: `docs/design/autobuilder-pipeline.md`.
+
+mod auth;
+mod config;
+mod daemon;
+mod error;
+mod publisher;
+mod scheduler;
+mod signing;
+mod state;
+mod worker;
+
+pub use auth::{AuthorizationDecision, TokenVerifier};
+pub use config::{Config, RegistryConfig, StageRepoConfig, load_config};
+pub use daemon::Daemon;
+pub use error::Error;
+pub use publisher::{PublishOutcome, StageRepoPublisher};
+pub use scheduler::{DispatchRequest, Scheduler};
+pub use signing::{Signature, SigningKeyRole, SigningService};
+pub use state::{AuditEntry, JobFilter, RunRecord, StateStore};
+pub use worker::{WorkerExit, WorkerHandle, WorkerHarness};
+
+// Re-export wire types so consumers of this crate's lib API can speak
+// the daemon's vocabulary without taking an explicit dep on
+// autobuilder-api. The contract is one-source-of-truth: these are
+// re-exports, not redefinitions.
+pub use autobuilder_api::{
+    ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
+    RecipeName, RegistryName, Role, Run, RunId, RunSummary, Scope, StageRepoIndex, StageRepoName,
+    TokenClaims, Trigger,
+};

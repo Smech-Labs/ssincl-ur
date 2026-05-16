@@ -1,0 +1,50 @@
+use autobuilder_api::{Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, StageRepoName};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+/// Filter for [`StateStore::list_jobs`].
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<JobState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<RegistryName>,
+}
+
+/// One row of the audit log. Persisted append-only.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub ts: String,
+    pub subject: String,
+    pub action: String,
+    pub target: String,
+    pub token_claims_hash: String,
+}
+
+/// A run record persisted to disk and copied into the stage repo's
+/// `runs/<run-id>/manifest.toml`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub run: Run,
+    pub jobs: Vec<Job>,
+}
+
+/// State store trait. Backed by SQLite in the daemon; tests use an
+/// in-memory or stub implementation.
+///
+/// Scaffold: every method returns [`Error::NotImplemented`].
+pub trait StateStore: Send + Sync {
+    fn create_run(&self, run: &Run) -> Result<(), Error>;
+    fn create_job(&self, job: &Job) -> Result<(), Error>;
+    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<(), Error>;
+    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<(), Error>;
+    fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error>;
+    fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
+    fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error>;
+    fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;
+    fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
+    fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
+}

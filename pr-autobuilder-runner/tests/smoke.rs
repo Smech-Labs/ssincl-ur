@@ -1,0 +1,281 @@
+//! Surface smoke for pr-autobuilder-runner: lib types link, the bin
+//! compiles, every public trait can be referenced, scaffold stubs
+//! return Error::NotImplemented as advertised.
+
+use std::path::PathBuf;
+
+use pr_autobuilder_runner::{
+    ArtifactRef, AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchRequest,
+    Error, JobFilter, JobId, PublishOutcome, RegistryConfig, Role, RunId, Scheduler, Signature,
+    SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
+    StateStore, TokenClaims, TokenVerifier, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+};
+
+#[test]
+fn daemon_run_returns_not_implemented() {
+    let cfg = sample_config();
+    let daemon = Daemon::from_config(cfg).expect("from_config");
+    let err = daemon.run().expect_err("run is stubbed");
+    assert!(matches!(err, Error::NotImplemented));
+}
+
+#[test]
+fn config_round_trips_via_toml() {
+    let cfg = sample_config();
+    let s = toml::to_string(&cfg).expect("serialize");
+    let back: Config = toml::from_str(&s).expect("deserialize");
+    assert_eq!(cfg, back);
+}
+
+#[test]
+fn dispatch_request_round_trips_via_json() {
+    let req = DispatchRequest {
+        registry: "native".into(),
+        recipe: Some("m4".into()),
+        mode: BuildMode::Release,
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+    };
+    let s = serde_json::to_string(&req).unwrap();
+    let back: DispatchRequest = serde_json::from_str(&s).unwrap();
+    assert_eq!(req, back);
+}
+
+#[test]
+fn audit_entry_round_trips_via_json() {
+    let entry = AuditEntry {
+        ts: "2026-05-16T00:00:00Z".into(),
+        subject: "alice".into(),
+        action: "dispatch".into(),
+        target: "registry/native".into(),
+        token_claims_hash: "f".repeat(64),
+    };
+    let s = serde_json::to_string(&entry).unwrap();
+    let back: AuditEntry = serde_json::from_str(&s).unwrap();
+    assert_eq!(entry, back);
+}
+
+#[test]
+fn job_filter_omits_optional_fields_when_empty() {
+    let f = JobFilter::default();
+    let s = serde_json::to_string(&f).unwrap();
+    assert_eq!(s, "{}", "empty filter must serialise to {{}}");
+}
+
+#[test]
+fn worker_exit_variants_have_distinct_values() {
+    let a = WorkerExit::Ok;
+    let b = WorkerExit::Failed { exit_code: 1 };
+    let c = WorkerExit::Killed { signal: 9 };
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+}
+
+#[test]
+fn signing_key_role_is_copy() {
+    let r = SigningKeyRole::StageHot;
+    let r2 = r;
+    assert_eq!(r, r2);
+}
+
+#[test]
+fn authorization_decision_distinguishes_grant_and_deny() {
+    let g = AuthorizationDecision::Granted;
+    let d = AuthorizationDecision::Denied {
+        reason: "scope".into(),
+    };
+    assert_ne!(g, d);
+}
+
+#[test]
+fn publish_outcome_distinguishes_variants() {
+    let a = PublishOutcome::Committed { artefacts: 3 };
+    let b = PublishOutcome::NoOp;
+    let c = PublishOutcome::Rejected {
+        reason: "content drift on same path".into(),
+    };
+    assert_ne!(a, b);
+    assert_ne!(a, c);
+}
+
+// The trait-object smoke tests confirm every trait can be referenced
+// as `dyn Trait` -- the daemon takes them as &dyn or Arc<dyn>, so we
+// pin the dyn-compatibility here.
+
+#[test]
+fn traits_are_dyn_compatible() {
+    fn _state(_: &dyn StateStore) {}
+    fn _scheduler(_: &dyn Scheduler) {}
+    fn _worker(_: &dyn WorkerHarness) {}
+    fn _publisher(_: &dyn StageRepoPublisher) {}
+    fn _verifier(_: &dyn TokenVerifier) {}
+    fn _signing(_: &dyn SigningService) {}
+}
+
+// Stub impls verifying trait surface signatures by satisfying them.
+
+struct StubState;
+impl StateStore for StubState {
+    fn create_run(&self, _: &pr_autobuilder_runner::Run) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn create_job(&self, _: &pr_autobuilder_runner::Job) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn update_job_state(
+        &self,
+        _: &JobId,
+        _: pr_autobuilder_runner::JobState,
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn append_event(
+        &self,
+        _: &JobId,
+        _: &pr_autobuilder_runner::JobEvent,
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn list_jobs(&self, _: &JobFilter) -> Result<Vec<pr_autobuilder_runner::Job>, Error> {
+        Ok(Vec::new())
+    }
+    fn get_job(&self, _: &JobId) -> Result<Option<pr_autobuilder_runner::Job>, Error> {
+        Ok(None)
+    }
+    fn list_runs(&self, _: &StageRepoName) -> Result<Vec<pr_autobuilder_runner::Run>, Error> {
+        Ok(Vec::new())
+    }
+    fn get_run(&self, _: &RunId) -> Result<Option<pr_autobuilder_runner::Run>, Error> {
+        Ok(None)
+    }
+    fn audit_append(&self, _: &AuditEntry) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn audit_tail(&self, _: usize) -> Result<Vec<AuditEntry>, Error> {
+        Ok(Vec::new())
+    }
+}
+
+struct StubScheduler;
+impl Scheduler for StubScheduler {
+    fn dispatch_run(&self, _: DispatchRequest) -> Result<RunId, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn cancel_run(&self, _: &RunId) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+}
+
+struct StubWorker;
+impl WorkerHarness for StubWorker {
+    fn spawn(&self, _: &JobId) -> Result<WorkerHandle, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn cancel(&self, _: &WorkerHandle) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn wait(&self, _: WorkerHandle) -> Result<WorkerExit, Error> {
+        Err(Error::NotImplemented)
+    }
+}
+
+struct StubPublisher;
+impl StageRepoPublisher for StubPublisher {
+    fn publish_layer(
+        &self,
+        _: &StageRepoName,
+        _: &[ArtifactRef],
+        _: &RunId,
+    ) -> Result<PublishOutcome, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn write_run_record(
+        &self,
+        _: &StageRepoName,
+        _: &pr_autobuilder_runner::RunRecord,
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+}
+
+struct StubVerifier;
+impl TokenVerifier for StubVerifier {
+    fn verify(&self, _: &str) -> Result<TokenClaims, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn authorize(
+        &self,
+        _: &TokenClaims,
+        _: Role,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> AuthorizationDecision {
+        AuthorizationDecision::Denied {
+            reason: "stub".into(),
+        }
+    }
+}
+
+struct StubSigning;
+impl SigningService for StubSigning {
+    fn sign_manifest(&self, _: SigningKeyRole, _: &[u8]) -> Result<Signature, Error> {
+        Err(Error::NotImplemented)
+    }
+}
+
+#[test]
+fn stubs_satisfy_traits() {
+    let state: &dyn StateStore = &StubState;
+    let sched: &dyn Scheduler = &StubScheduler;
+    let worker: &dyn WorkerHarness = &StubWorker;
+    let pub_: &dyn StageRepoPublisher = &StubPublisher;
+    let auth: &dyn TokenVerifier = &StubVerifier;
+    let sign: &dyn SigningService = &StubSigning;
+
+    assert!(state.list_jobs(&JobFilter::default()).is_ok());
+    assert!(matches!(
+        sched.dispatch_run(DispatchRequest {
+            registry: "x".into(),
+            recipe: None,
+            mode: BuildMode::Release,
+            trigger: Trigger::Scheduled,
+        }),
+        Err(Error::NotImplemented)
+    ));
+    assert!(matches!(
+        worker.spawn(&JobId::from("j")),
+        Err(Error::NotImplemented)
+    ));
+    assert!(matches!(
+        pub_.publish_layer(&StageRepoName::from("s"), &[], &RunId::from("r")),
+        Err(Error::NotImplemented)
+    ));
+    assert!(matches!(auth.verify(""), Err(Error::NotImplemented)));
+    assert!(matches!(
+        sign.sign_manifest(SigningKeyRole::StageHot, &[]),
+        Err(Error::NotImplemented)
+    ));
+}
+
+fn sample_config() -> Config {
+    Config {
+        socket_path: PathBuf::from("/run/autobuilder/api.sock"),
+        state_dir: PathBuf::from("/var/lib/autobuilder"),
+        max_parallel_builds: 2,
+        auth_verify_key_hex: "00".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "native".into(),
+            git_url: "https://example/native".into(),
+            local_path: PathBuf::from("/var/lib/autobuilder/registries/native"),
+            default_stage_repo: "native".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "native".into(),
+            root: PathBuf::from("/srv/stage/native"),
+            trust_root_path: PathBuf::from("/srv/stage/native/metadata/1.root.json"),
+            retention_days: 30,
+        }],
+    }
+}
