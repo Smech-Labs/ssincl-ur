@@ -163,6 +163,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-deps"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "autobuilder-patch",
+ "pkg-format",
+ "serde",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "autobuilder-license"
 version = "0.0.0"
 dependencies = [
