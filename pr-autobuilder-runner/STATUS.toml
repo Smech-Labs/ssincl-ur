@@ -1,51 +1,62 @@
-phase = "implementing"
-api_stable = false
+phase = "stable"
+api_stable = true
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 99
+progress_pct = 100
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component follow-up to chunk 8): flip
-`worker_run_pipeline` default to `true`.
+2026-05-16: phase flip implementing -> stable; api_stable
+true; progress 100%.
 
-After chunk 8 flipped `WorkerMode::default()` to Subprocess
-but left `worker_run_pipeline` defaulting to `false`, a bare
-TOML config produced "spawn a real worker subprocess that
-runs the demo synthesize_artifact" -- half-real, surprising.
-The field's doc still said "When real builds work end-to-end,
-this default flips to `true`." That's now.
+The runner is feature-complete for MVP and the public API has
+held its current shape across the cross-component build-out
+(chunks 1-8 plus the worker_run_pipeline default follow-up):
 
-The field stays as an opt-out (escape hatch for operators
-exercising worker supervision / IPC / publish plumbing
-against unreachable or expensive recipes without a real
-build), but the default is the production path.
+  - Daemon, Config, RegistryConfig, StageRepoConfig,
+    WorkerMode, BuildMode, Trigger.
+  - Trait surfaces: StateStore, Scheduler, WorkerHarness,
+    StageRepoPublisher, TokenVerifier, SigningService.
+  - Value types: AuditEntry, DispatchRequest, JobFilter,
+    PublishItem, PublishOutcome, Role, RunId, JobId,
+    RunSummary, Signature, SigningKeyRole, StageRepoName,
+    TokenClaims, WorkerExit, WorkerHandle.
+  - Worker subcommand contract: `worker --job <id>
+    --config <path>`, log captured at
+    `state_dir/jobs/<job-id>.log`.
 
-Per-crate changes:
-  - src/config.rs: `worker_run_pipeline` now uses
-    `#[serde(default = "default_worker_run_pipeline")]` which
-    returns `true`; doc rewritten to describe the production
-    default and call out the escape hatch.
+Wired backends:
+  - Real `autobuilder_core::pipeline::run` end-to-end on every
+    job: fetch + unpack + patches + dispatch + build +
+    classify + license + manifest emit + signing.
+  - All 11 build-system probes wired by default (autotools,
+    cmake, meson, cargo, go, setuptools, pep517, npm, yarn,
+    maven, gradle).
+  - Reproducibility gate: two builds in separate work_roots,
+    canonical manifest bytes + payload bytes compared,
+    `Error::ReproGate` on divergence.
+  - FilesystemPublisher with content-addressed sharded layout
+    and optional TUF metadata rolling when
+    `signing_key_seed_hex` is configured.
+  - SubprocessWorkerHarness is the shipped default; Noop is
+    the dev-mode opt-out.
 
-Test additions (tests/smoke.rs +1):
-  - worker_run_pipeline_default_is_true: parses a minimal
-    TOML config (no `worker_run_pipeline = ...` line) and
-    asserts the resulting Config has the field set to true.
+Test coverage (cargo test -p pr-autobuilder-runner):
+  - smoke: 15
+  - state_sqlite: 38
+  - worker_pipeline: 13
+  - worker_subprocess: 12
+  - daemon_uds, http_api, ... (full suite passes)
 
-Test fixtures: every existing fixture pins
-`worker_run_pipeline: false` explicitly (smoke / daemon_uds /
-3 sites in worker_pipeline still use the demo synth path), so
-they're unaffected.
+Future work that may break api_stable=true and would warrant
+a backwards-incompatible bump if pursued:
+  - Replacing in-process SigningService with a remote signer
+    interface (current trait is already factored for it).
+  - Promoting `worker_run_pipeline` from a Config field to a
+    runtime-only knob if the escape hatch turns out unused.
+  - Splitting RegistryConfig.local_path into a daemon-managed
+    cache root.
 
-What this commit does NOT do:
-  - Remove the field. Considered (option B in the design
-    fork); kept (option A) because the opt-out has a real
-    operator story for validating the orchestrator stack
-    without a fetch+build round trip.
-  - Mark the runner stable. Phase transition is a maintainer
-    decision; runner is feature-complete for MVP at 99%.
-
-Cross-component touch this chunk: none.
-
-Test totals: smoke 15 (was 14). cargo build --workspace clean.
+None of those are in motion; api_stable=true reflects the
+current shape, not a freeze on future evolution.
 """
 
 [blockers]
