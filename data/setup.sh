@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# data/setup.sh -- initialize the dev data tree under data/.
+#
+# Idempotent: keys are generated once and reused; the catalog,
+# trust roots, and dispatch.toml are regenerated each run from
+# the current keys + the current shape declared below.
+#
+# Layout and intent documented in data/README.md.
+
+set -euo pipefail
+
+DATA_ROOT="$(cd "$(dirname "$0")" && pwd)"
+
+CATALOG="$DATA_ROOT/catalog"
+TRUST="$CATALOG/trust-roots"
+RECIPES="$DATA_ROOT/recipes/dev"
+IMAGES="$DATA_ROOT/images"
+REPO="$DATA_ROOT/repo/stage-dev"
+STATE="$DATA_ROOT/state"
+BOOTSTRAP="$DATA_ROOT/bootstrap"
+KEYS="$DATA_ROOT/keys"
+CONFIG="$DATA_ROOT/config"
+
+mkdir -p \
+    "$CATALOG" "$TRUST" \
+    "$RECIPES/recipes" \
+    "$IMAGES" \
+    "$REPO" \
+    "$STATE/logs" \
+    "$BOOTSTRAP" \
+    "$KEYS" \
+    "$CONFIG"
+
+# --- helpers ---------------------------------------------------------
+
+# Generate an Ed25519 keypair (PEM) at $1 if it doesn't already exist.
+generate_key() {
+    local path="$1"
+    if [ ! -f "$path" ]; then
+        openssl genpkey -algorithm ED25519 -out "$path" >/dev/null
+        chmod 600 "$path"
+        echo "  generated $path"
+    fi
+}
+
+# Print the hex-encoded raw 32-byte Ed25519 public key for the PEM at $1.
+# DER SubjectPublicKeyInfo for Ed25519 is a fixed 12-byte prefix +
+# 32 bytes of key, so the last 32 bytes are always the raw pubkey.
+pubkey_hex() {
+    openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | xxd -p -c 64
+}
+
+# Print the hex-encoded raw 32-byte Ed25519 private-key seed for the
+# PEM at $1. PKCS#8 PrivateKeyInfo for Ed25519 ends with
+# `04 20 <32-byte-seed>`, so the last 32 bytes are the seed.
+seed_hex() {
+    openssl pkey -in "$1" -outform DER | tail -c 32 | xxd -p -c 64
+}
+
+# Write $1 to $2.tmp then atomically rename to $2.
+atomic_write() {
+    local body="$1"
+    local dest="$2"
+    printf '%s' "$body" > "$dest.tmp"
+    mv "$dest.tmp" "$dest"
+}
+
+# --- 1. dev keys -----------------------------------------------------
+
+generate_key "$KEYS/owner-dev.pem"
+generate_key "$KEYS/stage-dev.pem"
+generate_key "$KEYS/auth-dev.pem"
+
+owner_pub_hex="$(pubkey_hex "$KEYS/owner-dev.pem")"
+stage_pub_hex="$(pubkey_hex "$KEYS/stage-dev.pem")"
+stage_seed_hex="$(seed_hex "$KEYS/stage-dev.pem")"
+auth_pub_hex="$(pubkey_hex "$KEYS/auth-dev.pem")"
+
+atomic_write "$owner_pub_hex"$'\n' "$KEYS/owner-dev.pub.hex"
+atomic_write "$stage_pub_hex"$'\n' "$KEYS/stage-dev.pub.hex"
+atomic_write "$auth_pub_hex"$'\n'  "$KEYS/auth-dev.pub.hex"
+atomic_write "$stage_seed_hex"$'\n' "$KEYS/stage-dev.seed.hex"
+chmod 600 "$KEYS/stage-dev.seed.hex"
+
+# --- 2. stage-dev TUF trust root (parse-only valid) ------------------
+#
+# The catalog crate's load_trust_root() only requires the file to:
+#   (a) match the declared sha256, and
+#   (b) parse as pkg_tuf::Root (no signature envelope checked).
+# Empty keys/roles maps are accepted. The expiry is set far enough
+# out to outlast the bring-up window.
+
+trust_root_body='{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}'
+atomic_write "$trust_root_body" "$TRUST/stage-dev.root.json"
+
+trust_sha="$(sha256sum "$TRUST/stage-dev.root.json" | cut -d' ' -f1)"
+
+# --- 3. catalog.toml -------------------------------------------------
+
+generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+catalog_body="[catalog]
+name = \"urlinux-dev\"
+schema = 1
+revision = 1
+generated_at = \"$generated_at\"
+arches = [\"x86_64\"]
+
+[catalog.signing]
+owner_key_fingerprint = \"ed25519:$owner_pub_hex\"
+
+[[stage_repo]]
+name = \"stage-dev\"
+tuf_root_path = \"trust-roots/stage-dev.root.json\"
+tuf_root_sha256 = \"$trust_sha\"
+
+[[recipe_registry]]
+name = \"dev\"
+git_url = \"file://$RECIPES\"
+ref = \"refs/heads/main\"
+shape = \"local\"
+publishes_to = \"stage-dev\"
+stage_max = \"stage2\"
+"
+atomic_write "$catalog_body" "$CATALOG/catalog.toml"
+
+# --- 4. catalog.toml.sig (detached Ed25519 over catalog.toml bytes) --
+#
+# pkg-sign's wire format is hex-encoded raw 64-byte Ed25519 signature.
+
+sig_bin="$(mktemp)"
+openssl pkeyutl -sign -inkey "$KEYS/owner-dev.pem" -rawin -in "$CATALOG/catalog.toml" -out "$sig_bin"
+sig_hex="$(xxd -p -c 0 "$sig_bin")"
+rm -f "$sig_bin"
+atomic_write "$sig_hex"$'\n' "$CATALOG/catalog.toml.sig"
+
+# --- 5. dev recipe registry manifest --------------------------------
+#
+# Tracked (lives in git). Empty recipe list for now; recipes land
+# one at a time as bring-up progresses.
+
+registry_body='[registry]
+name = "urlinux-dev"
+description = "Dev recipe registry (scaffold)"
+stage_max = "stage2"
+'
+if [ ! -f "$RECIPES/registry.toml" ]; then
+    atomic_write "$registry_body" "$RECIPES/registry.toml"
+fi
+
+# --- 6. dispatch.toml ------------------------------------------------
+#
+# Current daemon (pre-MVP) uses inline `[[registries]]` and
+# `[[stage_repos]]` blocks. Catalog-driven config (a single
+# `[catalog]` pointer) is the post-MVP migration; until that lands,
+# this file mirrors the catalog/* by hand.
+
+dispatch_body="# Dev dispatcher config. Regenerated on each ./data/setup.sh run.
+# Absolute paths are derived from this tree's location.
+
+socket_path = \"$STATE/api.sock\"
+state_dir   = \"$STATE\"
+worker_mode = \"subprocess\"
+# Empty dev registry has no fetchable sources, so the worker can't
+# actually run the real autobuilder pipeline yet; skip it. Flip to
+# true once at least one recipe with reachable sources lands under
+# data/recipes/dev/recipes/.
+worker_run_pipeline = false
+# PASETO v4 public token-verification key. The matching secret stays
+# offline; daemon only verifies.
+auth_verify_key_hex = \"$auth_pub_hex\"
+
+[[registries]]
+name = \"dev\"
+git_url = \"file://$RECIPES\"
+local_path = \"$RECIPES\"
+default_stage_repo = \"stage-dev\"
+default_mode = \"release\"
+
+[[stage_repos]]
+name = \"stage-dev\"
+root = \"$REPO\"
+trust_root_path = \"$TRUST/stage-dev.root.json\"
+signing_key_seed_hex = \"$stage_seed_hex\"
+"
+atomic_write "$dispatch_body" "$CONFIG/dispatch.toml"
+chmod 600 "$CONFIG/dispatch.toml"
+
+# --- 7. validate the daemon accepts the generated config -------------
+
+DISPATCH_BIN="$(cd "$DATA_ROOT/.." && pwd)/target/debug/dispatch"
+if [ -x "$DISPATCH_BIN" ]; then
+    if "$DISPATCH_BIN" check-config "$CONFIG/dispatch.toml" >/dev/null 2>&1; then
+        config_check="ok"
+    else
+        config_check="FAILED -- rerun manually: $DISPATCH_BIN check-config $CONFIG/dispatch.toml"
+    fi
+else
+    config_check="skipped (build dispatcher first: cargo build -p dispatcher)"
+fi
+
+# --- summary ---------------------------------------------------------
+
+cat <<EOF
+
+data tree initialized at: $DATA_ROOT
+  owner fingerprint:      ed25519:$owner_pub_hex
+  stage signing pubkey:   ed25519:$stage_pub_hex
+  auth verify pubkey:     ed25519:$auth_pub_hex
+  stage-dev trust root:   sha256:$trust_sha
+
+  dispatch check-config:  $config_check
+
+next steps once a recipe lands under data/recipes/dev/recipes/:
+  - flip worker_run_pipeline = true in $CONFIG/dispatch.toml
+  - cargo run -p dispatcher --bin dispatch -- serve \\
+        --config $CONFIG/dispatch.toml
+EOF

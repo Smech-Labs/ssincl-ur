@@ -1,0 +1,4 @@
+[registry]
+name = "urlinux-dev"
+description = "Dev recipe registry (scaffold)"
+stage_max = "stage2"
