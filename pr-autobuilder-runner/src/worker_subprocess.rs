@@ -75,6 +75,24 @@ impl SubprocessWorkerHarness {
         )
     }
 
+    /// Daemon constructor: spawns `<exe> worker --job <id> --config
+    /// <config_path>`. The worker re-reads the daemon's config to
+    /// find registries + stage repos.
+    pub fn for_daemon(exe: PathBuf, config_path: PathBuf, state_dir: PathBuf) -> Self {
+        SubprocessWorkerHarness::with_command_builder(
+            move |job_id| {
+                let mut cmd = Command::new(&exe);
+                cmd.arg("worker")
+                    .arg("--job")
+                    .arg(job_id.as_str())
+                    .arg("--config")
+                    .arg(&config_path);
+                cmd
+            },
+            state_dir,
+        )
+    }
+
     /// Custom-command constructor: tests inject a closure that
     /// returns any [`Command`]. Useful for `/bin/true` /
     /// `/bin/false` / `/bin/sleep`-style harness tests that don't

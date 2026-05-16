@@ -39,6 +39,7 @@ mod signing_hot;
 mod state;
 mod state_sqlite;
 mod worker;
+mod worker_pipeline;
 mod worker_subprocess;
 
 pub use api::{ApiErr, AppState, routes};
@@ -58,6 +59,7 @@ pub use state::{AuditEntry, JobFilter, RunRecord, StateStore};
 pub use state_sqlite::SqliteStateStore;
 pub use executor::LayerExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
+pub use worker_pipeline::{DemoWorkerArgs, data_blob_path, pkg_meta_path, run_demo_worker};
 pub use worker_subprocess::SubprocessWorkerHarness;
 
 // Re-export wire types so consumers of this crate's lib API can speak

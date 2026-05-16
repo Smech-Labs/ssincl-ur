@@ -1,0 +1,327 @@
+//! Integration tests for [`run_demo_worker`]. Builds a tempdir
+//! containing a TOML config, a fixture recipe registry, an empty
+//! state directory + initialised SQLite store with one run + one
+//! job, then drives `run_demo_worker` and asserts the synthetic
+//! artifact appears at the right on-disk path.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pr_autobuilder_runner::{
+    ArtifactRef, BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobState, RecipeName,
+    RegistryConfig, RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
+    StageRepoName, StateStore, Trigger, WorkerMode, data_blob_path, pkg_meta_path,
+    run_demo_worker,
+};
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn write(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+}
+
+fn write_registry(root: &Path) {
+    write(
+        &root.join("registry.toml"),
+        &format!(
+            r#"[registry]
+name = "test"
+seed = "bootstrap-assets@stub"
+
+[[recipe]]
+name = "m4"
+path = "recipes/m4"
+version = "1.4.21"
+sha256 = "{SHA}"
+"#
+        ),
+    );
+    let dir = root.join("recipes").join("m4");
+    write(
+        &dir.join("sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
+"#
+        ),
+    );
+    write(
+        &dir.join("overrides.toml"),
+        r#"[build_deps]
+needed = []
+
+[stage]
+min = "stage0"
+"#,
+    );
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    config_path: PathBuf,
+    stage_repo_root: PathBuf,
+    state: Arc<SqliteStateStore>,
+}
+
+fn build_fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+
+    let stage_repo_root = tmp.path().join("stage").join("test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+
+    Fixture {
+        _tmp: tmp,
+        config_path,
+        stage_repo_root,
+        state,
+    }
+}
+
+fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str) {
+    let run = Run {
+        id: RunId::from(run_id),
+        trigger: Trigger::Manual {
+            operator: "tester".into(),
+        },
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("test"),
+        started_at: "2026-05-16T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+    };
+    state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from(job_id),
+        run_id: run.id.clone(),
+        recipe: RecipeName::from(recipe),
+        layer: 0,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+    };
+    state.create_job(&job).unwrap();
+}
+
+#[test]
+fn demo_worker_publishes_synthetic_artifact() {
+    let fx = build_fixture();
+    seed_run_and_job(&fx.state, "R1", "J1", "m4");
+
+    run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect("worker");
+
+    // The synthesised payload for m4-1.4.21 is deterministic.
+    use sha2::{Digest, Sha256};
+    let payload = b"urlinux-demo-build:m4/1.4.21\n";
+    let mut h = Sha256::new();
+    h.update(payload);
+    let expected_sha = hex::encode(h.finalize());
+
+    let data = data_blob_path(&fx.stage_repo_root, &expected_sha);
+    assert!(data.exists(), "data blob missing at {data:?}");
+    assert_eq!(fs::read(&data).unwrap(), payload);
+
+    let artifact = ArtifactRef {
+        name: "m4".into(),
+        subpkg: "main".into(),
+        version: "1.4.21".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        sha256: expected_sha.clone(),
+    };
+    let meta = pkg_meta_path(&fx.stage_repo_root, &artifact);
+    assert!(meta.exists(), "pkg-meta missing at {meta:?}");
+
+    let manifest_text = fs::read_to_string(&meta).unwrap();
+    assert!(manifest_text.contains("name        = \"m4\""), "{manifest_text}");
+    assert!(manifest_text.contains("version     = \"1.4.21\""), "{manifest_text}");
+    assert!(manifest_text.contains(&expected_sha), "{manifest_text}");
+}
+
+#[test]
+fn demo_worker_unknown_job_errors() {
+    let fx = build_fixture();
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "nope".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect_err("not found");
+    assert!(matches!(&err, Error::JobNotFound(s) if s == "nope"), "{err:?}");
+}
+
+#[test]
+fn demo_worker_unknown_recipe_in_registry_errors() {
+    let fx = build_fixture();
+    // Seed a job whose recipe is not in the registry.
+    seed_run_and_job(&fx.state, "R1", "J1", "ghost-recipe");
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect_err("recipe missing");
+    assert!(
+        matches!(&err, Error::Publish { message } if message.contains("ghost-recipe")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn demo_worker_unknown_stage_repo_errors() {
+    let fx = build_fixture();
+    // Seed a run pointing at an unknown stage repo.
+    let run = Run {
+        id: RunId::from("R1"),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "d".into(),
+        stage_repo: StageRepoName::from("missing"),
+        started_at: "t".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+    };
+    fx.state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from("J1"),
+        run_id: RunId::from("R1"),
+        recipe: RecipeName::from("m4"),
+        layer: 0,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+    };
+    fx.state.create_job(&job).unwrap();
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect_err("unknown stage repo");
+    assert!(
+        matches!(&err, Error::StageRepoUnknown(s) if s == "missing"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn demo_worker_idempotent_on_repeated_run() {
+    let fx = build_fixture();
+    seed_run_and_job(&fx.state, "R1", "J1", "m4");
+
+    let args = DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: fx.config_path.clone(),
+    };
+    run_demo_worker(args.clone()).expect("first run");
+    // Second run with same inputs is idempotent: synthesised bytes
+    // are deterministic, so the publisher sees an already-present
+    // pkg-meta with matching content -> committed (idempotent).
+    run_demo_worker(args).expect("second run idempotent");
+}
+
+#[test]
+fn demo_worker_unknown_registry_errors() {
+    let fx = build_fixture();
+    // Seed a run whose registry name isn't in config.
+    let run = Run {
+        id: RunId::from("R1"),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from("ghost-registry"),
+        registry_sha: "d".into(),
+        stage_repo: StageRepoName::from("test"),
+        started_at: "t".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+    };
+    fx.state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from("J1"),
+        run_id: RunId::from("R1"),
+        recipe: RecipeName::from("m4"),
+        layer: 0,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+    };
+    fx.state.create_job(&job).unwrap();
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect_err("unknown registry");
+    assert!(
+        matches!(&err, Error::RegistryUnknown(s) if s == "ghost-registry"),
+        "{err:?}"
+    );
+}

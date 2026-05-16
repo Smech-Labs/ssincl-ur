@@ -1,99 +1,110 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 91
+progress_pct = 94
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (closing): three loose ends closed in one chunk.
-POST /registries/{name}/refresh, UDS bind (axum 0.8 upgrade),
-and worker-mode config wiring.
+2026-05-16 (latest): demo worker pipeline landed end-to-end.
 
-#3 POST /api/v1/registries/{name}/refresh:
+A subprocess worker now runs through the real publish chain. v0
+synthesises a deterministic payload + minimal pkg-meta TOML from
+recipe metadata and hands it to FilesystemPublisher; the artifact
+appears in the configured stage repo on disk. The full pipeline
+(sources fetch from sources.toml URLs, pkg-sandbox setup,
+autobuilder-core phase runner, reproducibility gate, classify,
+license discovery, real pkg-format manifest, real SigningService
+signing) lands in follow-up chunks without changing this scaffold.
 
-  - role = Operator + scope-must-match-target-registry.
-  - 401 / 403 / 404 paths covered.
-  - Success path calls autobuilder_deps::load on the registry's
-    local_path and returns 202 if it parses. v0 has no in-memory
-    cache to invalidate; the endpoint is effectively a parse-
-    health check until caching lands.
+worker_pipeline.rs:
 
-#4 UDS bind:
+  - run_demo_worker(DemoWorkerArgs { job_id, config_path }):
+      load config -> open SqliteStateStore -> get job + run ->
+      look up registry by run.registry -> load registry via
+      autobuilder_deps::load -> find recipe -> synthesise
+      deterministic (artifact, manifest_bytes, payload_bytes)
+      from recipe name+version -> run a trivial v0 reproducibility
+      gate (synthesise twice, byte-compare) -> build
+      FilesystemPublisher from config.stage_repos -> publish_layer
+      with one PublishItem -> return Ok.
+  - synthesize_artifact(name, version) deterministic:
+      payload = format!("urlinux-demo-build:{name}/{version}\\n")
+      sha256 = sha256_hex(payload)
+      manifest = inline TOML with [package], [payload], [demo]
+                 sections (publisher byte-stores; no schema check
+                 at the runner level).
+  - data_blob_path(root, sha) and pkg_meta_path(root, artifact)
+    re-exported as helpers; tests use them to assert on-disk
+    layout without re-implementing shard math.
 
-  - axum 0.7 hardcoded TcpListener in axum::serve; UDS support
-    arrived in axum 0.8. Upgraded the dep from 0.7 to 0.8.
-  - Route path syntax change: `:id` -> `{id}` (axum 0.8 panics at
-    Router build time on the old syntax). Five route patterns
-    updated.
-  - Daemon::run_async now binds tokio::net::UnixListener at
-    config.socket_path. Parent directory is created if missing.
-    Stale socket files (e.g., from a crashed daemon) are
-    unlinked before bind; the socket is also best-effort
-    unlinked on graceful shutdown so a clean restart doesn't
-    see a stale file.
-  - tokio: added "io-util" feature for AsyncReadExt /
-    AsyncWriteExt used in the UDS integration tests.
-  - tests/daemon_uds.rs (3 cases, new file, #[cfg(unix)]):
-      - daemon_creates_socket_file_at_configured_path: spawns
-        run_async on a task, waits up to 2s for the path to
-        appear, asserts file_type().is_socket().
-      - daemon_replaces_stale_socket_file: pre-populates the
-        socket path with a regular file; daemon replaces with a
-        real socket.
-      - daemon_uds_serves_http_requests: connects UnixStream,
-        writes a raw HTTP/1.1 GET, expects 401 Unauthorized
-        (proves the daemon speaks HTTP over the socket).
+Daemon::from_config(config, config_path: Option<PathBuf>):
 
-#5 worker-mode config wiring:
+  - New second arg threads the on-disk config path through.
+  - WorkerMode::Subprocess now requires Some(path); rejects with
+    Error::ConfigInvalid if None.
+  - Tests + Noop mode pass None.
+  - main.rs's serve and check-config pass Some(actual path).
 
-  - New enum WorkerMode { Noop, Subprocess } with serde("lowercase")
-    rename. Default = Noop until the full worker build pipeline
-    lands (the SubprocessWorkerHarness spawns the runner binary's
-    v0 worker subcommand body, which just logs and exits 0 --
-    not a real build).
-  - Config gained a worker_mode field (#[serde(default)]) so
-    existing TOML configs without the field continue to parse.
-  - Daemon::from_config branches on config.worker_mode:
-      Noop       -> Arc<NoopWorkerHarness> (default; tests).
-      Subprocess -> Arc<SubprocessWorkerHarness::new(current_exe,
-                       state_dir)>.
-  - tests/smoke.rs's sample_config() and tests/daemon_uds.rs's
-    sample_config() both pin worker_mode = Noop so the test path
-    doesn't accidentally spawn the binary.
+SubprocessWorkerHarness::for_daemon(exe, config_path, state_dir):
 
-axum 0.8 transitive deps: axum-core 0.5, matchit 0.8, hyper 1.9,
-hyper-util 0.1, tokio-util 0.7. tokio bumped to 1.52 to satisfy
-io-util's surface.
+  - New constructor that spawns `<exe> worker --job <id>
+    --config <config_path>`. The old `new(exe, state_dir)`
+    constructor stays for tests that don't need --config.
+
+main.rs worker subcommand:
+
+  - Parses --job + --config; dispatches to run_demo_worker.
+  - Backward compatibility test (old worker_subcommand_runs_
+    against_current_exe) replaced with worker_subcommand_rejects_
+    missing_config_arg: verifies the binary correctly errors with
+    a useful message when --config is absent.
 
 Test additions:
 
-  - tests/api.rs (+4 cases): refresh_without_auth_returns_401;
-    refresh_with_viewer_returns_403;
-    refresh_unknown_registry_returns_404;
-    refresh_with_operator_returns_202.
-  - tests/daemon_uds.rs (3 cases, new file).
+  - tests/worker_pipeline.rs (6 cases, new file):
+      - demo_worker_publishes_synthetic_artifact: end-to-end;
+        assert pkg-meta and data-blob on disk with the right
+        content; sha256 of the synthesised payload precomputed.
+      - demo_worker_unknown_job_errors -> JobNotFound.
+      - demo_worker_unknown_recipe_in_registry_errors -> Publish.
+      - demo_worker_unknown_stage_repo_errors -> StageRepoUnknown.
+      - demo_worker_unknown_registry_errors -> RegistryUnknown.
+      - demo_worker_idempotent_on_repeated_run: two runs with the
+        same inputs both succeed (publisher's same-content
+        idempotency).
+  - tests/worker_subprocess.rs: old test renamed +
+    re-shaped (worker_subcommand_rejects_missing_config_arg).
+  - Inline (#[cfg(test)] mod tests in worker_pipeline.rs):
+    synthesize_is_deterministic, differs_across_recipes,
+    data_blob_path_uses_sha_shards (3 cases).
 
-Test totals: lib (13) + smoke (13) + state_sqlite (38) +
+Test totals: lib (16) + smoke (13) + state_sqlite (38) +
 scheduler (11) + executor (9) + auth_paseto (18) + api (30) +
 signing_hot (15) + event_bus (7) + publisher_fs (13) +
-worker_subprocess (12) + daemon_uds (3) = 182 cases.
+worker_subprocess (12) + daemon_uds (3) + worker_pipeline (6)
+= 191 cases.
 
-Progress 88% -> 91%. Phase still implementing. The runner now
-ticks every box from docs/components/pr-autobuilder-runner.md's
-v0 surface except the full worker build pipeline (sources,
-sandbox, autobuilder-core invocation, repro gate). All
-endpoints from autobuilder-pipeline.md's design table are
-wired and tested; the daemon binds the spec-required UDS;
-worker-mode config is in place for the eventual subprocess
-flip.
+Progress 91% -> 94%. Phase still implementing. All six trait
+slots have real impls and the demo end-to-end works
+(synthetic artifacts appear in the stage repo when the daemon
+is configured with worker_mode = subprocess). The full real
+build pipeline is the remaining major piece.
 
-Remaining implementing-phase chunks:
+Remaining implementing-phase chunks (revisable):
 
-  - Full worker build pipeline (medium-large; the load-bearing
-    final piece).
+  - Full real worker pipeline: sources fetch from sources.toml
+    URLs (verify sha256), pkg-sandbox setup for the build root,
+    autobuilder-core phase runner invocation, real
+    reproducibility gate (build twice with diffoscope-shaped
+    comparison), classify subpackages, license discovery, real
+    pkg-format canonical-bytes manifest, real SigningService
+    signing per the design's signing-service-not-the-worker
+    boundary.
   - pkg-tuf metadata roll-forward in FilesystemPublisher.
-  - GET /api/v1/jobs/{id}/log + a LogEvent producer.
-  - When the worker pipeline is real, flip Default for
-    WorkerMode to Subprocess.
+  - GET /api/v1/jobs/{id}/log + a LogEvent producer (the
+    worker subprocess captures stdout to the per-job log file
+    already; need a schema + replay endpoint).
+  - When the full pipeline is real, flip WorkerMode default to
+    Subprocess.
 """
 
 [blockers]

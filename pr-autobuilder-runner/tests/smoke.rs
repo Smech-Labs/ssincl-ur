@@ -18,7 +18,7 @@ fn daemon_from_config_builds_against_tempdir() {
     let mut cfg = sample_config();
     cfg.state_dir = dir.path().to_path_buf();
     cfg.auth_verify_key_hex = "ab".repeat(32); // any valid hex+length
-    let daemon = Daemon::from_config(cfg).expect("from_config");
+    let daemon = Daemon::from_config(cfg, None).expect("from_config");
     let _ = daemon.app_state();
 }
 
@@ -26,7 +26,7 @@ fn daemon_from_config_builds_against_tempdir() {
 fn daemon_from_config_rejects_missing_state_dir() {
     let mut cfg = sample_config();
     cfg.state_dir = PathBuf::from("/definitely/not/a/real/path/here");
-    let err = Daemon::from_config(cfg).expect_err("missing state_dir");
+    let err = Daemon::from_config(cfg, None).expect_err("missing state_dir");
     assert!(matches!(err, Error::ConfigInvalid { .. }));
 }
 
@@ -36,7 +36,7 @@ fn daemon_from_config_rejects_invalid_auth_key() {
     let mut cfg = sample_config();
     cfg.state_dir = dir.path().to_path_buf();
     cfg.auth_verify_key_hex = "not-hex".into();
-    let err = Daemon::from_config(cfg).expect_err("invalid key");
+    let err = Daemon::from_config(cfg, None).expect_err("invalid key");
     assert!(matches!(err, Error::ConfigInvalid { .. }));
 }
 

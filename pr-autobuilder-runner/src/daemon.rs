@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::UnixListener;
@@ -46,8 +47,15 @@ impl Daemon {
     /// SQLite state store under `config.state_dir` (the directory is
     /// expected to exist), the PASETO verifier from the config's hex
     /// key, a [`LocalScheduler`] over the configured registries, and
-    /// a [`LayerExecutor`] wired to a [`NoopWorkerHarness`].
-    pub fn from_config(config: Config) -> Result<Daemon, Error> {
+    /// a [`LayerExecutor`] wired to either a [`NoopWorkerHarness`] or
+    /// a [`SubprocessWorkerHarness`] depending on
+    /// [`Config::worker_mode`].
+    ///
+    /// `config_path` is the on-disk path the daemon's config was
+    /// loaded from. Required only when `worker_mode = Subprocess`
+    /// (the worker subcommand re-reads the config); `None` is fine
+    /// for `Noop` mode (tests, dev mode).
+    pub fn from_config(config: Config, config_path: Option<PathBuf>) -> Result<Daemon, Error> {
         if !config.state_dir.is_dir() {
             return Err(Error::ConfigInvalid {
                 message: format!(
@@ -72,7 +80,16 @@ impl Daemon {
                 let exe = std::env::current_exe().map_err(|e| Error::ConfigInvalid {
                     message: format!("current_exe: {e}"),
                 })?;
-                Arc::new(SubprocessWorkerHarness::new(exe, config.state_dir.clone()))
+                let cfg_path = config_path.clone().ok_or_else(|| Error::ConfigInvalid {
+                    message: "worker_mode = subprocess requires a config_path \
+                              so workers can re-read registries and stage repos"
+                        .into(),
+                })?;
+                Arc::new(SubprocessWorkerHarness::for_daemon(
+                    exe,
+                    cfg_path,
+                    config.state_dir.clone(),
+                ))
             }
         };
         let executor = Arc::new(LayerExecutor::new(store.clone(), harness, bus.clone()));

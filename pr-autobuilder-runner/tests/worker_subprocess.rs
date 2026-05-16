@@ -186,17 +186,16 @@ fn log_path_for_uses_state_dir_subpath() {
 }
 
 #[test]
-fn worker_subcommand_runs_against_current_exe() {
+fn worker_subcommand_rejects_missing_config_arg() {
     // End-to-end style: invoke the runner's own binary in worker
-    // mode. The v0 worker body just logs and exits 0; the supervisor
-    // path captures the log and observes the Ok exit.
+    // mode WITHOUT --config. The v0 worker body requires --config,
+    // so the subprocess must exit non-zero. We verify the
+    // supervisor sees the failure correctly and that the binary's
+    // error message is captured to the log.
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(_) => return, // skip if not available
+        Err(_) => return,
     };
-    // The integration test binary IS the current_exe, not the runner.
-    // We need the actual runner binary. cargo puts it next to the
-    // test binary in the deps dir's parent.
     let runner_bin = exe
         .parent()
         .and_then(|p| p.parent())
@@ -205,8 +204,6 @@ fn worker_subcommand_runs_against_current_exe() {
         return;
     };
     if !runner_bin.exists() {
-        // Test runs sometimes don't include the bin (e.g., --tests
-        // without --all-targets). Skip rather than fail.
         return;
     }
 
@@ -215,11 +212,14 @@ fn worker_subcommand_runs_against_current_exe() {
     let job_id = JobId::from("01J-real");
     let handle = h.spawn(&job_id).expect("spawn");
     let exit = h.wait(handle).expect("wait");
-    assert_eq!(exit, WorkerExit::Ok);
+    match exit {
+        WorkerExit::Failed { exit_code } => assert_eq!(exit_code, 1),
+        other => panic!("expected Failed{{exit_code: 1}}; got {other:?}"),
+    }
 
     let log = std::fs::read_to_string(h.log_path_for(&job_id)).unwrap();
     assert!(
-        log.contains("job_id=01J-real"),
-        "expected the v0 worker body to log job_id; got: {log}"
+        log.contains("--config"),
+        "expected error mentioning --config; got: {log}"
     );
 }

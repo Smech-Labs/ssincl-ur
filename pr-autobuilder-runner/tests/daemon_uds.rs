@@ -57,7 +57,7 @@ async fn daemon_creates_socket_file_at_configured_path() {
     let socket_path = tmp.path().join("api.sock");
     let cfg = sample_config(state_dir, socket_path.clone());
 
-    let daemon = Daemon::from_config(cfg).unwrap();
+    let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
     let appeared = wait_for_path(&socket_path, 2000).await;
@@ -84,7 +84,7 @@ async fn daemon_replaces_stale_socket_file() {
     assert!(socket_path.exists());
 
     let cfg = sample_config(state_dir, socket_path.clone());
-    let daemon = Daemon::from_config(cfg).unwrap();
+    let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
     // Wait for the daemon to replace the stale file with a real
@@ -115,7 +115,7 @@ async fn daemon_uds_serves_http_requests() {
     let socket_path = tmp.path().join("api.sock");
     let cfg = sample_config(state_dir, socket_path.clone());
 
-    let daemon = Daemon::from_config(cfg).unwrap();
+    let daemon = Daemon::from_config(cfg, None).unwrap();
     let handle = tokio::spawn(daemon.run_async());
 
     // Wait for bind.
