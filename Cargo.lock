@@ -1706,6 +1706,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "http-body-util",
+ "pkg-format",
  "pkg-sign",
  "pkg-tuf",
  "rusqlite",

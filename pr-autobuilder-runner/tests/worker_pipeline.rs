@@ -101,7 +101,10 @@ fn build_fixture() -> Fixture {
             root: stage_repo_root.clone(),
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
-        signing_key_seed_hex: None,
+            // Default the fixture to a real signing key so the worker
+            // emits a real pkg-format manifest. Individual tests that
+            // need the no-key path build their own Config inline.
+            signing_key_seed_hex: Some("33".repeat(32)),
         }],
     };
     let config_path = tmp.path().join("runner.toml");
@@ -152,7 +155,7 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
 }
 
 #[test]
-fn demo_worker_publishes_synthetic_artifact() {
+fn demo_worker_publishes_pkg_format_manifest() {
     let fx = build_fixture();
     seed_run_and_job(&fx.state, "R1", "J1", "m4");
 
@@ -162,14 +165,16 @@ fn demo_worker_publishes_synthetic_artifact() {
     })
     .expect("worker");
 
-    // The synthesised payload for m4-1.4.21 is deterministic.
-    use sha2::{Digest, Sha256};
+    // Payload bytes are unchanged (still synthesised) but on-disk
+    // shape is now content-addressed via the manifest's payload.sha256
+    // not a fixed string.
     let payload = b"urlinux-demo-build:m4/1.4.21\n";
+    use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(payload);
-    let expected_sha = hex::encode(h.finalize());
+    let expected_payload_sha = hex::encode(h.finalize());
 
-    let data = data_blob_path(&fx.stage_repo_root, &expected_sha);
+    let data = data_blob_path(&fx.stage_repo_root, &expected_payload_sha);
     assert!(data.exists(), "data blob missing at {data:?}");
     assert_eq!(fs::read(&data).unwrap(), payload);
 
@@ -179,15 +184,72 @@ fn demo_worker_publishes_synthetic_artifact() {
         version: "1.4.21".into(),
         release: 1,
         arch: "x86_64".into(),
-        sha256: expected_sha.clone(),
+        sha256: expected_payload_sha.clone(),
     };
-    let meta = pkg_meta_path(&fx.stage_repo_root, &artifact);
-    assert!(meta.exists(), "pkg-meta missing at {meta:?}");
+    let meta_path = pkg_meta_path(&fx.stage_repo_root, &artifact);
+    assert!(meta_path.exists(), "pkg-meta missing at {meta_path:?}");
 
-    let manifest_text = fs::read_to_string(&meta).unwrap();
-    assert!(manifest_text.contains("name        = \"m4\""), "{manifest_text}");
-    assert!(manifest_text.contains("version     = \"1.4.21\""), "{manifest_text}");
-    assert!(manifest_text.contains(&expected_sha), "{manifest_text}");
+    // pkg-format::parse round-trips the manifest cleanly.
+    let manifest_bytes = fs::read(&meta_path).unwrap();
+    let manifest = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
+    assert_eq!(manifest.package.name, "m4");
+    assert_eq!(manifest.package.subpkg, "main");
+    assert_eq!(manifest.package.version, "1.4.21");
+    assert_eq!(manifest.package.release, 1);
+    assert_eq!(manifest.package.arch, "x86_64");
+    assert_eq!(manifest.payload.sha256, expected_payload_sha);
+    assert_eq!(manifest.payload.size, payload.len() as u64);
+    assert_eq!(manifest.payload.algorithm, "tar.zst");
+
+    // Signature verifies against its embedded public key.
+    let pubkey = pkg_sign::decode_pubkey(&manifest.signature.public_key).unwrap();
+    let sig = pkg_sign::Signature::from_hex(&manifest.signature.value).unwrap();
+    pkg_sign::verify(&pubkey, &manifest, &sig).expect("signature verifies");
+}
+
+#[test]
+fn demo_worker_rejects_missing_signing_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: None, // <-- the test condition
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    seed_run_and_job(&state, "R1", "J1", "m4");
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path,
+    })
+    .expect_err("missing signing key");
+    assert!(matches!(&err, Error::ConfigInvalid { message } if message.contains("signing_key_seed_hex")), "{err:?}");
 }
 
 #[test]

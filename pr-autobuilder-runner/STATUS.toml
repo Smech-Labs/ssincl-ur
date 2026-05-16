@@ -4,99 +4,99 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (close-out polish): audit hookup + /log live-tail
-opt-in + component doc sync.
+2026-05-16 (cross-component, first step): pkg-format manifests +
+pkg-sign signing.
 
-#1 Audit logging hookup (src/api.rs):
+The first cross-component cut into the worker pipeline. The demo
+worker now emits a real pkg_format::Manifest signed via
+pkg_sign::sign instead of a hand-rolled TOML stub. Per-crate dep
+on pkg-format added.
 
-  Three privileged handlers now call audit_action on success:
-    - POST /api/v1/jobs           action="dispatch"
-                                  target="registry/<name>"
-    - DELETE /api/v1/jobs/{id}    action="cancel"
-                                  target="run/<run_id>"
-    - POST /api/v1/registries/{name}/refresh
-                                  action="registry-refresh"
-                                  target="registry/<name>"
+What's real now:
+  - Manifest structure: pkg_format::Manifest with PackageHeader,
+    PayloadRef, Deps, MultiInstallable, Drops, License, files,
+    Signature. Round-trips via pkg_format::parse + pkg_format
+    ::canonical_bytes.
+  - Manifest signing: pkg_sign::sign(privkey, &manifest)
+    internally clears signature.value, computes canonical bytes,
+    signs Ed25519. The worker writes the resulting signature back
+    into manifest.signature.value before serialising.
+  - Tests verify the signature via pkg_sign::verify(pubkey,
+    &parsed, &sig) against the public key embedded in the
+    manifest's signature block.
 
-  audit_action wraps SqliteStateStore::audit_append:
-    - subject = claims.sub
-    - token_claims_hash = sha256(claims.sub + ":" + claims.iat)
-      truncated to 16 hex chars (stable per minted token; no
-      bearer-string leak)
-    - ts = now_rfc3339()
+What's still synthesised in the worker:
+  - Payload bytes (same "urlinux-demo-build:<name>/<ver>" stand-in
+    as before). Real sources fetch is the next chunk.
+  - Deps (empty -- no real build, no real Requires/Provides).
+  - Drops (empty).
+  - License (placeholder "0BSD"). Real license discovery via
+    autobuilder-license is a later chunk.
+  - Files (empty -- no real install tree).
 
-  Failures of audit_append are eprintln'd but do NOT fail the
-  request: the privileged action already succeeded at the audit
-  call site; a dropped audit row is preferable to a 500 on a
-  successful dispatch. Documented in the helper.
+build_manifest_and_payload now REQUIRES the stage repo's
+signing_key_seed_hex to be set. Passing through the worker
+without a signing key returns Error::ConfigInvalid. Test fixtures
+default to a real key; one regression test pins the no-key
+rejection.
 
-  Tests (+5 in tests/api.rs):
-    - submit_job_appends_audit_entry
-    - cancel_job_appends_audit_entry
-    - refresh_appends_audit_entry
-    - failed_dispatch_does_not_audit (unknown registry -> 404,
-      no audit row)
-    - audit_token_claims_hash_is_stable_per_token (two
-      dispatches from same token -> same hash)
+This is the first chunk of cross-component work since the
+maintainer explicitly approved that lane. Touched crates beyond
+the runner: pkg-format (added as a path dep + consumed via parse
++ canonical_bytes; first runner-side consumer of its full
+Manifest shape).
 
-#3 /log live-tail opt-in:
+Tests added/updated:
 
-  The earlier live-tail SSE implementation made the stream
-  effectively infinite, which broke tower::ServiceExt::oneshot
-  body-collect in tests. Flipped the live-tail flag to opt-in:
+  - tests/worker_pipeline.rs:
+      - demo_worker_publishes_pkg_format_manifest (rewritten from
+        the previous synthetic-TOML assertion): parses via
+        pkg_format::parse, checks every PackageHeader field,
+        payload sha + size + algorithm, signature verifies via
+        pkg_sign::verify against the embedded public key.
+      - demo_worker_rejects_missing_signing_key (new):
+        worker errors ConfigInvalid when stage_repo has no
+        signing_key_seed_hex.
+      - build_fixture defaults signing_key_seed_hex = Some
+        ("33" repeated 32 times) so the rest of the suite hits
+        the signed-manifest path by default.
 
-    - default behavior: replay-only; stream closes when the
-      snapshot is exhausted; safe for one-shot consumers.
-    - ?live=true: full live tail via 200ms file-poll; stream
-      stays open until the client disconnects.
+  - src/worker_pipeline.rs inline tests:
+      - build_is_deterministic (canonical_bytes + Ed25519 are
+        deterministic; two builds yield identical bytes).
+      - build_differs_across_recipes.
+      - build_rejects_missing_signing_key -> ConfigInvalid.
+      - build_rejects_bad_seed_hex -> ConfigInvalid.
+      - manifest_parses_via_pkg_format (every PackageHeader
+        field + payload algorithm; files empty).
+      - manifest_signature_verifies (pkg_sign::verify).
 
-  /events stays default-live (the broadcast channel has natural
-  termination; oneshot tests for /events all work). /log is
-  file-backed and the polling task has no natural termination,
-  hence the opt-in.
+Remaining for implementing -> mvp (in rough order):
 
-  Both paths share the same Sse<...> return type via a single
-  ReceiverStream chained after the replay -- in replay-only
-  mode, the channel's tx side is dropped before spawn, so the
-  receiver closes immediately and the chain terminates after
-  replay. No conditional return shape.
+  - Sources fetch via sources.toml URLs (HTTP + sha256 verify +
+    archive extract). Touches: new HTTP dep, archive deps. The
+    payload becomes a real tarball; manifest.payload.* numbers
+    come from the fetched bytes.
+  - pkg-sandbox setup for the build root. Touches: pkg-sandbox,
+    pkg-resolve (closure), compose-fhs (buildroot materialise).
+  - autobuilder-core phase runner invocation. Touches:
+    autobuilder-core, all probes.
+  - Real reproducibility gate (two builds, byte-compare via the
+    existing publisher path-immutability invariant).
+  - autobuilder-classify subpackages + autobuilder-license
+    discovery. Touches: autobuilder-classify, autobuilder-license.
+  - [[files]] entries from real install tree.
+  - Flip WorkerMode default to Subprocess.
 
-  No new tests needed -- existing replay tests work unchanged
-  with the default replay-only behavior. Live-tail's mechanism
-  is unit-tested via next_complete_lines.
+Each is a focused cross-component chunk landing behind the same
+shape as today's worker_pipeline.rs::build_manifest_and_payload.
+The signing path is now in place and stays put.
 
-Doc sync (docs/components/pr-autobuilder-runner.md):
-
-  - Status: "Not started" -> "Implementing (~99%)".
-  - New "Status snapshot" section near the top: lists the six
-    trait slots' shipped impls, the API surface, audit log,
-    demo worker, config shape; explicitly enumerates what's
-    deferred to MVP (full real worker pipeline, multi-key
-    TUF root, inotify live-tail, WorkerMode default flip).
-  - CLI surface: worker subcommand now documents `--config
-    <path>` (required) instead of the old `--state-dir`.
-  - Acceptance criteria checkboxes flipped: serve up + every
-    endpoint + dispatch e2e + PASETO + audit + SSE streams
-    all green. Bootstrap fixed-point + reproducibility-gate
-    + coverage + drift-detector remain unchecked with the
-    "gated on real worker pipeline" annotation.
-  - Phase exits section: scaffolded -> implementing marked
-    done (commit 044e0de); implementing -> MVP remaining gate
-    explicitly named.
-
-#2 inotify-based live tail: deferred. The 200ms file-poll works
-invisibly to humans; inotify trades a new dep for a sub-200ms
-latency improvement that has no current consumer pressure.
-Document and move on.
-
-Test totals after this chunk: api goes 38 -> 43 (+5 audit
-tests); other suites unchanged. Approximate total across the
-crate: ~222 cases. cargo build --workspace clean.
-
-Progress stays at 99% -- this chunk is polish on already-shipped
-surfaces; it doesn't move the MVP needle. Phase still
-implementing; the remaining gate (full real worker pipeline)
-hasn't moved.
+Test totals after this chunk:
+  worker_pipeline: 8 integration cases + 7 inline = 15 (was 7).
+  Other suites unchanged.
+  Approx 230 total across the crate.
+cargo build --workspace clean.
 """
 
 [blockers]

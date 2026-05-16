@@ -1,28 +1,50 @@
 //! Per-job worker pipeline body.
 //!
 //! Invoked by the [`worker`] subcommand for each per-recipe job a
-//! [`SubprocessWorkerHarness`] spawns. v0 is a **demo pipeline**:
-//! synthesises a deterministic payload + minimal pkg-meta TOML from
-//! the recipe metadata and publishes through the real
-//! [`FilesystemPublisher`]. The full pipeline (sources fetch from
-//! `sources.toml` URLs, `pkg-sandbox` setup, `autobuilder-core` phase
-//! runner, reproducibility gate, classification, license discovery,
-//! pkg-format canonical-bytes manifest, real signing via the
-//! [`SigningService`]) lands in subsequent chunks. None of those
-//! gates require this scaffolding to change.
+//! [`SubprocessWorkerHarness`] spawns.
+//!
+//! Status: incremental cross-component build-out. Today's pipeline:
+//!
+//! 1. Read config + state (SqliteStateStore); look up the job, run,
+//!    registry, stage repo, recipe.
+//! 2. Build a **real** [`pkg_format::Manifest`] from the recipe
+//!    metadata plus a synthesised payload. The payload is still a
+//!    deterministic byte-string ("urlinux-demo-build:<name>/<ver>");
+//!    the manifest is the real wire format.
+//! 3. Sign the manifest via [`pkg_sign::sign`] using the stage
+//!    repo's `signing_key_seed_hex`. The signature is embedded
+//!    in `manifest.signature.value`; the manifest is serialised
+//!    to canonical bytes via [`pkg_format::canonical_bytes`].
+//! 4. Hand `(canonical_manifest_bytes, payload_bytes, artifact_ref)`
+//!    to [`FilesystemPublisher`]; publish_layer writes
+//!    pkgs/<...>/pkg-meta + data/<sha> + rolls TUF forward.
+//!
+//! What's left for the full real pipeline (each a follow-up chunk):
+//!
+//! - Sources fetch via `sources.toml` URLs (HTTP + sha256 verify +
+//!   archive extract). Today the payload is synthesised.
+//! - `pkg-sandbox` setup + `autobuilder-core` phase runner
+//!   invocation. Today the build doesn't actually run.
+//! - Real reproducibility gate (build twice + byte-compare). Today
+//!   the gate compares two synthesise() calls.
+//! - `autobuilder-classify` subpackages + `autobuilder-license`
+//!   discovery. Today subpkg=main, license="0BSD".
+//! - `[[files]]` entries from a real install tree. Today there are
+//!   none.
 //!
 //! [`worker`]: crate::main
 //! [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
 //! [`FilesystemPublisher`]: crate::publisher_fs::FilesystemPublisher
 //! [`SigningService`]: crate::signing::SigningService
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{ArtifactRef, JobId};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::config::load_config;
+use crate::config::{StageRepoConfig, load_config};
 use crate::publisher::{PublishItem, StageRepoPublisher};
 use crate::publisher_fs::FilesystemPublisher;
 use crate::state::StateStore;
@@ -81,15 +103,30 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         run.stage_repo.as_str()
     );
 
-    let (artifact, manifest_bytes, payload_bytes) = synthesize_artifact(
+    // Find the stage repo config to pull its signing key.
+    let stage_cfg = cfg
+        .stage_repos
+        .iter()
+        .find(|s| s.name == run.stage_repo.as_str())
+        .ok_or_else(|| {
+            Error::StageRepoUnknown(run.stage_repo.as_str().to_string())
+        })?;
+
+    let (artifact, manifest_bytes, payload_bytes) = build_manifest_and_payload(
         recipe_ref.name.as_str(),
         &recipe_ref.version,
-    );
+        stage_cfg,
+    )?;
 
-    // v0 stand-in for the reproducibility gate: synthesize twice
-    // and assert byte-equality. Deterministic by construction; this
-    // exercises the gate-shape without doing any real work.
-    let (_a2, m2, p2) = synthesize_artifact(recipe_ref.name.as_str(), &recipe_ref.version);
+    // v0 stand-in for the reproducibility gate: build twice and
+    // assert byte-equality. Deterministic by construction
+    // (canonical_bytes + Ed25519 over the same input -> same bytes);
+    // this exercises the gate-shape without doing a real build.
+    let (_a2, m2, p2) = build_manifest_and_payload(
+        recipe_ref.name.as_str(),
+        &recipe_ref.version,
+        stage_cfg,
+    )?;
     if manifest_bytes != m2 || payload_bytes != p2 {
         return Err(Error::Publish {
             message: "reproducibility gate (v0 demo) saw byte divergence -- bug".into(),
@@ -109,12 +146,78 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     Ok(())
 }
 
-/// Synthesise a deterministic (artifact_ref, manifest_bytes,
-/// payload_bytes) triple from a recipe name + version. The full
-/// pipeline replaces this with real autobuilder-core build output.
-fn synthesize_artifact(name: &str, version: &str) -> (ArtifactRef, Vec<u8>, Vec<u8>) {
+/// Build a (artifact_ref, canonical_manifest_bytes, payload_bytes)
+/// triple for a recipe. The payload is still a synthesised byte-
+/// string (real sources-fetch is the next chunk); the manifest is
+/// the real [`pkg_format::Manifest`] wire format, signed with the
+/// stage repo's signing key via [`pkg_sign::sign`].
+///
+/// Errors:
+/// - [`Error::ConfigInvalid`] if the stage repo has no
+///   `signing_key_seed_hex` (manifest signing is mandatory for the
+///   real pkg-format path; v0 demos must opt in).
+/// - [`Error::ConfigInvalid`] if the seed isn't valid hex / 32 bytes.
+fn build_manifest_and_payload(
+    name: &str,
+    version: &str,
+    stage_cfg: &StageRepoConfig,
+) -> Result<(ArtifactRef, Vec<u8>, Vec<u8>), Error> {
+    let seed_hex = stage_cfg
+        .signing_key_seed_hex
+        .as_ref()
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: format!(
+                "stage repo '{}' has no signing_key_seed_hex; \
+                 worker manifest signing requires one",
+                stage_cfg.name
+            ),
+        })?;
+    let (privkey, pubkey_hex) = privkey_from_seed_hex(seed_hex)?;
+
     let payload_bytes = format!("urlinux-demo-build:{name}/{version}\n").into_bytes();
-    let sha256 = sha256_hex(&payload_bytes);
+    let payload_sha256 = sha256_hex(&payload_bytes);
+
+    let mut manifest = pkg_format::Manifest {
+        package: pkg_format::PackageHeader {
+            name: name.to_string(),
+            subpkg: "main".to_string(),
+            version: version.to_string(),
+            release: 1,
+            arch: "x86_64".to_string(),
+        },
+        payload: pkg_format::PayloadRef {
+            algorithm: "tar.zst".to_string(),
+            sha256: payload_sha256.clone(),
+            size: payload_bytes.len() as u64,
+        },
+        deps: pkg_format::Deps {
+            requires: BTreeMap::new(),
+            provides: BTreeMap::new(),
+            conflicts: BTreeMap::new(),
+        },
+        multi_installable: pkg_format::MultiInstallable { enabled: false },
+        drops: pkg_format::Drops::default(),
+        license: pkg_format::License {
+            // 0BSD: trivially permissive placeholder. Real
+            // autobuilder-license discovery replaces this.
+            spdx: "0BSD".to_string(),
+            files: Vec::new(),
+        },
+        files: Vec::new(),
+        signature: pkg_format::Signature {
+            algorithm: pkg_sign::ALGORITHM.to_string(),
+            public_key: pubkey_hex,
+            // Placeholder; pkg_sign::signing_bytes clears this field
+            // before signing, and we overwrite with the real hex
+            // immediately below.
+            value: "0".repeat(128),
+        },
+    };
+
+    let signature = pkg_sign::sign(&privkey, &manifest);
+    manifest.signature.value = signature.to_hex();
+
+    let manifest_bytes = pkg_format::canonical_bytes(&manifest);
 
     let artifact = ArtifactRef {
         name: name.to_string(),
@@ -122,34 +225,30 @@ fn synthesize_artifact(name: &str, version: &str) -> (ArtifactRef, Vec<u8>, Vec<
         version: version.to_string(),
         release: 1,
         arch: "x86_64".to_string(),
-        sha256: sha256.clone(),
+        sha256: payload_sha256,
     };
 
-    // Minimal TOML conforming to docs/design/format.md's manifest
-    // sketch. The publisher byte-stores this without parsing; real
-    // pkg-meta canonicalisation lands when pkg-format is wired in.
-    let manifest_bytes = format!(
-        r#"[package]
-name        = "{name}"
-subpkg      = "main"
-version     = "{version}"
-release     = 1
-arch        = "x86_64"
+    Ok((artifact, manifest_bytes, payload_bytes))
+}
 
-[payload]
-sha256      = "{sha256}"
-size        = {size}
-algorithm   = "tar.zst"
-
-[demo]
-generator   = "pr-autobuilder-runner v0 demo worker"
-note        = "synthetic artifact; not a real build"
-"#,
-        size = payload_bytes.len(),
-    )
-    .into_bytes();
-
-    (artifact, manifest_bytes, payload_bytes)
+fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
+    let bytes = hex::decode(hex_str).map_err(|e| Error::ConfigInvalid {
+        message: format!("signing_key_seed_hex is not valid hex: {e}"),
+    })?;
+    if bytes.len() != 32 {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "signing_key_seed_hex must decode to 32 bytes; got {}",
+                bytes.len()
+            ),
+        });
+    }
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&bytes);
+    let privkey = pkg_sign::PrivateKey::from_bytes(seed);
+    let pubkey = privkey.public_key();
+    let pubkey_hex = pkg_sign::encode_pubkey(&pubkey);
+    Ok((privkey, pubkey_hex))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -186,29 +285,81 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 mod tests {
     use super::*;
 
+    fn test_stage_cfg(seed: &str) -> StageRepoConfig {
+        StageRepoConfig {
+            name: "test".into(),
+            root: PathBuf::from("/tmp/stub"),
+            trust_root_path: PathBuf::from("/tmp/stub/metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some(seed.to_string()),
+        }
+    }
+
     #[test]
-    fn synthesize_is_deterministic() {
-        let (a1, m1, p1) = synthesize_artifact("m4", "1.4.21");
-        let (a2, m2, p2) = synthesize_artifact("m4", "1.4.21");
+    fn build_is_deterministic() {
+        let cfg = test_stage_cfg(&"11".repeat(32));
+        let (a1, m1, p1) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
+        let (a2, m2, p2) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
         assert_eq!(a1, a2);
         assert_eq!(m1, m2);
         assert_eq!(p1, p2);
     }
 
     #[test]
-    fn synthesize_differs_across_recipes() {
-        let (a1, _, _) = synthesize_artifact("m4", "1.4.21");
-        let (a2, _, _) = synthesize_artifact("make", "4.4.1");
+    fn build_differs_across_recipes() {
+        let cfg = test_stage_cfg(&"11".repeat(32));
+        let (a1, _, _) = build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
+        let (a2, _, _) = build_manifest_and_payload("make", "4.4.1", &cfg).unwrap();
         assert_ne!(a1.sha256, a2.sha256);
     }
 
     #[test]
-    fn data_blob_path_uses_sha_shards() {
-        let p = data_blob_path(
-            Path::new("/srv/stage"),
-            "abcdef1234567890",
-        );
-        assert!(p.to_string_lossy().ends_with("data/ab/cd/abcdef1234567890"));
+    fn build_rejects_missing_signing_key() {
+        let mut cfg = test_stage_cfg(&"11".repeat(32));
+        cfg.signing_key_seed_hex = None;
+        let err =
+            build_manifest_and_payload("m4", "1.4.21", &cfg).expect_err("missing key");
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "{err:?}");
     }
 
+    #[test]
+    fn build_rejects_bad_seed_hex() {
+        let cfg = test_stage_cfg("not-hex");
+        let err = build_manifest_and_payload("m4", "1.4.21", &cfg).expect_err("bad");
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn manifest_parses_via_pkg_format() {
+        let cfg = test_stage_cfg(&"11".repeat(32));
+        let (_, manifest_bytes, _) =
+            build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
+        let parsed = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
+        assert_eq!(parsed.package.name, "m4");
+        assert_eq!(parsed.package.subpkg, "main");
+        assert_eq!(parsed.package.version, "1.4.21");
+        assert_eq!(parsed.package.release, 1);
+        assert_eq!(parsed.package.arch, "x86_64");
+        assert_eq!(parsed.payload.algorithm, "tar.zst");
+        assert!(parsed.files.is_empty());
+    }
+
+    #[test]
+    fn manifest_signature_verifies() {
+        let seed = "11".repeat(32);
+        let cfg = test_stage_cfg(&seed);
+        let (_, manifest_bytes, _) =
+            build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
+        let parsed = pkg_format::parse(&manifest_bytes).unwrap();
+        let pubkey =
+            pkg_sign::decode_pubkey(&parsed.signature.public_key).unwrap();
+        let sig = pkg_sign::Signature::from_hex(&parsed.signature.value).unwrap();
+        pkg_sign::verify(&pubkey, &parsed, &sig).expect("signature verifies");
+    }
+
+    #[test]
+    fn data_blob_path_uses_sha_shards() {
+        let p = data_blob_path(Path::new("/srv/stage"), "abcdef1234567890");
+        assert!(p.to_string_lossy().ends_with("data/ab/cd/abcdef1234567890"));
+    }
 }
