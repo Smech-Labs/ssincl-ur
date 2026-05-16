@@ -1383,6 +1383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr-autobuilder-runner"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-api",
+ "autobuilder-deps",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
