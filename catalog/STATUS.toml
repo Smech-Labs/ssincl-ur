@@ -1,0 +1,51 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/catalog.md"
+progress_pct = 10
+last_updated = "2026-05-16"
+notes = """
+2026-05-16: scaffold.
+
+Public surface pinned per docs/components/catalog.md:
+
+  - load(root, owner_key, expected_schema) -> Result<Catalog, Error>
+  - Catalog with stage_repos / release_repos / recipe_registries /
+    image_registries / signing maps keyed by declared name.
+  - StageRepoDecl, ReleaseRepoDecl, RecipeRegistryDecl,
+    ImageRegistryDecl, TrustRoot, SigningDecl decl structs.
+  - Error enum covers every documented failure mode plus the
+    NotImplemented scaffold variant.
+  - Newtypes: KeyFingerprint, RepoName, RegistryName,
+    RepoSnapshotRef (with repo_name() helper for cross-ref
+    validation).
+  - Enums: Arch (x86_64 only), Stage (stage0/1/2/native),
+    RegistryShape (local | federated).
+
+load() returns Error::NotImplemented in this phase. Smoke tests
+(tests/smoke.rs) verify the surface links, the newtypes' parse
+paths reject malformed input and round-trip canonical input, and
+the NotImplemented error path is reachable.
+
+Test surface: 9 smoke tests covering newtype construction,
+KeyFingerprint parse + from_pubkey + reject-malformed, Arch parse,
+Stage parse, RegistryShape parse, RepoSnapshotRef repo_name
+extraction, and load() returning NotImplemented.
+
+Next (implementing phase):
+
+  - TOML parsing into the Decl structs.
+  - Detached Ed25519 signature verification via pkg-sign over the
+    raw catalog.toml bytes (catalog.toml.sig sibling file).
+  - Trust-root sha256 verification + pkg-tuf::Root JSON parse for
+    every [[stage_repo]] / [[release_repo]] entry.
+  - Cross-reference validation (publishes_to resolves; consumes
+    resolves; duplicate names; duplicate publish targets; mixed
+    registry shape; arch unsupported).
+  - Full test matrix per the spec: every documented Error variant
+    has a reaching test; property tests over random valid catalogs
+    + random invalid catalogs with one rule violation each.
+"""
+
+[blockers]
+internal = []
+external = []
