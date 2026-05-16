@@ -11,7 +11,7 @@ Where [`autobuilder.md`](autobuilder.md) specifies the *per-package* pipeline
 reproducibility gate, signing integration, API, auth, UI, and failure
 semantics.
 
-The orchestrator is a single Rust daemon (`pr-autobuilder-runner`). All UI
+The orchestrator is a single Rust daemon, `dispatch` (crate: `dispatcher`). All UI
 surfaces (CLI, TUI, web) are thin clients talking to it over one wire
 protocol.
 
@@ -82,8 +82,8 @@ semantics and is deferred.
 
 ## Worker subprocess model
 
-Each build runs as a separate subprocess: `pr-autobuilder-runner-worker
---job <id>`. The daemon spawns it, captures stdout+stderr to
+Each build runs as a separate subprocess: `dispatch worker --job <id>
+--config <path>`. The daemon spawns it, captures stdout+stderr to
 `<state-dir>/logs/<job-id>.log`, waits for exit. Reasons:
 
 - A panic or OOM in the build path cannot kill the orchestrator.
@@ -179,7 +179,7 @@ GET    /api/v1/stage-repo/{name}/index    # stage repo index
 GET    /api/v1/audit                      # audit log (admin only)
 ```
 
-The OpenAPI document is committed as `pr-autobuilder-runner/openapi.yaml`
+The OpenAPI document is committed as `dispatcher/openapi.yaml`
 and is the contract; the Rust client crate is generated from it (or
 hand-written and kept in sync; tooling choice deferred).
 
@@ -247,8 +247,8 @@ of these rules. There is no "soft" reproducibility mode.
 All three UIs depend on the same Rust client library (`autobuilder-api`
 crate, planned), which wraps the HTTP/JSON+SSE protocol.
 
-**CLI** (`pr-autobuilder-runner` binary, subcommand `client`, or a
-separate `pr-autobuilder-cli`): list jobs, tail logs, submit dispatch,
+**CLI** (`dispatch` binary, subcommand `client`, or a
+separate `dispatch-cli`): list jobs, tail logs, submit dispatch,
 manage tokens (if admin). First UI to land; dogfoods the API.
 
 **TUI** (separate crate, `pr-autobuilder-tui`, using `ratatui`): live
@@ -269,7 +269,7 @@ the critical path.
 
 SQLite (via `rusqlite` or `sqlx`), one file under
 `<state-dir>/orchestrator.db`. Tables (illustrative; migrations live in
-`pr-autobuilder-runner/migrations/`):
+`dispatcher/migrations/`):
 
 | Table          | Purpose                                                    |
 | -------------- | ---------------------------------------------------------- |
@@ -289,20 +289,21 @@ queries don't scan files.
 
 Minimal change in v0 (defer speculative scaffolding):
 
-- `pr-autobuilder-runner` -- the daemon. Grows from its current minimal
-  form into the orchestrator.
+- `dispatcher` (binary: `dispatch`) -- the daemon. Grows from its current
+  minimal form into the orchestrator.
 - `autobuilder-api` (new) -- protocol types, OpenAPI artifact, Rust client.
   Depends on no daemon code. Consumed by CLI, TUI, and (later) web crates.
 
 Deferred until the UIs actually exist as code:
 
-- `pr-autobuilder-cli`
-- `pr-autobuilder-tui`
-- `pr-autobuilder-web`
+- `dispatch-cli`
+- `dispatch-tui`
+- `dispatch-web`
 
-If `pr-autobuilder-runner` grows large enough to warrant splitting, the
-natural split is `autobuilder-orchestrator` (daemon) + `autobuilder-worker`
-(subprocess binary). Deferred until the daemon is past prototype.
+If `dispatcher` grows large enough to warrant splitting, the
+natural split is `dispatcher` (the API/scheduler/state plane) +
+`dispatch-worker` (the subprocess binary). Deferred until the daemon
+is past prototype.
 
 ## Anti-patterns to avoid
 

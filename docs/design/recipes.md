@@ -158,7 +158,7 @@ Two registry shapes:
 
 The recipe directory shape is identical in both cases. The federated
 shape just resolves each recipe to a remote ref + clone instead of a
-local subdirectory. The runner (`pr-autobuilder-runner` /
+local subdirectory. The runner (the `dispatch` daemon /
 `signing-farm-controller`) is registry-shape-agnostic.
 
 A single registry must not mix `path = "..."` (local) and
@@ -185,8 +185,8 @@ Given a registry, the runner produces a build set by:
 
 Step 2-3 is the responsibility of a new component:
 [`autobuilder-deps`](../components/autobuilder-deps.md).
-Step 4-5 is the responsibility of the runner (existing
-`pr-autobuilder-runner`, extended).
+Step 4-5 is the responsibility of the runner (the existing
+`dispatcher` crate, extended).
 
 ## Skeleton recipe
 

@@ -115,7 +115,7 @@ License discovery via askalono. Upstream tracking via release-monitoring.org -> 
 
 A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Recipes declare their build-time deps in `overrides.toml [build_deps]`. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
 
-The **autobuilder pipeline** (see [`design/autobuilder-pipeline.md`](design/autobuilder-pipeline.md)) is the orchestration around the per-package autobuilder: trigger model, DAG dispatch, worker supervision, reproducibility gate, signing, HTTP+SSE API, PASETO-based auth, and the CLI/TUI/web UI surfaces. The `pr-autobuilder-runner` crate is the daemon; UIs are thin clients over one wire protocol.
+The **autobuilder pipeline** (see [`design/autobuilder-pipeline.md`](design/autobuilder-pipeline.md)) is the orchestration around the per-package autobuilder: trigger model, DAG dispatch, worker supervision, reproducibility gate, signing, HTTP+SSE API, PASETO-based auth, and the CLI/TUI/web UI surfaces. The `dispatcher` crate (binary: `dispatch`) is the daemon; UIs are thin clients over one wire protocol.
 
 The orchestrator's broader role -- driving both the build pipeline and the composition pipeline from a single signed [`catalog`](design/catalog.md) of recipe registries, image registries, stage repos, release repos, and signing endpoints -- is summarized end-to-end in [`design/orchestration.md`](design/orchestration.md). That doc is the read-this-first tie-in for how recipes, images, the catalog, and the daemon fit together.
 

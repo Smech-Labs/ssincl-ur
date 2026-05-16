@@ -18,7 +18,7 @@ owns fetching the repo and points this crate at the resulting
 directory.
 
 Kept as a separate crate (rather than a `mod catalog` inside
-`pr-autobuilder-runner`) because:
+`dispatcher`) because:
 
 - Multiple consumers. The orchestrator reads catalogs at startup; the
   CLI's `pkg catalog validate` subcommand uses the same parser; a future
@@ -37,7 +37,7 @@ Kept as a separate crate (rather than a `mod catalog` inside
 - **Depends on:** pkg-sign (Ed25519 verification), pkg-tuf (parsing
   trust roots into `Root` values), pkg-format (manifest name semantics
   for cross-references).
-- **Depended on by:** pr-autobuilder-runner, pkg-cli, future catalog
+- **Depended on by:** dispatcher, pkg-cli, future catalog
   tooling (sign / promote / lint).
 
 ## Public API surface (planned)

@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Hardened build orchestrator. Triggers off merged PRs, runs the autobuilder in a trusted environment, signs the resulting manifests, and pushes to the repo. Separate trust domain from `pr-autobuilder-runner` -- this one has access to signing keys.
+Hardened build orchestrator. Triggers off merged PRs, runs the autobuilder in a trusted environment, signs the resulting manifests, and pushes to the repo. Separate trust domain from the `dispatch` daemon -- this one has access to signing keys.
 
 ## Position in architecture
 

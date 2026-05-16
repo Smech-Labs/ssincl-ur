@@ -36,9 +36,9 @@ this crate's role is to encode it as Rust types.
 
 - **Depends on:** nothing internal. External: `serde`, `serde_json`,
   `thiserror`.
-- **Depended on by:** `pr-autobuilder-runner` (daemon side, deserialises
+- **Depended on by:** `dispatcher` (daemon side, deserialises
   requests + serialises responses), and the future client crates
-  (`pr-autobuilder-cli`, `pr-autobuilder-tui`, `pr-autobuilder-web`).
+  (`dispatch-cli`, `dispatch-tui`, `dispatch-web`).
 
 Tier 0 in the dependency graph: no internal Rust deps, can build the
 day the workspace exists.
@@ -323,7 +323,7 @@ once the surface grows (>~80 endpoints), revisit code generation.
 
 ## Out of scope
 
-- **HTTP server.** Lives in `pr-autobuilder-runner`.
+- **HTTP server.** Lives in `dispatcher`.
 - **HTTP client.** A reqwest-based client crate (e.g., a future
   `autobuilder-api-client` or a `client` cargo feature) is post-MVP.
   The runner uses this types crate directly; CLI/TUI implementations

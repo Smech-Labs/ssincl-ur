@@ -11,7 +11,7 @@ Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-p
 ## Position in architecture
 
 - **Depends on:** pkg-format, pkg-build, pkg-sign, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch, all autobuilder probes.
-- **Depended on by:** pr-autobuilder-runner, signing-farm-controller.
+- **Depended on by:** dispatcher, signing-farm-controller.
 
 ## Public API surface (planned)
 
@@ -46,7 +46,7 @@ pub struct BuildResult {
 `RunConfig` bundles the pipeline-level path policy that the
 autobuilder needs but does not own. The library treats both roots
 as explicit parameters rather than XDG-resolved defaults; the CLI
-or `pr-autobuilder-runner` chooses the policy and hands them in,
+or the `dispatch` daemon chooses the policy and hands them in,
 tests pass tempdirs. Additional pipeline-level config (sandbox
 tuning, manifest-output dir) will be folded onto this struct as
 those stages land -- the struct is non-exhaustive in spirit; growth
@@ -57,7 +57,7 @@ internal registry. autobuilder-core owns the `Probe` trait that the
 Tier 4 `autobuilder-probe-*` crates implement; making autobuilder-
 core depend on each probe crate to materialize a default set would
 invert that dependency direction and create a cycle. The runner
-(`pr-autobuilder-runner`) composes the probe set:
+(the `dispatch` daemon) composes the probe set:
 
 ```rust
 let probes: Vec<Box<dyn Probe>> = vec![

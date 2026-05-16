@@ -71,7 +71,7 @@ Can all start on day one, in parallel.
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `compose-registry` | compose-core, pkg-format, pkg-resolve, pkg-tuf |
 | `upstream-watcher` | autobuilder-core (CLI) |
-| `pr-autobuilder-runner` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf |
+| `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
 
@@ -186,7 +186,7 @@ Compressed from [`design/roadmap.md`](design/roadmap.md), filtered through this 
 | 22-34 | Tier 3 autobuilder: classify, license, patch, autobuilder-core, first 4 probes (autotools, cmake, meson, cargo), autobuilder-deps. |
 | 34-40 | Tier 3-5 composition: compose-core, compose-fhs, compose-slice, triggers-core, triggers-runner. |
 | 40-43 | Bootstrap dash: no new components; uses what exists to build a self-hosting OS image. |
-| Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, pr-autobuilder-runner, manifest-diff-ui, signing-farm-controller. |
+| Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, dispatcher, manifest-diff-ui, signing-farm-controller. |
 | Months 12+ | Remaining composition (oci, disk), remaining 7 probes, submission-ui, removal-workflow. |
 
 ## Delegation guide

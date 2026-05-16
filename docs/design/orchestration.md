@@ -16,8 +16,8 @@ The orchestration plane takes three declarative inputs --
 **recipes**, **images**, and a **catalog** -- and produces two kinds
 of artifact: **packages** (`pkg-meta` + `pkg-data`) and **composed
 systems** (slices, OCI images, disk images, offline bundles, or
-live-FHS installs). One daemon (`pr-autobuilder-runner`) drives both
-pipelines from one signed source of truth.
+live-FHS installs). One daemon (`dispatch`, crate `dispatcher`)
+drives both pipelines from one signed source of truth.
 
 The plane explicitly does not include:
 
@@ -71,8 +71,8 @@ validates, the daemon does nothing.
 ## The two pipelines
 
 Both pipelines share scheduler / worker / state / API / signing
-machinery in `pr-autobuilder-runner`. They differ only in planner,
-worker subprocess, and output destination.
+machinery in `dispatcher`. They differ only in planner, worker
+subprocess, and output destination.
 
 | Aspect            | Build pipeline                        | Composition pipeline                  |
 | ----------------- | ------------------------------------- | ------------------------------------- |
@@ -199,8 +199,8 @@ image registry side.
 | Recipe schema               | [`recipes.md`](recipes.md), [`autobuilder.md`](autobuilder.md) | recipe repos (polyrepo)                              |
 | Image schema                | [`images.md`](images.md)                            | image repos (polyrepo)                               |
 | Catalog schema + trust      | [`catalog.md`](catalog.md)                          | `urlinux-catalog` repo                               |
-| Build-side orchestration    | [`autobuilder-pipeline.md`](autobuilder-pipeline.md) | `pr-autobuilder-runner`                              |
-| Composition orchestration   | [`composition.md`](composition.md), this doc        | `pr-autobuilder-runner` (post-MVP)                   |
+| Build-side orchestration    | [`autobuilder-pipeline.md`](autobuilder-pipeline.md) | `dispatcher`                                         |
+| Composition orchestration   | [`composition.md`](composition.md), this doc        | `dispatcher` (post-MVP)                              |
 | Recipe planner              | [`recipes.md`](recipes.md) section "Resolution"     | [`autobuilder-deps`](../components/autobuilder-deps.md) |
 | Image planner               | [`images.md`](images.md) section "Resolution"       | [`compose-registry`](../components/compose-registry.md) |
 | Catalog parser              | [`catalog.md`](catalog.md) section "Validation rules" | [`catalog`](../components/catalog.md)                |
@@ -275,7 +275,7 @@ Three load-bearing design decisions:
 The orchestration plane is being built incrementally. Authoritative
 status lives in each component's `STATUS.toml`. As of this writing:
 
-- **Build pipeline:** `pr-autobuilder-runner` is in `implementing`
+- **Build pipeline:** `dispatcher` is in `implementing`
   phase with `api_stable = true`; full-real worker pipeline is the
   remaining MVP gate.
 - **Composition pipeline:** spec'd but not implemented.

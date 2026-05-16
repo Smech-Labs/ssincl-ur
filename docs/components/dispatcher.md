@@ -1,4 +1,8 @@
-# pr-autobuilder-runner
+# dispatcher
+
+> **Crate name:** `dispatcher`. **Binary name (canonical UI):** `dispatch`.
+> All CLI examples and operator-facing references use `dispatch`; crate-name
+> references (dependency lists, file paths, Rust idents) use `dispatcher`.
 
 **Layer:** Ops infrastructure
 **Sizing:** L (~10 weeks)
@@ -67,8 +71,9 @@ this document specifies how that spec is realised in code.
 PR-runner functionality (running the autobuilder on PR diffs against
 per-upstream git trees) is one **triggering source** in the larger
 role, not the whole purpose. Earlier drafts of this document framed
-the crate as a CI integration only; that framing is superseded by the
-catalog-driven reframing above.
+the crate as a CI integration only (hence the older `pr-autobuilder-
+runner` name); that framing is superseded by the catalog-driven
+reframing above, and the crate was renamed accordingly.
 
 ## Position in architecture
 
@@ -99,7 +104,7 @@ Tier 4 in the dependency graph.
     choices land alongside the implementing phase, not the scaffold.
 - **Depended on by:**
   - `signing-farm-controller` (consumes published artefacts).
-  - Clients of the API: `pr-autobuilder-cli` (planned), TUI (planned),
+  - Clients of the API: `dispatch-cli` (planned), TUI (planned),
     web UI (planned).
   - Off-host consumers via HTTP exposure (post-v0).
 
@@ -125,7 +130,7 @@ post-MVP refactor decision.
 |              | `ComposeOrder` (from `compose-registry`); dispatch          |
 |              | layer-by-layer; supervise per-layer barriers; write run     |
 |              | records. Build and compose runs are first-class peers.      |
-| `worker`     | Spawn `pr-autobuilder-runner worker --job <id>` subprocess  |
+| `worker`     | Spawn `dispatch worker --job <id>` subprocess               |
 |              | for both job kinds; the subcommand discriminates internally |
 |              | on the persisted job's kind. Capture stdout/stderr to log   |
 |              | files; tail event stream.                                   |
@@ -149,16 +154,16 @@ logic doesn't escape to another crate.
 
 ## CLI surface (binary subcommands)
 
-The single binary `pr-autobuilder-runner` dispatches by subcommand:
+The single binary `dispatch` dispatches by subcommand:
 
 ```
-pr-autobuilder-runner serve [--config PATH] [--socket PATH] [--state-dir PATH]
+dispatch serve [--config PATH] [--socket PATH] [--state-dir PATH]
     Run the orchestrator daemon. Foreground. Reads TOML config from
-    --config; falls back to /etc/autobuilder/runner.toml. Binds an
-    HTTP server on the Unix socket (default /run/autobuilder/api.sock
+    --config; falls back to /etc/dispatch/dispatch.toml. Binds an
+    HTTP server on the Unix socket (default /run/dispatch/api.sock
     in v0).
 
-pr-autobuilder-runner worker --job ID --config PATH
+dispatch worker --job ID --config PATH
     Per-build subprocess entrypoint. Spawned by the daemon for one
     recipe build. Reads the job record from the state store
     (located via the config's state_dir), looks up the recipe's
@@ -169,18 +174,18 @@ pr-autobuilder-runner worker --job ID --config PATH
     drops in behind this entrypoint without changing the spawn
     contract. Exits on success/failure.
 
-pr-autobuilder-runner check-config PATH
-    Parse and validate a runner TOML config without starting the
+dispatch check-config PATH
+    Parse and validate a daemon TOML config without starting the
     daemon. Exits 0 on success, prints a diagnostic on failure.
 
-pr-autobuilder-runner catalog-validate PATH [--owner-key HEX] [--schema N]
+dispatch catalog-validate PATH [--owner-key HEX] [--schema N]
     Parse and validate a checked-out catalog directory via the
     `catalog` crate. Defaults: owner key from the compiled-in
     fingerprint; schema from the daemon's compiled-in expectation.
     Used by catalog-repo CI and by operators verifying a candidate
     catalog before deploying it.
 
-pr-autobuilder-runner version
+dispatch version
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
 ```

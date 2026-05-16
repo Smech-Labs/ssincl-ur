@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The maintainer's review surface. Shows a manifest diff between the current published version of a package and the proposed new version (output by `pr-autobuilder-runner`). This is the single most important UX surface in the entire project.
+The maintainer's review surface. Shows a manifest diff between the current published version of a package and the proposed new version (output by the `dispatch` daemon). This is the single most important UX surface in the entire project.
 
 ## Position in architecture
 

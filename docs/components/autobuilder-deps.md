@@ -12,7 +12,7 @@ metadata; no I/O on tarballs, no probes, no builds.
 
 This is the component that turns "here are N recipes" into "here is
 the order they must be built in, with each parallel layer named." The
-runner (`pr-autobuilder-runner` / a batch driver) consumes the output
+runner (the `dispatch` daemon / a batch driver) consumes the output
 and dispatches per-recipe builds to `autobuilder-core` accordingly.
 
 Kept as a separate crate (rather than a `mod deps` inside
@@ -31,7 +31,7 @@ Kept as a separate crate (rather than a `mod deps` inside
 - **Depends on:** pkg-format (manifest name semantics),
   autobuilder-core (parses individual recipe TOML; reused so the schema
   has one source of truth).
-- **Depended on by:** pr-autobuilder-runner, signing-farm-controller.
+- **Depended on by:** dispatcher, signing-farm-controller.
 
 ## Public API surface (planned)
 

@@ -47,7 +47,7 @@ are inherited from `pkg-tuf`.
 | Signing target  | per-stage hot key (rotated)       | release target key            |
 | Retention       | bounded (last N runs / M weeks)   | indefinite (with GC of unreferenced data) |
 | Atomicity unit  | layer publish                     | release publish               |
-| Writers         | orchestrator (`pr-autobuilder-runner`) | promotion tool + signing service |
+| Writers         | orchestrator (`dispatch` daemon)  | promotion tool + signing service |
 | Readers         | next-layer worker, local `compose-*`, promotion tool | clients via CDN/mirror |
 | Exposure (v0)   | local FS only                     | HTTPS via CDN                 |
 

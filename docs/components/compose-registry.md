@@ -37,7 +37,7 @@ Kept as a separate crate (rather than a `mod registry` inside
 - **Depends on:** pkg-format (manifest name semantics), pkg-resolve
   (closure expansion), pkg-tuf (repo snapshot resolution),
   compose-core (`Closure`, `BackendConfig` shape).
-- **Depended on by:** pr-autobuilder-runner, pkg-cli, the orchestrator
+- **Depended on by:** dispatcher, pkg-cli, the orchestrator
   (catalog walker).
 
 ## Public API surface (planned)
