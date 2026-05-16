@@ -251,11 +251,11 @@ crate, planned), which wraps the HTTP/JSON+SSE protocol.
 separate `dispatch-cli`): list jobs, tail logs, submit dispatch,
 manage tokens (if admin). First UI to land; dogfoods the API.
 
-**TUI** (separate crate, `pr-autobuilder-tui`, using `ratatui`): live
+**TUI** (separate crate, `dispatch-tui`, using `ratatui`): live
 dashboard with current layer state, in-flight jobs, log tail panel.
 Second to land; the operator-during-bring-up experience.
 
-**Web** (separate crate, `pr-autobuilder-web`, axum + a static SPA):
+**Web** (separate crate, `dispatch-web`, axum + a static SPA):
 public dashboard (job status, build history), authenticated views for
 operator actions, admin views. Third to land; in scope of v0 because
 build-status visibility for downstream developers is the single highest

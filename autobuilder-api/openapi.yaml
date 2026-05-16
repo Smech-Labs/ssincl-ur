@@ -3,8 +3,8 @@ info:
   title: Autobuilder Pipeline API
   version: "1"
   description: |
-    HTTP+SSE protocol between pr-autobuilder-runner (the orchestrator
-    daemon) and its clients (CLI, TUI, web). Wire types are defined in
+    HTTP+SSE protocol between the dispatch daemon (crate: dispatcher)
+    and its clients (CLI, TUI, web). Wire types are defined in
     the autobuilder-api Rust crate; this document is the contract.
 
     Authoritative design: docs/design/autobuilder-pipeline.md
