@@ -1,105 +1,118 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 76
+progress_pct = 82
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (latest): live-tail SSE landed.
+2026-05-16 (latest): FilesystemPublisher landed.
 
-GET /api/v1/jobs/{id}/events now returns a stream that replays the
-persisted log AND continues live-tailing events as they happen.
-Replay-only is gone; the endpoint is full streaming end-to-end.
+Fifth concrete trait impl. Five of six trait slots have real impls:
+StateStore (SqliteStateStore), Scheduler (LocalScheduler),
+TokenVerifier (PasetoTokenVerifier), SigningService
+(HotSigningService), StageRepoPublisher (FilesystemPublisher).
+Only WorkerHarness remains a NoopWorkerHarness stub.
 
-EventBus (src/event_bus.rs):
+FilesystemPublisher (src/publisher_fs.rs):
 
-  - Wraps tokio::sync::broadcast::Sender<EventMessage>.
-  - EventMessage { job_id, cursor: i64, event: JobEvent }.
-  - Capacity 1024 by default; lagged subscribers get a Lagged error
-    on next recv() and the SSE handler filters those out silently.
-    Lagged consumers reconnect with ?after=<last-cursor> to recover
-    via the replay path.
-  - receiver_count() exposed for diagnostics.
-  - publish() is best-effort: failures (no subscribers) silently
-    dropped; the persisted log is the system of record.
-  - Default impl available; the EventBusHandle alias type
-    (= Arc<EventBus>) standardises shared use.
+  - Writes the stage-repo on-disk layout from
+    docs/design/stage-repo.md: pkgs/<name>/<subpkg>/<ver>/<rel>/
+    <arch>/pkg-meta (name-addressed), data/<sha[:2]>/<sha[2:4]>/
+    <sha> (content-addressed), runs/<run-id>/manifest.toml.
+    metadata/ (TUF) deferred.
+  - Atomic per-file writes: open <path>.tmp.<pid>, write, fsync,
+    rename. Crashes between fsync and rename leave an orphan tmp
+    file (daemon cold-start cleanup will sweep these in a future
+    chunk).
+  - Pre-pass validates: payload sha256 must match
+    artifact.sha256; existing pkg-meta at the target path must
+    byte-match the new manifest. Any failure rejects the whole
+    layer; no partial writes (test pinned).
+  - Two-stage write: data blobs first (content-addressed,
+    idempotent; sha collision check fires if existing bytes
+    hash to a different sha), then pkg-meta manifests (idempotent
+    for byte-identical content thanks to the pre-pass).
+  - run_record serialised to TOML at runs/<run-id>/manifest.toml
+    via the same atomic-write helper.
+  - One global Mutex<()> serialises every disk-touching method
+    across all repos. Adequate for single-machine v0.
 
-Wiring:
+Trait signature change: StageRepoPublisher::publish_layer now
+takes `&[PublishItem]` instead of `&[ArtifactRef]`. PublishItem
+carries the actual bytes: { manifest_bytes, payload_bytes,
+artifact }. The publisher trusts manifest_bytes as
+already-signed (signing happens in the worker pipeline); the
+sha256 in `artifact` is verified against the payload bytes at
+publish-time.
 
-  - LayerExecutor::new takes a third arg (Arc<EventBus>). After a
-    successful state-machine transition that emitted a StateChange
-    event, the executor publishes (job_id, cursor, event) to the
-    bus. Refused transitions do NOT publish (regression test
-    pinned).
-  - AppState gained `events: Arc<EventBus>`.
-  - Daemon::from_config builds an EventBus::default() and threads
-    it to both the executor and the AppState.
+Public surface additions:
 
-append_event signature change: now returns Result<i64, Error>
-(the autoincrement cursor for the new row). The executor uses it
-to attach the right cursor to broadcast messages, so live messages
-de-duplicate against replay messages by cursor.
+  - PublishItem { manifest_bytes, payload_bytes, artifact }.
+  - FilesystemPublisher { new(roots),
+    from_stage_repo_configs(&[StageRepoConfig]) }.
 
-SSE endpoint changes (api.rs):
+NOT wired into Daemon yet. The natural consumer is a real
+WorkerHarness that produces manifest + payload outputs the
+publisher can consume; until that lands, the publisher is
+exercised only via tests.
 
-  - Subscribe to the bus FIRST (before reading the replay snapshot),
-    so any in-flight publish during the read is captured by the
-    live receiver.
-  - Compute replay_max = max cursor from replay (or `after` query if
-    nothing was replayed).
-  - live_stream = BroadcastStream over the receiver, filter_mapped
-    to (a) drop messages for other jobs and (b) drop messages with
-    cursor <= replay_max (de-duplication).
-  - Stream chained: replay first, then live. The connection stays
-    open until the client disconnects or the daemon shuts down.
+Deferred follow-ups, named here:
 
-Dep change: tokio-stream gains the "sync" feature for
-BroadcastStream.
+  - pkg-tuf integration: targets / snapshot / timestamp roll-
+    forward; timestamp.json swap becomes the visible per-layer
+    commit point.
+  - Per-repo locking (currently one global Mutex).
+  - Cold-start cleanup: sweep orphan .tmp.<pid> files at daemon
+    boot.
+  - Daemon wiring once a WorkerHarness produces real outputs.
 
 Test additions:
 
-  - tests/event_bus.rs (7 cases, new file):
-      - bus_publish_delivers_to_subscriber.
-      - bus_supports_multiple_subscribers (both subscribers receive).
-      - bus_publish_with_no_subscribers_does_not_error.
-      - bus_subscriber_count_tracks_active_receivers.
-      - bus_lagged_subscriber_recovers (capacity 1; verify recovery).
-      - executor_publishes_state_change_events_to_bus (2 recipes ->
-        4 transitions -> 4 published messages; cursors strictly
-        increasing; final DB state is Succeeded).
-      - refused_transition_does_not_publish (pre-cancel m4; verify
-        no events emitted for the refused transition).
+  - tests/publisher_fs.rs (13 cases, new file):
+      - sample_payload_sha_constant_is_correct (pins the
+        precomputed fixture sha).
+      - publish_layer_writes_data_and_pkg_meta (happy path;
+        verifies both addresses).
+      - publish_layer_unknown_stage_repo_errors -> StageRepoUnknown.
+      - publish_layer_empty_returns_noop.
+      - payload_sha_mismatch_errors -> Publish error with
+        "sha mismatch" message.
+      - republish_same_content_is_idempotent.
+      - republish_different_manifest_at_same_path_is_rejected
+        (PublishOutcome::Rejected; original preserved).
+      - rejected_layer_does_not_partially_apply (pre-pass catches
+        collision before any writes; good item in the same layer
+        is NOT written).
+      - from_stage_repo_configs_builds_publisher.
+      - data_blob_dedup_across_subpkgs_with_same_payload (one
+        blob, two pkg-metas).
+      - write_run_record_persists_toml_under_runs.
+      - write_run_record_unknown_stage_repo_errors.
+      - no_tmp_files_remain_after_successful_publish (atomicity).
 
-  - tests/executor.rs: refactored to a `make_exec(state, harness)`
-    helper that injects a fresh EventBus -- 9 LayerExecutor::new
-    call sites collapse to one helper invocation pattern. Behavior
-    unchanged.
+  - tests/smoke.rs: StubPublisher's publish_layer signature
+    updated to take &[PublishItem].
 
-  - tests/api.rs: build_fixture now constructs an EventBus,
-    threads it through both the LayerExecutor and AppState.
+Test totals: lib (13) + smoke (13) + state_sqlite (38) +
+scheduler (11) + executor (9) + auth_paseto (18) + api (26) +
+signing_hot (15) + event_bus (7) + publisher_fs (13) = 163 cases.
 
-  - tests/smoke.rs: StubState::append_event signature updated to
-    return Result<i64, Error> (still errors NotImplemented).
+Progress 76% -> 82%. Phase still implementing. Only
+WorkerHarness remains stubbed; everything else has a real
+implementation. The orchestrator can dispatch + execute + sign
++ publish artifacts end-to-end as soon as a real worker exists.
 
-  - tests/state_sqlite.rs: existing append_event tests still pass
-    against the new signature (unwrap discards the cursor).
+Remaining implementing-phase chunks:
 
-Test totals: lib (13) + smoke (13) + state_sqlite (38) + scheduler
-(11) + executor (9) + auth_paseto (18) + api (26) + signing_hot
-(15) + event_bus (7) = 150 cases.
-
-Progress 72% -> 76%. Phase still implementing. The streaming side
-of the API is now complete; live SSE works end-to-end against the
-executor.
-
-Remaining implementing-phase chunks (revisable):
-
-  - GET /api/v1/jobs/{id}/log + a LogEvent producer (medium;
-    needs schema + writer; real workers emit log lines).
-  - StageRepoPublisher real impl (medium-large; pkg-tuf MVP).
   - Real WorkerHarness subprocess management (medium-large).
+    Touches main.rs's `worker` subcommand body + autobuilder-
+    core invocation. The only path to actually building real
+    packages.
+  - pkg-tuf metadata roll-forward in FilesystemPublisher.
+  - GET /api/v1/jobs/{id}/log + a LogEvent producer.
   - POST /api/v1/registries/{name}/refresh.
   - Daemon UDS bind migration.
+  - Daemon wiring of FilesystemPublisher once the worker
+    produces real outputs.
 """
 
 [blockers]

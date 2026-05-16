@@ -5,8 +5,9 @@
 use std::path::PathBuf;
 
 use pr_autobuilder_runner::{
-    ArtifactRef, AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchRequest,
-    Error, JobFilter, JobId, PublishOutcome, RegistryConfig, Role, RunId, RunSummary, Scheduler,
+    AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchRequest, Error,
+    JobFilter, JobId, PublishItem, PublishOutcome, RegistryConfig, Role, RunId, RunSummary,
+    Scheduler,
     Signature, SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
     StateStore, TokenClaims, TokenVerifier, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
@@ -219,7 +220,7 @@ impl StageRepoPublisher for StubPublisher {
     fn publish_layer(
         &self,
         _: &StageRepoName,
-        _: &[ArtifactRef],
+        _: &[PublishItem],
         _: &RunId,
     ) -> Result<PublishOutcome, Error> {
         Err(Error::NotImplemented)

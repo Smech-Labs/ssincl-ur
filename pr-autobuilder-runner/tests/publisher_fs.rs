@@ -1,0 +1,407 @@
+//! Integration tests for [`FilesystemPublisher`]: end-to-end disk
+//! layout, content-addressed and name-addressed immutability,
+//! atomicity (no leftover .tmp files on success), run-record
+//! serialisation, error paths.
+
+use std::fs;
+use std::path::PathBuf;
+
+use pr_autobuilder_runner::{
+    ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobState, PublishItem,
+    PublishOutcome, RegistryName, Run, RunId, RunRecord, RunSummary, StageRepoName,
+    StageRepoPublisher, Trigger,
+};
+
+fn publisher_with(name: &str, root: &PathBuf) -> FilesystemPublisher {
+    FilesystemPublisher::new([(name.to_string(), root.clone())])
+}
+
+fn sample_payload() -> Vec<u8> {
+    b"PAYLOAD-BYTES-v1".to_vec()
+}
+
+/// SHA-256 of `sample_payload()` precomputed below; tests reuse so
+/// the fixture sha is stable across runs.
+const SAMPLE_PAYLOAD_SHA: &str = "a4504217b439e8e7ffa02674edec3d4ecc779290689dbdf2ca92afb6b5c4b01a";
+
+fn sample_artifact(name: &str, subpkg: &str, ver: &str, rel: u64) -> ArtifactRef {
+    ArtifactRef {
+        name: name.into(),
+        subpkg: subpkg.into(),
+        version: ver.into(),
+        release: rel,
+        arch: "x86_64".into(),
+        sha256: SAMPLE_PAYLOAD_SHA.into(),
+    }
+}
+
+fn item(name: &str, subpkg: &str, ver: &str, rel: u64, manifest: &[u8]) -> PublishItem {
+    PublishItem {
+        manifest_bytes: manifest.to_vec(),
+        payload_bytes: sample_payload(),
+        artifact: sample_artifact(name, subpkg, ver, rel),
+    }
+}
+
+#[test]
+fn sample_payload_sha_constant_is_correct() {
+    // Sanity-check the precomputed constant once; subsequent tests
+    // rely on it.
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(sample_payload());
+    let computed = hex::encode(h.finalize());
+    assert_eq!(computed, SAMPLE_PAYLOAD_SHA);
+}
+
+#[test]
+fn publish_layer_writes_data_and_pkg_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    let it = item("m4", "main", "1.4.21", 1, b"---manifest---");
+
+    let outcome = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[it.clone()],
+            &RunId::from("R1"),
+        )
+        .expect("publish");
+    assert_eq!(outcome, PublishOutcome::Committed { artefacts: 1 });
+
+    // Data blob at data/<first2>/<next2>/<sha>.
+    let data_path = root
+        .join("data")
+        .join(&SAMPLE_PAYLOAD_SHA[..2])
+        .join(&SAMPLE_PAYLOAD_SHA[2..4])
+        .join(SAMPLE_PAYLOAD_SHA);
+    assert!(data_path.exists(), "data blob missing: {data_path:?}");
+    assert_eq!(fs::read(&data_path).unwrap(), sample_payload());
+
+    // pkg-meta at pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta.
+    let pkg_meta = root
+        .join("pkgs")
+        .join("m4")
+        .join("main")
+        .join("1.4.21")
+        .join("1")
+        .join("x86_64")
+        .join("pkg-meta");
+    assert!(pkg_meta.exists());
+    assert_eq!(fs::read(&pkg_meta).unwrap(), b"---manifest---");
+}
+
+#[test]
+fn publish_layer_unknown_stage_repo_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = publisher_with("known", &dir.path().to_path_buf());
+    let err = p
+        .publish_layer(
+            &StageRepoName::from("missing"),
+            &[item("m4", "main", "1.0", 1, b"x")],
+            &RunId::from("R1"),
+        )
+        .expect_err("unknown repo");
+    assert!(
+        matches!(&err, Error::StageRepoUnknown(s) if s == "missing"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn publish_layer_empty_returns_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = publisher_with("test", &dir.path().to_path_buf());
+    let outcome = p
+        .publish_layer(&StageRepoName::from("test"), &[], &RunId::from("R1"))
+        .expect("publish");
+    assert_eq!(outcome, PublishOutcome::NoOp);
+}
+
+#[test]
+fn payload_sha_mismatch_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = publisher_with("test", &dir.path().to_path_buf());
+    let mut it = item("m4", "main", "1.0", 1, b"x");
+    it.artifact.sha256 = "0".repeat(64); // mismatch with payload's real sha
+    let err = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[it],
+            &RunId::from("R1"),
+        )
+        .expect_err("sha mismatch");
+    assert!(
+        matches!(&err, Error::Publish { message } if message.contains("sha mismatch")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn republish_same_content_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    let it = item("m4", "main", "1.0", 1, b"manifest-v1");
+
+    let first = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[it.clone()],
+            &RunId::from("R1"),
+        )
+        .expect("publish 1");
+    let second = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[it.clone()],
+            &RunId::from("R1"),
+        )
+        .expect("publish 2");
+    assert_eq!(first, PublishOutcome::Committed { artefacts: 1 });
+    assert_eq!(second, PublishOutcome::Committed { artefacts: 1 });
+
+    // Manifest content unchanged.
+    let pkg_meta = root
+        .join("pkgs/m4/main/1.0/1/x86_64/pkg-meta");
+    assert_eq!(fs::read(&pkg_meta).unwrap(), b"manifest-v1");
+}
+
+#[test]
+fn republish_different_manifest_at_same_path_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    let v1 = item("m4", "main", "1.0", 1, b"first");
+    let v2 = item("m4", "main", "1.0", 1, b"different");
+
+    p.publish_layer(&StageRepoName::from("test"), &[v1], &RunId::from("R1"))
+        .unwrap();
+    let outcome = p
+        .publish_layer(&StageRepoName::from("test"), &[v2], &RunId::from("R1"))
+        .unwrap();
+    match outcome {
+        PublishOutcome::Rejected { reason } => {
+            assert!(
+                reason.contains("path-immutability") && reason.contains("bump release"),
+                "{reason}"
+            );
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    // Original content preserved.
+    let pkg_meta = root.join("pkgs/m4/main/1.0/1/x86_64/pkg-meta");
+    assert_eq!(fs::read(&pkg_meta).unwrap(), b"first");
+}
+
+#[test]
+fn rejected_layer_does_not_partially_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+
+    // Land a baseline manifest at name=m4 rel=1.
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"original")],
+        &RunId::from("R0"),
+    )
+    .unwrap();
+
+    // New layer has a good item (make) and a bad item (m4 with
+    // different manifest at the same path).
+    let make_v1 = item("make", "main", "4.4.1", 1, b"make-manifest");
+    let m4_v2 = item("m4", "main", "1.0", 1, b"different");
+    let outcome = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[make_v1, m4_v2],
+            &RunId::from("R1"),
+        )
+        .unwrap();
+    assert!(matches!(outcome, PublishOutcome::Rejected { .. }));
+
+    // The good item must NOT have landed: pre-pass detected the
+    // collision before any pass-2/pass-3 writes.
+    let make_path = root.join("pkgs/make/main/4.4.1/1/x86_64/pkg-meta");
+    assert!(
+        !make_path.exists(),
+        "good item must not be written when layer is Rejected"
+    );
+}
+
+#[test]
+fn from_stage_repo_configs_builds_publisher() {
+    use pr_autobuilder_runner::StageRepoConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = vec![StageRepoConfig {
+        name: "alpha".into(),
+        root: dir.path().join("alpha"),
+        trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
+        retention_days: 30,
+    }];
+    let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
+    let err = p
+        .publish_layer(
+            &StageRepoName::from("beta"),
+            &[],
+            &RunId::from("R1"),
+        )
+        .expect_err("unknown repo");
+    assert!(matches!(err, Error::StageRepoUnknown(_)), "{err:?}");
+    // The configured repo accepts an empty publish.
+    let outcome = p
+        .publish_layer(
+            &StageRepoName::from("alpha"),
+            &[],
+            &RunId::from("R1"),
+        )
+        .unwrap();
+    assert_eq!(outcome, PublishOutcome::NoOp);
+}
+
+#[test]
+fn data_blob_dedup_across_subpkgs_with_same_payload() {
+    // Two subpackages of the same recipe-version share a payload sha
+    // (e.g., empty doc subpackages). The data blob should be written
+    // once; the second publish path lookup finds the existing blob
+    // and skips the write but still records both pkg-metas.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+
+    let a = item("m4", "main", "1.0", 1, b"manifest-A");
+    let b = item("m4", "doc", "1.0", 1, b"manifest-B");
+    let outcome = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[a, b],
+            &RunId::from("R1"),
+        )
+        .unwrap();
+    assert_eq!(outcome, PublishOutcome::Committed { artefacts: 2 });
+    let data_path = root
+        .join("data")
+        .join(&SAMPLE_PAYLOAD_SHA[..2])
+        .join(&SAMPLE_PAYLOAD_SHA[2..4])
+        .join(SAMPLE_PAYLOAD_SHA);
+    assert!(data_path.exists());
+    assert!(root.join("pkgs/m4/main/1.0/1/x86_64/pkg-meta").exists());
+    assert!(root.join("pkgs/m4/doc/1.0/1/x86_64/pkg-meta").exists());
+}
+
+#[test]
+fn write_run_record_persists_toml_under_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+
+    let record = RunRecord {
+        run: Run {
+            id: RunId::from("01J6RUN"),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            registry: RegistryName::from("native"),
+            registry_sha: "deadbeef".into(),
+            stage_repo: StageRepoName::from("test"),
+            started_at: "2026-05-16T00:00:00Z".into(),
+            finished_at: Some("2026-05-16T00:30:00Z".into()),
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 1,
+                recipes_total: 1,
+                recipes_ok: 1,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+        },
+        jobs: vec![Job {
+            id: pr_autobuilder_runner::JobId::from("J1"),
+            run_id: RunId::from("01J6RUN"),
+            recipe: pr_autobuilder_runner::RecipeName::from("m4"),
+            layer: 0,
+            state: JobState::Succeeded,
+            started_at: Some("t1".into()),
+            finished_at: Some("t2".into()),
+            duration_s: Some(42),
+            artifacts: vec![],
+        }],
+    };
+    p.write_run_record(&StageRepoName::from("test"), &record)
+        .expect("write");
+
+    let path = root.join("runs/01J6RUN/manifest.toml");
+    assert!(path.exists());
+    let text = fs::read_to_string(&path).unwrap();
+    // Sanity-check a few load-bearing fields appear.
+    assert!(text.contains("id = \"01J6RUN\""), "{text}");
+    assert!(text.contains("registry_sha = \"deadbeef\""), "{text}");
+    assert!(text.contains("layers_done = 1"), "{text}");
+}
+
+#[test]
+fn write_run_record_unknown_stage_repo_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = publisher_with("test", &dir.path().to_path_buf());
+    let record = RunRecord {
+        run: Run {
+            id: RunId::from("R1"),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            registry: RegistryName::from("x"),
+            registry_sha: "x".into(),
+            stage_repo: StageRepoName::from("nope"),
+            started_at: "t".into(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 0,
+                layers_done: 0,
+                recipes_total: 0,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+        },
+        jobs: vec![],
+    };
+    let err = p
+        .write_run_record(&StageRepoName::from("missing"), &record)
+        .expect_err("unknown repo");
+    assert!(matches!(err, Error::StageRepoUnknown(_)), "{err:?}");
+}
+
+#[test]
+fn no_tmp_files_remain_after_successful_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    // Walk the stage repo and assert no .tmp.* leftover files.
+    fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, found);
+                } else if p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.contains(".tmp."))
+                    .unwrap_or(false)
+                {
+                    found.push(p);
+                }
+            }
+        }
+    }
+    let mut tmps = Vec::new();
+    walk(&root, &mut tmps);
+    assert!(tmps.is_empty(), "leftover tmp files: {tmps:?}");
+}

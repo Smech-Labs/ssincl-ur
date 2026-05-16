@@ -3,6 +3,23 @@ use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
 use crate::Error;
 use crate::state::RunRecord;
 
+/// One artefact destined for the stage repo. The publisher
+/// trusts the manifest as canonical-bytes (signing happens earlier
+/// in the worker pipeline) and verifies that `payload_bytes`
+/// hashes to `artifact.sha256`.
+#[derive(Debug, Clone)]
+pub struct PublishItem {
+    /// Canonical-form pkg-meta TOML bytes (already signed by the
+    /// upstream worker via the [`SigningService`]).
+    pub manifest_bytes: Vec<u8>,
+    /// `.pkg-data` payload bytes (typically tar.zst).
+    pub payload_bytes: Vec<u8>,
+    /// Naming + integrity metadata. Drives the `pkgs/...` path; the
+    /// `sha256` field MUST hash-match `payload_bytes` (the publisher
+    /// will refuse to write otherwise).
+    pub artifact: ArtifactRef,
+}
+
 /// Outcome of a per-layer publish.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum PublishOutcome {
@@ -20,15 +37,16 @@ pub enum PublishOutcome {
 /// Stage-repo write surface. Concrete implementations use `pkg-tuf`
 /// for metadata roll-forward and the local filesystem for content-
 /// addressed blob writes.
-///
-/// Scaffold: every method returns [`Error::NotImplemented`].
 pub trait StageRepoPublisher: Send + Sync {
-    /// Publish a layer's successful artefacts atomically. On success,
-    /// the new TUF timestamp.json is the visible commit point.
+    /// Publish a layer's successful artefacts. The v0 in-tree impl
+    /// writes data blobs (content-addressed) + pkg-meta manifests
+    /// (name-addressed) with atomic rename. TUF metadata roll-forward
+    /// lands as a follow-up; until then, visibility is per-file
+    /// rather than per-layer.
     fn publish_layer(
         &self,
         stage_repo: &StageRepoName,
-        layer_artefacts: &[ArtifactRef],
+        items: &[PublishItem],
         run_id: &RunId,
     ) -> Result<PublishOutcome, Error>;
 
@@ -39,3 +57,4 @@ pub trait StageRepoPublisher: Send + Sync {
         record: &RunRecord,
     ) -> Result<(), Error>;
 }
+
