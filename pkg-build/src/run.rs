@@ -392,4 +392,23 @@ mod tests {
             other => panic!("expected StagingNotEmpty, got {other:?}"),
         }
     }
+
+    // Pin the numeric constants. Cargo-mutants would otherwise mutate
+    // the `*` in `30 * 60` / `64 * 1024 * 1024` / `100_000_000` to
+    // `+`, silently shrinking the limits, with no consumer test that
+    // observes the value.
+    #[test]
+    fn phase_timeout_is_thirty_minutes() {
+        assert_eq!(PHASE_TIMEOUT.as_secs(), 1800);
+    }
+
+    #[test]
+    fn lua_memory_cap_is_64_mib() {
+        assert_eq!(LUA_MEMORY_CAP_BYTES, 67_108_864);
+    }
+
+    #[test]
+    fn lua_instruction_cap_is_one_hundred_million() {
+        assert_eq!(LUA_INSTRUCTION_CAP, 100_000_000);
+    }
 }

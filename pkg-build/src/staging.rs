@@ -460,4 +460,12 @@ mod tests {
             other => panic!("expected Regular, got {other:?}"),
         }
     }
+
+    #[test]
+    fn hash_buffer_is_64_kib() {
+        // Pins the buffer size against `* -> +` mutants on the
+        // `64 * 1024` constant. The buffer is internal; pinning the
+        // numeric value is the smallest useful test.
+        assert_eq!(HASH_BUF_BYTES, 65_536);
+    }
 }

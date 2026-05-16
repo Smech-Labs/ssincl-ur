@@ -520,6 +520,52 @@ fn blob_path_uppercase_hex_rejected() {
 }
 
 #[test]
+fn blob_path_first_shard_wrong_length_rejected() {
+    // First shard is 3 chars; second is 2; full is 64 hex chars
+    // matching the prefix. Reaches the length guard's first `||`
+    // (a.len()!=2 || b.len()!=2); the OR distinguishes single-side
+    // failures from joint failures.
+    let blob = b"x".to_vec();
+    let full = "abc".to_string() + &"a".repeat(61);
+    let path = format!("data/abc/aa/{full}");
+    let tar_bytes = build_tar_zst(&[(path.as_str(), &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path: p }) => assert_eq!(p, path),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn blob_path_second_shard_wrong_length_rejected() {
+    // First shard 2 chars; second 3; full 64 hex chars matching.
+    // Targets the second `||` in the length guard.
+    let blob = b"x".to_vec();
+    // full must start with "ab" and full[2..].starts_with("cde")
+    let full = "abcde".to_string() + &"a".repeat(59);
+    let path = format!("data/ab/cde/{full}");
+    let tar_bytes = build_tar_zst(&[(path.as_str(), &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path: p }) => assert_eq!(p, path),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn blob_path_second_shard_prefix_mismatch_rejected() {
+    // 2/2/64 shape, full starts with `ab` so first starts_with check
+    // passes, but second shard ("zz") does not match full[2..4]
+    // ("cd"). Targets the `||` between the two starts_with checks.
+    let blob = b"x".to_vec();
+    let full = "abcd".to_string() + &"a".repeat(60);
+    let path = format!("data/ab/zz/{full}");
+    let tar_bytes = build_tar_zst(&[(path.as_str(), &blob)]);
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::BadBlobPath { path: p }) => assert_eq!(p, path),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
 fn duplicate_pkg_meta_entry_rejected() {
     let snap = valid_snapshot();
     let blob = b"hello".to_vec();

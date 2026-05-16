@@ -166,6 +166,24 @@ fn invalid_payload_sha256_hex_rejected() {
 }
 
 #[test]
+fn wrong_length_but_all_hex_payload_sha256_rejected_cleanly() {
+    // 62 hex chars decode to 31 bytes; if the length-vs-hex guard's
+    // `||` were weakened to `&&`, the early `Err` path would be
+    // skipped and the subsequent `copy_from_slice([0u8; 32], &31bytes)`
+    // would panic. Asserting a clean `InvalidPayloadSha256Hex` error
+    // here kills that mutant.
+    let (mut closure, _) = good_closure();
+    closure.manifests[0].payload.sha256 = "ab".repeat(31);
+    let snap = valid_snapshot();
+    let mut out = Vec::new();
+    match write_bundle(&closure, &snap, &mut out) {
+        Err(Error::InvalidPayloadSha256Hex { value }) => assert_eq!(value, "ab".repeat(31)),
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert!(out.is_empty());
+}
+
+#[test]
 fn missing_blob_rejected() {
     let (mut closure, _) = good_closure();
     closure.data_blobs.clear();
