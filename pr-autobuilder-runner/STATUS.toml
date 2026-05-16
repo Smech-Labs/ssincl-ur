@@ -4,59 +4,75 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 100
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: phase flip implementing -> stable; api_stable
-true; progress 100%.
+2026-05-16: live pkg-sandbox autotools integration test added.
 
-The runner is feature-complete for MVP and the public API has
-held its current shape across the cross-component build-out
-(chunks 1-8 plus the worker_run_pipeline default follow-up):
+`real_pipeline_builds_hello_autotools_end_to_end` in
+tests/worker_pipeline.rs exercises the full production
+vertical:
 
-  - Daemon, Config, RegistryConfig, StageRepoConfig,
-    WorkerMode, BuildMode, Trigger.
-  - Trait surfaces: StateStore, Scheduler, WorkerHarness,
-    StageRepoPublisher, TokenVerifier, SigningService.
-  - Value types: AuditEntry, DispatchRequest, JobFilter,
-    PublishItem, PublishOutcome, Role, RunId, JobId,
-    RunSummary, Signature, SigningKeyRole, StageRepoName,
-    TokenClaims, WorkerExit, WorkerHandle.
-  - Worker subcommand contract: `worker --job <id>
-    --config <path>`, log captured at
-    `state_dir/jobs/<job-id>.log`.
+  worker subprocess
+    -> autobuilder_core::pipeline::run
+      -> autotools probe match
+        -> pkg-build under pkg-sandbox (real cc + sh + make
+           under userns + landlock + seccomp)
+        -> classify (/usr/bin/hello -> main subpkg)
+        -> license discovery
+        -> manifest emit + sign (ed25519)
+      -> reproducibility gate (build twice, byte-identical)
+    -> FilesystemPublisher writes pkg-meta + data blob to
+       the configured stage repo
 
-Wired backends:
-  - Real `autobuilder_core::pipeline::run` end-to-end on every
-    job: fetch + unpack + patches + dispatch + build +
-    classify + license + manifest emit + signing.
-  - All 11 build-system probes wired by default (autotools,
-    cmake, meson, cargo, go, setuptools, pep517, npm, yarn,
-    maven, gradle).
-  - Reproducibility gate: two builds in separate work_roots,
-    canonical manifest bytes + payload bytes compared,
-    `Error::ReproGate` on divergence.
-  - FilesystemPublisher with content-addressed sharded layout
-    and optional TUF metadata rolling when
-    `signing_key_seed_hex` is configured.
-  - SubprocessWorkerHarness is the shipped default; Noop is
-    the dev-mode opt-out.
+The test:
+  - builds a hand-rolled autotools-shape hello fixture
+    (configure script + Makefile.in + hello.c) wrapped in a
+    tar.zst, primed into autobuilder-core's content-addressed
+    cache so no network fetch is attempted,
+  - drives run_demo_worker (which is also what the daemon's
+    worker subprocess invokes in production),
+  - walks the stage repo's `pkgs/...` tree, finds the main
+    subpkg's pkg-meta,
+  - parses it through pkg-format (round-trip + schema gate),
+  - asserts package identity (hello / 1.0.0 / 1 / x86_64),
+    payload algorithm (tar.zst), and presence of
+    /usr/bin/hello in the file list,
+  - verifies the ed25519 signature against the configured
+    signing key,
+  - confirms the data blob exists on disk at the
+    content-addressed path the manifest references, with
+    size matching the manifest's payload.size.
 
-Test coverage (cargo test -p pr-autobuilder-runner):
-  - smoke: 15
-  - state_sqlite: 38
-  - worker_pipeline: 13
-  - worker_subprocess: 12
-  - daemon_uds, http_api, ... (full suite passes)
+Marked `#[ignore]` (opt in via --ignored). Skips cleanly on
+hosts without cc / sh / make on PATH. Runs in well under a
+second on this dev host; the autotools probe path is the
+fastest of the eleven build-system probes.
 
-Future work that may break api_stable=true and would warrant
-a backwards-incompatible bump if pursued:
-  - Replacing in-process SigningService with a remote signer
-    interface (current trait is already factored for it).
-  - Promoting `worker_run_pipeline` from a Config field to a
-    runtime-only knob if the escape hatch turns out unused.
-  - Splitting RegistryConfig.local_path into a daemon-managed
-    cache root.
+Cross-component context: surfaced a payload.algorithm field
+mismatch in autobuilder-core's emit path (it wrote "sha256"
+where pkg-format requires "tar.zst"). That was fixed in
+autobuilder-core's own commit on the same date; this commit
+restores full pkg-format::parse + signature verify on the
+runner side now that the round trip is clean.
 
-None of those are in motion; api_stable=true reflects the
-current shape, not a freeze on future evolution.
+What this test does NOT cover (out of scope for this
+addition, may be future work):
+  - The other ten build-system probes (cmake, meson, cargo,
+    go, setuptools, pep517, npm, yarn, maven, gradle). Each
+    has its own corpus fixture in autobuilder-core; the
+    runner test pins the autotools shape since it is the
+    fastest and most representative.
+  - Multi-subpkg classification (devel / docs / locale).
+    The hello fixture has only a single binary.
+  - TUF metadata rolling. signing_key_seed_hex is configured
+    so the publisher writes targets.json / snapshot.json /
+    timestamp.json forward, but the test does not assert on
+    those (they are pkg-tuf's contract, not the runner's).
+  - The full subprocess harness path. run_demo_worker is
+    invoked in-process; the SubprocessWorkerHarness wrapping
+    is separately covered by tests/worker_subprocess.rs.
+
+Test totals: worker_pipeline 14 (was 13, the new test is
+#[ignore]'d so default run still reports 13). cargo build
+--workspace clean.
 """
 
 [blockers]

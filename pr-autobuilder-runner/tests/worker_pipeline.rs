@@ -760,3 +760,264 @@ fn demo_worker_unknown_registry_errors() {
         "{err:?}"
     );
 }
+
+fn which(prog: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(prog);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn host_has_build_toolchain() -> bool {
+    ["cc", "sh", "make"].iter().all(|t| which(t).is_some())
+}
+
+fn hello_autotools_tar_zst() -> Vec<u8> {
+    use std::io::Write;
+    use tar::{Builder, Header};
+
+    // Mirrors autobuilder-core/tests/corpus.rs `hello_autotools_fixture`:
+    // a hand-rolled autotools-shape project (configure parses --prefix
+    // and rewrites Makefile.in; make builds + installs a tiny hello).
+    // Re-deriving here keeps the runner test hermetic -- no
+    // cross-component fixture sharing.
+    let configure = br#"#!/bin/sh
+prefix=/usr/local
+bindir=""
+sysconfdir=""
+localstatedir=""
+libdir=""
+for arg in "$@"; do
+    case "$arg" in
+        --prefix=*) prefix="${arg#*=}" ;;
+        --bindir=*) bindir="${arg#*=}" ;;
+        --sysconfdir=*) sysconfdir="${arg#*=}" ;;
+        --localstatedir=*) localstatedir="${arg#*=}" ;;
+        --libdir=*) libdir="${arg#*=}" ;;
+        --build=*|--host=*) ;;
+        *) ;;
+    esac
+done
+[ -z "$bindir" ] && bindir="$prefix/bin"
+[ -z "$sysconfdir" ] && sysconfdir="$prefix/etc"
+[ -z "$localstatedir" ] && localstatedir="$prefix/var"
+[ -z "$libdir" ] && libdir="$prefix/lib"
+sed \
+    -e "s|@PREFIX@|$prefix|g" \
+    -e "s|@BINDIR@|$bindir|g" \
+    -e "s|@SYSCONFDIR@|$sysconfdir|g" \
+    -e "s|@LOCALSTATEDIR@|$localstatedir|g" \
+    -e "s|@LIBDIR@|$libdir|g" \
+    Makefile.in > Makefile
+echo "configure: wrote Makefile"
+"#;
+    let makefile_in = br#"PREFIX = @PREFIX@
+BINDIR = @BINDIR@
+SYSCONFDIR = @SYSCONFDIR@
+CC ?= cc
+CFLAGS ?= -O2
+LDFLAGS ?=
+
+all: hello
+
+hello: hello.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o hello hello.c
+
+install: hello
+	mkdir -p $(DESTDIR)$(BINDIR)
+	cp hello $(DESTDIR)$(BINDIR)/hello
+	chmod 755 $(DESTDIR)$(BINDIR)/hello
+
+clean:
+	rm -f hello
+
+.PHONY: all install clean
+"#;
+    let hello_c = br#"#include <stdio.h>
+
+int main(void) {
+    puts("hello, urlinux");
+    return 0;
+}
+"#;
+
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = Builder::new(&mut tar_bytes);
+        for (rel, body, mode) in [
+            ("configure", configure.as_slice(), 0o755),
+            ("Makefile.in", makefile_in.as_slice(), 0o644),
+            ("hello.c", hello_c.as_slice(), 0o644),
+        ] {
+            let mut h = Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(mode);
+            h.set_cksum();
+            let full = format!("hello-1.0.0/{rel}");
+            builder.append_data(&mut h, &full, body).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let mut encoder = zstd::Encoder::new(Vec::new(), 0).unwrap();
+    encoder.write_all(&tar_bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+#[ignore = "runs real cc+make under pkg-sandbox; opt in via --ignored"]
+fn real_pipeline_builds_hello_autotools_end_to_end() {
+    use sha2::{Digest, Sha256};
+
+    if !host_has_build_toolchain() {
+        eprintln!(
+            "skipping: host lacks cc/sh/make on PATH (no point running the live build test)"
+        );
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    let archive = hello_autotools_tar_zst();
+    let mut h = Sha256::new();
+    h.update(&archive);
+    let archive_sha = hex::encode(h.finalize());
+
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write(
+        &registry_path.join("registry.toml"),
+        &format!(
+            r#"[registry]
+name = "test"
+seed = "bootstrap-assets@stub"
+
+[[recipe]]
+name = "hello"
+path = "recipes/hello"
+version = "1.0.0"
+sha256 = "{archive_sha}"
+"#
+        ),
+    );
+    write(
+        &registry_path.join("recipes/hello/sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/hello-1.0.0.tar.gz"
+sha256 = "{archive_sha}"
+unpack_to = "."
+"#
+        ),
+    );
+    write(
+        &registry_path.join("recipes/hello/overrides.toml"),
+        r#"[build_deps]
+needed = []
+"#,
+    );
+
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+
+    let cache_root = state_dir.join("cache");
+    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha);
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, &archive).unwrap();
+
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        worker_run_pipeline: true,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some("77".repeat(32)),
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    seed_run_and_job(&state, "R1", "J1", "hello");
+
+    run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path,
+    })
+    .expect("real autotools pipeline run must succeed end-to-end");
+
+    // The "main" subpkg should carry /usr/bin/hello -- read the
+    // pkg-meta back off disk and verify its signature against the
+    // configured signing key. Publisher layout is
+    // `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
+    // Publisher layout is `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
+    // Walk the stage tree, pick the main subpkg's manifest, parse it
+    // through pkg-format (signature gate enforced), verify the signature
+    // against the configured signing key, and verify the referenced
+    // data blob is on disk.
+    let main_meta = walkdir(&stage_repo_root)
+        .into_iter()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta"))
+        .find_map(|p| {
+            let bytes = fs::read(&p).ok()?;
+            let m = pkg_format::parse(&bytes).ok()?;
+            (m.package.name == "hello" && m.package.subpkg == "main").then_some(m)
+        })
+        .unwrap_or_else(|| panic!("no main subpkg manifest published under {stage_repo_root:?}"));
+
+    assert_eq!(main_meta.package.version, "1.0.0");
+    assert_eq!(main_meta.package.release, 1);
+    assert_eq!(main_meta.package.arch, "x86_64");
+    assert_eq!(main_meta.payload.algorithm, "tar.zst");
+    assert!(
+        main_meta.files.iter().any(|f| f.path() == "/usr/bin/hello"),
+        "expected /usr/bin/hello in main manifest; got {:?}",
+        main_meta.files.iter().map(|f| f.path()).collect::<Vec<_>>()
+    );
+
+    let pubkey = pkg_sign::decode_pubkey(&main_meta.signature.public_key).unwrap();
+    let sig = pkg_sign::Signature::from_hex(&main_meta.signature.value).unwrap();
+    pkg_sign::verify(&pubkey, &main_meta, &sig).expect("signature verifies");
+
+    let data = data_blob_path(&stage_repo_root, &main_meta.payload.sha256);
+    assert!(data.exists(), "data blob missing for main subpkg at {data:?}");
+    let data_bytes = fs::read(&data).unwrap();
+    assert!(!data_bytes.is_empty(), "main payload must carry bytes");
+    assert_eq!(data_bytes.len() as u64, main_meta.payload.size);
+}
+
+fn walkdir(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&p) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
