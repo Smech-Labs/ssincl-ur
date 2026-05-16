@@ -61,6 +61,9 @@ pub enum Error {
     #[error("publish: {message}")]
     Publish { message: String },
 
+    #[error("reproducibility gate: {message}")]
+    ReproGate { message: String },
+
     #[error("signing: {message}")]
     Signing { message: String },
 

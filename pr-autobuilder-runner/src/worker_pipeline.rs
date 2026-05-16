@@ -31,11 +31,12 @@
 //! applies, the worker falls back to the synthesise path
 //! documented above.
 //!
-//! What's left for the full real pipeline (each a follow-up chunk):
-//!
-//! - Real reproducibility gate (build twice + byte-compare). The
-//!   v0 gate around the synthesise path is a placeholder; the real
-//!   pipeline path doesn't gate yet.
+//! When the first pipeline run produces non-empty manifests, the
+//! worker runs a second pipeline pass in a fresh work_root and
+//! requires byte-for-byte equality of canonical manifests +
+//! payload bytes. Any divergence surfaces as
+//! [`Error::ReproGate`]; the gate runs before publish so a
+//! non-reproducible build never reaches the stage repo.
 //!
 //! [`worker`]: crate::main
 //! [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
@@ -318,34 +319,61 @@ fn run_real_pipeline(
         })?;
     let (privkey, _pubkey_hex) = privkey_from_seed_hex(seed_hex)?;
 
-    let work_root = state_dir.join("work").join(job_id);
+    let job_work = state_dir.join("work").join(job_id);
     let cache_root = state_dir.join("cache");
-    std::fs::create_dir_all(&work_root).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", work_root.display()),
-    })?;
     std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", cache_root.display()),
     })?;
 
-    let config = autobuilder_core::RunConfig {
-        work_root,
-        cache_root,
-    };
     let probes = default_probes();
 
-    let result =
-        autobuilder_core::run(&recipe.tree, &probes, &config, Some(&privkey))?;
+    let first_work = job_work.join("build-1");
+    std::fs::create_dir_all(&first_work).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", first_work.display()),
+    })?;
+    let first = autobuilder_core::run(
+        &recipe.tree,
+        &probes,
+        &autobuilder_core::RunConfig {
+            work_root: first_work,
+            cache_root: cache_root.clone(),
+        },
+        Some(&privkey),
+    )?;
 
-    for warning in &result.warnings {
+    for warning in &first.warnings {
         eprintln!(
             "worker: pipeline warning [{}]: {}",
             warning.kind, warning.message
         );
     }
 
-    if result.manifests.is_empty() {
+    if first.manifests.is_empty() {
         return Ok(0);
     }
+
+    // Reproducibility gate: re-run the pipeline in a fresh
+    // work_root and require byte-for-byte equality of canonical
+    // manifests + payload bytes. cache_root is shared (content-
+    // addressed; the second fetch is a hash-verified cache hit),
+    // but unpack + patches + build replay from scratch. Always-on
+    // for symmetry with the v0 synthesise path's gate; a config
+    // flag to opt out lands when the doubled cost actually bites.
+    let second_work = job_work.join("build-2");
+    std::fs::create_dir_all(&second_work).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", second_work.display()),
+    })?;
+    let second = autobuilder_core::run(
+        &recipe.tree,
+        &probes,
+        &autobuilder_core::RunConfig {
+            work_root: second_work,
+            cache_root,
+        },
+        Some(&privkey),
+    )?;
+    assert_reproducible(&first, &second)?;
+    let result = first;
 
     let publisher = crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
         stage_repos,
@@ -378,6 +406,83 @@ fn run_real_pipeline(
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
     Ok(count)
+}
+
+/// Reproducibility gate: assert that two pipeline runs produced
+/// byte-identical canonical manifests and identical payload bytes,
+/// in the same order. Returns `Error::ReproGate` with a precise
+/// message on divergence -- the message names the diverging
+/// manifest/payload (by index and, where available, package name)
+/// so an operator can drill in fast.
+///
+/// Equality semantics:
+///
+/// - Manifest comparison is over [`pkg_format::canonical_bytes`] of
+///   each manifest (the wire form, including the signature -- Ed25519
+///   is deterministic, so identical inputs + signing key produce
+///   identical signatures).
+/// - Payload comparison is over the raw bytes; payload paths under
+///   the work_root are expected to differ by their parent dir (the
+///   pipeline writes into per-run staging trees) and are not part of
+///   the gate.
+/// - Warning lists are not compared. Warnings are advisory.
+fn assert_reproducible(
+    first: &autobuilder_core::BuildResult,
+    second: &autobuilder_core::BuildResult,
+) -> Result<(), Error> {
+    if first.manifests.len() != second.manifests.len() {
+        return Err(Error::ReproGate {
+            message: format!(
+                "manifest count diverged: first run emitted {}, second emitted {}",
+                first.manifests.len(),
+                second.manifests.len()
+            ),
+        });
+    }
+    for (idx, (m1, m2)) in first
+        .manifests
+        .iter()
+        .zip(second.manifests.iter())
+        .enumerate()
+    {
+        let b1 = pkg_format::canonical_bytes(m1);
+        let b2 = pkg_format::canonical_bytes(m2);
+        if b1 != b2 {
+            return Err(Error::ReproGate {
+                message: format!(
+                    "manifest {} ({}/{}) diverged between runs",
+                    idx, m1.package.name, m1.package.subpkg
+                ),
+            });
+        }
+    }
+    if first.payloads.len() != second.payloads.len() {
+        return Err(Error::ReproGate {
+            message: format!(
+                "payload count diverged: first run emitted {}, second emitted {}",
+                first.payloads.len(),
+                second.payloads.len()
+            ),
+        });
+    }
+    for (idx, ((_, p1), (_, p2))) in first
+        .payloads
+        .iter()
+        .zip(second.payloads.iter())
+        .enumerate()
+    {
+        if p1 != p2 {
+            return Err(Error::ReproGate {
+                message: format!(
+                    "payload {} diverged between runs ({} bytes vs {} bytes)",
+                    idx,
+                    p1.len(),
+                    p2.len()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The probe set the runner hands to
@@ -540,5 +645,118 @@ mod tests {
     fn data_blob_path_uses_sha_shards() {
         let p = data_blob_path(Path::new("/srv/stage"), "abcdef1234567890");
         assert!(p.to_string_lossy().ends_with("data/ab/cd/abcdef1234567890"));
+    }
+
+    fn manifest_for(name: &str, version: &str) -> pkg_format::Manifest {
+        pkg_format::Manifest {
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: "main".into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: pkg_format::Deps {
+                requires: BTreeMap::new(),
+                provides: BTreeMap::new(),
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: pkg_format::Drops::default(),
+            license: pkg_format::License {
+                spdx: "0BSD".into(),
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+            signature: pkg_format::Signature {
+                algorithm: pkg_sign::ALGORITHM.into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        }
+    }
+
+    fn build_result(
+        manifests: Vec<pkg_format::Manifest>,
+        payloads: Vec<Vec<u8>>,
+    ) -> autobuilder_core::BuildResult {
+        let pairs = payloads
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (PathBuf::from(format!("payload-{i}.tar.zst")), p))
+            .collect();
+        autobuilder_core::BuildResult {
+            manifests,
+            payloads: pairs,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn repro_gate_accepts_identical_runs() {
+        let m = manifest_for("hello", "1.0");
+        let a = build_result(vec![m.clone()], vec![b"hi".to_vec()]);
+        let b = build_result(vec![m], vec![b"hi".to_vec()]);
+        assert_reproducible(&a, &b).expect("identical runs reproduce");
+    }
+
+    #[test]
+    fn repro_gate_rejects_diverging_manifest() {
+        let a = build_result(
+            vec![manifest_for("hello", "1.0")],
+            vec![b"hi".to_vec()],
+        );
+        // Same payload, different manifest version field.
+        let b = build_result(
+            vec![manifest_for("hello", "1.1")],
+            vec![b"hi".to_vec()],
+        );
+        let err = assert_reproducible(&a, &b).expect_err("manifest divergence");
+        assert!(
+            matches!(&err, Error::ReproGate { message }
+                     if message.contains("manifest 0") && message.contains("hello/main")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn repro_gate_rejects_diverging_payload() {
+        let m = manifest_for("hello", "1.0");
+        let a = build_result(vec![m.clone()], vec![b"hi".to_vec()]);
+        let b = build_result(vec![m], vec![b"bye".to_vec()]);
+        let err = assert_reproducible(&a, &b).expect_err("payload divergence");
+        assert!(
+            matches!(&err, Error::ReproGate { message }
+                     if message.contains("payload 0")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn repro_gate_rejects_diverging_manifest_count() {
+        let m = manifest_for("hello", "1.0");
+        let a = build_result(vec![m.clone()], vec![b"hi".to_vec()]);
+        let b = build_result(vec![m.clone(), m], vec![b"hi".to_vec(), b"hi".to_vec()]);
+        let err = assert_reproducible(&a, &b).expect_err("count divergence");
+        assert!(
+            matches!(&err, Error::ReproGate { message } if message.contains("manifest count")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn repro_gate_ignores_warnings() {
+        // Two BuildResults with identical artifacts but different
+        // warning vectors should still pass: warnings are advisory.
+        let m = manifest_for("hello", "1.0");
+        let mut a = build_result(vec![m.clone()], vec![b"hi".to_vec()]);
+        let b = build_result(vec![m], vec![b"hi".to_vec()]);
+        a.warnings.push(autobuilder_core::Warning::new("x", "y"));
+        assert_reproducible(&a, &b).expect("warnings don't gate");
     }
 }

@@ -4,61 +4,80 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, fifth step): all 11 build-system
-probes wired into default_probes().
+2026-05-16 (cross-component, sixth step): real reproducibility
+gate around the pipeline path.
 
-`default_probes()` now returns:
-  autotools, cmake, meson, cargo, go, setuptools, pep517, npm,
-  yarn, maven, gradle.
+When the first call to `autobuilder_core::pipeline::run` emits
+non-empty manifests, the runner now runs a second pipeline pass
+in a fresh `work_root` (`<state>/work/<job>/build-2`) sharing
+the cache_root, and requires byte-for-byte equality of:
 
-Each entry is a one-line `Box::new(<crate>::probe())`. Every
-probe crate exposes the same shape (a `pub fn probe()` returning
-its value type that implements `autobuilder_core::Probe`), so the
-wiring is mechanical. autobuilder-core's overlap check
-(`Error::ProbeOverlap`) catches any cross-probe `owned_files()`
-collision at run time, so growing the list is safe even if a
-specific upstream happens to look detectable to two probes.
+  - canonical manifest bytes (via `pkg_format::canonical_bytes`)
+    -- the wire form, including the Ed25519 signature (signing
+    is deterministic on identical inputs + key);
+  - payload bytes (the raw blobs that `pkg_payload::write_payload`
+    emitted; payload paths under work_root differ legitimately
+    and are not compared).
 
-Test additions (tests/worker_pipeline.rs):
-  - default_probes_contains_all_build_systems (renamed from
-    default_probes_contains_autotools): asserts the full set
-    of 11 names by exact equality, not just contains.
-  - default_probes_have_no_duplicate_names: pins the
-    invariant that autobuilder-core's detect_applying needs
-    (it errors with ProbeNameDuplicate on collisions).
-  - demo_worker_real_pipeline_falls_through_when_no_probe_applies:
-    unchanged but now exercises all 11 probes against a
-    README-only tarball. Still 0 manifests, still falls
-    through, still publishes the demo synth artifact.
+Any divergence surfaces as `Error::ReproGate { message }` with a
+precise pointer to the diverging artefact (index + package name
+or "manifest count diverged" etc.). The gate runs before
+publish, so a non-reproducible build never reaches the stage
+repo.
+
+The gate is always-on, mirroring the v0 synthesise path. The
+doubled-build cost is real, but matches the project's
+"reproducibility-as-CI-gate from week one" rule. A config flag
+to opt out (for dev mode) will land if/when the cost actually
+bites operators.
 
 Per-crate changes:
-  - Cargo.toml: + 10 new path deps
-    (autobuilder-probe-{cmake,meson,cargo,go,setuptools,pep517,
-    npm,yarn,maven,gradle}).
-  - src/worker_pipeline.rs: default_probes() grew from 1 entry
-    to 11; module doc updated to drop the "ten more probes to
-    wire" caveat.
+  - Error: + `Error::ReproGate { message: String }`.
+  - src/worker_pipeline.rs:
+    * Module doc updated -- the deferred-reproducibility caveat
+      is gone.
+    * `run_real_pipeline` runs pipeline::run twice into
+      `build-1/` and `build-2/`, calls `assert_reproducible`,
+      then publishes the first result.
+    * `assert_reproducible(first, second) -> Result<(), Error>`
+      is a small pure helper -- easy to unit-test, easy to
+      eyeball for invariants.
+
+Test additions (src/worker_pipeline.rs unit tests, +5):
+  - repro_gate_accepts_identical_runs
+  - repro_gate_rejects_diverging_manifest (variant of manifest,
+    same payload)
+  - repro_gate_rejects_diverging_payload
+  - repro_gate_rejects_diverging_manifest_count
+  - repro_gate_ignores_warnings (advisory warning lists must
+    not affect the gate)
+
+The existing integration tests already cover the worker path
+end-to-end; no new integration test was needed because the
+fall-through case skips the gate (0 manifests) and a non-zero
+case requires real probe execution, which lives in
+autobuilder-core's --ignored corpus tests.
 
 What this commit does NOT do:
-  - Add per-probe end-to-end fixture tests (each would need a
-    representative source tarball that triggers that probe's
-    applies(); each probe crate already has its own scaffold
-    tests for that surface, and autobuilder-core's corpus
-    covers the real-build path under --ignored).
-  - Real reproducibility gate around the pipeline path.
-  - Replace runner-side sources_fetch.rs with a thin delegate
-    to autobuilder_core::fetch_all.
+  - Add a config flag to opt out of the gate. The doubled-
+    build cost is the next obvious tuning knob; not adding it
+    until it's needed.
+  - Compare per-stage intermediate state (e.g., the pre-classify
+    file lists). Today's gate compares wire artefacts only --
+    the right granularity for catching non-determinism that
+    would affect downstream consumers.
+  - Replace runner-side sources_fetch.rs with autobuilder_core
+    delegate. Still on the list.
   - Flip WorkerMode default to Subprocess.
 
-Test totals: worker_pipeline 13 (was 12) + 7 inline. Other
-suites unchanged. cargo build --workspace clean.
+Test totals: lib 34 (was 29) + worker_pipeline 13 + others
+unchanged. cargo build --workspace clean.
 
-Cross-component touch this chunk: 10 new probe-crate path deps.
-Nothing else moved.
+Cross-component touch this chunk: none -- the gate composes
+existing autobuilder-core + pkg-format surface.
 
-Progress 99% -> 99%. The probe set is now complete; the worker
-will dispatch to the right build system for any recipe whose
-source tree matches one of the 11 wired probes.
+Progress 99% -> 99%. Real-pipeline path now gates non-
+reproducible builds before publish.
 """
 
 [blockers]
