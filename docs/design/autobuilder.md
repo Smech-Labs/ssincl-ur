@@ -2,6 +2,8 @@
 
 The autobuilder consumes an upstream tarball (or several, plus nudges) and emits a signed `.pkg-meta` manifest. Replaces hand-written specs entirely. Inspired by Clear Linux's autospec but Rust-native, template-driven, and without the Python-jungle problem.
 
+This document covers the **per-package** pipeline (one tarball in, one signed manifest out). The orchestration around it -- multi-package DAG dispatch, trigger model, worker supervision, reproducibility gate, signing service, API, auth, and UI surfaces -- lives in [`autobuilder-pipeline.md`](autobuilder-pipeline.md).
+
 ## Per-upstream git tree
 
 Each upstream package lives in its own git repo with this layout:
