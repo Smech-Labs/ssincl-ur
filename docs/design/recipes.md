@@ -161,6 +161,11 @@ shape just resolves each recipe to a remote ref + clone instead of a
 local subdirectory. The runner (`pr-autobuilder-runner` /
 `signing-farm-controller`) is registry-shape-agnostic.
 
+A single registry must not mix `path = "..."` (local) and
+`git_url = "..."` (federated) entries -- one shape per registry.
+Mixing makes validation harder for no real benefit, and the runner's
+registry-shape detection is per-registry, not per-entry.
+
 ## Resolution
 
 Given a registry, the runner produces a build set by:
@@ -248,6 +253,10 @@ seeded from an existing fc43 `.spec` file's `BuildRequires:` lines.
 - **A registry that lists recipes by glob.** Explicit `[[recipe]]`
   entries with name + version + sha256 keep the build set
   deterministic.
+- **Mixing local and federated entries in one registry.** Each
+  `[[recipe]]` must be one shape; mixing breaks the runner's
+  shape detection and makes registry validation harder for no real
+  benefit. Mirrored by the same rule for image registries.
 
 ## Relationship to bootstrap-assets
 
