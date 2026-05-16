@@ -10,10 +10,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use pr_autobuilder_runner::{
-    BuildMode, DispatchRequest, Error, JobFilter, JobId, JobState, LayerExecutor, LocalScheduler,
-    NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StateStore,
-    Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    BuildMode, DispatchRequest, Error, EventBus, JobFilter, JobId, JobState, LayerExecutor,
+    LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler, SqliteStateStore,
+    StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
+
+/// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
+/// need to assert on bus behavior here (see tests/event_bus.rs);
+/// they just need a bus to exist so the executor's constructor is
+/// satisfied.
+fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> LayerExecutor {
+    LayerExecutor::new(state, harness, Arc::new(EventBus::default()))
+}
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -201,7 +209,7 @@ fn dispatch(fx: &Fixture, mode: BuildMode) -> pr_autobuilder_runner::RunId {
 fn executor_happy_path_marks_all_succeeded() {
     let fx = build_fixture();
     let run_id = dispatch(&fx, BuildMode::Release);
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
     );
@@ -238,7 +246,7 @@ fn release_mode_first_failure_aborts_run() {
     let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
     worker.set("m4", WorkerExit::Failed { exit_code: 1 });
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         worker as Arc<dyn WorkerHarness>,
     );
@@ -274,7 +282,7 @@ fn bootstrap_mode_failure_does_not_halt_other_recipes() {
     let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
     worker.set("m4", WorkerExit::Failed { exit_code: 1 });
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         worker as Arc<dyn WorkerHarness>,
     );
@@ -311,7 +319,7 @@ fn killed_worker_marks_job_cancelled() {
     let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
     worker.set("perl", WorkerExit::Killed { signal: 9 });
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         worker as Arc<dyn WorkerHarness>,
     );
@@ -347,7 +355,7 @@ fn release_mode_failure_in_layer_zero_skips_everything_downstream() {
     worker.set("m4", WorkerExit::Failed { exit_code: 2 });
     worker.set("perl", WorkerExit::Failed { exit_code: 3 });
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         worker as Arc<dyn WorkerHarness>,
     );
@@ -377,7 +385,7 @@ fn release_mode_failure_in_layer_zero_skips_everything_downstream() {
 fn execute_run_increments_layers_done_per_layer() {
     let fx = build_fixture();
     let run_id = dispatch(&fx, BuildMode::Bootstrap);
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
     );
@@ -391,7 +399,7 @@ fn execute_run_increments_layers_done_per_layer() {
 #[test]
 fn execute_unknown_run_errors() {
     let fx = build_fixture();
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
     );
@@ -427,7 +435,7 @@ fn executor_skips_jobs_cancelled_before_execute() {
         .update_job_state(&m4_id, JobState::Cancelled)
         .unwrap();
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
     );
@@ -479,7 +487,7 @@ fn execute_run_persists_finished_at_after_completion() {
     let before = fx.state.get_run(&run_id).unwrap().unwrap();
     assert!(before.finished_at.is_none());
 
-    let exec = LayerExecutor::new(
+    let exec = make_exec(
         fx.state.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
     );

@@ -146,15 +146,18 @@ fn build_fixture() -> Fixture {
         Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(pr_autobuilder_runner::EventBus::default());
     let executor = Arc::new(LayerExecutor::new(
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
+        bus.clone(),
     ));
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
         scheduler,
         verifier,
         executor,
+        events: bus,
         registries: Arc::new(registries),
     };
     let router = routes(app_state);

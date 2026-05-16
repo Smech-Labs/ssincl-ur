@@ -394,7 +394,7 @@ impl StateStore for SqliteStateStore {
         }
     }
 
-    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<(), Error> {
+    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error> {
         let conn = self.lock_conn()?;
         let payload = serde_json::to_string(event)?;
         let ts = event_ts(event);
@@ -402,7 +402,7 @@ impl StateStore for SqliteStateStore {
             "INSERT INTO job_events (job_id, ts, event) VALUES (?1, ?2, ?3)",
             params![id.as_str(), ts, payload],
         )?;
-        Ok(())
+        Ok(conn.last_insert_rowid())
     }
 
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error> {

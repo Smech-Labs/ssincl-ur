@@ -5,6 +5,7 @@ use tokio::net::TcpListener;
 
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
+use crate::event_bus::EventBus;
 use crate::executor::LayerExecutor;
 use crate::scheduler_local::LocalScheduler;
 use crate::state_sqlite::SqliteStateStore;
@@ -63,9 +64,11 @@ impl Daemon {
         ));
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
+        let bus = Arc::new(EventBus::default());
         let executor = Arc::new(LayerExecutor::new(
             store.clone(),
             Arc::new(NoopWorkerHarness),
+            bus.clone(),
         ));
 
         let app_state = AppState {
@@ -74,6 +77,7 @@ impl Daemon {
             verifier,
             executor,
             registries: Arc::new(config.registries.clone()),
+            events: bus,
         };
 
         Ok(Daemon { config, app_state })

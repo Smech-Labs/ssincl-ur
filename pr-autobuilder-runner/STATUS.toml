@@ -1,83 +1,99 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 72
+progress_pct = 76
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (later still): state-machine-aware update_job_state.
+2026-05-16 (latest): live-tail SSE landed.
 
-The cancellation-overwrite race documented in the previous chunk
-is now closed. update_job_state refuses transitions out of
-terminal states (Succeeded, Failed, Cancelled, Skipped); the
-executor honours the refusal and skips the affected job.
+GET /api/v1/jobs/{id}/events now returns a stream that replays the
+persisted log AND continues live-tailing events as they happen.
+Replay-only is gone; the endpoint is full streaming end-to-end.
 
-Trait change: StateStore::update_job_state now returns
-Result<bool, Error>:
+EventBus (src/event_bus.rs):
 
-  - Ok(true): transition applied.
-  - Ok(false): job is in a terminal state; nothing changed.
-  - Err(JobNotFound(_)): no such job.
+  - Wraps tokio::sync::broadcast::Sender<EventMessage>.
+  - EventMessage { job_id, cursor: i64, event: JobEvent }.
+  - Capacity 1024 by default; lagged subscribers get a Lagged error
+    on next recv() and the SSE handler filters those out silently.
+    Lagged consumers reconnect with ?after=<last-cursor> to recover
+    via the replay path.
+  - receiver_count() exposed for diagnostics.
+  - publish() is best-effort: failures (no subscribers) silently
+    dropped; the persisted log is the system of record.
+  - Default impl available; the EventBusHandle alias type
+    (= Arc<EventBus>) standardises shared use.
 
-SQLite impl: UPDATE ... WHERE id = ?2 AND state NOT IN
-('succeeded', 'failed', 'cancelled', 'skipped'). If the rowcount
-is 0, follow-up SELECT distinguishes refused-from-terminal vs
-missing-id. Two queries on the refused path; one on the happy
-path. Acceptable.
+Wiring:
 
-State machine scope, v0:
+  - LayerExecutor::new takes a third arg (Arc<EventBus>). After a
+    successful state-machine transition that emitted a StateChange
+    event, the executor publishes (job_id, cursor, event) to the
+    bus. Refused transitions do NOT publish (regression test
+    pinned).
+  - AppState gained `events: Arc<EventBus>`.
+  - Daemon::from_config builds an EventBus::default() and threads
+    it to both the executor and the AppState.
 
-  - Blocks transitions FROM the four terminal states only.
-  - Allows any transition between non-terminal states (Pending,
-    Running). Notably Running -> Pending is still permitted; tests
-    use it as a reset pattern. A stricter full transition table
-    can land later if the test suite stops needing the relaxed
-    form.
+append_event signature change: now returns Result<i64, Error>
+(the autoincrement cursor for the new row). The executor uses it
+to attach the right cursor to broadcast messages, so live messages
+de-duplicate against replay messages by cursor.
 
-Executor changes:
+SSE endpoint changes (api.rs):
 
-  - transition() now returns Result<bool, Error>; emits the
-    StateChange event only when the underlying update_job_state
-    returned true.
-  - The Pending -> Running path in the layer loop: on a refused
-    transition, the executor skips the job entirely -- no worker
-    spawn, no counters, no further transitions on that job.
-  - The aborted-mode (release) skip-to-Skipped path: only counts
-    in recipes_skip when the transition actually happens (avoids
-    double-counting jobs already cancelled by cancel_run).
+  - Subscribe to the bus FIRST (before reading the replay snapshot),
+    so any in-flight publish during the read is captured by the
+    live receiver.
+  - Compute replay_max = max cursor from replay (or `after` query if
+    nothing was replayed).
+  - live_stream = BroadcastStream over the receiver, filter_mapped
+    to (a) drop messages for other jobs and (b) drop messages with
+    cursor <= replay_max (de-duplication).
+  - Stream chained: replay first, then live. The connection stays
+    open until the client disconnects or the daemon shuts down.
 
-This closes the loop with last chunk's cancel_run: a job marked
-Cancelled by DELETE /jobs/{id} stays Cancelled even if the
-executor's spawn_blocking task is already iterating its job
-snapshot. No state-machine race; the executor sees Pending ->
-Running was refused and moves on.
+Dep change: tokio-stream gains the "sync" feature for
+BroadcastStream.
 
 Test additions:
 
-  - tests/state_sqlite.rs (+7):
-      - update_job_state_pending_to_running_returns_true
-      - update_job_state_running_to_pending_allowed (relaxed v0)
-      - refuses_from_cancelled / succeeded / failed / skipped
-      - unknown_job_still_errors_not_found
-  - tests/executor.rs (+1):
-      - executor_skips_jobs_cancelled_before_execute -- pre-mark
-        m4 Cancelled, run the executor; m4 stays Cancelled, no
-        spurious events emitted on the refused transition, other
-        recipes Succeed.
+  - tests/event_bus.rs (7 cases, new file):
+      - bus_publish_delivers_to_subscriber.
+      - bus_supports_multiple_subscribers (both subscribers receive).
+      - bus_publish_with_no_subscribers_does_not_error.
+      - bus_subscriber_count_tracks_active_receivers.
+      - bus_lagged_subscriber_recovers (capacity 1; verify recovery).
+      - executor_publishes_state_change_events_to_bus (2 recipes ->
+        4 transitions -> 4 published messages; cursors strictly
+        increasing; final DB state is Succeeded).
+      - refused_transition_does_not_publish (pre-cancel m4; verify
+        no events emitted for the refused transition).
 
-Test totals: lib (13) + smoke (13) + state_sqlite (38) +
-scheduler (11) + executor (9) + auth_paseto (18) + api (26) +
-signing_hot (15) = 143 cases.
+  - tests/executor.rs: refactored to a `make_exec(state, harness)`
+    helper that injects a fresh EventBus -- 9 LayerExecutor::new
+    call sites collapse to one helper invocation pattern. Behavior
+    unchanged.
 
-Progress 70% -> 72%. Phase still implementing. Scheduler fully
-implemented (dispatch + cancel + state-machine-safe). Remaining
-trait slots: WorkerHarness (NoopWorkerHarness stub) and
-StageRepoPublisher (stub; pkg-tuf MVP-ready).
+  - tests/api.rs: build_fixture now constructs an EventBus,
+    threads it through both the LayerExecutor and AppState.
+
+  - tests/smoke.rs: StubState::append_event signature updated to
+    return Result<i64, Error> (still errors NotImplemented).
+
+  - tests/state_sqlite.rs: existing append_event tests still pass
+    against the new signature (unwrap discards the cursor).
+
+Test totals: lib (13) + smoke (13) + state_sqlite (38) + scheduler
+(11) + executor (9) + auth_paseto (18) + api (26) + signing_hot
+(15) + event_bus (7) = 150 cases.
+
+Progress 72% -> 76%. Phase still implementing. The streaming side
+of the API is now complete; live SSE works end-to-end against the
+executor.
 
 Remaining implementing-phase chunks (revisable):
 
-  - Live-tail SSE via tokio::sync::broadcast wired into the
-    executor's transition() so subscribers see events as they
-    happen (small-medium).
   - GET /api/v1/jobs/{id}/log + a LogEvent producer (medium;
     needs schema + writer; real workers emit log lines).
   - StageRepoPublisher real impl (medium-large; pkg-tuf MVP).

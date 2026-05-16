@@ -46,7 +46,11 @@ pub trait StateStore: Send + Sync {
     /// returns `Ok(false)`; a successful transition returns
     /// `Ok(true)`. Unknown job ids return [`Error::JobNotFound`].
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error>;
-    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<(), Error>;
+    /// Persist an event to the job's event log. Returns the
+    /// autoincrement cursor assigned to the new row. Consumers use
+    /// the cursor for SSE event ids and as the resume key on
+    /// reconnect.
+    fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error>;
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error>;
     fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
     fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error>;

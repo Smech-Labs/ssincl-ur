@@ -154,7 +154,7 @@ impl StateStore for StubState {
         &self,
         _: &JobId,
         _: &pr_autobuilder_runner::JobEvent,
-    ) -> Result<(), Error> {
+    ) -> Result<i64, Error> {
         Err(Error::NotImplemented)
     }
     fn list_jobs(&self, _: &JobFilter) -> Result<Vec<pr_autobuilder_runner::Job>, Error> {

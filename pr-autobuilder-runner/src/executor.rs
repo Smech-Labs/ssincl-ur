@@ -34,6 +34,7 @@ use std::sync::Arc;
 use autobuilder_api::{BuildMode, JobEvent, JobId, JobState, RunId};
 
 use crate::Error;
+use crate::event_bus::{EventBus, EventMessage};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::{WorkerExit, WorkerHarness};
 
@@ -41,6 +42,7 @@ use crate::worker::{WorkerExit, WorkerHarness};
 pub struct LayerExecutor {
     state: Arc<dyn StateStore>,
     harness: Arc<dyn WorkerHarness>,
+    bus: Arc<EventBus>,
 }
 
 impl std::fmt::Debug for LayerExecutor {
@@ -50,8 +52,16 @@ impl std::fmt::Debug for LayerExecutor {
 }
 
 impl LayerExecutor {
-    pub fn new(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> Self {
-        LayerExecutor { state, harness }
+    pub fn new(
+        state: Arc<dyn StateStore>,
+        harness: Arc<dyn WorkerHarness>,
+        bus: Arc<EventBus>,
+    ) -> Self {
+        LayerExecutor {
+            state,
+            harness,
+            bus,
+        }
     }
 
     /// Execute a previously-dispatched run to completion. Returns when
@@ -133,7 +143,8 @@ impl LayerExecutor {
     /// Returns true if the transition was applied (state changed),
     /// false if the job was already in a terminal state (refused).
     /// The StateChange event is appended only on a successful
-    /// transition.
+    /// transition, and the same event is broadcast over the
+    /// [`EventBus`] for live-tail subscribers.
     fn transition(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
         let changed = self.state.update_job_state(id, to)?;
         if changed {
@@ -142,7 +153,12 @@ impl LayerExecutor {
                 from,
                 to,
             };
-            self.state.append_event(id, &event)?;
+            let cursor = self.state.append_event(id, &event)?;
+            self.bus.publish(EventMessage {
+                job_id: id.clone(),
+                cursor,
+                event,
+            });
         }
         Ok(changed)
     }

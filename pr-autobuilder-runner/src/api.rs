@@ -38,7 +38,8 @@ use axum::{
     routing::get,
 };
 use std::convert::Infallible;
-use tokio_stream::Stream;
+use tokio_stream::{Stream, StreamExt as _};
+use tokio_stream::wrappers::BroadcastStream;
 use serde::Deserialize;
 
 use crate::Error;
@@ -57,6 +58,7 @@ pub struct AppState {
     pub verifier: Arc<dyn TokenVerifier>,
     pub executor: Arc<LayerExecutor>,
     pub registries: Arc<Vec<RegistryConfig>>,
+    pub events: Arc<crate::event_bus::EventBus>,
 }
 
 /// Build the API router with all v1 endpoints attached.
@@ -315,10 +317,17 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-/// SSE replay of a job's persisted event log. v0 is replay-only: a
-/// snapshot taken at connect time, no live-tail fanout (that arrives
-/// with a tokio broadcast channel wired into the executor). Clients
-/// reconnect with `?after=<last-cursor>` to resume.
+/// SSE stream of a job's events: replay snapshot at connect time,
+/// then live-tail any events that arrive after.
+///
+/// Subscribe-before-replay order is load-bearing: the subscriber
+/// captures any in-flight publish while we read the snapshot, so no
+/// event is dropped. The replay's max cursor de-duplicates messages
+/// that appear in both streams.
+///
+/// Lagged broadcast subscribers (slow consumers, capacity overflow)
+/// have their `Lagged` results silently filtered; clients reconnect
+/// with `?after=<last-cursor>` to recover via the replay path.
 async fn job_events_stream(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -328,9 +337,6 @@ async fn job_events_stream(
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let job_id = autobuilder_api::JobId::from(id.as_str());
 
-    // 404 for unknown job so clients don't get an empty stream from a
-    // typo. The trait method itself returns an empty Vec for unknown
-    // ids; we check existence explicitly.
     let exists = app.store.get_job(&job_id).map_err(ApiErr::from)?.is_some();
     if !exists {
         return Err(ApiErr::new(
@@ -340,17 +346,45 @@ async fn job_events_stream(
         ));
     }
 
+    // Subscribe FIRST. Any publish that happens before we read the
+    // replay arrives at the live receiver; the cursor-greater-than
+    // filter below de-duplicates messages that also appear in the
+    // replay snapshot.
+    let receiver = app.events.subscribe();
+
     let limit = q.limit.unwrap_or(1000).min(10_000);
-    let events = app
+    let replay = app
         .store
         .list_events(&job_id, q.after, limit)
         .map_err(ApiErr::from)?;
+    let replay_max = replay
+        .iter()
+        .map(|(c, _)| *c)
+        .max()
+        .unwrap_or(q.after.unwrap_or(0));
 
-    let stream = tokio_stream::iter(events.into_iter().map(|(cursor, event)| {
-        let json = serde_json::to_string(&event).unwrap_or_else(|_| String::from("{}"));
-        Ok::<_, Infallible>(Event::default().id(cursor.to_string()).data(json))
+    let replay_stream = tokio_stream::iter(replay.into_iter().map(|(cursor, event)| {
+        Ok::<_, Infallible>(make_sse_event(cursor, &event))
     }));
-    Ok(Sse::new(stream))
+
+    let job_id_filter = job_id.clone();
+    let live_stream = BroadcastStream::new(receiver).filter_map(move |result| match result {
+        Ok(msg) if msg.job_id == job_id_filter && msg.cursor > replay_max => {
+            Some(Ok::<_, Infallible>(make_sse_event(msg.cursor, &msg.event)))
+        }
+        // Wrong-job messages and lagged-receiver errors are skipped.
+        // A lagged subscriber recovers via reconnect-with-?after; the
+        // stream itself stays open.
+        _ => None,
+    });
+
+    let merged = replay_stream.chain(live_stream);
+    Ok(Sse::new(merged))
+}
+
+fn make_sse_event(cursor: i64, event: &autobuilder_api::JobEvent) -> Event {
+    let json = serde_json::to_string(event).unwrap_or_else(|_| String::from("{}"));
+    Event::default().id(cursor.to_string()).data(json)
 }
 
 async fn list_registries(
