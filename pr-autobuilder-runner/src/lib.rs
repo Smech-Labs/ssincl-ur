@@ -22,6 +22,7 @@
 //! Authoritative spec: `docs/components/pr-autobuilder-runner.md`.
 //! Orchestration design: `docs/design/autobuilder-pipeline.md`.
 
+mod api;
 mod auth;
 mod auth_paseto;
 mod config;
@@ -36,6 +37,7 @@ mod state;
 mod state_sqlite;
 mod worker;
 
+pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use config::{Config, RegistryConfig, StageRepoConfig, load_config};
@@ -56,6 +58,6 @@ pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
 // re-exports, not redefinitions.
 pub use autobuilder_api::{
     ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
-    RecipeName, RegistryName, Role, Run, RunId, RunSummary, Scope, StageRepoIndex, StageRepoName,
-    TOKEN_AUDIENCE, TokenClaims, Trigger,
+    RecipeName, RegistryName, RegistryOrder, RegistrySummary, Role, Run, RunId, RunSummary, Scope,
+    StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims, Trigger,
 };

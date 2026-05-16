@@ -1,111 +1,131 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 42
+progress_pct = 55
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (night): PasetoTokenVerifier landed.
+2026-05-16 (late night): HTTP+JSON API server skeleton landed.
 
-Third concrete trait impl. Live now: StateStore (SqliteStateStore),
-Scheduler (LocalScheduler), TokenVerifier (PasetoTokenVerifier),
-plus LayerExecutor on top and NoopWorkerHarness as a useful stub.
-Remaining: real WorkerHarness subprocess management,
-StageRepoPublisher (pkg-tuf blocker), SigningService.
+The daemon now listens. POST a JobSubmitRequest with an operator-role
+PASETO bearer, the run lands in SQLite, the LayerExecutor walks it on
+a spawn_blocking task against NoopWorkerHarness, and the API
+synchronously returns the Run. First time end-to-end is observable
+from outside the process.
 
-PASETO design choices pinned:
+axum 0.7 + tokio multi-thread runtime, default-features=false on both
+to keep transitive build cost in check. Bind: 127.0.0.1:<ephemeral>
+in v0 (UDS migration deferred -- axum::serve takes a TCP listener;
+UDS needs hyper directly or a different serve helper).
 
-  - v4 public (Ed25519 signatures, JSON payload). Core layer only;
-    rusty_paseto's batteries_included / generic layers are gated
-    behind features we don't take.
-  - hex-encoded 32-byte public key in runner config
-    (auth_verify_key_hex). The matching secret is offline; the
-    daemon never has access to it. Token minting is out of scope
-    for this crate.
-  - Bearer token format: optional 'Bearer ' prefix is stripped;
-    the rest must be a v4.public.<payload>.<sig> token.
-  - Verification order: signature -> deserialise payload to
-    TokenClaims -> aud must equal TOKEN_AUDIENCE -> exp must be
-    in the future -> iat must not be > now + 60s skew tolerance.
-  - Role hierarchy: admin > operator > viewer (admin satisfies
-    operator/viewer endpoints). signer is orthogonal -- it
-    satisfies only signer endpoints; admin does not satisfy
-    signer endpoints (signing has its own trust domain).
+Endpoints implemented this session:
 
-Scope authorization: simple glob match via Scope::matches_registry /
-Scope::matches_stage_repo (already in autobuilder-api). authorize()
-returns Granted iff role hierarchy + registry scope + stage-repo
-scope all pass.
+  - GET  /api/v1/jobs[?run_id=&state=&registry=]   role=Viewer
+  - GET  /api/v1/jobs/{id}                          role=Viewer
+  - POST /api/v1/jobs                               role=Operator
+  - GET  /api/v1/registries                         role=Viewer
+  - GET  /api/v1/audit[?limit=N]                    role=Admin
 
-Dependencies added per-crate (kept out of workspace.dependencies):
+Auth model wired:
 
-  - rusty_paseto = { version = "0.7", default-features = false,
-                     features = ["v4_public"] }
-  - hex = { workspace = true }
-  - ed25519-dalek = { workspace = true } (dev-deps only; tests
-    derive a deterministic keypair from a fixed seed)
+  - require_role(state, headers, role) checks for Authorization:
+    Bearer header, runs PasetoTokenVerifier::verify (signature + aud
+    + exp + iat-skew), then verifier.authorize(_, role, None, None)
+    for the role hierarchy.
+  - require_scope() takes target_registry / target_stage_repo. POST
+    /api/v1/jobs uses it to gate on req.registry's scope match.
+  - The handler-level pattern keeps scope checks adjacent to the
+    request shape; extractor-based auth can land later if it
+    de-duplicates.
 
-Pulls in rustls + rustls-webpki transitively via rusty_paseto;
-acceptable cost for hardened crypto.
+Error mapping: Error -> ApiErr -> ApiError JSON body (status, code,
+message, optional details). Codes match the ERR_* constants in
+autobuilder-api. JobNotFound / RunNotFound / RegistryUnknown ->
+404 not-found; Unauthorized -> 401; Forbidden -> 403; ConfigInvalid
+-> 400; NotImplemented -> 501; everything else -> 500.
+
+Daemon wiring (src/daemon.rs):
+
+  - from_config now does real construction: opens SqliteStateStore
+    against config.state_dir (must exist), parses
+    auth_verify_key_hex into a PasetoTokenVerifier, builds a
+    LocalScheduler over the configured registries, builds a
+    LayerExecutor wired to a NoopWorkerHarness. Errors surface as
+    ConfigInvalid where reasonable.
+  - run() builds a tokio multi-thread runtime and block_on's
+    run_async(). run_async() binds a TcpListener on 127.0.0.1:0,
+    prints the bound address, runs axum::serve with graceful
+    shutdown on Ctrl-C / SIGTERM.
+
+main.rs:
+
+  - serve subcommand parses --config <path> (positional or =), loads
+    config, builds Daemon, runs. Returns from run() on Ctrl-C.
+
+Job execution: POST /api/v1/jobs fire-and-forget spawns
+tokio::task::spawn_blocking(move || executor.execute_run(run_id)).
+The handler returns 202 + the freshly-dispatched Run (Pending or
+already advancing -- depends on whether the blocking task started
+before get_run runs).
+
+Deferred in this session, all explicitly named:
+
+  - DELETE /api/v1/jobs/{id} (depends on Scheduler::cancel_run,
+    still stubbed).
+  - GET /api/v1/jobs/{id}/log (SSE; needs StateStore::list_events).
+  - GET /api/v1/jobs/{id}/events (SSE).
+  - POST /api/v1/registries/{name}/refresh (needs registry reload
+    semantics).
+  - /api/v1/stage-repo/{name}/* passthroughs (need real
+    StageRepoPublisher).
+  - UDS bind. The design doc says local-only UDS; v0 binds TCP on
+    127.0.0.1. Reverse proxy is the operator's responsibility until
+    the UDS migration lands.
+  - Tracing wiring. The serve loop currently uses eprintln! for the
+    "binding on X" log and for background-task errors. Structured
+    logging via the tracing crate lands when it's worth a separate
+    workspace decision.
+
+Dependency additions (per-crate, not workspace-promoted):
+
+  - tokio 1.x with rt-multi-thread, macros, net, signal, sync, time
+  - axum 0.7 default-features=false, features=[http1, json, tokio,
+    query]
+  - tower 0.5 (and dev-dep with util feature)
+  - http-body-util (dev-deps only, for body.collect() in tests)
 
 Public surface additions:
 
-  - PasetoTokenVerifier { from_hex_key(hex_str),
-                          public_key_bytes() }.
-  - TOKEN_AUDIENCE constant re-exported from autobuilder-api so
-    consumers don't need a direct autobuilder-api dep just to spell
-    the audience.
+  - AppState { store, scheduler, verifier, executor, registries }.
+  - routes(state) -> axum::Router.
+  - ApiErr (the wire-error shape).
+  - Daemon::app_state() borrow for tests.
+  - Daemon::run_async() async variant of run() so existing tokio
+    runtimes can compose.
 
-Inline unit tests (#[cfg(test)] mod tests) in auth_paseto.rs (8
-cases): role_satisfies hierarchy across all 4*4 role pairs,
-from_hex_key error paths (invalid hex, wrong length) and success
-(exactly 32 bytes), short_hex helper shape.
+Test additions:
 
-Integration test suite tests/auth_paseto.rs (18 cases):
+  - tests/api.rs (14 cases): unauth -> 401, viewer list -> empty,
+    viewer submit -> 403, operator submit -> 202 + Run shape +
+    persisted, unknown registry -> 404, single-recipe (deferred)
+    -> 501, get unknown -> 404, list registries shape, audit
+    forbidden to viewer, audit ok for admin, bad state filter ->
+    400, jobs list after submit returns 2 jobs, malformed body ->
+    400/422, error body shape (code + status).
+  - tests/smoke.rs: daemon_run-not-implemented replaced with
+    daemon_from_config_builds_against_tempdir, +rejects_missing_
+    state_dir, +rejects_invalid_auth_key.
 
-  - valid_token_verifies_and_returns_claims (happy path)
-  - bearer_prefix_is_stripped
-  - expired_token_rejected
-  - token_issued_far_in_future_rejected
-  - iat_within_skew_tolerance_accepted (60-sec window)
-  - wrong_audience_rejected
-  - tampered_signature_rejected (mutate last char of token)
-  - wrong_public_key_rejected (different keypair)
-  - malformed_token_string_rejected
-  - empty_bearer_rejected
-  - malformed_payload_rejected (valid PASETO, payload not JSON
-    claims)
-  - authorize_admin_grants_lower_role_endpoints (admin satisfies
-    operator + viewer; not signer)
-  - authorize_operator_grants_operator_and_viewer (not admin)
-  - authorize_viewer_grants_viewer_only
-  - authorize_signer_orthogonal_to_hierarchy (signer satisfies
-    only signer)
-  - authorize_scope_mismatch_registry_denied (dev-* matches
-    dev-foo, not release)
-  - authorize_scope_mismatch_stage_repo_denied (exact match
-    only when no wildcard)
-  - authorize_unrestricted_scope_matches_anything
+Test totals: lib (10) + smoke (13) + state_sqlite (26) + scheduler
+(8) + executor (8) + auth_paseto (18) + api (14) = 97 cases.
 
-Test totals: lib (10) + smoke (11) + state_sqlite (26) +
-scheduler (8) + executor (8) + auth_paseto (18) = 81 cases.
-
-Progress 35% -> 42%. Phase still implementing.
-
-Remaining implementing-phase chunks (revisable):
-
-  - SSE replay surface: StateStore::list_events(job_id, after_id).
-    Schema already has job_events.id as a strictly-increasing
-    cursor; persist-side done by the executor. Small.
-  - Real WorkerHarness subprocess impl. Medium-large. Touches the
-    `worker` subcommand body in main.rs too. Implements actual
-    autobuilder-core invocation.
-  - HTTP+JSON+SSE API server (tokio + axum). Big. First piece that
-    makes the daemon externally observable. The PASETO verifier
-    just landed wires straight in.
-  - StageRepoPublisher (pkg-tuf blocker).
-  - SigningService (hot key impl; ed25519-dalek workspace dep
-    already available).
-  - Daemon::run wiring.
+Progress 42% -> 55%. Phase still implementing. Five of six traits
+have impls now (StateStore, Scheduler, TokenVerifier, plus the
+NoopWorkerHarness stub for the harness slot). Remaining:
+  - Real WorkerHarness subprocess management (medium-large).
+  - SigningService (small; ed25519-dalek already workspace dep).
+  - StageRepoPublisher (blocked on pkg-tuf).
+  - Deferred API endpoints listed above.
+  - Daemon::run UDS migration when the operator workflow needs it.
 """
 
 [blockers]

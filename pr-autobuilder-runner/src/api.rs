@@ -1,0 +1,329 @@
+//! HTTP+JSON API server.
+//!
+//! Wires the existing trait implementations into `axum` routes. Auth
+//! is PASETO bearer tokens via [`TokenVerifier`]; the role hierarchy
+//! (admin > operator > viewer; signer orthogonal) is checked per
+//! endpoint via [`require_role`]. JSON encoding/decoding is via
+//! `autobuilder-api` wire types; nothing is invented in-crate.
+//!
+//! Status:
+//!
+//! - Implemented this session: GET /api/v1/jobs (+ JobFilter via query
+//!   params), GET /api/v1/jobs/{id}, POST /api/v1/jobs, GET
+//!   /api/v1/registries, GET /api/v1/audit. All wired against the
+//!   live SqliteStateStore + LocalScheduler + PasetoTokenVerifier.
+//! - Deferred: DELETE /api/v1/jobs/{id} (depends on Scheduler
+//!   cancellation, which is stubbed), GET /api/v1/jobs/{id}/log and
+//!   /events (SSE -- needs StateStore::list_events first), POST
+//!   /api/v1/registries/{name}/refresh, /stage-repo/* passthroughs.
+//!
+//! Tests bypass the network layer entirely via `tower::ServiceExt::
+//! oneshot`. The handlers run; only the listener is mocked.
+
+use std::sync::Arc;
+
+use autobuilder_api::{
+    ApiError, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest, RegistryName,
+    RegistrySummary, Role, Run, RunId, TokenClaims, Trigger,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::Deserialize;
+
+use crate::Error;
+use crate::auth::{AuthorizationDecision, TokenVerifier};
+use crate::config::RegistryConfig;
+use crate::executor::LayerExecutor;
+use crate::scheduler::{DispatchRequest, Scheduler};
+use crate::state::{JobFilter, StateStore};
+
+/// Application state shared with every handler. All fields are
+/// reference-counted; `AppState` clones are cheap.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<dyn StateStore>,
+    pub scheduler: Arc<dyn Scheduler>,
+    pub verifier: Arc<dyn TokenVerifier>,
+    pub executor: Arc<LayerExecutor>,
+    pub registries: Arc<Vec<RegistryConfig>>,
+}
+
+/// Build the API router with all v1 endpoints attached.
+pub fn routes(state: AppState) -> Router {
+    Router::new()
+        .route("/api/v1/jobs", get(list_jobs).post(submit_job))
+        .route("/api/v1/jobs/:id", get(get_job))
+        .route("/api/v1/registries", get(list_registries))
+        .route("/api/v1/audit", get(audit_tail))
+        .with_state(state)
+}
+
+// -- Error mapping --------------------------------------------------
+
+/// Wire-level error envelope returned for every non-2xx response.
+#[derive(Debug)]
+pub struct ApiErr {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiErr {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        ApiErr {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, ERR_UNAUTHORIZED, message)
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, ERR_FORBIDDEN, message)
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, ERR_BAD_REQUEST, message)
+    }
+}
+
+impl IntoResponse for ApiErr {
+    fn into_response(self) -> Response {
+        let body = ApiError {
+            status: self.status.as_u16(),
+            code: self.code.to_string(),
+            message: self.message,
+            details: None,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}
+
+impl From<Error> for ApiErr {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::JobNotFound(_) | Error::RunNotFound(_) => {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
+            }
+            Error::RegistryUnknown(_) | Error::StageRepoUnknown(_) => {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
+            }
+            Error::Unauthorized { message } => ApiErr::unauthorized(message),
+            Error::Forbidden { message } => ApiErr::forbidden(message),
+            Error::ConfigInvalid { message } => ApiErr::bad_request(message),
+            Error::NotImplemented => ApiErr::new(
+                StatusCode::NOT_IMPLEMENTED,
+                ERR_NOT_IMPLEMENTED,
+                "not implemented",
+            ),
+            other => ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                other.to_string(),
+            ),
+        }
+    }
+}
+
+// -- Auth helper ----------------------------------------------------
+
+/// Verify the bearer token in the request headers and check that its
+/// role satisfies the named requirement. Returns the parsed claims on
+/// success; an [`ApiErr`] with the right HTTP status on failure.
+///
+/// Scope checks (target_registry / target_stage_repo) are performed
+/// inline in handlers where the targets are known after request
+/// parsing.
+fn require_role(
+    state: &AppState,
+    headers: &HeaderMap,
+    role: Role,
+) -> Result<TokenClaims, ApiErr> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiErr::unauthorized("missing Authorization header"))?;
+
+    let claims = state
+        .verifier
+        .verify(bearer)
+        .map_err(ApiErr::from)?;
+
+    match state.verifier.authorize(&claims, role, None, None) {
+        AuthorizationDecision::Granted => Ok(claims),
+        AuthorizationDecision::Denied { reason } => Err(ApiErr::forbidden(reason)),
+    }
+}
+
+fn require_scope(
+    state: &AppState,
+    claims: &TokenClaims,
+    target_registry: Option<&str>,
+    target_stage_repo: Option<&str>,
+) -> Result<(), ApiErr> {
+    // We re-issue the authorize call against the claims's role; the
+    // earlier role check already passed, so this call's role check is
+    // a no-op tautology -- the function is the right place for the
+    // scope match.
+    match state
+        .verifier
+        .authorize(claims, claims.role, target_registry, target_stage_repo)
+    {
+        AuthorizationDecision::Granted => Ok(()),
+        AuthorizationDecision::Denied { reason } => Err(ApiErr::forbidden(reason)),
+    }
+}
+
+// -- Handlers -------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct JobFilterQuery {
+    run_id: Option<String>,
+    state: Option<String>,
+    registry: Option<String>,
+}
+
+async fn list_jobs(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<JobFilterQuery>,
+) -> Result<Json<Vec<Job>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+
+    let state = q
+        .state
+        .as_deref()
+        .map(parse_job_state)
+        .transpose()
+        .map_err(|e| ApiErr::bad_request(e.to_string()))?;
+
+    let filter = JobFilter {
+        run_id: q.run_id.map(RunId::from),
+        state,
+        registry: q.registry.map(RegistryName::from),
+    };
+    let jobs = app.store.list_jobs(&filter).map_err(ApiErr::from)?;
+    Ok(Json(jobs))
+}
+
+async fn get_job(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Job>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let job_id = autobuilder_api::JobId::from(id.as_str());
+    let job = app
+        .store
+        .get_job(&job_id)
+        .map_err(ApiErr::from)?
+        .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
+    Ok(Json(job))
+}
+
+async fn submit_job(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<JobSubmitRequest>,
+) -> Result<(StatusCode, Json<Run>), ApiErr> {
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    require_scope(&app, &claims, Some(req.registry.as_str()), None)?;
+
+    let dispatch = DispatchRequest {
+        registry: req.registry,
+        recipe: req.recipe,
+        mode: req.mode,
+        trigger: Trigger::Manual {
+            operator: claims.sub.clone(),
+        },
+    };
+    let run_id = app
+        .scheduler
+        .dispatch_run(dispatch)
+        .map_err(ApiErr::from)?;
+
+    // Fire-and-forget execution on a blocking task. Test setups using
+    // NoopWorkerHarness see the run complete almost immediately; real
+    // workers run for as long as builds take.
+    let exec = app.executor.clone();
+    let id_for_task = run_id.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = exec.execute_run(&id_for_task) {
+            eprintln!("execute_run({}) failed: {e}", id_for_task.as_str());
+        }
+    });
+
+    let run = app
+        .store
+        .get_run(&run_id)
+        .map_err(ApiErr::from)?
+        .ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                "dispatched run vanished",
+            )
+        })?;
+    Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+async fn list_registries(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RegistrySummary>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let mut out = Vec::with_capacity(app.registries.len());
+    for cfg in app.registries.iter() {
+        out.push(RegistrySummary {
+            name: RegistryName::from(cfg.name.as_str()),
+            seed: String::new(),
+            stage_repo: autobuilder_api::StageRepoName::from(cfg.default_stage_repo.as_str()),
+            recipes_total: 0,
+            git_sha: None,
+        });
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AuditQuery {
+    limit: Option<usize>,
+}
+
+async fn audit_tail(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuditQuery>,
+) -> Result<Json<Vec<crate::state::AuditEntry>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Admin)?;
+    let limit = q.limit.unwrap_or(50).min(1000);
+    let entries = app.store.audit_tail(limit).map_err(ApiErr::from)?;
+    Ok(Json(entries))
+}
+
+fn parse_job_state(s: &str) -> Result<JobState, &'static str> {
+    match s {
+        "pending" => Ok(JobState::Pending),
+        "running" => Ok(JobState::Running),
+        "succeeded" => Ok(JobState::Succeeded),
+        "failed" => Ok(JobState::Failed),
+        "skipped" => Ok(JobState::Skipped),
+        "cancelled" => Ok(JobState::Cancelled),
+        _ => Err("invalid job state filter"),
+    }
+}
+
+// `_CONFLICT` is unused by current handlers but pinned for the
+// promotion endpoint and DELETE /jobs/{id} that land next. Suppress
+// the dead-code warning explicitly.
+#[allow(dead_code)]
+const _: &str = ERR_CONFLICT;

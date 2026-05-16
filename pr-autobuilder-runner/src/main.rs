@@ -59,11 +59,27 @@ fn check_config(args: &[String]) -> Result<(), Error> {
 }
 
 fn serve_stub() -> Result<(), Error> {
-    eprintln!(
-        "pr-autobuilder-runner: 'serve' is not implemented in the scaffold. \
-         See docs/components/pr-autobuilder-runner.md for the implementation plan."
-    );
-    Err(Error::NotImplemented)
+    serve(&std::env::args().collect::<Vec<_>>())
+}
+
+fn serve(args: &[String]) -> Result<(), Error> {
+    let path = args
+        .iter()
+        .skip(2)
+        .position(|a| a == "--config")
+        .and_then(|i| args.get(i + 3))
+        .map(PathBuf::from)
+        .or_else(|| {
+            args.iter()
+                .skip(2)
+                .find_map(|a| a.strip_prefix("--config=").map(PathBuf::from))
+        })
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: "serve requires --config <path>".into(),
+        })?;
+    let cfg = load_config(&path)?;
+    let daemon = Daemon::from_config(cfg)?;
+    daemon.run()
 }
 
 fn worker_stub() -> Result<(), Error> {
