@@ -17,4 +17,5 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+autobuilder-patch = { path = "../autobuilder-patch" }
 tempfile = "3"

@@ -1,14 +1,12 @@
-//! Surface smoke: scaffold compiles, public types link, stubs return
-//! `Error::NotImplemented`. Real DAG / load tests land with the
-//! implementing phase.
+//! Surface smoke: scaffold compiles, public types link, the
+//! still-unimplemented `load()` returns `Error::NotImplemented`.
+//! Real DAG / closure behavior is exercised in `tests/order.rs` and
+//! `tests/closure.rs`.
 
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use autobuilder_deps::{
-    BuildOrder, ClosureResolver, Error, ManifestRef, RecipeName, Registry, Stage, closure, load,
-    order,
-};
+use autobuilder_deps::{BuildOrder, Error, ManifestRef, RecipeName, Stage, load};
 
 #[test]
 fn stage_round_trips_via_string() {
@@ -50,22 +48,6 @@ fn load_is_unimplemented() {
 }
 
 #[test]
-fn order_is_unimplemented() {
-    let r = empty_registry();
-    let err = order(&r, Stage::Native).unwrap_err();
-    assert!(matches!(err, Error::NotImplemented));
-}
-
-#[test]
-fn closure_is_unimplemented() {
-    let r = empty_registry();
-    let n: RecipeName = "m4".into();
-    let resolver = FailResolver;
-    let err = closure(&r, &n, &resolver).unwrap_err();
-    assert!(matches!(err, Error::NotImplemented));
-}
-
-#[test]
 fn build_order_equality_is_by_layers() {
     let a = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };
     let b = BuildOrder { layers: vec![vec!["m4".into()], vec!["make".into()]] };
@@ -84,26 +66,3 @@ fn manifest_ref_value_equality() {
     assert_eq!(a, b);
 }
 
-struct FailResolver;
-impl ClosureResolver for FailResolver {
-    fn resolve(&self, _name: &RecipeName) -> Result<Vec<ManifestRef>, Error> {
-        unreachable!("scaffold returns NotImplemented before reaching the resolver");
-    }
-}
-
-fn empty_registry() -> Registry {
-    use autobuilder_deps::{RegistryHeader, RegistryToml};
-    Registry {
-        root: PathBuf::from("/tmp/empty"),
-        manifest: RegistryToml {
-            registry: RegistryHeader {
-                name: "empty".into(),
-                description: String::new(),
-                seed: "bootstrap-assets@stub".into(),
-                stage_max: None,
-            },
-            recipes: Vec::new(),
-        },
-        recipes: Default::default(),
-    }
-}

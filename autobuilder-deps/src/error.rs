@@ -50,6 +50,9 @@ pub enum Error {
     #[error("recipe {recipe} build_dep references unknown recipe {dep}")]
     UnknownDep { recipe: String, dep: String },
 
+    #[error("recipe {name} not in registry")]
+    RecipeUnknown { name: String },
+
     #[error("build_deps cycle: {chain}")]
     Cycle { chain: String },
 
