@@ -101,6 +101,18 @@ fn signing_key_role_is_copy() {
 }
 
 #[test]
+fn worker_mode_default_is_subprocess() {
+    // Production-shaped default: chunk-8 flip locks Subprocess as
+    // the only sensible default now that the real worker pipeline
+    // is wired (fetch + probes + build + repro gate + publish).
+    // Tests opt down to Noop explicitly.
+    assert_eq!(
+        pr_autobuilder_runner::WorkerMode::default(),
+        pr_autobuilder_runner::WorkerMode::Subprocess
+    );
+}
+
+#[test]
 fn authorization_decision_distinguishes_grant_and_deny() {
     let g = AuthorizationDecision::Granted;
     let d = AuthorizationDecision::Denied {

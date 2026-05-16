@@ -8,17 +8,21 @@ use crate::Error;
 /// Which [`WorkerHarness`] backing the daemon should construct at
 /// startup.
 ///
-/// - `Noop`: [`NoopWorkerHarness`]. Returns Ok immediately; useful
-///   for dev mode (you can drive the orchestrator end-to-end without
-///   real builds) and for tests.
-/// - `Subprocess`: [`SubprocessWorkerHarness`] spawning the daemon's
-///   own binary in `worker --job <id>` mode. Production-shaped, but
-///   the worker subcommand body itself is still a v0 stub until the
-///   full build pipeline lands.
+/// - `Subprocess` (default): [`SubprocessWorkerHarness`] spawning
+///   the daemon's own binary in `worker --job <id>` mode. The
+///   worker subcommand drives the full
+///   [`autobuilder_core::pipeline::run`] (fetch + unpack + patches
+///   + probes + build + classify + license + manifest emit +
+///   signing) gated by the reproducibility check, then publishes
+///   via [`FilesystemPublisher`].
+/// - `Noop`: [`NoopWorkerHarness`]. Returns Ok immediately. Useful
+///   for dev mode (drive the orchestrator end-to-end without
+///   spawning workers) and for tests.
 ///
 /// [`WorkerHarness`]: crate::worker::WorkerHarness
 /// [`NoopWorkerHarness`]: crate::worker::NoopWorkerHarness
 /// [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
+/// [`FilesystemPublisher`]: crate::publisher_fs::FilesystemPublisher
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkerMode {
@@ -27,11 +31,11 @@ pub enum WorkerMode {
 }
 
 impl Default for WorkerMode {
-    /// Default to Noop until the full worker build pipeline lands.
-    /// Once subprocess workers can actually build packages, this
-    /// flips to Subprocess.
+    /// Default to Subprocess: the real worker pipeline (fetch +
+    /// unpack + probes + build + reproducibility gate + publish)
+    /// is wired and tested.
     fn default() -> Self {
-        WorkerMode::Noop
+        WorkerMode::Subprocess
     }
 }
 
