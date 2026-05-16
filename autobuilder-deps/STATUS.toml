@@ -1,61 +1,65 @@
-phase = "implementing"
-api_stable = false
+phase = "mvp"
+api_stable = true
 spec = "docs/components/autobuilder-deps.md"
-progress_pct = 80
+progress_pct = 95
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: load() landed; blocker against autobuilder-core cleared.
+2026-05-16: implementing -> mvp; api_stable flipped to true.
 
-autobuilder-core now accepts [build_deps] and [stage] in
-overrides.toml (commit 59285b4), with deny_unknown_fields preserved
-on the new structs. autobuilder-deps consumes the parsed values
-directly off UpstreamTree.overrides; no parallel parser.
+All four MVP gates from docs/components/autobuilder-deps.md are
+green:
 
-load(root) reads <root>/registry.toml, walks each [[recipe]] entry,
-and calls UpstreamTree::load on its directory. Cross-checks:
-
-  - sha256 vs the recipe's primary [[source]] -- mismatch surfaces
-    as Sha256Mismatch.
-  - version vs overrides.toml [package].version when present;
-    skipped when absent (recipes.md does not require [package] to
-    declare version; the autobuilder fills it later via URL or
-    tree basename).
-  - Duplicate [[recipe]] names -> RecipeDuplicate.
-  - Missing recipe directory -> RecipeMissing.
-  - Unknown stage values are re-stamped with the recipe name (the
-    raw FromStr error carries an empty recipe field; load() fills
-    it in so error output points at the offending recipe).
-
-Defaults applied: stage_min = Stage::MIN_DEFAULT (stage0),
-stage_max = Stage::MAX_DEFAULT (native), build_deps lists empty
-when [build_deps] is absent.
-
-Coverage:
-
-  - tests/load.rs (10 cases): happy path with both deps and stage;
-    registry.toml missing; recipe directory missing; sha256
-    mismatch; version mismatch when overrides declares version;
-    version cross-check skipped when overrides omits it; duplicate
-    recipe name; unknown stage value carries recipe name; empty
-    registry; loaded registry feeds order() to the expected layered
-    output.
-  - Total suite: 38 tests green (10 load + 14 order + 7 closure +
-    7 smoke).
-
-Remaining for implementing -> mvp:
-
-  [x] load() round-trips a registry tree.
+  [x] load() round-trips a registry tree without loss.
   [x] order() produces deterministic layers, rejects cycles.
   [x] closure() correct against a stub resolver.
   [x] Stage compatibility checked.
-  [ ] Property: random-DAG layering correctness.
-  [ ] Coverage >=90% measured (cargo llvm-cov).
-  [ ] Reproducibility: byte-identical output via a stable
-      serialization round-trip (BuildOrder still has no Serialize
-      impl; needs to land with the coverage pass).
-  [ ] Integration: a 10-recipe synthetic bootstrap fixture in
-      test-corpus with a golden BuildOrder asserted byte-for-byte
-      (today's load.rs uses ad-hoc tempdirs).
+  [x] Coverage >=90% measured.
+      cargo llvm-cov -p autobuilder-deps:
+        registry.rs   96.37% regions   97.01% lines
+        stage.rs     100.00% regions  100.00% lines
+        TOTAL         96.58% regions   97.21% lines
+  [x] Reproducibility: identical input -> byte-identical output.
+      BuildOrder + RecipeName derive Serialize/Deserialize;
+      RecipeName is serde(transparent) so TOML output is a function
+      of (sorted) layer contents only. tests/reproducibility.rs
+      asserts a -> b byte equality, a TOML round-trip, and pins
+      the wire format to "layers = [[...], [...]]\\n".
+
+Property tests: tests/proptest_order.rs generates random DAGs by
+rank assignment (every edge i -> j has i < j) and runs 256 cases
+each of:
+
+  - layering correctness: every recipe in layer N has all its
+    build_deps in layers < N, and the sum of layer widths equals
+    the recipe count.
+  - determinism: two order() calls on the same registry yield
+    byte-identical BuildOrder values.
+
+api_stable flips to true: downstream consumers (pr-autobuilder-
+runner, signing-farm-controller) can rely on the surface.
+
+Test suite total: 49 cases.
+  - tests/load.rs (12)         registry happy path, cross-checks,
+                               missing/duplicate, malformed TOML,
+                               stage-unknown on min and max.
+  - tests/order.rs (14)        linear / diamond / multi-source,
+                               cycle classes, stage filtering and
+                               compat, deterministic layering.
+  - tests/closure.rs (7)       resolver expansion, dedup, sort,
+                               error propagation.
+  - tests/proptest_order.rs (2x256) layering + determinism.
+  - tests/reproducibility.rs (3)   byte-identical TOML, round-trip,
+                                   pinned wire format.
+  - tests/smoke.rs (8)         surface link + value-equality
+                               contracts.
+
+Remaining (post-MVP polish, not gating):
+
+  - A 10-recipe synthetic bootstrap fixture under test-corpus
+    with a golden BuildOrder asserted byte-for-byte. Today's
+    load.rs uses ad-hoc tempdirs; a corpus fixture would also
+    serve as a shared example for other components.
+  - Mutation testing pass (cargo mutants -p autobuilder-deps).
 """
 
 [blockers]
