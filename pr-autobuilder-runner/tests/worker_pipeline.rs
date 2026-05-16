@@ -521,13 +521,40 @@ fn demo_worker_real_pipeline_requires_signing_key() {
 }
 
 #[test]
-fn default_probes_contains_autotools() {
+fn default_probes_contains_all_build_systems() {
     let probes = default_probes();
-    let names: Vec<String> = probes.iter().map(|p| p.name().to_string()).collect();
-    assert!(
-        names.iter().any(|n| n == "autotools"),
-        "default_probes() should include autotools, got: {names:?}"
-    );
+    let names: std::collections::BTreeSet<String> =
+        probes.iter().map(|p| p.name().to_string()).collect();
+    let expected: std::collections::BTreeSet<String> = [
+        "autotools",
+        "cmake",
+        "meson",
+        "cargo",
+        "go",
+        "setuptools",
+        "pep517",
+        "npm",
+        "yarn",
+        "maven",
+        "gradle",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(names, expected, "default_probes() unexpected set");
+}
+
+#[test]
+fn default_probes_have_no_duplicate_names() {
+    // autobuilder-core's detect_applying rejects duplicate probe
+    // names with Error::ProbeNameDuplicate, so the runner's
+    // default set must have unique names by construction.
+    let probes = default_probes();
+    let mut seen = std::collections::BTreeSet::new();
+    for p in &probes {
+        let n = p.name().to_string();
+        assert!(seen.insert(n.clone()), "duplicate probe name: {n}");
+    }
 }
 
 /// End-to-end: real pipeline + autotools probe wired, but the recipe

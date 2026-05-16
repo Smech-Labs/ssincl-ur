@@ -33,6 +33,16 @@ pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-format = { path = "../pkg-format" }
 autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
+autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
+autobuilder-probe-meson = { path = "../autobuilder-probe-meson" }
+autobuilder-probe-cargo = { path = "../autobuilder-probe-cargo" }
+autobuilder-probe-go = { path = "../autobuilder-probe-go" }
+autobuilder-probe-setuptools = { path = "../autobuilder-probe-setuptools" }
+autobuilder-probe-pep517 = { path = "../autobuilder-probe-pep517" }
+autobuilder-probe-npm = { path = "../autobuilder-probe-npm" }
+autobuilder-probe-yarn = { path = "../autobuilder-probe-yarn" }
+autobuilder-probe-maven = { path = "../autobuilder-probe-maven" }
+autobuilder-probe-gradle = { path = "../autobuilder-probe-gradle" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -4,88 +4,61 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, fourth step): first real probe in
-the runner's default probe set.
+2026-05-16 (cross-component, fifth step): all 11 build-system
+probes wired into default_probes().
 
-`default_probes() -> Vec<Box<dyn autobuilder_core::Probe>>` is a
-new public helper returning `vec![Box::new(autobuilder_probe_
-autotools::probe())]`. `run_real_pipeline` now hands that vec to
-`autobuilder_core::pipeline::run` instead of the empty list it
-used in the previous chunk.
+`default_probes()` now returns:
+  autotools, cmake, meson, cargo, go, setuptools, pep517, npm,
+  yarn, maven, gradle.
 
-Adding a probe to the default set is intentionally a one-line
-diff inside `default_probes()`. The autobuilder-core overlap
-check (`Error::ProbeOverlap`) catches any cross-probe
-`owned_files()` collision at run time, so growing the list is
-safe even if a future upstream happens to look detectable to two
-probes.
+Each entry is a one-line `Box::new(<crate>::probe())`. Every
+probe crate exposes the same shape (a `pub fn probe()` returning
+its value type that implements `autobuilder_core::Probe`), so the
+wiring is mechanical. autobuilder-core's overlap check
+(`Error::ProbeOverlap`) catches any cross-probe `owned_files()`
+collision at run time, so growing the list is safe even if a
+specific upstream happens to look detectable to two probes.
 
-Test additions (tests/worker_pipeline.rs +2):
-  - default_probes_contains_autotools: asserts the
-    `Probe::name()` of the default set's entries includes
-    "autotools". Pins the wiring contract.
+Test additions (tests/worker_pipeline.rs):
+  - default_probes_contains_all_build_systems (renamed from
+    default_probes_contains_autotools): asserts the full set
+    of 11 names by exact equality, not just contains.
+  - default_probes_have_no_duplicate_names: pins the
+    invariant that autobuilder-core's detect_applying needs
+    (it errors with ProbeNameDuplicate on collisions).
   - demo_worker_real_pipeline_falls_through_when_no_probe_applies:
-    end-to-end. Builds a tar.zst containing
-    `nothing-1.0/README` (no `configure`, no `configure.ac +
-    Makefile.am`), plants it at `autobuilder_core::cache_path(
-    state_dir/cache, sha)` so fetch resolves offline, points a
-    recipe at `https://example.invalid/nothing-1.0.tar.gz` with
-    matching sha, runs the worker with `worker_run_pipeline =
-    true`, and asserts that:
-      * `pipeline::run` returns 0 manifests (autotools does not
-        apply to a README-only tree),
-      * the worker falls back to the demo synthesise path,
-      * the synthesised "urlinux-demo-build:nothing/1.0" payload
-        and its signed pkg-format manifest land in the stage
-        repo at the expected sharded paths,
-      * the signature verifies against its embedded public key.
-
-This covers the full real-pipeline call site (fetch + unpack +
-probe iteration + identity resolution + emit) end-to-end without
-needing cc/sh/make in the test environment.
-
-Real-build coverage (autotools probe actually executing
-configure + make + make install against a fixture tarball)
-lives in autobuilder-core/tests/corpus.rs and runs via `cargo
-test -p autobuilder-core -- --ignored`. The runner trusts that
-contract rather than duplicating it.
+    unchanged but now exercises all 11 probes against a
+    README-only tarball. Still 0 manifests, still falls
+    through, still publishes the demo synth artifact.
 
 Per-crate changes:
-  - Cargo.toml: + autobuilder-probe-autotools (regular dep), +
-    autobuilder-core (dev-dep, for `cache_path` in tests).
-  - src/worker_pipeline.rs: + `pub fn default_probes()`,
-    `run_real_pipeline` calls it.
-  - src/lib.rs: re-export `default_probes`.
-  - tests/worker_pipeline.rs: 2 new tests, 1 new import line.
+  - Cargo.toml: + 10 new path deps
+    (autobuilder-probe-{cmake,meson,cargo,go,setuptools,pep517,
+    npm,yarn,maven,gradle}).
+  - src/worker_pipeline.rs: default_probes() grew from 1 entry
+    to 11; module doc updated to drop the "ten more probes to
+    wire" caveat.
 
-Module doc on src/worker_pipeline.rs trimmed: the "What's left"
-list dropped the "pkg-sandbox setup + autobuilder-core phase
-runner invocation. Today the build doesn't actually run" item;
-that's exactly what this chunk wired.
-
-What this commit does NOT do (each a follow-up chunk):
-  - Wire the remaining 10 probes (cmake, meson, cargo, go,
-    setuptools, pep517, npm, yarn, maven, gradle) into
-    `default_probes()`. Mechanical -- one line per probe -- but
-    each probe should land independently with its own test.
-  - Real reproducibility gate around the pipeline path. The v0
-    "build twice + byte-compare" lives only around the
-    synthesise path today; the real pipeline path doesn't gate.
+What this commit does NOT do:
+  - Add per-probe end-to-end fixture tests (each would need a
+    representative source tarball that triggers that probe's
+    applies(); each probe crate already has its own scaffold
+    tests for that surface, and autobuilder-core's corpus
+    covers the real-build path under --ignored).
+  - Real reproducibility gate around the pipeline path.
   - Replace runner-side sources_fetch.rs with a thin delegate
-    to `autobuilder_core::fetch_all`. Still redundant.
-  - Flip `WorkerMode` default to `Subprocess`.
+    to autobuilder_core::fetch_all.
+  - Flip WorkerMode default to Subprocess.
 
-Test totals: worker_pipeline 12 (was 10) + 7 inline. Other
+Test totals: worker_pipeline 13 (was 12) + 7 inline. Other
 suites unchanged. cargo build --workspace clean.
 
-Cross-component touch this chunk: autobuilder-probe-autotools
-(new dep) + autobuilder-core's `cache_path` (new dev-dep usage
-to prime the fetch cache in the integration test).
+Cross-component touch this chunk: 10 new probe-crate path deps.
+Nothing else moved.
 
-Progress 99% -> 99%. Real probes are now wired; the v0 worker
-can drive a recipe end-to-end through pipeline::run on every
-job, with the demo synthesise path as the documented fall-
-through while the probe set is one entry deep.
+Progress 99% -> 99%. The probe set is now complete; the worker
+will dispatch to the right build system for any recipe whose
+source tree matches one of the 11 wired probes.
 """
 
 [blockers]

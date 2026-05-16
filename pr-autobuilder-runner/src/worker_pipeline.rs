@@ -21,18 +21,18 @@
 //!
 //! With `worker_run_pipeline = true`, the worker invokes
 //! [`autobuilder_core::pipeline::run`] with the
-//! [`default_probes`] set (autotools today; the remaining ten
-//! probes join the list as they ramp up). The pipeline runs the
-//! whole fetch + unpack + patches + dispatch + build + classify +
-//! license + manifest emit + signing chain internally; the runner
-//! converts each emitted (manifest, payload) pair into a
-//! `PublishItem` and hands them to the
-//! [`FilesystemPublisher`]. If no probe applies, the worker falls
-//! back to the synthesise path documented above.
+//! [`default_probes`] set (all 11 build-system probes:
+//! autotools, cmake, meson, cargo, go, setuptools, pep517, npm,
+//! yarn, maven, gradle). The pipeline runs the whole fetch +
+//! unpack + patches + dispatch + build + classify + license +
+//! manifest emit + signing chain internally; the runner converts
+//! each emitted (manifest, payload) pair into a `PublishItem` and
+//! hands them to the [`FilesystemPublisher`]. If no probe
+//! applies, the worker falls back to the synthesise path
+//! documented above.
 //!
 //! What's left for the full real pipeline (each a follow-up chunk):
 //!
-//! - Wire the remaining ten probes into [`default_probes`].
 //! - Real reproducibility gate (build twice + byte-compare). The
 //!   v0 gate around the synthesise path is a placeholder; the real
 //!   pipeline path doesn't gate yet.
@@ -385,14 +385,29 @@ fn run_real_pipeline(
 /// enabled. Each probe constructor returns a value; the runner boxes
 /// it at composition time.
 ///
-/// v0 set: autotools only. Additional probes (cmake, meson, cargo,
-/// go, setuptools, pep517, npm, yarn, maven, gradle) join here as
-/// they ramp up. autobuilder-core's overlap check (`Error::
-/// ProbeOverlap`) catches any cross-probe `owned_files()` collision
-/// at run time, so adding a new probe to this list is safe even if a
-/// specific upstream happens to look detectable to two probes.
+/// All 11 build-system probes are wired:
+///   autotools, cmake, meson, cargo, go, setuptools, pep517,
+///   npm, yarn, maven, gradle.
+///
+/// autobuilder-core's overlap check (`Error::ProbeOverlap`) catches
+/// any cross-probe `owned_files()` collision at run time, so growing
+/// the list is safe even if a specific upstream happens to look
+/// detectable to two probes. Detection precedence is handled by each
+/// probe's `applies()`; the order here is presentation-only.
 pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
-    vec![Box::new(autobuilder_probe_autotools::probe())]
+    vec![
+        Box::new(autobuilder_probe_autotools::probe()),
+        Box::new(autobuilder_probe_cmake::probe()),
+        Box::new(autobuilder_probe_meson::probe()),
+        Box::new(autobuilder_probe_cargo::probe()),
+        Box::new(autobuilder_probe_go::probe()),
+        Box::new(autobuilder_probe_setuptools::probe()),
+        Box::new(autobuilder_probe_pep517::probe()),
+        Box::new(autobuilder_probe_npm::probe()),
+        Box::new(autobuilder_probe_yarn::probe()),
+        Box::new(autobuilder_probe_maven::probe()),
+        Box::new(autobuilder_probe_gradle::probe()),
+    ]
 }
 
 fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
