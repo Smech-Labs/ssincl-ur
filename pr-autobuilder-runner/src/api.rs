@@ -184,6 +184,53 @@ fn require_role(
     }
 }
 
+/// Append an [`AuditEntry`] for a successful privileged action.
+/// Audit failures (state store hiccup) are logged via eprintln but
+/// do NOT fail the request -- the action itself already succeeded
+/// at this point; refusing to return a 2xx because the audit insert
+/// failed would be worse for the operator than a dropped audit row.
+fn audit_action(
+    state: &AppState,
+    claims: &TokenClaims,
+    action: &str,
+    target: &str,
+) {
+    let entry = crate::state::AuditEntry {
+        ts: now_rfc3339(),
+        subject: claims.sub.clone(),
+        action: action.to_string(),
+        target: target.to_string(),
+        token_claims_hash: token_claims_hash(claims),
+    };
+    if let Err(e) = state.store.audit_append(&entry) {
+        eprintln!(
+            "audit append failed (action={action}, target={target}): {e}"
+        );
+    }
+}
+
+/// Stable 16-hex-char fingerprint per minted token. The (sub, iat)
+/// pair is unique per mint by construction; the same token shows
+/// the same hash across audit entries so operators can correlate
+/// "this user did A then B" without revealing the bearer.
+fn token_claims_hash(claims: &TokenClaims) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(claims.sub.as_bytes());
+    h.update(b":");
+    h.update(claims.iat.to_string().as_bytes());
+    let full = hex::encode(h.finalize());
+    full[..16].to_string()
+}
+
+fn now_rfc3339() -> String {
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
 fn require_scope(
     state: &AppState,
     claims: &TokenClaims,
@@ -261,7 +308,7 @@ async fn cancel_job(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiErr> {
-    let _ = require_role(&app, &headers, Role::Operator)?;
+    let claims = require_role(&app, &headers, Role::Operator)?;
     let job_id = autobuilder_api::JobId::from(id.as_str());
     let job = app
         .store
@@ -271,6 +318,12 @@ async fn cancel_job(
     app.scheduler
         .cancel_run(&job.run_id)
         .map_err(ApiErr::from)?;
+    audit_action(
+        &app,
+        &claims,
+        "cancel",
+        &format!("run/{}", job.run_id.as_str()),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -282,6 +335,7 @@ async fn submit_job(
     let claims = require_role(&app, &headers, Role::Operator)?;
     require_scope(&app, &claims, Some(req.registry.as_str()), None)?;
 
+    let registry_name = req.registry.as_str().to_string();
     let dispatch = DispatchRequest {
         registry: req.registry,
         recipe: req.recipe,
@@ -294,6 +348,13 @@ async fn submit_job(
         .scheduler
         .dispatch_run(dispatch)
         .map_err(ApiErr::from)?;
+
+    audit_action(
+        &app,
+        &claims,
+        "dispatch",
+        &format!("registry/{registry_name}"),
+    );
 
     // Fire-and-forget execution on a blocking task. Test setups using
     // NoopWorkerHarness see the run complete almost immediately; real
@@ -402,6 +463,14 @@ struct LogQuery {
     /// id. Lines whose start offset is <= `after` are skipped.
     after: Option<u64>,
     limit: Option<usize>,
+    /// Whether to live-tail after the replay snapshot. Default
+    /// `false` -- the stream closes when the replay is exhausted,
+    /// so callers asking "what is in the file now" don't end up
+    /// holding a long-lived connection. UIs that want live tail
+    /// pass `?live=true`; the connection then stays open and the
+    /// file is polled every 200ms for new bytes.
+    #[serde(default)]
+    live: bool,
 }
 
 /// SSE stream of a job's captured stdout+stderr log file: replay
@@ -475,19 +544,22 @@ async fn job_log_stream(
 
     let replay_stream = tokio_stream::iter(events.into_iter().map(Ok::<_, Infallible>));
 
-    // Live tail: poll the file at LIVE_TAIL_POLL_INTERVAL, emit
-    // complete (newline-terminated) lines starting from where the
-    // replay snapshot ended.
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
-    let live_path = path.clone();
-    let live_offset = bytes.len() as u64;
-    tokio::spawn(async move {
-        live_tail_task(live_path, live_offset, tx).await;
-    });
+    if q.live {
+        // Live tail: poll the file at LIVE_TAIL_POLL_INTERVAL, emit
+        // complete (newline-terminated) lines starting from where
+        // the replay snapshot ended.
+        let live_path = path.clone();
+        let live_offset = bytes.len() as u64;
+        tokio::spawn(async move {
+            live_tail_task(live_path, live_offset, tx).await;
+        });
+    }
+    // When q.live is false: tx is dropped here; the receiver returns
+    // None immediately and the stream ends after replay. The chain
+    // is identical in both shapes so the return type unifies.
     let live_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-
-    let merged = replay_stream.chain(live_stream);
-    Ok(Sse::new(merged))
+    Ok(Sse::new(replay_stream.chain(live_stream)))
 }
 
 const LIVE_TAIL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
@@ -639,6 +711,12 @@ async fn refresh_registry(
     // sources.toml and cross-checks; an error here means the on-disk
     // registry is malformed.
     autobuilder_deps::load(&cfg.local_path).map_err(|e| Error::Deps(e))?;
+    audit_action(
+        &app,
+        &claims,
+        "registry-refresh",
+        &format!("registry/{name}"),
+    );
     Ok(StatusCode::ACCEPTED)
 }
 

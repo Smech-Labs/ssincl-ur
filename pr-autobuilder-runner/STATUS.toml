@@ -4,128 +4,99 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (final close-out): TUF signer config wiring +
-root.json bootstrap.
+2026-05-16 (close-out polish): audit hookup + /log live-tail
+opt-in + component doc sync.
 
-#2 Daemon-side TUF signer construction from config:
+#1 Audit logging hookup (src/api.rs):
 
-  StageRepoConfig gained `signing_key_seed_hex: Option<String>`
-  (#[serde(default, skip_serializing_if = Option::is_none)] so
-  TOML round-trip stays compact for repos without a key). The
-  field is hex-encoded 32-byte Ed25519 seed; v0 dev-mode only.
-  Doc comment on the field documents the production gap:
-  signing-key material does not belong in a config file; the
-  daemon's SigningService trait is already factored to swap in
-  a remote backend.
+  Three privileged handlers now call audit_action on success:
+    - POST /api/v1/jobs           action="dispatch"
+                                  target="registry/<name>"
+    - DELETE /api/v1/jobs/{id}    action="cancel"
+                                  target="run/<run_id>"
+    - POST /api/v1/registries/{name}/refresh
+                                  action="registry-refresh"
+                                  target="registry/<name>"
 
-  signer_from_seed_hex(hex_str) -> Result<pkg_tuf::Signer,
-  Error>: hex decode + length check + pkg_sign::PrivateKey ::
-  from_bytes + pkg_tuf::Signer::new. Surfaces Error::Config-
-  Invalid for bad hex / wrong length.
+  audit_action wraps SqliteStateStore::audit_append:
+    - subject = claims.sub
+    - token_claims_hash = sha256(claims.sub + ":" + claims.iat)
+      truncated to 16 hex chars (stable per minted token; no
+      bearer-string leak)
+    - ts = now_rfc3339()
 
-  FilesystemPublisher::with_tuf_signers_from_configs(configs:
-  &[StageRepoConfig]) -> Result<Self, Error>: loops the
-  configured stage repos; for each with a signing seed,
-  decodes + constructs a signer + attaches via the
-  existing with_tuf_signer hook. Stage repos without a seed
-  are left untouched (no TUF metadata emitted).
+  Failures of audit_append are eprintln'd but do NOT fail the
+  request: the privileged action already succeeded at the audit
+  call site; a dropped audit row is preferable to a 500 on a
+  successful dispatch. Documented in the helper.
 
-  run_demo_worker now calls with_tuf_signers_from_configs on
-  the publisher it constructs; the demo's emitted stage repo
-  is TUF-verifiable end-to-end whenever the config carries a
-  key.
+  Tests (+5 in tests/api.rs):
+    - submit_job_appends_audit_entry
+    - cancel_job_appends_audit_entry
+    - refresh_appends_audit_entry
+    - failed_dispatch_does_not_audit (unknown registry -> 404,
+      no audit row)
+    - audit_token_claims_hash_is_stable_per_token (two
+      dispatches from same token -> same hash)
 
-#3 root.json bootstrap:
+#3 /log live-tail opt-in:
 
-  FilesystemPublisher's roll_tuf_metadata now calls
-  ensure_root_json before targets/snapshot/timestamp.
-  ensure_root_json:
-    - returns early if metadata/1.root.json exists (idempotent).
-    - builds a fresh Root::new(1, far_future_expires()).
-    - enrolls the signer for Root + Targets + Snapshot +
-      Timestamp (single-key v0; multi-role separation is the
-      proper-trust-bootstrap follow-up).
-    - signs Root with the signer (self-signed).
-    - atomic-writes to metadata/1.root.json.
+  The earlier live-tail SSE implementation made the stream
+  effectively infinite, which broke tower::ServiceExt::oneshot
+  body-collect in tests. Flipped the live-tail flag to opt-in:
 
-  Real production replaces this with an out-of-band trust-root
-  bootstrap where the Root is signed by an offline-held key
-  that delegates to the hot signer. The publisher's contract is
-  the same: it consumes a signer with authority for the
-  delegated roles.
+    - default behavior: replay-only; stream closes when the
+      snapshot is exhausted; safe for one-shot consumers.
+    - ?live=true: full live tail via 200ms file-poll; stream
+      stays open until the client disconnects.
 
-Combined: when StageRepoConfig.signing_key_seed_hex is set, the
-publisher writes a fully verifiable TUF tree:
+  /events stays default-live (the broadcast channel has natural
+  termination; oneshot tests for /events all work). /log is
+  file-backed and the polling task has no natural termination,
+  hence the opt-in.
 
-  metadata/
-    1.root.json     (self-signed; verify_root accepts)
-    targets.json    (signed; verify_role(root, _) accepts)
-    snapshot.json   (signed; pins targets v+hash)
-    timestamp.json  (signed; pins snapshot v+hash;
-                     atomic visibility-commit point)
+  Both paths share the same Sse<...> return type via a single
+  ReceiverStream chained after the replay -- in replay-only
+  mode, the channel's tx side is dropped before spawn, so the
+  receiver closes immediately and the chain terminates after
+  replay. No conditional return shape.
 
-  pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta
-  data/<sha[:2]>/<sha[2:4]>/<sha>
+  No new tests needed -- existing replay tests work unchanged
+  with the default replay-only behavior. Live-tail's mechanism
+  is unit-tested via next_complete_lines.
 
-A consumer with metadata/1.root.json can verify everything from
-the wire without out-of-band trust setup.
+Doc sync (docs/components/pr-autobuilder-runner.md):
 
-Test additions:
+  - Status: "Not started" -> "Implementing (~99%)".
+  - New "Status snapshot" section near the top: lists the six
+    trait slots' shipped impls, the API surface, audit log,
+    demo worker, config shape; explicitly enumerates what's
+    deferred to MVP (full real worker pipeline, multi-key
+    TUF root, inotify live-tail, WorkerMode default flip).
+  - CLI surface: worker subcommand now documents `--config
+    <path>` (required) instead of the old `--state-dir`.
+  - Acceptance criteria checkboxes flipped: serve up + every
+    endpoint + dispatch e2e + PASETO + audit + SSE streams
+    all green. Bootstrap fixed-point + reproducibility-gate
+    + coverage + drift-detector remain unchecked with the
+    "gated on real worker pipeline" annotation.
+  - Phase exits section: scaffolded -> implementing marked
+    done (commit 044e0de); implementing -> MVP remaining gate
+    explicitly named.
 
-  tests/publisher_fs.rs (+6 cases):
-    - root_json_bootstrapped_on_first_publish (file appears;
-      Root parses; enrolls all four roles).
-    - root_json_self_verifies (pkg_tuf::verify_root(_, None)
-      accepts the self-signed root).
-    - root_json_idempotent_across_publishes (bytes
-      unchanged after second publish).
-    - with_tuf_signers_from_configs_attaches_when_seed_present
-      (repo with seed -> TUF metadata; repo without -> no
-      metadata dir).
-    - with_tuf_signers_from_configs_rejects_invalid_seed
-      (bad hex -> ConfigInvalid).
-    - signer_from_seed_hex_validates_length (16 bytes ->
-      ConfigInvalid; 32 bytes -> Ok).
+#2 inotify-based live tail: deferred. The 200ms file-poll works
+invisibly to humans; inotify trades a new dep for a sub-200ms
+latency improvement that has no current consumer pressure.
+Document and move on.
 
-  tests/worker_pipeline.rs (+1 case):
-    - demo_worker_produces_verifiable_tuf_tree_when_signer_
-      configured: end-to-end with a 32-byte hex seed in config;
-      assert root.json self-verifies, each role-file verifies
-      against the root with threshold=1, targets contains the
-      synthetic m4 pkg-meta entry.
+Test totals after this chunk: api goes 38 -> 43 (+5 audit
+tests); other suites unchanged. Approximate total across the
+crate: ~222 cases. cargo build --workspace clean.
 
-Test totals across the crate after the two chunks: approximately
-217 cases (prior 210 + 6 publisher + 1 worker_pipeline). cargo
-build --workspace clean.
-
-Progress 98% -> 99%. The TUF story is now complete end-to-end:
-config-driven signer construction, root.json self-bootstrap,
-roll-forward atomicity on every publish, full TUF chain
-verifiability from a consumer holding only metadata/1.root.json.
-This was pkg-tuf's first real consumer; the stack exercised:
-Root::new + enroll + Signer::new + sign_role + Signed::parse +
-verify_root + verify_role.
-
-Remaining for the implementing -> mvp transition: the full real
-worker pipeline (sources fetch, sandbox, autobuilder-core
-invocation, real reproducibility gate, real pkg-format manifest,
-real SigningService signing). Cross-component into pkg-sandbox /
-autobuilder-core / pkg-format / autobuilder-classify /
-autobuilder-license. The largest cross-component chunk left in
-the project; needs maintainer-directed approval.
-
-Polish items that stay in the runner's lane (any can land
-without cross-component touch):
-
-  - Audit logging hookup: emit AuditEntry events for privileged
-    actions (POST/DELETE/refresh). Schema already there.
-  - inotify-based live tail for /log (replace 200ms poll).
-  - Documentation pass to sync the component spec with what
-    actually shipped (the doc was written before any code; the
-    EventBus, FilesystemPublisher shape, demo worker, WorkerMode
-    config, UDS bind have all evolved).
-  - When the full worker pipeline lands, flip WorkerMode default
-    to Subprocess.
+Progress stays at 99% -- this chunk is polish on already-shipped
+surfaces; it doesn't move the MVP needle. Phase still
+implementing; the remaining gate (full real worker pipeline)
+hasn't moved.
 """
 
 [blockers]

@@ -950,6 +950,150 @@ async fn refresh_with_operator_returns_202() {
     assert_eq!(status, StatusCode::ACCEPTED);
 }
 
+// -- Audit log hookup ----------------------------------------------
+
+async fn fetch_audit(router: Router) -> Vec<pr_autobuilder_runner::AuditEntry> {
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder()
+        .uri("/api/v1/audit")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn submit_job_appends_audit_entry() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = JobSubmitRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+    };
+    let req_http = Request::builder()
+        .method("POST")
+        .uri("/api/v1/jobs")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&req).unwrap()))
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req_http).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let entries = fetch_audit(fx.router).await;
+    assert_eq!(entries.len(), 1, "expected one audit entry: {entries:?}");
+    assert_eq!(entries[0].subject, "tester");
+    assert_eq!(entries[0].action, "dispatch");
+    assert_eq!(entries[0].target, "registry/test");
+    assert_eq!(entries[0].token_claims_hash.len(), 16);
+}
+
+#[tokio::test]
+async fn cancel_job_appends_audit_entry() {
+    let fx = build_fixture();
+    // Need a job to cancel. Use make_job_with_events to create one
+    // in Running state, then mark it Pending so cancel_run actually
+    // does work; the audit is appended regardless.
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    fx.state
+        .update_job_state(&JobId::from("J-SSE"), JobState::Pending)
+        .unwrap();
+
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/J-SSE")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let entries = fetch_audit(fx.router).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "cancel");
+    assert_eq!(entries[0].target, "run/R-SSE");
+}
+
+#[tokio::test]
+async fn refresh_appends_audit_entry() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/registries/test/refresh")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let entries = fetch_audit(fx.router).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "registry-refresh");
+    assert_eq!(entries[0].target, "registry/test");
+}
+
+#[tokio::test]
+async fn failed_dispatch_does_not_audit() {
+    // Dispatch with an unknown registry returns 404 before
+    // scheduler is called; no audit entry should be appended.
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = JobSubmitRequest {
+        registry: RegistryName::from("ghost"),
+        recipe: None,
+        mode: BuildMode::Release,
+    };
+    let req_http = Request::builder()
+        .method("POST")
+        .uri("/api/v1/jobs")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&req).unwrap()))
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req_http).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let entries = fetch_audit(fx.router).await;
+    assert!(entries.is_empty(), "no audit on failed dispatch: {entries:?}");
+}
+
+#[tokio::test]
+async fn audit_token_claims_hash_is_stable_per_token() {
+    // Two dispatches from the same token must produce the same
+    // token_claims_hash. Different tokens (different sub or iat)
+    // would produce different hashes; the test pins the same-token
+    // case.
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = JobSubmitRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+    };
+    for _ in 0..2 {
+        let req_http = Request::builder()
+            .method("POST")
+            .uri("/api/v1/jobs")
+            .header(name.clone(), value.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&req).unwrap()))
+            .unwrap();
+        let (status, _) = send(fx.router.clone(), req_http).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let entries = fetch_audit(fx.router).await;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].token_claims_hash, entries[1].token_claims_hash,
+        "same token must produce same fingerprint"
+    );
+}
+
 #[tokio::test]
 async fn error_body_carries_machine_readable_code() {
     let fx = build_fixture();

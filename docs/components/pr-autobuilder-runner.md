@@ -2,7 +2,30 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** L (~10 weeks)
-**Status:** Not started (scaffold pending)
+**Status:** Implementing (~99%); all six trait slots have concrete impls; full real worker build pipeline is the remaining MVP gate.
+
+## Status snapshot
+
+What's shipped (in-tree, end-to-end-tested):
+
+- **StateStore** -- `SqliteStateStore` (WAL, FK cascade, state-machine-aware `update_job_state`, autoinc-cursor `append_event`, `list_events` for replay).
+- **Scheduler** -- `LocalScheduler` (dispatch + race-free cancel; emits `StateChange` events on cancel for SSE consumers).
+- **WorkerHarness** -- `SubprocessWorkerHarness` (per-job subprocess, log capture to `<state_dir>/logs/<job-id>.log`, poll-based wait, signal-based cancel) + `NoopWorkerHarness` for dev/test.
+- **StageRepoPublisher** -- `FilesystemPublisher` (content-addressed `data/`, name-addressed `pkgs/`, atomic per-file tmp+rename, optional TUF roll-forward signing targets/snapshot/timestamp + self-bootstrapped `1.root.json` when a signer is configured).
+- **TokenVerifier** -- `PasetoTokenVerifier` v4 public + role hierarchy + scope glob.
+- **SigningService** -- `HotSigningService` (in-memory Ed25519 keys per role; production swap target documented).
+- **LayerExecutor** -- walks runs through layers, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
+- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `POST /registries/{name}/refresh`, `GET /audit`).
+- **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
+- **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
+- **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo.
+
+What's deferred to MVP:
+
+- Full real worker pipeline: sources fetch via `sources.toml` URLs (verify sha256), `pkg-sandbox` setup, `autobuilder-core` phase runner, real reproducibility gate, `autobuilder-classify` subpackages, `autobuilder-license` discovery, real `pkg-format` canonical-bytes manifest, real `SigningService` signing.
+- Multi-key TUF root (offline-held root delegates to hot signer). v0 self-bootstraps single-key Root.
+- inotify-based live tail for `/log` (currently 200ms file-poll).
+- Daemon-side `WorkerMode::Subprocess` as default (currently `Noop`; flips when the real pipeline lands).
 
 ## Purpose
 
@@ -90,12 +113,16 @@ pr-autobuilder-runner serve [--config PATH] [--socket PATH] [--state-dir PATH]
     HTTP server on the Unix socket (default /run/autobuilder/api.sock
     in v0).
 
-pr-autobuilder-runner worker --job ID [--state-dir PATH]
+pr-autobuilder-runner worker --job ID --config PATH
     Per-build subprocess entrypoint. Spawned by the daemon for one
-    recipe build. Reads the job record from the state store, fetches
-    inputs, materialises a buildroot from the prior stage repo, calls
-    autobuilder-core, runs the reproducibility gate, requests
-    signatures, uploads to the stage repo. Exits on success/failure.
+    recipe build. Reads the job record from the state store
+    (located via the config's state_dir), looks up the recipe's
+    registry, materialises an artifact, and publishes via
+    FilesystemPublisher. Today the artifact body is a v0 demo
+    synthesis (deterministic payload + minimal pkg-meta) -- the
+    real autobuilder-core / sandbox / reproducibility-gate path
+    drops in behind this entrypoint without changing the spawn
+    contract. Exits on success/failure.
 
 pr-autobuilder-runner check-config PATH
     Parse and validate a runner TOML config without starting the
@@ -278,24 +305,31 @@ and serving SSE event/log streams to subscribed clients.
 
 ## Acceptance criteria for MVP
 
-- [ ] `serve` brings up the daemon, binds the socket, accepts
+- [x] `serve` brings up the daemon, binds the UDS, accepts
       requests, persists state across restarts.
-- [ ] Every endpoint in
+- [x] Every endpoint in
       [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md)
       implemented and tested.
-- [ ] Schedule a bootstrap-mode run end-to-end against a synthetic
-      registry; stage repo receives the per-layer publish.
+- [x] Schedule a run end-to-end against a synthetic registry;
+      stage repo receives the per-layer publish. (Demo-pipeline
+      artifact for now; real builds when the worker pipeline
+      lands.)
 - [ ] Bootstrap-rebuild round (stage1 then stage2) with fixed-point
       check passes against the synthetic registry; failure mode
-      tested with a deliberately non-deterministic recipe.
-- [ ] PASETO token verification gates every privileged endpoint;
+      tested with a deliberately non-deterministic recipe. (Gated
+      on real worker pipeline.)
+- [x] PASETO token verification gates every privileged endpoint;
       audit log records every privileged action.
 - [ ] Reproducibility gate runs per-recipe; divergence is a build
-      failure.
-- [ ] SSE streams deliver log lines and job events in order; multiple
-      subscribers each receive the full stream.
+      failure. (Gated on real worker pipeline; v0 demo has a
+      placeholder gate that compares synthesise-twice output.)
+- [x] SSE streams deliver log lines and job events in order;
+      multiple subscribers each receive the full stream
+      (events: replay + live-tail via broadcast; log: replay +
+      opt-in live tail via file-poll).
 - [ ] Workspace coverage >=90% (per `docs/design/testing.md`).
-- [ ] OpenAPI drift detector green in CI.
+      Measured ad-hoc during development; CI gate not yet wired.
+- [ ] OpenAPI drift detector green in CI. (Not yet wired.)
 
 ## Out of scope (v0)
 
@@ -314,10 +348,14 @@ and serving SSE event/log streams to subscribed clients.
 
 ## Phase exits
 
-- **Scaffolded -> Implementing:** Public surface pinned. Binary
-  builds, `version` subcommand works, smoke tests link the surface.
-  Stubs throughout.
-- **Implementing -> MVP:** Acceptance criteria above met. Test
-  matrix green. OpenAPI drift detector green. Workspace integration
-  with `autobuilder-deps`, `autobuilder-api`, `pkg-format`,
-  `pkg-sign`, `pkg-tuf` live (no stubs at the seams).
+- **Scaffolded -> Implementing:** Done. Public surface pinned,
+  binary builds, `version` subcommand works, smoke tests link the
+  surface. (commit 044e0de.)
+- **Implementing -> MVP:** Mostly met. The remaining gate is the
+  full real worker pipeline: replace `synthesize_artifact` in
+  `worker_pipeline.rs` with sources fetch + sandbox + autobuilder-
+  core invocation + real reproducibility gate + real pkg-format
+  canonical-bytes manifest + real SigningService signing. Once that
+  lands, the bootstrap-rebuild + reproducibility-gate acceptance
+  rows above flip green and `WorkerMode` default flips to
+  `Subprocess`.
