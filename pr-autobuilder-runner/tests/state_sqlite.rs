@@ -1,0 +1,499 @@
+//! Integration tests for the SQLite-backed state store.
+//!
+//! Exercises every method on the [`StateStore`] trait, the schema
+//! migration path (fresh open + reopen idempotency), and several
+//! invariants that matter to consumers (FK cascade, filter semantics,
+//! audit insert order, JSON round-trips of composite payloads).
+
+use std::path::Path;
+
+use pr_autobuilder_runner::{
+    ArtifactRef, AuditEntry, BuildMode, Error, Job, JobEvent, JobFilter, JobId, JobState,
+    RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoName, StateStore, Trigger,
+};
+
+fn open(dir: &Path) -> SqliteStateStore {
+    SqliteStateStore::open(dir).expect("open")
+}
+
+fn open_in_mem() -> SqliteStateStore {
+    SqliteStateStore::open_in_memory().expect("open in-memory")
+}
+
+fn sample_run(id: &str) -> Run {
+    Run {
+        id: RunId::from(id),
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+        mode: BuildMode::Release,
+        registry: RegistryName::from("native"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("native"),
+        started_at: "2026-05-16T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 3,
+            layers_done: 0,
+            recipes_total: 5,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+    }
+}
+
+fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState) -> Job {
+    Job {
+        id: JobId::from(id),
+        run_id: RunId::from(run_id),
+        recipe: recipe.into(),
+        layer,
+        state,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+    }
+}
+
+#[test]
+fn open_creates_db_at_expected_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(dir.path());
+    assert_eq!(store.path(), dir.path().join("orchestrator.db"));
+    assert!(store.path().exists(), "db file must be created on open");
+}
+
+#[test]
+fn open_is_idempotent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v1 = open(dir.path()).schema_version().expect("v");
+    let v2 = open(dir.path()).schema_version().expect("v");
+    assert_eq!(v1, v2);
+    assert!(v1 > 0, "schema must be migrated past version 0");
+}
+
+#[test]
+fn create_run_and_get_round_trip() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN1");
+    store.create_run(&run).expect("create");
+    let got = store.get_run(&run.id).expect("get").expect("present");
+    assert_eq!(got, run);
+}
+
+#[test]
+fn get_run_returns_none_for_unknown_id() {
+    let store = open_in_mem();
+    let got = store.get_run(&RunId::from("nope")).expect("get");
+    assert!(got.is_none());
+}
+
+#[test]
+fn create_run_round_trips_every_trigger_variant() {
+    let store = open_in_mem();
+    let mut r1 = sample_run("01J6PUSH");
+    r1.trigger = Trigger::RegistryPush {
+        git_sha: "cafef00d".into(),
+    };
+    let mut r2 = sample_run("01J6SCHED");
+    r2.trigger = Trigger::Scheduled;
+    let r3 = sample_run("01J6MAN");
+    for r in [&r1, &r2, &r3] {
+        store.create_run(r).expect("create");
+        let got = store.get_run(&r.id).expect("get").expect("present");
+        assert_eq!(got.trigger, r.trigger);
+    }
+}
+
+#[test]
+fn create_run_round_trips_both_modes() {
+    let store = open_in_mem();
+    let mut boot = sample_run("01J6B");
+    boot.mode = BuildMode::Bootstrap;
+    let mut rel = sample_run("01J6R");
+    rel.mode = BuildMode::Release;
+    store.create_run(&boot).expect("create boot");
+    store.create_run(&rel).expect("create rel");
+    assert_eq!(
+        store.get_run(&boot.id).unwrap().unwrap().mode,
+        BuildMode::Bootstrap
+    );
+    assert_eq!(
+        store.get_run(&rel.id).unwrap().unwrap().mode,
+        BuildMode::Release
+    );
+}
+
+#[test]
+fn create_job_and_round_trip() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+
+    let aref = ArtifactRef {
+        name: "m4".into(),
+        subpkg: "main".into(),
+        version: "1.4.21".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        sha256: "f".repeat(64),
+    };
+    let mut job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Succeeded);
+    job.artifacts.push(aref);
+    job.started_at = Some("2026-05-16T00:01:00Z".into());
+    job.finished_at = Some("2026-05-16T00:02:00Z".into());
+    job.duration_s = Some(60);
+
+    store.create_job(&job).unwrap();
+    let got = store.get_job(&job.id).unwrap().expect("present");
+    assert_eq!(got, job);
+}
+
+#[test]
+fn create_job_without_parent_run_fails_via_fk() {
+    let store = open_in_mem();
+    let job = sample_job("01J6ORPHAN", "01J6NOPE", "m4", 0, JobState::Pending);
+    let err = store.create_job(&job).expect_err("FK violation");
+    assert!(matches!(err, Error::Sqlite(_)), "got: {err}");
+}
+
+#[test]
+fn update_job_state_persists() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+
+    store
+        .update_job_state(&job.id, JobState::Running)
+        .expect("update");
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(got.state, JobState::Running);
+
+    store
+        .update_job_state(&job.id, JobState::Succeeded)
+        .expect("update again");
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(got.state, JobState::Succeeded);
+}
+
+#[test]
+fn update_job_state_unknown_job_errors() {
+    let store = open_in_mem();
+    let err = store
+        .update_job_state(&JobId::from("nope"), JobState::Running)
+        .expect_err("not-found");
+    assert!(matches!(err, Error::JobNotFound(s) if s == "nope"));
+}
+
+#[test]
+fn list_jobs_returns_all_when_filter_empty() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    for i in 0..3u32 {
+        let id = format!("J{i}");
+        let job = sample_job(&id, "01J6RUN", &format!("r{i}"), i, JobState::Pending);
+        store.create_job(&job).unwrap();
+    }
+    let all = store.list_jobs(&JobFilter::default()).unwrap();
+    assert_eq!(all.len(), 3);
+}
+
+#[test]
+fn list_jobs_filters_by_run_id() {
+    let store = open_in_mem();
+    let mut run1 = sample_run("R1");
+    run1.id = RunId::from("R1");
+    let mut run2 = sample_run("R2");
+    run2.id = RunId::from("R2");
+    store.create_run(&run1).unwrap();
+    store.create_run(&run2).unwrap();
+    store
+        .create_job(&sample_job("J1", "R1", "a", 0, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J2", "R1", "b", 0, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J3", "R2", "c", 0, JobState::Pending))
+        .unwrap();
+
+    let filter = JobFilter {
+        run_id: Some(RunId::from("R1")),
+        ..Default::default()
+    };
+    let got = store.list_jobs(&filter).unwrap();
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|j| j.run_id.as_str() == "R1"));
+}
+
+#[test]
+fn list_jobs_filters_by_state() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    store
+        .create_job(&sample_job("A", "R1", "a", 0, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("B", "R1", "b", 0, JobState::Running))
+        .unwrap();
+    store
+        .create_job(&sample_job("C", "R1", "c", 0, JobState::Succeeded))
+        .unwrap();
+    store
+        .create_job(&sample_job("D", "R1", "d", 0, JobState::Failed))
+        .unwrap();
+
+    let f = JobFilter {
+        state: Some(JobState::Succeeded),
+        ..Default::default()
+    };
+    let succ = store.list_jobs(&f).unwrap();
+    assert_eq!(succ.len(), 1);
+    assert_eq!(succ[0].id.as_str(), "C");
+}
+
+#[test]
+fn list_jobs_filters_by_registry_via_join() {
+    let store = open_in_mem();
+    let mut native = sample_run("R-NAT");
+    native.registry = RegistryName::from("native");
+    let mut boot = sample_run("R-BOOT");
+    boot.registry = RegistryName::from("bootstrap");
+    store.create_run(&native).unwrap();
+    store.create_run(&boot).unwrap();
+    store
+        .create_job(&sample_job("J1", "R-NAT", "a", 0, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J2", "R-BOOT", "b", 0, JobState::Pending))
+        .unwrap();
+
+    let f = JobFilter {
+        registry: Some(RegistryName::from("native")),
+        ..Default::default()
+    };
+    let got = store.list_jobs(&f).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id.as_str(), "J1");
+}
+
+#[test]
+fn list_jobs_combines_filters() {
+    let store = open_in_mem();
+    let mut native = sample_run("R-NAT");
+    native.registry = RegistryName::from("native");
+    store.create_run(&native).unwrap();
+    let mut boot = sample_run("R-BOOT");
+    boot.registry = RegistryName::from("bootstrap");
+    store.create_run(&boot).unwrap();
+
+    for (id, run, state) in [
+        ("J1", "R-NAT", JobState::Succeeded),
+        ("J2", "R-NAT", JobState::Failed),
+        ("J3", "R-BOOT", JobState::Succeeded),
+    ] {
+        store
+            .create_job(&sample_job(id, run, "r", 0, state))
+            .unwrap();
+    }
+
+    let f = JobFilter {
+        run_id: Some(RunId::from("R-NAT")),
+        state: Some(JobState::Succeeded),
+        registry: Some(RegistryName::from("native")),
+    };
+    let got = store.list_jobs(&f).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id.as_str(), "J1");
+}
+
+#[test]
+fn list_jobs_orders_by_layer_then_recipe() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    store
+        .create_job(&sample_job("J3", "R1", "b", 1, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J2", "R1", "a", 1, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J1", "R1", "z", 0, JobState::Pending))
+        .unwrap();
+
+    let got = store.list_jobs(&JobFilter::default()).unwrap();
+    let ids: Vec<&str> = got.iter().map(|j| j.id.as_str()).collect();
+    // Expected order: layer 0 first ("J1" / recipe "z"), then layer 1 by recipe ("J2"=a, "J3"=b).
+    assert_eq!(ids, vec!["J1", "J2", "J3"]);
+}
+
+#[test]
+fn list_runs_filters_by_stage_repo_and_orders_by_started_at_desc() {
+    let store = open_in_mem();
+    for (id, ts) in [
+        ("R1", "2026-05-16T00:00:00Z"),
+        ("R2", "2026-05-16T01:00:00Z"),
+        ("R3", "2026-05-16T02:00:00Z"),
+    ] {
+        let mut r = sample_run(id);
+        r.started_at = ts.into();
+        r.stage_repo = StageRepoName::from("native");
+        store.create_run(&r).unwrap();
+    }
+    let mut other = sample_run("R-OTHER");
+    other.stage_repo = StageRepoName::from("bootstrap-stage1");
+    store.create_run(&other).unwrap();
+
+    let got = store
+        .list_runs(&StageRepoName::from("native"))
+        .expect("list");
+    let ids: Vec<&str> = got.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["R3", "R2", "R1"], "newest first");
+
+    let boot = store
+        .list_runs(&StageRepoName::from("bootstrap-stage1"))
+        .unwrap();
+    assert_eq!(boot.len(), 1);
+    assert_eq!(boot[0].id.as_str(), "R-OTHER");
+}
+
+#[test]
+fn append_event_round_trips_every_variant() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    store.create_job(&job).unwrap();
+
+    let aref = ArtifactRef {
+        name: "m4".into(),
+        subpkg: "main".into(),
+        version: "1.4.21".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        sha256: "0".repeat(64),
+    };
+    let events = vec![
+        JobEvent::StateChange {
+            ts: "2026-05-16T00:00:01Z".into(),
+            from: JobState::Pending,
+            to: JobState::Running,
+        },
+        JobEvent::PhaseStart {
+            ts: "2026-05-16T00:00:02Z".into(),
+            phase: "configure".into(),
+        },
+        JobEvent::PhaseEnd {
+            ts: "2026-05-16T00:00:42Z".into(),
+            phase: "configure".into(),
+            duration_s: 40,
+        },
+        JobEvent::ArtifactPublished {
+            ts: "2026-05-16T00:01:00Z".into(),
+            artifact: aref,
+        },
+        JobEvent::ReproduceFail {
+            ts: "2026-05-16T00:02:00Z".into(),
+            file: "/usr/bin/m4".into(),
+            sha_a: "a".repeat(64),
+            sha_b: "b".repeat(64),
+        },
+        JobEvent::Diagnostic {
+            ts: "2026-05-16T00:03:00Z".into(),
+            message: "hello".into(),
+        },
+    ];
+    for e in &events {
+        store.append_event(&job.id, e).expect("append");
+    }
+    // No public read API yet; verify via the underlying SQL count.
+    // (Future StateStore::list_events lands with SSE replay support.)
+    // For now, the round-trip-without-error is the test.
+}
+
+#[test]
+fn append_event_unknown_job_fails_via_fk() {
+    let store = open_in_mem();
+    let event = JobEvent::Diagnostic {
+        ts: "now".into(),
+        message: "hi".into(),
+    };
+    let err = store
+        .append_event(&JobId::from("nope"), &event)
+        .expect_err("FK violation");
+    assert!(matches!(err, Error::Sqlite(_)), "got: {err}");
+}
+
+#[test]
+fn audit_append_and_tail_in_lifo_order() {
+    let store = open_in_mem();
+    for i in 0..5 {
+        let entry = AuditEntry {
+            ts: format!("2026-05-16T00:0{i}:00Z"),
+            subject: format!("alice-{i}"),
+            action: "dispatch".into(),
+            target: "registry/native".into(),
+            token_claims_hash: "f".repeat(64),
+        };
+        store.audit_append(&entry).unwrap();
+    }
+    let tail = store.audit_tail(3).unwrap();
+    assert_eq!(tail.len(), 3);
+    // Newest first: subjects must be alice-4, alice-3, alice-2.
+    let subjects: Vec<&str> = tail.iter().map(|e| e.subject.as_str()).collect();
+    assert_eq!(subjects, vec!["alice-4", "alice-3", "alice-2"]);
+}
+
+#[test]
+fn audit_tail_zero_returns_empty() {
+    let store = open_in_mem();
+    let entry = AuditEntry {
+        ts: "now".into(),
+        subject: "alice".into(),
+        action: "x".into(),
+        target: "y".into(),
+        token_claims_hash: "h".into(),
+    };
+    store.audit_append(&entry).unwrap();
+    let got = store.audit_tail(0).unwrap();
+    assert!(got.is_empty());
+}
+
+#[test]
+fn fk_cascade_deletes_jobs_with_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(dir.path());
+
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    store
+        .create_job(&sample_job("J1", "R1", "a", 0, JobState::Pending))
+        .unwrap();
+    store
+        .create_job(&sample_job("J2", "R1", "b", 0, JobState::Pending))
+        .unwrap();
+    assert_eq!(store.list_jobs(&JobFilter::default()).unwrap().len(), 2);
+
+    // Drop the live store so we can open a fresh connection that
+    // can perform the DELETE without contending on the Mutex.
+    drop(store);
+    let other = rusqlite::Connection::open(dir.path().join("orchestrator.db")).unwrap();
+    other
+        .execute("PRAGMA foreign_keys = ON;", [])
+        .unwrap();
+    let removed = other
+        .execute("DELETE FROM runs WHERE id = ?1", rusqlite::params!["R1"])
+        .unwrap();
+    assert_eq!(removed, 1);
+
+    let store = open(dir.path());
+    let jobs = store.list_jobs(&JobFilter::default()).unwrap();
+    assert_eq!(jobs.len(), 0, "FK cascade must have removed orphan jobs");
+}

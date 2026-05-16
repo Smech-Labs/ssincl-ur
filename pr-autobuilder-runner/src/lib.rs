@@ -30,6 +30,7 @@ mod publisher;
 mod scheduler;
 mod signing;
 mod state;
+mod state_sqlite;
 mod worker;
 
 pub use auth::{AuthorizationDecision, TokenVerifier};
@@ -40,6 +41,7 @@ pub use publisher::{PublishOutcome, StageRepoPublisher};
 pub use scheduler::{DispatchRequest, Scheduler};
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use state::{AuditEntry, JobFilter, RunRecord, StateStore};
+pub use state_sqlite::SqliteStateStore;
 pub use worker::{WorkerExit, WorkerHandle, WorkerHarness};
 
 // Re-export wire types so consumers of this crate's lib API can speak

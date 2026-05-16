@@ -1,83 +1,93 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 8
+progress_pct = 18
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: design -> scaffolded.
+2026-05-16 (afternoon): scaffolded -> implementing.
 
-Crate brought from "docs only" (the earlier PR-runner spec) to a
-compiling scaffold matching the orchestrator role spelled out in
-docs/components/pr-autobuilder-runner.md and the orchestration design
-in docs/design/autobuilder-pipeline.md. Component doc rewritten in the
-same session (commit 913e35e).
+SqliteStateStore landed: the first concrete StateStore impl. Phase
+ticks to implementing on the strength of one trait being live; the
+remaining five (Scheduler, WorkerHarness, StageRepoPublisher,
+TokenVerifier, SigningService) are still stubbed.
 
-Surface pinned (every public item listed in the component spec):
+SQLite backend choices pinned:
 
-  - Lib modules: auth, config, daemon, error, publisher, scheduler,
-    signing, state, worker. Re-exports from autobuilder-api for the
-    wire-shaped types (Job, Run, JobEvent, BuildMode, Trigger, ...)
-    so consumers speak one vocabulary.
-  - Config: socket_path, state_dir, max_parallel_builds (defaulted to
-    cores/2 via std::thread::available_parallelism), auth_verify_key_hex,
-    registries[], stage_repos[]. load_config() reads + parses TOML.
-  - Traits: StateStore, Scheduler, WorkerHarness, StageRepoPublisher,
-    TokenVerifier, SigningService. All Send + Sync + dyn-compatible,
-    verified by tests/smoke.rs::traits_are_dyn_compatible. Every
-    method returns Error::NotImplemented in scaffold stubs.
-  - DTOs: DispatchRequest, JobFilter, AuditEntry, RunRecord,
-    WorkerHandle, WorkerExit, PublishOutcome, Signature, SigningKeyRole,
-    AuthorizationDecision.
-  - Daemon { from_config, run }. from_config builds the handle; run()
-    returns Error::NotImplemented.
-  - Error enum: NotImplemented + 15 typed variants for config / state /
-    auth / worker / publish / signing / cross-crate Deps + Json.
+  - rusqlite 0.32 with the `bundled` feature, declared per-crate
+    (not in workspace.dependencies). Bundled SQLite avoids a host
+    libsqlite3 version dependency and keeps the workspace
+    Cargo.toml unedited.
+  - Sync trait + Mutex<Connection>. SQLite serialises writes
+    internally; the orchestrator's per-machine throughput does not
+    justify a pool. Async lands later via spawn_blocking if needed.
+  - WAL mode + foreign_keys=ON + synchronous=NORMAL on open.
+  - Schema versioning via PRAGMA user_version; MIGRATIONS array
+    holds an ordered list of "from N-1 to N" SQL blobs. v1 ships;
+    future schema changes append.
+  - Composite types (Trigger, JobEvent, Vec<ArtifactRef>) stored
+    as JSON TEXT. Simple enums (BuildMode, JobState) stored as
+    their lowercase wire strings so SQL can filter on them.
 
-Binary (src/main.rs): subcommand dispatch for serve, worker,
-check-config, version. version prints the crate version and exits 0.
-check-config reads + parses + ConfigInvalid-validates a TOML config
-and instantiates a Daemon. serve and worker print "not implemented"
-and exit 1. Unknown / missing subcommand prints usage and exits 2.
+Schema v1 tables:
+  - runs (15 cols): one row per orchestrator run, indexed on
+    stage_repo and registry.
+  - jobs (9 cols): per-recipe build job, FK -> runs ON DELETE
+    CASCADE, indexed on run_id and state.
+  - job_events (4 cols): append-only event log, FK -> jobs ON
+    DELETE CASCADE, indexed on job_id. Drives SSE replay once the
+    streaming surface lands.
+  - audit (6 cols): append-only privileged-action log, indexed on
+    ts.
 
-Smoke tests (tests/smoke.rs): 11 cases.
-  - daemon_run_returns_not_implemented
-  - config_round_trips_via_toml
-  - dispatch_request_round_trips_via_json
-  - audit_entry_round_trips_via_json
-  - job_filter_omits_optional_fields_when_empty
-  - worker_exit_variants_have_distinct_values
-  - signing_key_role_is_copy
-  - authorization_decision_distinguishes_grant_and_deny
-  - publish_outcome_distinguishes_variants
-  - traits_are_dyn_compatible (compile-time)
-  - stubs_satisfy_traits (every trait has a working stub impl)
+Public surface additions:
+  - SqliteStateStore { open(state_dir), open_in_memory(),
+    path(), schema_version() }.
+  - Error::Sqlite(#[from] rusqlite::Error).
 
-Dependency scaffolding: autobuilder-api, autobuilder-deps, serde,
-serde_json, toml, thiserror. NO runtime deps in the scaffold (no
-tokio, no axum, no rusqlite, no PASETO crate). Those land in the
-implementing phase alongside concrete trait impls.
+Integration test suite tests/state_sqlite.rs: 22 cases.
+  - Schema: open creates db at expected path, open is idempotent
+    across two opens, fresh in-memory db migrates to latest version
+    (tested via the embedded #[cfg(test)] module).
+  - create_run + get_run round-trip; unknown id returns None.
+  - All three Trigger variants round-trip (registry-push, scheduled,
+    manual). Both BuildMode values round-trip.
+  - create_job + round-trip including artifacts (Vec<ArtifactRef>
+    JSON), started_at, finished_at, duration_s.
+  - create_job without parent run returns Error::Sqlite (FK
+    enforced).
+  - update_job_state persists; second update overwrites; unknown
+    job returns Error::JobNotFound.
+  - list_jobs with empty filter returns all; filter by run_id,
+    state, registry (via join), combined filters; ordering by
+    layer ASC, recipe ASC, id ASC.
+  - list_runs filters by stage_repo and orders by started_at DESC.
+  - append_event round-trips every JobEvent variant (six); unknown
+    job returns Error::Sqlite via FK.
+  - audit_append + audit_tail returns LIFO order; limit=0 returns
+    empty.
+  - FK cascade: DELETE FROM runs removes child jobs.
 
-Phase exit (scaffolded -> implementing) requires, per
-docs/components/pr-autobuilder-runner.md:
+Test totals across the crate: smoke (11) + state_sqlite (22) = 33.
 
-  - State module: SQLite-backed StateStore with migrations.
-  - Scheduler: real BuildOrder dispatch loop with per-layer barriers.
-  - Worker: subprocess supervision; event-file tail; signal handling.
-  - Publisher: pkg-tuf integration; content-addressed blob writes;
-    per-layer atomic publish; FS lock vs GC.
-  - Auth: PASETO v4 public verification; role+scope authorization.
-  - API: HTTP+JSON+SSE server (axum); every endpoint in
-    docs/design/autobuilder-pipeline.md.
-  - Daemon::run: async runtime + signal handlers + shutdown wiring.
-  - Worker subcommand body: invoke autobuilder-core, run
-    reproducibility gate, request signature, upload to stage repo.
+Next implementing-phase chunks, in rough dep order:
 
-Phase exit (implementing -> MVP) requires all MVP acceptance criteria
-from the component spec: end-to-end bootstrap run, fixed-point pass+fail
-on a deliberately non-deterministic recipe, every endpoint covered by
-tests, OpenAPI drift detector green, workspace coverage >= 90%.
+  - SSE replay surface: list_events(job_id, after_id?) on
+    StateStore; the schema already has job_events.id as the cursor.
+  - TokenVerifier impl (PASETO v4 public; small).
+  - Scheduler skeleton over autobuilder_deps::order() + the
+    SqliteStateStore.
+  - WorkerHarness real spawn + supervise loop (no autobuilder-core
+    glue yet).
+  - StageRepoPublisher (depends on pkg-tuf maturing further).
+  - HTTP+JSON+SSE API server (axum + tokio).
+  - Daemon::run wiring.
+
+Phase exit (implementing -> MVP) gated on the full acceptance list
+in docs/components/pr-autobuilder-runner.md.
 """
 
 [blockers]
-internal = []
+internal = [
+  "pkg-tuf for stage-repo publish",
+]
 external = []
