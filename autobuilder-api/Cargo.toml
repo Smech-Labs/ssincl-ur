@@ -1,0 +1,32 @@
+[package]
+name = "autobuilder-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Wire protocol types, paths, and authn claims for the autobuilder pipeline HTTP+SSE API. Shared between pr-autobuilder-runner (the daemon) and every client (CLI, TUI, web)."
+
+[lib]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+# Temporary single-member workspace block so this crate builds in
+# isolation before the root workspace lists it. Dropped in a follow-up
+# commit when the crate is added to the root Cargo.toml members array.
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+thiserror = "1"

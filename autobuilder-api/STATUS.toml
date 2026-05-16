@@ -1,0 +1,66 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/autobuilder-api.md"
+progress_pct = 10
+last_updated = "2026-05-16"
+notes = """
+2026-05-16: Scaffold landed. Public surface pinned so pr-autobuilder-
+runner (and future CLI/TUI/web clients) can compile against it.
+
+Surface (no domain crate dependencies; only serde, serde_json,
+thiserror):
+
+  - Wire newtypes: JobId, RunId, RecipeName, RegistryName,
+    StageRepoName (each serde(transparent) over String, From<&str>
+    and From<String>).
+  - DTOs: ArtifactRef, Job, RunSummary, Run, JobSubmitRequest,
+    RegistrySummary, RegistryOrder, StageRepoIndex.
+  - Enums: JobState (lowercase), BuildMode (lowercase), Trigger
+    (tagged kebab-case, three variants), Role (lowercase, four
+    variants), LogStream (lowercase).
+  - Events: LogEvent, JobEvent (tagged kebab-case, six variants).
+  - Auth: Scope { registries, stage_repos } with glob_match
+    (exact, '*', prefix-'*'), unrestricted() helper, TokenClaims
+    { sub, role, scope, iat, exp, aud }, TOKEN_AUDIENCE constant
+    pinned to "autobuilder-pipeline".
+  - Paths: API_V1 constant + per-endpoint helpers (jobs, job,
+    job_log, job_events, registries, registry_order,
+    registry_refresh, stage_repo_index, stage_repo_runs, audit).
+  - Errors: ApiError wire shape (status, code, message, optional
+    details) + ERR_* code constants + local Error enum (thiserror)
+    with NotImplemented / Api / Serde variants.
+  - API_VERSION constant = "1".
+
+Smoke tests (tests/smoke.rs): 16 cases covering serde round-trips,
+tagged-union shape, enum string forms, path helper outputs, scope
+glob semantics, ApiError with/without details, TokenClaims audience
+pinning. cargo test passes.
+
+Companion artefact: openapi.yaml (OpenAPI 3.1) committed alongside
+the crate root. Covers every endpoint in
+docs/design/autobuilder-pipeline.md plus the stage-repo passthroughs;
+schemas mirror the Rust types one-to-one. v0 spec hand-written; the
+drift-detector CI check listed in docs/components/autobuilder-api.md
+is post-scaffold work.
+
+Phase exit (scaffolded -> implementing) requires:
+
+  - Drift-detector test: assert every schema in
+    openapi.yaml/components/schemas exists as a Rust type with
+    matching field names and types.
+  - OpenAPI 3.1 schema-validator pass in CI.
+  - proptest round-trip suite over Job / Run / JobEvent / LogEvent.
+  - Coverage >=90% (per the component spec; will be measured then,
+    not before).
+
+Phase exit (implementing -> mvp) requires:
+
+  - All MVP acceptance criteria from docs/components/autobuilder-api.md.
+  - pr-autobuilder-runner imports this crate as its sole wire-type
+    source and the daemon's request/response surfaces compile
+    against it without local DTO duplication.
+"""
+
+[blockers]
+internal = []
+external = []

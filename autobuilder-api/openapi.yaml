@@ -1,0 +1,443 @@
+openapi: 3.1.0
+info:
+  title: Autobuilder Pipeline API
+  version: "1"
+  description: |
+    HTTP+SSE protocol between pr-autobuilder-runner (the orchestrator
+    daemon) and its clients (CLI, TUI, web). Wire types are defined in
+    the autobuilder-api Rust crate; this document is the contract.
+
+    Authoritative design: docs/design/autobuilder-pipeline.md
+    Component spec:       docs/components/autobuilder-api.md
+
+servers:
+  - url: http://localhost
+    description: Local daemon over Unix domain socket (default in v0)
+
+security:
+  - PasetoToken: []
+
+paths:
+  /api/v1/jobs:
+    get:
+      summary: List jobs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      summary: Submit a job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JobSubmitRequest' }
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/jobs/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { $ref: '#/components/schemas/JobId' }
+    get:
+      summary: Get job by id
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Cancel job
+      responses:
+        '204': { description: Cancelled }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/jobs/{id}/log:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { $ref: '#/components/schemas/JobId' }
+    get:
+      summary: SSE stream of log lines
+      responses:
+        '200':
+          description: Event stream of LogEvent records
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/LogEvent' }
+
+  /api/v1/jobs/{id}/events:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { $ref: '#/components/schemas/JobId' }
+    get:
+      summary: SSE stream of job events
+      responses:
+        '200':
+          description: Event stream of JobEvent records
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/JobEvent' }
+
+  /api/v1/registries:
+    get:
+      summary: List registries
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RegistrySummary' }
+
+  /api/v1/registries/{name}/order:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/RegistryName' }
+    get:
+      summary: Current BuildOrder for a registry
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegistryOrder' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/registries/{name}/refresh:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/RegistryName' }
+    post:
+      summary: Rescan a registry from disk
+      responses:
+        '202': { description: Accepted }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/stage-repo/{name}/index:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/StageRepoName' }
+    get:
+      summary: TUF index summary for a stage repo
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageRepoIndex' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/stage-repo/{name}/runs:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/StageRepoName' }
+    get:
+      summary: List run records published to a stage repo
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Run' }
+
+  /api/v1/audit:
+    get:
+      summary: Audit log (admin only)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    PasetoToken:
+      type: http
+      scheme: bearer
+      bearerFormat: PASETO
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid PASETO token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: Token lacks role or scope for the requested action
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Conflict:
+      description: Conflicting state (e.g., cancelling a terminal job)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+
+  schemas:
+    JobId:
+      type: string
+      description: ULID-shaped, ASCII.
+    RunId:
+      type: string
+    RecipeName:
+      type: string
+    RegistryName:
+      type: string
+    StageRepoName:
+      type: string
+
+    JobState:
+      type: string
+      enum: [pending, running, succeeded, failed, skipped, cancelled]
+
+    BuildMode:
+      type: string
+      enum: [bootstrap, release]
+
+    Role:
+      type: string
+      enum: [viewer, operator, admin, signer]
+
+    LogStream:
+      type: string
+      enum: [stdout, stderr]
+
+    Trigger:
+      oneOf:
+        - type: object
+          required: [kind, git_sha]
+          properties:
+            kind: { type: string, enum: [registry-push] }
+            git_sha: { type: string }
+        - type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [scheduled] }
+        - type: object
+          required: [kind, operator]
+          properties:
+            kind: { type: string, enum: [manual] }
+            operator: { type: string }
+      discriminator:
+        propertyName: kind
+
+    ArtifactRef:
+      type: object
+      required: [name, subpkg, version, release, arch, sha256]
+      properties:
+        name: { type: string }
+        subpkg: { type: string }
+        version: { type: string }
+        release: { type: integer, format: int64, minimum: 0 }
+        arch: { type: string }
+        sha256: { type: string }
+
+    Job:
+      type: object
+      required: [id, run_id, recipe, layer, state]
+      properties:
+        id: { $ref: '#/components/schemas/JobId' }
+        run_id: { $ref: '#/components/schemas/RunId' }
+        recipe: { $ref: '#/components/schemas/RecipeName' }
+        layer: { type: integer, format: int32, minimum: 0 }
+        state: { $ref: '#/components/schemas/JobState' }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        duration_s: { type: integer, format: int64, minimum: 0, nullable: true }
+        artifacts:
+          type: array
+          items: { $ref: '#/components/schemas/ArtifactRef' }
+
+    RunSummary:
+      type: object
+      required: [layers_total, layers_done, recipes_total, recipes_ok, recipes_fail, recipes_skip]
+      properties:
+        layers_total:  { type: integer, format: int32, minimum: 0 }
+        layers_done:   { type: integer, format: int32, minimum: 0 }
+        recipes_total: { type: integer, format: int32, minimum: 0 }
+        recipes_ok:    { type: integer, format: int32, minimum: 0 }
+        recipes_fail:  { type: integer, format: int32, minimum: 0 }
+        recipes_skip:  { type: integer, format: int32, minimum: 0 }
+
+    Run:
+      type: object
+      required: [id, trigger, mode, registry, registry_sha, stage_repo, started_at, summary]
+      properties:
+        id: { $ref: '#/components/schemas/RunId' }
+        trigger: { $ref: '#/components/schemas/Trigger' }
+        mode: { $ref: '#/components/schemas/BuildMode' }
+        registry: { $ref: '#/components/schemas/RegistryName' }
+        registry_sha: { type: string }
+        stage_repo: { $ref: '#/components/schemas/StageRepoName' }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        summary: { $ref: '#/components/schemas/RunSummary' }
+
+    JobSubmitRequest:
+      type: object
+      required: [registry, mode]
+      properties:
+        registry: { $ref: '#/components/schemas/RegistryName' }
+        recipe:
+          allOf:
+            - $ref: '#/components/schemas/RecipeName'
+          nullable: true
+        mode: { $ref: '#/components/schemas/BuildMode' }
+
+    RegistrySummary:
+      type: object
+      required: [name, seed, stage_repo, recipes_total]
+      properties:
+        name: { $ref: '#/components/schemas/RegistryName' }
+        seed: { type: string }
+        stage_repo: { $ref: '#/components/schemas/StageRepoName' }
+        recipes_total: { type: integer, format: int32, minimum: 0 }
+        git_sha: { type: string, nullable: true }
+
+    RegistryOrder:
+      type: object
+      required: [registry, layers]
+      properties:
+        registry: { $ref: '#/components/schemas/RegistryName' }
+        git_sha: { type: string, nullable: true }
+        layers:
+          type: array
+          items:
+            type: array
+            items: { $ref: '#/components/schemas/RecipeName' }
+
+    StageRepoIndex:
+      type: object
+      required: [name, targets_count, data_blob_count, runs_count]
+      properties:
+        name: { $ref: '#/components/schemas/StageRepoName' }
+        timestamp_signed_at: { type: string, format: date-time, nullable: true }
+        targets_count:    { type: integer, format: int64, minimum: 0 }
+        data_blob_count:  { type: integer, format: int64, minimum: 0 }
+        runs_count:       { type: integer, format: int64, minimum: 0 }
+
+    LogEvent:
+      type: object
+      required: [ts, stream, line]
+      properties:
+        ts: { type: string, format: date-time }
+        stream: { $ref: '#/components/schemas/LogStream' }
+        line: { type: string }
+
+    JobEvent:
+      oneOf:
+        - type: object
+          required: [kind, ts, from, to]
+          properties:
+            kind: { type: string, enum: [state-change] }
+            ts: { type: string, format: date-time }
+            from: { $ref: '#/components/schemas/JobState' }
+            to:   { $ref: '#/components/schemas/JobState' }
+        - type: object
+          required: [kind, ts, phase]
+          properties:
+            kind: { type: string, enum: [phase-start] }
+            ts: { type: string, format: date-time }
+            phase: { type: string }
+        - type: object
+          required: [kind, ts, phase, duration_s]
+          properties:
+            kind: { type: string, enum: [phase-end] }
+            ts: { type: string, format: date-time }
+            phase: { type: string }
+            duration_s: { type: integer, format: int64, minimum: 0 }
+        - type: object
+          required: [kind, ts, artifact]
+          properties:
+            kind: { type: string, enum: [artifact-published] }
+            ts: { type: string, format: date-time }
+            artifact: { $ref: '#/components/schemas/ArtifactRef' }
+        - type: object
+          required: [kind, ts, file, sha_a, sha_b]
+          properties:
+            kind: { type: string, enum: [reproduce-fail] }
+            ts: { type: string, format: date-time }
+            file: { type: string }
+            sha_a: { type: string }
+            sha_b: { type: string }
+        - type: object
+          required: [kind, ts, message]
+          properties:
+            kind: { type: string, enum: [diagnostic] }
+            ts: { type: string, format: date-time }
+            message: { type: string }
+      discriminator:
+        propertyName: kind
+
+    Scope:
+      type: object
+      required: [registries, stage_repos]
+      properties:
+        registries: { type: array, items: { type: string } }
+        stage_repos: { type: array, items: { type: string } }
+
+    TokenClaims:
+      type: object
+      required: [sub, role, scope, iat, exp, aud]
+      properties:
+        sub:   { type: string }
+        role:  { $ref: '#/components/schemas/Role' }
+        scope: { $ref: '#/components/schemas/Scope' }
+        iat:   { type: integer, format: int64 }
+        exp:   { type: integer, format: int64 }
+        aud:   { type: string, enum: ['autobuilder-pipeline'] }
+
+    ApiError:
+      type: object
+      required: [status, code, message]
+      properties:
+        status:  { type: integer, format: int32 }
+        code:    { type: string }
+        message: { type: string }
+        details: { nullable: true }

@@ -1,0 +1,249 @@
+use serde::{Deserialize, Serialize};
+
+/// Job identifier (ULID, ASCII).
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(pub String);
+
+impl JobId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for JobId {
+    fn from(s: String) -> Self {
+        JobId(s)
+    }
+}
+
+impl From<&str> for JobId {
+    fn from(s: &str) -> Self {
+        JobId(s.to_string())
+    }
+}
+
+/// Orchestrator run identifier (ULID, ASCII).
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunId(pub String);
+
+impl RunId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for RunId {
+    fn from(s: String) -> Self {
+        RunId(s)
+    }
+}
+
+impl From<&str> for RunId {
+    fn from(s: &str) -> Self {
+        RunId(s.to_string())
+    }
+}
+
+/// Recipe name (wire newtype; mirrors but does not depend on
+/// `autobuilder_deps::RecipeName`).
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RecipeName(pub String);
+
+impl RecipeName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for RecipeName {
+    fn from(s: String) -> Self {
+        RecipeName(s)
+    }
+}
+
+impl From<&str> for RecipeName {
+    fn from(s: &str) -> Self {
+        RecipeName(s.to_string())
+    }
+}
+
+/// Recipe registry name.
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RegistryName(pub String);
+
+impl RegistryName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for RegistryName {
+    fn from(s: String) -> Self {
+        RegistryName(s)
+    }
+}
+
+impl From<&str> for RegistryName {
+    fn from(s: &str) -> Self {
+        RegistryName(s.to_string())
+    }
+}
+
+/// Stage repo name.
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StageRepoName(pub String);
+
+impl StageRepoName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for StageRepoName {
+    fn from(s: String) -> Self {
+        StageRepoName(s)
+    }
+}
+
+impl From<&str> for StageRepoName {
+    fn from(s: &str) -> Self {
+        StageRepoName(s.to_string())
+    }
+}
+
+/// Lifecycle state of a single per-recipe build job.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+}
+
+/// Dispatch mode for an orchestrator run.
+///
+/// - `Bootstrap`: per-recipe failures do not halt the layer; report at end.
+/// - `Release`: first failure aborts the run; nothing is published.
+///
+/// See `docs/design/autobuilder-pipeline.md#failure-semantics`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildMode {
+    Bootstrap,
+    Release,
+}
+
+/// Provenance of an orchestrator run.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Trigger {
+    RegistryPush { git_sha: String },
+    Scheduled,
+    Manual { operator: String },
+}
+
+/// Reference to a published artifact in the stage repo. Mirrors but
+/// does not depend on `autobuilder_deps::ManifestRef`.
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ArtifactRef {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u64,
+    pub arch: String,
+    pub sha256: String,
+}
+
+/// One per-recipe build job within a run.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: JobId,
+    pub run_id: RunId,
+    pub recipe: RecipeName,
+    pub layer: u32,
+    pub state: JobState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<u64>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactRef>,
+}
+
+/// Aggregate counts for a run.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub layers_total: u32,
+    pub layers_done: u32,
+    pub recipes_total: u32,
+    pub recipes_ok: u32,
+    pub recipes_fail: u32,
+    pub recipes_skip: u32,
+}
+
+/// Top-level orchestrator run.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: RunId,
+    pub trigger: Trigger,
+    pub mode: BuildMode,
+    pub registry: RegistryName,
+    pub registry_sha: String,
+    pub stage_repo: StageRepoName,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    pub summary: RunSummary,
+}
+
+/// Manual-dispatch request body.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobSubmitRequest {
+    pub registry: RegistryName,
+    /// If `None`, dispatch the registry's full closure. If `Some`,
+    /// dispatch the closure rooted at this single recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<RecipeName>,
+    pub mode: BuildMode,
+}
+
+/// One-line summary of a registry as seen by the daemon.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RegistrySummary {
+    pub name: RegistryName,
+    pub seed: String,
+    pub stage_repo: StageRepoName,
+    pub recipes_total: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_sha: Option<String>,
+}
+
+/// Topologically ordered partition of a registry's recipes.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RegistryOrder {
+    pub registry: RegistryName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_sha: Option<String>,
+    pub layers: Vec<Vec<RecipeName>>,
+}
+
+/// Lightweight summary of a stage repo's current TUF state.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StageRepoIndex {
+    pub name: StageRepoName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_signed_at: Option<String>,
+    pub targets_count: u64,
+    pub data_blob_count: u64,
+    pub runs_count: u64,
+}
