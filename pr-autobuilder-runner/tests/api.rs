@@ -17,9 +17,10 @@ use axum::{
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt as _;
 use pr_autobuilder_runner::{
-    AppState, BuildMode, Job, JobSubmitRequest, LayerExecutor, LocalScheduler,
-    NoopWorkerHarness, PasetoTokenVerifier, RegistryConfig, RegistryName, RegistrySummary, Role,
-    Run, Scope, SqliteStateStore, StateStore, TOKEN_AUDIENCE, TokenClaims, routes,
+    AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
+    LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RegistryConfig, RegistryName,
+    RegistrySummary, Role, Run, RunId, RunSummary, Scope, SqliteStateStore, StageRepoName,
+    StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -422,6 +423,218 @@ async fn malformed_body_returns_400() {
         status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::BAD_REQUEST,
         "got {status}"
     );
+}
+
+// -- SSE endpoint coverage -----------------------------------------
+
+fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEvent]) -> JobId {
+    let run = Run {
+        id: RunId::from("R-SSE"),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-05-16T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+    };
+    state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from("J-SSE"),
+        run_id: run.id.clone(),
+        recipe: recipe.into(),
+        layer: 0,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+    };
+    state.create_job(&job).unwrap();
+    for e in events {
+        state.append_event(&job.id, e).unwrap();
+    }
+    job.id
+}
+
+#[tokio::test]
+async fn job_events_stream_without_auth_returns_401() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn job_events_stream_unknown_job_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/nope/events")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn job_events_stream_content_type_is_event_stream() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    assert!(
+        ct.starts_with("text/event-stream"),
+        "unexpected content-type: {ct}"
+    );
+}
+
+#[tokio::test]
+async fn job_events_stream_replays_persisted_events() {
+    let fx = build_fixture();
+    let events = vec![
+        JobEvent::StateChange {
+            ts: "2026-05-16T00:00:01Z".into(),
+            from: JobState::Pending,
+            to: JobState::Running,
+        },
+        JobEvent::PhaseStart {
+            ts: "2026-05-16T00:00:02Z".into(),
+            phase: "configure".into(),
+        },
+        JobEvent::PhaseEnd {
+            ts: "2026-05-16T00:00:42Z".into(),
+            phase: "configure".into(),
+            duration_s: 40,
+        },
+    ];
+    let _ = make_job_with_events(&fx.state, "m4", &events);
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).expect("utf8");
+
+    // SSE frames look like:
+    //   id: <cursor>
+    //   data: <json>
+    //   <blank>
+    // Count the data lines and verify each event's tag survived.
+    let data_lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("data:"))
+        .collect();
+    assert_eq!(data_lines.len(), 3, "got: {text}");
+    assert!(text.contains("\"kind\":\"state-change\""), "{text}");
+    assert!(text.contains("\"kind\":\"phase-start\""), "{text}");
+    assert!(text.contains("\"kind\":\"phase-end\""), "{text}");
+}
+
+#[tokio::test]
+async fn job_events_stream_after_cursor_skips_earlier() {
+    let fx = build_fixture();
+    let events = vec![
+        JobEvent::Diagnostic {
+            ts: "t1".into(),
+            message: "first".into(),
+        },
+        JobEvent::Diagnostic {
+            ts: "t2".into(),
+            message: "second".into(),
+        },
+        JobEvent::Diagnostic {
+            ts: "t3".into(),
+            message: "third".into(),
+        },
+    ];
+    let job_id = make_job_with_events(&fx.state, "m4", &events);
+
+    // Find the cursor of the first event so we can resume after it.
+    let all = fx.state.list_events(&job_id, None, 100).unwrap();
+    let first_cursor = all[0].0;
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/jobs/J-SSE/events?after={first_cursor}"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("\"message\":\"second\""), "{text}");
+    assert!(text.contains("\"message\":\"third\""), "{text}");
+    assert!(!text.contains("\"message\":\"first\""), "{text}");
+}
+
+#[tokio::test]
+async fn job_events_stream_respects_limit() {
+    let fx = build_fixture();
+    let events: Vec<JobEvent> = (0..10)
+        .map(|n| JobEvent::Diagnostic {
+            ts: format!("t{n}"),
+            message: format!("m{n}"),
+        })
+        .collect();
+    let _ = make_job_with_events(&fx.state, "m4", &events);
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events?limit=2")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let count = text.lines().filter(|l| l.starts_with("data:")).count();
+    assert_eq!(count, 2, "got: {text}");
+}
+
+#[tokio::test]
+async fn job_events_stream_empty_for_job_without_events() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let count = text.lines().filter(|l| l.starts_with("data:")).count();
+    assert_eq!(count, 0);
 }
 
 #[tokio::test]

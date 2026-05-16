@@ -523,6 +523,39 @@ impl StateStore for SqliteStateStore {
         Ok(())
     }
 
+    fn list_events(
+        &self,
+        job_id: &JobId,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, JobEvent)>, Error> {
+        let conn = self.lock_conn()?;
+        // The COALESCE turns a NULL `after_id` parameter into a sentinel
+        // -1 so the comparison `id > -1` matches every row. Avoids
+        // having to branch the SQL.
+        let mut stmt = conn.prepare(
+            "SELECT id, event FROM job_events
+             WHERE job_id = ?1 AND id > COALESCE(?2, -1)
+             ORDER BY id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![job_id.as_str(), after_id, limit as i64],
+            |row| {
+                let id: i64 = row.get(0)?;
+                let payload: String = row.get(1)?;
+                Ok((id, payload))
+            },
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, payload) = r?;
+            let event: JobEvent = serde_json::from_str(&payload)?;
+            out.push((id, event));
+        }
+        Ok(out)
+    }
+
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         conn.execute(

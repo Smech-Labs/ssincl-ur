@@ -22,6 +22,7 @@ time = { version = "0.3", default-features = false, features = ["std", "formatti
 rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
 hex = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", default-features = false }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query"] }
 tower = "0.5"
 ed25519-dalek = { workspace = true }

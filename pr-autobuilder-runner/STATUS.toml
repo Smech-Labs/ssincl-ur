@@ -1,94 +1,92 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 60
+progress_pct = 65
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (later): HotSigningService landed.
+2026-05-16 (closing): SSE replay surface landed.
 
-Fourth concrete trait impl. Live now: StateStore (SqliteStateStore),
-Scheduler (LocalScheduler), TokenVerifier (PasetoTokenVerifier),
-SigningService (HotSigningService); plus LayerExecutor and the
-HTTP+JSON API; plus NoopWorkerHarness as a useful stub. Remaining
-trait slots: WorkerHarness real subprocess management,
-StageRepoPublisher (pkg-tuf blocker).
+GET /api/v1/jobs/{id}/events serves a job's persisted JobEvent log
+as a Server-Sent Events stream. v0 is replay-only: a snapshot at
+connect time; no live-tail fanout. Live broadcast arrives with a
+tokio::sync::broadcast channel wired into the executor (explicit
+follow-up).
 
-HotSigningService design:
+StateStore trait grew one method:
 
-  - Three optional [u8; 32] Ed25519 seeds, one per SigningKeyRole
-    (StageHot, ReleaseTarget, Attestation). Construction is
-    by-role explicit (with_stage_hot_seed, with_release_target_seed,
-    with_attestation_seed) so a missing key is a constructor-side
-    decision, not a sign-time surprise.
-  - sign_manifest produces a Signature with algorithm = "ed25519",
-    key_id = first 16 hex chars of SHA-256(public_key_bytes),
-    bytes = 64-byte Ed25519 signature over the canonical input.
-  - Ed25519 is deterministic: same seed + same message -> same
-    signature. Tests pin this.
-  - The signing service is NOT wired into Daemon yet. Its natural
-    consumer is the (still-stubbed) StageRepoPublisher; wiring lands
-    when the publisher lands.
+  - list_events(job_id, after_id, limit) -> Vec<(i64, JobEvent)>.
+    Reads job_events table, autoinc id as cursor, ordered ASC.
+    NULL after_id is implemented via COALESCE(?2, -1) so the SQL
+    doesn't branch.
 
-Dependencies promoted from dev-deps to deps:
+SQLite impl deserialises the TEXT 'event' column back into JobEvent
+via serde_json::from_str. The TUF schema gained no new tables this
+chunk; the job_events table was already in place and populated by
+the executor since the LayerExecutor chunk.
 
-  - ed25519-dalek (was dev-only via PASETO tests; now needed in
-    the lib).
-  - sha2 (workspace dep) added for the key_id derivation.
+API surface additions:
+
+  - GET /api/v1/jobs/{id}/events[?after=<cursor>&limit=N]
+    role = Viewer
+    Content-Type: text/event-stream
+    Each event line is `id: <cursor>\\ndata: <json>\\n\\n`.
+    Unknown job_id -> 404 (explicit check before the SSE stream).
+    `after` cursor lets clients resume after disconnect.
+    `limit` defaults to 1000, capped at 10000.
+    No keepalive comments yet; replay-only means the stream closes
+    when the snapshot's exhausted.
+
+GET /api/v1/jobs/{id}/log NOT implemented this chunk. Worker
+subprocesses don't emit LogEvents yet (no schema for them, no
+producer). Lands with the real WorkerHarness.
+
+Dependency added per-crate:
+
+  - tokio-stream = { version = "0.1", default-features = false }
+    Just for stream::iter; small.
 
 Public surface additions:
 
-  - HotSigningService { new, default, with_stage_hot_seed,
-    with_release_target_seed, with_attestation_seed,
-    public_key(role), key_id(role) }.
+  - StateStore::list_events trait method (and SqliteStateStore
+    impl).
 
-Inline unit tests (3 in signing_hot.rs's #[cfg(test)] mod tests):
-empty_service has no keys; with_key replaces prior; key_id is the
-documented SHA-256/8-byte/hex shape.
+Test additions:
 
-Integration tests tests/signing_hot.rs (15 cases):
+  - tests/state_sqlite.rs (+5 cases): list_events returns persisted
+    in id order (cursors strictly increasing); filters by after
+    cursor; respects limit (0 returns empty); filters by job_id;
+    unknown job_id returns empty.
+  - tests/api.rs (+7 cases): SSE endpoint without auth -> 401;
+    unknown job -> 404; content-type starts with text/event-stream;
+    replays persisted events with kind tags visible in the
+    serialised JSON; after cursor skips earlier events; limit
+    respected; empty stream for job with no events.
 
-  - sign_with_unconfigured_role_errors (Error::Signing)
-  - signature_round_trips_via_dalek_verify (sign here, verify with
-    raw ed25519-dalek::VerifyingKey::verify)
-  - signature_algorithm_is_ed25519
-  - signature_bytes_are_64
-  - key_id_stable_across_signs
-  - key_id_differs_between_roles
-  - deterministic_signature_for_same_seed_and_message (Ed25519
-    determinism)
-  - different_seeds_produce_different_signatures
-  - different_messages_produce_different_signatures (same key, so
-    same key_id)
-  - all_three_roles_signable_in_one_service
-  - one_role_unconfigured_in_partial_service
-  - dyn_signing_service_usable (Arc<dyn SigningService>)
-  - signature_dropped_on_message_tamper
-  - signature_dropped_on_wrong_pubkey
-  - empty_payload_signs (Ed25519 over zero-length input)
+Test totals: lib (13) + smoke (13) + state_sqlite (31) + scheduler
+(8) + executor (8) + auth_paseto (18) + api (21) + signing_hot (15)
+= 127 cases.
 
-Test totals: lib (13) + smoke (13) + state_sqlite (26) + scheduler
-(8) + executor (8) + auth_paseto (18) + api (14) + signing_hot (15)
-= 115 cases.
-
-Progress 55% -> 60%. Phase still implementing.
+Progress 60% -> 65%. Phase still implementing. Four-of-six trait
+slots have real impls; NoopWorkerHarness fills the harness slot for
+dev/test. StageRepoPublisher still stubbed (pkg-tuf hit MVP though
+-- the blocker is now soft).
 
 Remaining implementing-phase chunks (revisable):
 
-  - SSE replay surface: StateStore::list_events(job_id, after_id)
-    + GET /jobs/{id}/log + /events endpoints. Small-medium.
+  - Live-tail SSE: tokio::sync::broadcast channel wired through the
+    executor's transition() so subscribers see events as they
+    happen. Small-medium. Replay-only is in place; live tail is the
+    upgrade.
+  - GET /api/v1/jobs/{id}/log: needs a producer (worker subprocess)
+    and a schema (probably files on disk pointed at by a log_
+    pointers table, per autobuilder-pipeline.md's design).
+  - Scheduler::cancel_run + DELETE /api/v1/jobs/{id}. Small-medium.
+  - StageRepoPublisher real impl. Medium-large. pkg-tuf MVP-ready.
   - Real WorkerHarness subprocess management. Medium-large.
-    Touches main.rs's `worker` subcommand body too. Implements
-    actual autobuilder-core invocation, fetch + verify of sources,
-    reproducibility gate, signature requests via SigningService.
-  - StageRepoPublisher real impl (pkg-tuf blocker). Wires
-    HotSigningService into the publish path.
-  - Scheduler::cancel_run + DELETE /jobs/{id}.
-  - POST /registries/{name}/refresh.
-  - Daemon UDS migration when operator workflow needs it.
+  - POST /api/v1/registries/{name}/refresh.
+  - Daemon UDS migration.
 """
 
 [blockers]
-internal = [
-  "pkg-tuf for stage-repo publish",
-]
+internal = []
 external = []

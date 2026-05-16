@@ -175,6 +175,14 @@ impl StateStore for StubState {
     fn set_run_finished_at(&self, _: &RunId, _: &str) -> Result<(), Error> {
         Err(Error::NotImplemented)
     }
+    fn list_events(
+        &self,
+        _: &JobId,
+        _: Option<i64>,
+        _: usize,
+    ) -> Result<Vec<(i64, pr_autobuilder_runner::JobEvent)>, Error> {
+        Ok(Vec::new())
+    }
     fn audit_append(&self, _: &AuditEntry) -> Result<(), Error> {
         Err(Error::NotImplemented)
     }

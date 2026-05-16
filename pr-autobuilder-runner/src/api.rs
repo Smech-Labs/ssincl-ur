@@ -31,9 +31,14 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, Sse},
+    },
     routing::get,
 };
+use std::convert::Infallible;
+use tokio_stream::Stream;
 use serde::Deserialize;
 
 use crate::Error;
@@ -59,6 +64,7 @@ pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/jobs/:id", get(get_job))
+        .route("/api/v1/jobs/:id/events", get(job_events_stream))
         .route("/api/v1/registries", get(list_registries))
         .route("/api/v1/audit", get(audit_tail))
         .with_state(state)
@@ -274,6 +280,50 @@ async fn submit_job(
             )
         })?;
     Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EventsQuery {
+    after: Option<i64>,
+    limit: Option<usize>,
+}
+
+/// SSE replay of a job's persisted event log. v0 is replay-only: a
+/// snapshot taken at connect time, no live-tail fanout (that arrives
+/// with a tokio broadcast channel wired into the executor). Clients
+/// reconnect with `?after=<last-cursor>` to resume.
+async fn job_events_stream(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<EventsQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let job_id = autobuilder_api::JobId::from(id.as_str());
+
+    // 404 for unknown job so clients don't get an empty stream from a
+    // typo. The trait method itself returns an empty Vec for unknown
+    // ids; we check existence explicitly.
+    let exists = app.store.get_job(&job_id).map_err(ApiErr::from)?.is_some();
+    if !exists {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("job {id}"),
+        ));
+    }
+
+    let limit = q.limit.unwrap_or(1000).min(10_000);
+    let events = app
+        .store
+        .list_events(&job_id, q.after, limit)
+        .map_err(ApiErr::from)?;
+
+    let stream = tokio_stream::iter(events.into_iter().map(|(cursor, event)| {
+        let json = serde_json::to_string(&event).unwrap_or_else(|_| String::from("{}"));
+        Ok::<_, Infallible>(Event::default().id(cursor.to_string()).data(json))
+    }));
+    Ok(Sse::new(stream))
 }
 
 async fn list_registries(

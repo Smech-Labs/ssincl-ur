@@ -49,6 +49,17 @@ pub trait StateStore: Send + Sync {
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
+    /// Replay a job's persisted event log starting after `after_id`
+    /// (inclusive of all id > after_id; `None` means from the
+    /// beginning). Up to `limit` entries are returned, oldest first.
+    /// Each returned tuple is `(cursor, event)`; the cursor is the
+    /// autoincrement id consumers pass back as `after_id` to resume.
+    fn list_events(
+        &self,
+        job_id: &JobId,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, JobEvent)>, Error>;
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
     fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
 }

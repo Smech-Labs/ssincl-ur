@@ -558,3 +558,108 @@ fn set_run_finished_at_unknown_run_errors() {
         .expect_err("not found");
     assert!(matches!(err, Error::RunNotFound(s) if s == "nope"));
 }
+
+fn diagnostic_event(ts: &str, msg: &str) -> JobEvent {
+    JobEvent::Diagnostic {
+        ts: ts.into(),
+        message: msg.into(),
+    }
+}
+
+#[test]
+fn list_events_returns_persisted_in_id_order() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    store.create_job(&job).unwrap();
+
+    for n in 0..5 {
+        store
+            .append_event(&job.id, &diagnostic_event(&format!("t{n}"), &format!("m{n}")))
+            .unwrap();
+    }
+    let events = store.list_events(&job.id, None, 100).unwrap();
+    assert_eq!(events.len(), 5);
+    // Cursor ids are strictly increasing.
+    for w in events.windows(2) {
+        assert!(w[0].0 < w[1].0);
+    }
+    // Payloads are in insertion order.
+    let msgs: Vec<&str> = events
+        .iter()
+        .map(|(_, e)| match e {
+            JobEvent::Diagnostic { message, .. } => message.as_str(),
+            _ => "??",
+        })
+        .collect();
+    assert_eq!(msgs, vec!["m0", "m1", "m2", "m3", "m4"]);
+}
+
+#[test]
+fn list_events_filters_by_after_cursor() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    store.create_job(&job).unwrap();
+    for n in 0..3 {
+        store
+            .append_event(&job.id, &diagnostic_event("t", &format!("m{n}")))
+            .unwrap();
+    }
+    let all = store.list_events(&job.id, None, 100).unwrap();
+    assert_eq!(all.len(), 3);
+    let mid_cursor = all[0].0;
+    let after = store.list_events(&job.id, Some(mid_cursor), 100).unwrap();
+    assert_eq!(after.len(), 2, "after the first cursor, two events remain");
+    assert_eq!(after[0].0, all[1].0);
+}
+
+#[test]
+fn list_events_respects_limit() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    let job = sample_job("J1", "R1", "m4", 0, JobState::Running);
+    store.create_job(&job).unwrap();
+    for n in 0..10 {
+        store
+            .append_event(&job.id, &diagnostic_event("t", &format!("m{n}")))
+            .unwrap();
+    }
+    let two = store.list_events(&job.id, None, 2).unwrap();
+    assert_eq!(two.len(), 2);
+    let zero = store.list_events(&job.id, None, 0).unwrap();
+    assert!(zero.is_empty());
+}
+
+#[test]
+fn list_events_filters_by_job_id() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    let j1 = sample_job("J1", "R1", "a", 0, JobState::Running);
+    let j2 = sample_job("J2", "R1", "b", 0, JobState::Running);
+    store.create_job(&j1).unwrap();
+    store.create_job(&j2).unwrap();
+    store.append_event(&j1.id, &diagnostic_event("t", "for-j1")).unwrap();
+    store.append_event(&j2.id, &diagnostic_event("t", "for-j2")).unwrap();
+
+    let only_j1 = store.list_events(&j1.id, None, 100).unwrap();
+    assert_eq!(only_j1.len(), 1);
+    if let JobEvent::Diagnostic { message, .. } = &only_j1[0].1 {
+        assert_eq!(message, "for-j1");
+    } else {
+        panic!("wrong event variant");
+    }
+}
+
+#[test]
+fn list_events_unknown_job_returns_empty() {
+    let store = open_in_mem();
+    let out = store
+        .list_events(&JobId::from("nope"), None, 100)
+        .unwrap();
+    assert!(out.is_empty());
+}
