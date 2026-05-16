@@ -240,16 +240,14 @@ Given an image registry, the runner produces a set of composition jobs:
    disk/oci images to artifact storage, pkgtar to file output. fhs
    has no publish step (the live system is the artifact).
 
-Image-registry walking is a new responsibility. Candidate homes:
-
-- Fold into [`autobuilder-deps`](../components/autobuilder-deps.md) --
-  it already topo-sorts DAGs.
-- New `compose-registry` component peer to `autobuilder-deps`.
-
-Recommendation: new component. The surface (resolve image closures via
-pkg-resolve, dispatch to compose-* backends) is disjoint from
-build-time dep solving, and fusing them couples build-side and
-composition-side schedules for no real benefit.
+Image-registry walking is implemented by
+[`compose-registry`](../components/compose-registry.md), the
+composition-side peer to
+[`autobuilder-deps`](../components/autobuilder-deps.md). It loads the
+registry, resolves each image's closure via pkg-resolve against the
+pinned `repo_snapshot`, topo-sorts (only additive slice bases produce
+edges), and emits typed `CompositionJob`s the runner dispatches to
+the appropriate `compose-*` backend.
 
 ## Seam into compose-*
 
