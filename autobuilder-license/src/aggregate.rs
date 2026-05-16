@@ -160,9 +160,53 @@ mod tests {
     }
 
     #[test]
+    fn known_conflict_apache_gpl2_or_later() {
+        let apache = expr("Apache-2.0");
+        let gpl = expr("GPL-2.0-or-later");
+        let got = find_conflicts([&apache, &gpl]);
+        assert_eq!(got.len(), 1, "conflicts: {got:?}");
+        assert_eq!(got[0].a.as_str(), "Apache-2.0");
+        assert_eq!(got[0].b.as_str(), "GPL-2.0-or-later");
+        assert!(
+            got[0].reason.contains("upgrade to GPL-3.0"),
+            "reason: {}",
+            got[0].reason
+        );
+    }
+
+    #[test]
+    fn known_conflict_gpl3_lgpl21() {
+        let gpl = expr("GPL-3.0-only");
+        let lgpl = expr("LGPL-2.1-only");
+        let got = find_conflicts([&gpl, &lgpl]);
+        assert_eq!(got.len(), 1, "conflicts: {got:?}");
+        assert_eq!(got[0].a.as_str(), "GPL-3.0-only");
+        assert_eq!(got[0].b.as_str(), "LGPL-2.1-only");
+        assert!(
+            got[0].reason.contains("linking forces GPL"),
+            "reason: {}",
+            got[0].reason
+        );
+    }
+
+    #[test]
     fn no_conflict_mit_apache() {
         let mit = expr("MIT");
         let apache = expr("Apache-2.0");
         assert!(find_conflicts([&mit, &apache]).is_empty());
+    }
+
+    #[test]
+    fn pairs_enumerates_only_distinct_unordered_pairs() {
+        // Kills the `+ -> *` mutant on `(i + 1)..v.len()`. With three
+        // items the correct pair-count is 3 (C(3,2)); with `*`, the
+        // inner range starts at `i * 1 == i`, producing self-pairs
+        // and a different count.
+        let mut s = BTreeSet::new();
+        s.insert("a");
+        s.insert("b");
+        s.insert("c");
+        let collected: Vec<(&str, &str)> = pairs(&s).collect();
+        assert_eq!(collected, vec![("a", "b"), ("a", "c"), ("b", "c")]);
     }
 }

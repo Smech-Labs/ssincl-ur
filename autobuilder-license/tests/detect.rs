@@ -120,6 +120,56 @@ fn oversized_license_file_is_skipped() {
 }
 
 #[test]
+fn license_file_exactly_at_max_bytes_is_not_size_filtered() {
+    // Pairs with `oversized_license_file_is_skipped` to pin the
+    // boundary. The rule is `meta.len() > MAX_FILE_BYTES` (strictly
+    // greater); a file at exactly MAX_FILE_BYTES must reach the
+    // analyzer rather than being silently dropped by the size guard.
+    //
+    // To distinguish "reached the analyzer" from "stopped at the size
+    // guard" without depending on a specific askalono score, we set
+    // file permissions to 000 so an attempted read fails with
+    // PermissionDenied (not InvalidData), which detect() propagates
+    // as Error::Io. Under the mutated rule (`>=`), the size guard
+    // skips the file before any open attempt and detect() succeeds
+    // with NOASSERTION.
+    use autobuilder_license::MAX_FILE_BYTES;
+    use std::os::unix::fs::PermissionsExt;
+    if nix_getuid_is_root() {
+        eprintln!("skip: running as root would bypass the unreadable-file check");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("LICENSE");
+    let buf = vec![b'A'; MAX_FILE_BYTES as usize];
+    fs::write(&p, &buf).unwrap();
+    assert_eq!(fs::metadata(&p).unwrap().len(), MAX_FILE_BYTES);
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let err = detect(tmp.path()).expect_err(
+        "file at exactly MAX_FILE_BYTES must reach the read path; \
+         unreadable file must surface as Io error",
+    );
+    // Restore so the tempdir can clean up.
+    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+    let msg = format!("{err}");
+    assert!(
+        msg.to_lowercase().contains("permission")
+            || msg.to_lowercase().contains("io")
+            || msg.to_lowercase().contains("denied"),
+        "expected io/permission error, got: {msg}"
+    );
+}
+
+fn nix_getuid_is_root() -> bool {
+    // Don't take a dep on `nix`; libc shim is enough.
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() == 0 }
+}
+
+#[test]
 fn binary_content_with_license_stem_is_skipped() {
     let tmp = tempfile::tempdir().unwrap();
     let p = tmp.path().join("LICENSE");

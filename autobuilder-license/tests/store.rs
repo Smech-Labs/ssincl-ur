@@ -52,6 +52,20 @@ fn empty_store_reports_empty() {
 }
 
 #[test]
+fn populated_store_does_not_report_empty() {
+    // Pairs with empty_store_reports_empty to kill the mutant that
+    // would make is_empty() unconditionally return true.
+    let store = builtin_store();
+    assert!(!store.is_empty(), "builtin store must not be empty");
+    let mut adhoc = autobuilder_license::Store::empty();
+    adhoc.add("MIT", include_str!("../licenses/MIT.txt"));
+    assert!(
+        !adhoc.is_empty(),
+        "store with one template must not be empty"
+    );
+}
+
+#[test]
 fn invalid_spdx_returns_error() {
     let err = autobuilder_license::SpdxExpression::parse("Not A Valid Expression !!!").unwrap_err();
     let msg = format!("{err}");

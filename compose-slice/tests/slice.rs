@@ -428,3 +428,41 @@ fn build_erofs_surfaces_mkfs_failure() {
         "expected Mkfs failure, got: {err:?}"
     );
 }
+
+#[test]
+fn build_erofs_pins_real_sha256_of_image_bytes() {
+    // Kills mutants that replace `sha256_hex` with a constant: the
+    // reported `erofs_sha256` must equal the actual sha256 of the
+    // bytes on disk, not an empty string or other placeholder.
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("s");
+    stage_fixed(&s);
+    let o = t.path().join("img.erofs");
+    let m = build_erofs(&s, &o).expect("build");
+
+    let bytes = std::fs::read(&o).unwrap();
+    let expected = sha256_hex(&bytes);
+    assert_eq!(
+        m.erofs_sha256, expected,
+        "manifest erofs_sha256 must equal the actual sha256 of the on-disk bytes"
+    );
+    assert_eq!(m.erofs_sha256.len(), 64, "sha256 hex must be 64 chars");
+
+    // Entry hashes must also be real: pick one file with known
+    // contents and verify the recorded hash matches.
+    let file_path = s.join("usr/bin/a");
+    let file_bytes = std::fs::read(&file_path).unwrap();
+    let file_expected = format!("sha256:{}", sha256_hex(&file_bytes));
+    let recorded = m
+        .entries
+        .get(Path::new("usr/bin/a"))
+        .expect("usr/bin/a entry must exist");
+    assert_eq!(
+        recorded, &file_expected,
+        "ownership-map entry hash must be the real sha256 of file bytes"
+    );
+}
