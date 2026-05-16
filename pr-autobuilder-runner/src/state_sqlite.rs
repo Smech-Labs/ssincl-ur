@@ -490,6 +490,39 @@ impl StateStore for SqliteStateStore {
         }
     }
 
+    fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET layers_total = ?1, layers_done = ?2, recipes_total = ?3,
+                recipes_ok = ?4, recipes_fail = ?5, recipes_skip = ?6 WHERE id = ?7",
+            params![
+                summary.layers_total,
+                summary.layers_done,
+                summary.recipes_total,
+                summary.recipes_ok,
+                summary.recipes_fail,
+                summary.recipes_skip,
+                id.as_str(),
+            ],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
+    fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET finished_at = ?1 WHERE id = ?2",
+            params![finished_at, id.as_str()],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         conn.execute(

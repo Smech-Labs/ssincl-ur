@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use pr_autobuilder_runner::{
     ArtifactRef, AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchRequest,
-    Error, JobFilter, JobId, PublishOutcome, RegistryConfig, Role, RunId, Scheduler, Signature,
-    SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
+    Error, JobFilter, JobId, PublishOutcome, RegistryConfig, Role, RunId, RunSummary, Scheduler,
+    Signature, SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
     StateStore, TokenClaims, TokenVerifier, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
@@ -148,6 +148,12 @@ impl StateStore for StubState {
     }
     fn get_run(&self, _: &RunId) -> Result<Option<pr_autobuilder_runner::Run>, Error> {
         Ok(None)
+    }
+    fn update_run_summary(&self, _: &RunId, _: &RunSummary) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+    fn set_run_finished_at(&self, _: &RunId, _: &str) -> Result<(), Error> {
+        Err(Error::NotImplemented)
     }
     fn audit_append(&self, _: &AuditEntry) -> Result<(), Error> {
         Err(Error::NotImplemented)

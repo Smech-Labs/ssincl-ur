@@ -497,3 +497,64 @@ fn fk_cascade_deletes_jobs_with_run() {
     let jobs = store.list_jobs(&JobFilter::default()).unwrap();
     assert_eq!(jobs.len(), 0, "FK cascade must have removed orphan jobs");
 }
+
+#[test]
+fn update_run_summary_persists_all_six_counters() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+
+    let new_summary = RunSummary {
+        layers_total: 5,
+        layers_done: 3,
+        recipes_total: 20,
+        recipes_ok: 12,
+        recipes_fail: 1,
+        recipes_skip: 2,
+    };
+    store
+        .update_run_summary(&RunId::from("R1"), &new_summary)
+        .expect("update");
+    let got = store.get_run(&RunId::from("R1")).unwrap().unwrap();
+    assert_eq!(got.summary, new_summary);
+}
+
+#[test]
+fn update_run_summary_unknown_run_errors() {
+    let store = open_in_mem();
+    let s = RunSummary {
+        layers_total: 1,
+        layers_done: 0,
+        recipes_total: 1,
+        recipes_ok: 0,
+        recipes_fail: 0,
+        recipes_skip: 0,
+    };
+    let err = store
+        .update_run_summary(&RunId::from("nope"), &s)
+        .expect_err("not found");
+    assert!(matches!(err, Error::RunNotFound(s) if s == "nope"));
+}
+
+#[test]
+fn set_run_finished_at_persists() {
+    let store = open_in_mem();
+    let run = sample_run("R1");
+    store.create_run(&run).unwrap();
+    assert!(store.get_run(&run.id).unwrap().unwrap().finished_at.is_none());
+
+    store
+        .set_run_finished_at(&run.id, "2026-05-16T23:00:00Z")
+        .expect("set");
+    let got = store.get_run(&run.id).unwrap().unwrap();
+    assert_eq!(got.finished_at.as_deref(), Some("2026-05-16T23:00:00Z"));
+}
+
+#[test]
+fn set_run_finished_at_unknown_run_errors() {
+    let store = open_in_mem();
+    let err = store
+        .set_run_finished_at(&RunId::from("nope"), "now")
+        .expect_err("not found");
+    assert!(matches!(err, Error::RunNotFound(s) if s == "nope"));
+}

@@ -30,3 +30,29 @@ pub trait WorkerHarness: Send + Sync {
     fn cancel(&self, handle: &WorkerHandle) -> Result<(), Error>;
     fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error>;
 }
+
+/// A `WorkerHarness` that never actually spawns a subprocess. `spawn`
+/// returns a fabricated handle, `wait` immediately returns
+/// [`WorkerExit::Ok`]. Useful for exercising the orchestrator's
+/// scheduler / executor / state-store path without touching the build
+/// pipeline -- daemon dev mode and integration tests both consume it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopWorkerHarness;
+
+impl WorkerHarness for NoopWorkerHarness {
+    fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
+        Ok(WorkerHandle {
+            job_id: job_id.clone(),
+            pid: 0,
+        })
+    }
+
+    fn wait(&self, _handle: WorkerHandle) -> Result<WorkerExit, Error> {
+        Ok(WorkerExit::Ok)
+    }
+
+    fn cancel(&self, _handle: &WorkerHandle) -> Result<(), Error> {
+        // Nothing to cancel; a noop worker has no process to signal.
+        Ok(())
+    }
+}

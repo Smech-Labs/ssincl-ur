@@ -1,4 +1,6 @@
-use autobuilder_api::{Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, StageRepoName};
+use autobuilder_api::{
+    Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, RunSummary, StageRepoName,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -45,6 +47,8 @@ pub trait StateStore: Send + Sync {
     fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
     fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error>;
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;
+    fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
+    fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
     fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
 }

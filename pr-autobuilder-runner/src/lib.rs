@@ -26,6 +26,7 @@ mod auth;
 mod config;
 mod daemon;
 mod error;
+mod executor;
 mod publisher;
 mod scheduler;
 mod scheduler_local;
@@ -44,7 +45,8 @@ pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use state::{AuditEntry, JobFilter, RunRecord, StateStore};
 pub use state_sqlite::SqliteStateStore;
-pub use worker::{WorkerExit, WorkerHandle, WorkerHarness};
+pub use executor::LayerExecutor;
+pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
 
 // Re-export wire types so consumers of this crate's lib API can speak
 // the daemon's vocabulary without taking an explicit dep on

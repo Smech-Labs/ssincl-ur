@@ -1,102 +1,111 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 25
+progress_pct = 35
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (evening): LocalScheduler landed.
+2026-05-16 (late): LayerExecutor landed.
 
-Second concrete trait impl. Two of six traits are now live:
-SqliteStateStore (this morning, commit 3cf8652) and LocalScheduler
-(this evening). Remaining four (WorkerHarness, StageRepoPublisher,
-TokenVerifier, SigningService) are still stubbed.
+Third concrete trait-driven piece. The orchestration vertical now
+runs end-to-end against a stub worker harness: a dispatched run
+flows through every state-machine transition, summary counters
+advance, finished_at is stamped. The runner crate has its first
+"the daemon does the thing" demo modulo real subprocess execution.
 
-LocalScheduler design choices pinned:
+LayerExecutor design:
 
-  - Holds registries in a BTreeMap<String, RegistryConfig> for
-    deterministic ordering and O(log n) lookup.
-  - Takes an Arc<dyn StateStore> -- the trait's Send+Sync supertrait
-    bound makes the dyn-pointer Send+Sync automatically.
-  - dispatch_run drives the full pipeline: lookup config -> load
-    registry via autobuilder_deps::load -> compute order via
-    autobuilder_deps::order(_, Stage::Native) -> persist Run +
-    per-recipe Pending Jobs in one go.
-  - ULIDs for RunId and JobId via the ulid crate. RFC3339 UTC
-    timestamps via the time crate (default-features=false,
-    features=["std", "formatting"]).
+  - Sync walk of (run, jobs). Reads jobs once, sorts deterministically
+    by (layer, recipe, id), iterates layers in ascending order.
+  - Per job: Pending -> Running (StateChange event emitted) ->
+    spawn worker -> wait -> Succeeded | Failed | Cancelled
+    (StateChange event emitted).
+  - Updates RunSummary at the end of every layer (layers_done++,
+    recipes_ok / fail / skip counters).
+  - Sets finished_at after all layers done OR after release-mode
+    abort.
 
-Scope of the skeleton (what's NOT done; tracked here so the next
-implementing chunk knows the seams):
+Failure semantics implemented:
 
-  - Single-recipe closure dispatch (req.recipe = Some(_)): returns
-    Error::NotImplemented. Needs a closure helper in autobuilder-
-    deps that walks transitive build_deps from one root. That helper
-    has not been authored.
-  - cancel_run: returns Error::NotImplemented. Cancellation depends
-    on the WorkerHarness existing first; without a worker to kill,
-    there is only the persisted state machine, and cancellation of
-    Pending Jobs is part of the per-layer executor's protocol.
-  - No per-layer fanout / no worker spawn / no SSE event emission.
-    The scheduler creates Pending Jobs and stops. The (future)
-    per-layer executor reads them, transitions them to Running,
-    spawns workers, and updates state on worker exit.
-  - Stage is hardcoded to Stage::Native. Bootstrap-stage selection
-    lands when the stage-repo config grows a stage marker (or when
-    DispatchRequest grows a stage field).
-  - Run.registry_sha is the empty string. Future work threads the
-    registry's git_sha through here once "registry pinned at commit
-    X" lives in autobuilder-deps.
-  - No caching of loaded registries. Each dispatch_run re-parses
-    the on-disk registry tree. Cheap enough for now; a SHA-keyed
-    cache lands when the API server measures hot paths.
+  - Release mode: first Failed worker flips an `aborted` flag.
+    Every subsequent Pending job (in this layer and all downstream
+    layers) is marked Skipped without invoking the harness. Per
+    docs/design/autobuilder-pipeline.md#failure-semantics.
+  - Bootstrap mode: aborted is never set. All jobs run; failures
+    are recorded.
+  - WorkerExit::Killed maps to JobState::Cancelled and counts in
+    recipes_skip (v0; a dedicated Cancelled counter can land later).
+
+Open semantic seams (documented in code + here):
+
+  - Bootstrap mode does not mark downstream-blocked jobs as Skipped.
+    Doing so requires per-job dep edges (which we don't carry at the
+    Job level; only the layer index is persisted). Future work
+    threads dep info, or recomputes per-recipe closure on the fly.
+  - Within-layer dispatch is sequential. Parallel intra-layer
+    fanout arrives when the WorkerHarness grows real subprocess
+    management (which itself wants tokio or a thread-pool).
+  - No SSE broadcast yet. StateChange events are persisted via
+    StateStore::append_event; the runtime broadcast channel arrives
+    with the HTTP+SSE API server.
+
+StateStore trait grew two methods:
+
+  - update_run_summary(id, summary): persist all six counter fields
+    + layers_done.
+  - set_run_finished_at(id, ts): set the (initially-NULL)
+    finished_at column.
+
+Both return Error::RunNotFound when the row is absent. Implemented
+in SqliteStateStore via UPDATE...WHERE id=?; rowcount checked.
+
+worker.rs gained NoopWorkerHarness: a #[derive(Default, Clone, Copy)]
+stub harness that always returns WorkerExit::Ok. Re-exported from
+lib.rs. Two consumers: daemon dev mode (the API server can wire
+this in to exercise the executor without builds), and integration
+tests for the happy path.
+
+Test totals: lib (2) + smoke (11) + state_sqlite (26) + scheduler
+(8) + executor (8) = 55 cases.
+
+executor.rs cases:
+  - executor_happy_path_marks_all_succeeded
+  - release_mode_first_failure_aborts_run (m4 fails -> make/perl/
+    bash all Skipped, fail=1 skip=3 ok=0)
+  - bootstrap_mode_failure_does_not_halt_other_recipes (m4 fails
+    -> make/perl/bash all Succeeded, fail=1 ok=3 skip=0)
+  - killed_worker_marks_job_cancelled (WorkerExit::Killed ->
+    JobState::Cancelled, counts in recipes_skip)
+  - release_mode_failure_in_layer_zero_skips_everything_downstream
+    (verifies the second scripted failure never executes)
+  - execute_run_increments_layers_done_per_layer
+  - execute_unknown_run_errors (Error::RunNotFound)
+  - execute_run_persists_finished_at_after_completion
+
+state_sqlite.rs cases for the new methods:
+  - update_run_summary_persists_all_six_counters
+  - update_run_summary_unknown_run_errors
+  - set_run_finished_at_persists
+  - set_run_finished_at_unknown_run_errors
 
 Public surface additions:
 
-  - LocalScheduler { new(registries, state), Scheduler::dispatch_run,
-    Scheduler::cancel_run }.
+  - LayerExecutor { new(state, harness), execute_run(run_id) }.
+  - NoopWorkerHarness (zero-sized, Default + Clone + Copy).
 
-Dependencies added per-crate (not promoted to workspace):
+Progress 25% -> 35%. Phase still implementing; remaining traits:
+WorkerHarness real impl (subprocess management), StageRepoPublisher
+(blocked on pkg-tuf), TokenVerifier (PASETO), SigningService.
 
-  - ulid = "1"
-  - time = { version = "0.3", default-features = false,
-            features = ["std", "formatting"] }
+Next implementing chunks (revisable):
 
-Integration test suite tests/scheduler.rs: 8 cases.
-  - dispatch_full_registry_persists_run_and_jobs: 4-recipe fixture
-    (m4 -> [make, perl] -> bash), verifies counts (4 recipes, 3
-    layers), Pending state, exact per-recipe layer assignment, run
-    metadata (registry, mode, stage_repo, non-empty started_at,
-    finished_at = None, summary counters all zero except totals).
-  - dispatch_unknown_registry_errors -> Error::RegistryUnknown.
-  - dispatch_single_recipe_is_not_implemented -> Error::NotImplemented.
-  - cancel_run_is_not_implemented -> Error::NotImplemented.
-  - dispatch_with_missing_registry_path_errors_via_deps: Error::Deps
-    propagates correctly when local_path doesn't exist.
-  - dispatch_round_trips_each_trigger_variant: registry-push,
-    scheduled, manual.
-  - dispatch_round_trips_both_modes: bootstrap, release.
-  - two_dispatches_get_distinct_run_ids: ULIDs distinct, both
-    runs persist their full 4-job sets.
-
-Test totals across the crate: lib (2) + smoke (11) + state_sqlite
-(22) + scheduler (8) = 43.
-
-Next implementing-phase chunks (revisable):
-
-  - SSE replay surface: list_events(job_id, after_id?) on
-    StateStore. The job_events table already has the autoinc id
-    as the cursor.
-  - Per-layer executor: walks the run's layers, transitions Jobs
-    Pending -> Running, dispatches to a WorkerHarness, waits the
-    layer's barrier, transitions on worker exit. Today's stub
-    impl gets replaced.
-  - WorkerHarness implementation: subprocess spawn + supervise.
-    Needs tokio for async wait, OR a thread-pool driver in sync
-    mode.
-  - TokenVerifier (PASETO v4 public).
-  - StageRepoPublisher (waits on pkg-tuf).
-  - HTTP+JSON+SSE API (axum + tokio).
-  - Daemon::run wiring.
+  - SSE replay surface: StateStore::list_events(job_id, after_id).
+    Schema already has job_events.id as a strictly-increasing
+    cursor; persist-side is done. Small.
+  - TokenVerifier with PASETO v4 public. Brings paseto crate.
+    Small.
+  - WorkerHarness real subprocess impl. Medium-large.
+  - HTTP+JSON+SSE API server (tokio + axum). Big. Pulls in async.
+  - Daemon::run wiring with shutdown signals.
 """
 
 [blockers]
