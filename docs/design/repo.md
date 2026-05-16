@@ -2,6 +2,8 @@
 
 Static files only. No dynamic API. CDN-natural. Mirrors are `rsync`.
 
+This document covers the **release** repository -- the long-retention, release-key-signed, CDN-fronted source that `pkg install` resolves against. The **staging** counterpart, where the autobuilder pipeline publishes in-flight artifacts before promotion to release, lives in [`stage-repo.md`](stage-repo.md). Both share this on-disk shape; they differ in trust root, retention, and exposure.
+
 ## Layout
 
 ```

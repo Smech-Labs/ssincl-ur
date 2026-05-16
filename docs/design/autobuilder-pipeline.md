@@ -2,7 +2,7 @@
 
 The autobuilder pipeline is the orchestrated, multi-package, multi-stage build
 system that consumes a [recipe registry](recipes.md), dispatches recipe builds
-in dependency order, publishes outputs to a [stage repo](repo.md), and feeds
+in dependency order, publishes outputs to a [stage repo](stage-repo.md), and feeds
 the [composition](composition.md) layer.
 
 Where [`autobuilder.md`](autobuilder.md) specifies the *per-package* pipeline
@@ -105,7 +105,7 @@ without losing in-flight build progress.
 ## Stage repo handoff
 
 After each layer completes, the daemon publishes every successful build's
-outputs to the stage repo (see [`repo.md`](repo.md)) before unblocking the
+outputs to the stage repo (see [`stage-repo.md`](stage-repo.md)) before unblocking the
 next layer. Publication is atomic at the layer level: either every output
 in a layer is visible to downstream consumers, or none is. This guarantees
 that downstream layers never see a partially-published layer.

@@ -154,6 +154,8 @@ repo.example.com/
 
 Two-level shard prefix prevents flat-dir blowup. `data/` deduplicates payload across releases that re-include the same bytes. Mirrors are `rsync`. CDN caching: `Cache-Control: immutable` on `pkgs/` and `data/`, short TTL only on `metadata/`.
 
+The same on-disk shape is reused for **stage repos** (see [`design/stage-repo.md`](design/stage-repo.md)): the in-flight artifact store the autobuilder pipeline publishes to between layers. Stage repos differ from the release repo in trust root (per-stage hot key, not the release root), retention (bounded), and v0 exposure (local FS only). Promotion of artifacts from stage to release is a re-sign over the same bytes, not a translate.
+
 ## Source code layout
 
 Toolchain lives in this monorepo (single Cargo workspace, all ~48 component crates as siblings). Upstream package recipes live in a polyrepo (one git repo per upstream, naming `urlinux-pkg-<name>`). No git submodules anywhere. See [`design/source-layout.md`](design/source-layout.md) for the full rationale.
