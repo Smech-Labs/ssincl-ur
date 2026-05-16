@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
-use pkg_tuf::{MetaFile, Signed, Snapshot, TargetFile, Targets, Timestamp};
+use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -94,9 +94,9 @@ impl FilesystemPublisher {
 
     /// Attach a TUF signer for a stage repo. publish_layer rolls
     /// targets.json + snapshot.json + timestamp.json forward after
-    /// writing the layer's pkg-meta files. The signer signs all
-    /// three roles (single-key v0; multi-role keys land with proper
-    /// trust-root bootstrap).
+    /// writing the layer's pkg-meta files, and writes a self-signed
+    /// metadata/1.root.json on first use (single-key v0; multi-role
+    /// keys land with proper trust-root bootstrap).
     ///
     /// Multiple calls for the same stage repo replace the prior
     /// signer.
@@ -108,6 +108,23 @@ impl FilesystemPublisher {
         self.tuf_signers
             .insert(stage_repo_name.into(), Arc::new(signer));
         self
+    }
+
+    /// Attach signers for every stage repo whose config has a
+    /// `signing_key_seed_hex`. Repos without a configured seed are
+    /// left untouched (no TUF metadata is emitted for them).
+    pub fn with_tuf_signers_from_configs(
+        mut self,
+        configs: &[StageRepoConfig],
+    ) -> Result<Self, Error> {
+        for cfg in configs {
+            if let Some(seed_hex) = &cfg.signing_key_seed_hex {
+                let signer = signer_from_seed_hex(seed_hex)?;
+                self.tuf_signers
+                    .insert(cfg.name.clone(), Arc::new(signer));
+            }
+        }
+        Ok(self)
     }
 
     /// Construct from the [`StageRepoConfig`] entries in a daemon
@@ -329,6 +346,10 @@ fn roll_tuf_metadata(
         message: format!("mkdir {}: {e}", meta_dir.display()),
     })?;
 
+    // First publish bootstraps a self-signed root.json. Idempotent
+    // on subsequent publishes.
+    ensure_root_json(&meta_dir, signer)?;
+
     let targets_path = meta_dir.join("targets.json");
     let snapshot_path = meta_dir.join("snapshot.json");
     let timestamp_path = meta_dir.join("timestamp.json");
@@ -393,6 +414,56 @@ fn roll_tuf_metadata(
     atomic_write(&timestamp_path, &timestamp_bytes)?;
 
     Ok(())
+}
+
+/// Ensure metadata/1.root.json exists for this stage repo. If
+/// missing, write a self-signed Root enrolling `signer` for all
+/// four roles (Root, Targets, Snapshot, Timestamp) -- single-key
+/// v0 bootstrap. Idempotent.
+///
+/// Real production replaces this with an out-of-band trust-root
+/// bootstrap where the Root is signed by an offline-held key that
+/// delegates to the hot signer. The publisher's contract is the
+/// same: it consumes a signer that already has authority for the
+/// delegated roles.
+fn ensure_root_json(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
+    let path = meta_dir.join("1.root.json");
+    if path.exists() {
+        return Ok(());
+    }
+    let mut root = Root::new(1, far_future_expires());
+    for role in [
+        RoleName::Root,
+        RoleName::Targets,
+        RoleName::Snapshot,
+        RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut root, role, signer).map_err(tuf_err)?;
+    }
+    let signed = signer.sign_role(root).map_err(tuf_err)?;
+    let bytes = signed.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&path, &bytes)
+}
+
+/// Construct a [`pkg_tuf::Signer`] from a hex-encoded 32-byte
+/// Ed25519 seed. v0 dev-mode only; see [`StageRepoConfig::
+/// signing_key_seed_hex`] for the production guidance.
+pub fn signer_from_seed_hex(hex_str: &str) -> Result<pkg_tuf::Signer, Error> {
+    let bytes = hex::decode(hex_str).map_err(|e| Error::ConfigInvalid {
+        message: format!("signing_key_seed_hex is not valid hex: {e}"),
+    })?;
+    if bytes.len() != 32 {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "signing_key_seed_hex must decode to 32 bytes; got {}",
+                bytes.len()
+            ),
+        });
+    }
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&bytes);
+    let priv_key = pkg_sign::PrivateKey::from_bytes(seed);
+    pkg_tuf::Signer::new(priv_key).map_err(tuf_err)
 }
 
 /// Read and parse the signed envelope at `path`, returning its body

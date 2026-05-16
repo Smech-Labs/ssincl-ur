@@ -96,7 +96,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         });
     }
 
-    let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos);
+    let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
+        .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     let item = PublishItem {
         manifest_bytes,
         payload_bytes,

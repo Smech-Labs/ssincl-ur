@@ -240,6 +240,7 @@ fn from_stage_repo_configs_builds_publisher() {
         root: dir.path().join("alpha"),
         trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
         retention_days: 30,
+        signing_key_seed_hex: None,
     }];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
     let err = p
@@ -547,6 +548,163 @@ fn tuf_signatures_verify_with_pkg_tuf_root() {
     assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_targets).unwrap(), 1);
     assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_snapshot).unwrap(), 1);
     assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_timestamp).unwrap(), 1);
+}
+
+#[test]
+fn root_json_bootstrapped_on_first_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    let meta = root.join("metadata");
+    assert!(!meta.join("1.root.json").exists());
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let root_path = meta.join("1.root.json");
+    assert!(root_path.exists(), "root.json missing");
+
+    let bytes = fs::read(&root_path).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Root> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    // The Root enrolls the signer for all four roles.
+    assert_eq!(signed.signed.roles.len(), 4);
+    assert!(signed.signed.roles.contains_key("root"));
+    assert!(signed.signed.roles.contains_key("targets"));
+    assert!(signed.signed.roles.contains_key("snapshot"));
+    assert!(signed.signed.roles.contains_key("timestamp"));
+}
+
+#[test]
+fn root_json_self_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let bytes = fs::read(root.join("metadata/1.root.json")).unwrap();
+    // pkg_tuf::verify_root validates spec_version + threshold +
+    // signatures against the root's own embedded keys (self-trust).
+    let parsed = pkg_tuf::verify_root(&bytes, None).expect("self-verifies");
+    assert_eq!(parsed.version, 1);
+}
+
+#[test]
+fn root_json_idempotent_across_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"a")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    let bytes_after_first = fs::read(root.join("metadata/1.root.json")).unwrap();
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("make", "main", "4.4.1", 1, b"b")],
+        &RunId::from("R2"),
+    )
+    .unwrap();
+    let bytes_after_second = fs::read(root.join("metadata/1.root.json")).unwrap();
+    assert_eq!(
+        bytes_after_first, bytes_after_second,
+        "root.json must not change after bootstrap"
+    );
+}
+
+#[test]
+fn with_tuf_signers_from_configs_attaches_when_seed_present() {
+    use pr_autobuilder_runner::StageRepoConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let configs = vec![
+        StageRepoConfig {
+            name: "with-key".into(),
+            root: root.join("with-key"),
+            trust_root_path: root.join("with-key/metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some("11".repeat(32)),
+        },
+        StageRepoConfig {
+            name: "without-key".into(),
+            root: root.join("without-key"),
+            trust_root_path: root.join("without-key/metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: None,
+        },
+    ];
+    let p = FilesystemPublisher::new(
+        configs
+            .iter()
+            .map(|c| (c.name.clone(), c.root.clone())),
+    )
+    .with_tuf_signers_from_configs(&configs)
+    .expect("attach");
+
+    p.publish_layer(
+        &StageRepoName::from("with-key"),
+        &[item("m4", "main", "1.0", 1, b"x")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_layer(
+        &StageRepoName::from("without-key"),
+        &[item("m4", "main", "1.0", 1, b"x")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    assert!(
+        root.join("with-key/metadata/1.root.json").exists(),
+        "with-key should have TUF metadata"
+    );
+    assert!(
+        !root.join("without-key/metadata").exists(),
+        "without-key should have no metadata"
+    );
+}
+
+#[test]
+fn with_tuf_signers_from_configs_rejects_invalid_seed() {
+    use pr_autobuilder_runner::StageRepoConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let configs = vec![StageRepoConfig {
+        name: "bad".into(),
+        root: dir.path().to_path_buf(),
+        trust_root_path: dir.path().join("metadata/1.root.json"),
+        retention_days: 30,
+        signing_key_seed_hex: Some("not-hex".into()),
+    }];
+    let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])
+        .with_tuf_signers_from_configs(&configs)
+        .expect_err("bad hex");
+    assert!(matches!(err, Error::ConfigInvalid { .. }), "{err:?}");
+}
+
+#[test]
+fn signer_from_seed_hex_validates_length() {
+    use pr_autobuilder_runner::signer_from_seed_hex;
+    match signer_from_seed_hex(&"ab".repeat(16)) {
+        Err(Error::ConfigInvalid { .. }) => {}
+        Err(other) => panic!("wrong error variant: {other:?}"),
+        Ok(_) => panic!("16-byte seed should be rejected"),
+    }
+    // Valid 32-byte seed should construct OK.
+    assert!(signer_from_seed_hex(&"00".repeat(32)).is_ok());
 }
 
 #[test]

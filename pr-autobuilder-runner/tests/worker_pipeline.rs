@@ -101,6 +101,7 @@ fn build_fixture() -> Fixture {
             root: stage_repo_root.clone(),
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
+        signing_key_seed_hex: None,
         }],
     };
     let config_path = tmp.path().join("runner.toml");
@@ -277,6 +278,74 @@ fn demo_worker_idempotent_on_repeated_run() {
     // are deterministic, so the publisher sees an already-present
     // pkg-meta with matching content -> committed (idempotent).
     run_demo_worker(args).expect("second run idempotent");
+}
+
+#[test]
+fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some("42".repeat(32)),
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+
+    seed_run_and_job(&state, "R1", "J1", "m4");
+
+    run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path: config_path.clone(),
+    })
+    .expect("worker");
+
+    // root.json bootstrapped + self-verifies.
+    let root_bytes = fs::read(stage_repo_root.join("metadata/1.root.json")).unwrap();
+    let root = pkg_tuf::verify_root(&root_bytes, None).expect("root self-verify");
+
+    // Each role-file verifies against the root.
+    let targets_bytes = fs::read(stage_repo_root.join("metadata/targets.json")).unwrap();
+    let snapshot_bytes = fs::read(stage_repo_root.join("metadata/snapshot.json")).unwrap();
+    let timestamp_bytes = fs::read(stage_repo_root.join("metadata/timestamp.json")).unwrap();
+    let signed_targets: pkg_tuf::Signed<pkg_tuf::Targets> =
+        pkg_tuf::Signed::parse(&targets_bytes).unwrap();
+    let signed_snapshot: pkg_tuf::Signed<pkg_tuf::Snapshot> =
+        pkg_tuf::Signed::parse(&snapshot_bytes).unwrap();
+    let signed_timestamp: pkg_tuf::Signed<pkg_tuf::Timestamp> =
+        pkg_tuf::Signed::parse(&timestamp_bytes).unwrap();
+    assert_eq!(pkg_tuf::verify_role(&root, &signed_targets).unwrap(), 1);
+    assert_eq!(pkg_tuf::verify_role(&root, &signed_snapshot).unwrap(), 1);
+    assert_eq!(pkg_tuf::verify_role(&root, &signed_timestamp).unwrap(), 1);
+
+    // Targets contains the synthetic m4 pkg-meta entry.
+    let key = "pkgs/m4/main/1.4.21/1/x86_64/pkg-meta";
+    assert!(signed_targets.signed.targets.contains_key(key));
 }
 
 #[test]

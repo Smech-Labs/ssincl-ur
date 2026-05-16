@@ -98,6 +98,24 @@ pub struct StageRepoConfig {
     pub trust_root_path: PathBuf,
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
+    /// Hex-encoded 32-byte Ed25519 seed for the stage-hot signing key.
+    ///
+    /// When present, the publisher rolls TUF metadata
+    /// (targets/snapshot/timestamp) forward on every publish_layer
+    /// and writes a self-signed `metadata/1.root.json` on first use.
+    /// When absent, no TUF metadata is emitted; consumers depending
+    /// on the stage repo's TUF chain need another route.
+    ///
+    /// **v0 dev-mode only.** Production must NOT carry signing-key
+    /// material in the config file. Real production loads keys from
+    /// an HSM, an offline-only mount, or a separate signing service.
+    /// The runner reads this field as a temporary on-ramp; the
+    /// signer interface ([`SigningService`]) is already factored to
+    /// swap in a remote backend.
+    ///
+    /// [`SigningService`]: crate::signing::SigningService
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_seed_hex: Option<String>,
 }
 
 fn default_retention_days() -> u32 {

@@ -33,6 +33,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             root: PathBuf::from("/nonexistent/stage"),
             trust_root_path: PathBuf::from("/nonexistent/stage/metadata/1.root.json"),
             retention_days: 30,
+        signing_key_seed_hex: None,
         }],
     }
 }

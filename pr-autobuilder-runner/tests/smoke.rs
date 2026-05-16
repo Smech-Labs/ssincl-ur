@@ -312,6 +312,7 @@ fn sample_config() -> Config {
             root: PathBuf::from("/srv/stage/native"),
             trust_root_path: PathBuf::from("/srv/stage/native/metadata/1.root.json"),
             retention_days: 30,
+        signing_key_seed_hex: None,
         }],
     }
 }
