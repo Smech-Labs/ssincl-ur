@@ -1,110 +1,83 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 94
+progress_pct = 96
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (latest): demo worker pipeline landed end-to-end.
+2026-05-16 (latest): GET /api/v1/jobs/{id}/log landed.
 
-A subprocess worker now runs through the real publish chain. v0
-synthesises a deterministic payload + minimal pkg-meta TOML from
-recipe metadata and hands it to FilesystemPublisher; the artifact
-appears in the configured stage repo on disk. The full pipeline
-(sources fetch from sources.toml URLs, pkg-sandbox setup,
-autobuilder-core phase runner, reproducibility gate, classify,
-license discovery, real pkg-format manifest, real SigningService
-signing) lands in follow-up chunks without changing this scaffold.
+The /log endpoint serves a Server-Sent Events replay of a job's
+captured stdout+stderr log file. v0 is replay-only -- read what
+is currently on disk, stream the lines once, close the
+connection. Live-tail (file-growth polling or notify-based
+watching) lands as a follow-up.
 
-worker_pipeline.rs:
+worker_subprocess.rs: log_path_for_job(state_dir, job_id) is
+extracted as a public free function so both
+SubprocessWorkerHarness (writer) and the api.rs /log handler
+(reader) construct the same path:
+<state_dir>/logs/<job-id>.log.
 
-  - run_demo_worker(DemoWorkerArgs { job_id, config_path }):
-      load config -> open SqliteStateStore -> get job + run ->
-      look up registry by run.registry -> load registry via
-      autobuilder_deps::load -> find recipe -> synthesise
-      deterministic (artifact, manifest_bytes, payload_bytes)
-      from recipe name+version -> run a trivial v0 reproducibility
-      gate (synthesise twice, byte-compare) -> build
-      FilesystemPublisher from config.stage_repos -> publish_layer
-      with one PublishItem -> return Ok.
-  - synthesize_artifact(name, version) deterministic:
-      payload = format!("urlinux-demo-build:{name}/{version}\\n")
-      sha256 = sha256_hex(payload)
-      manifest = inline TOML with [package], [payload], [demo]
-                 sections (publisher byte-stores; no schema check
-                 at the runner level).
-  - data_blob_path(root, sha) and pkg_meta_path(root, artifact)
-    re-exported as helpers; tests use them to assert on-disk
-    layout without re-implementing shard math.
+AppState gained `state_dir: PathBuf`. Daemon::from_config
+threads config.state_dir.clone() in; tests/api.rs's
+build_fixture exposes the state_dir on the Fixture struct so
+tests can write log files at the right path.
 
-Daemon::from_config(config, config_path: Option<PathBuf>):
+Endpoint: GET /api/v1/jobs/{id}/log
+  role = Viewer.
+  Query params (both optional):
+    after: u64 byte-offset cursor; lines whose start offset
+           is <= `after` are skipped (exclusive resume).
+    limit: max lines to emit (default 10000, capped 100000).
+  Responses:
+    401 (no auth), 404 (unknown job), 500 (file read error),
+    200 (stream).
+  Each event: id = byte offset of line start; data = line
+  bytes (utf8-lossy String, trailing \\n stripped). The id
+  doubles as the resume cursor.
 
-  - New second arg threads the on-disk config path through.
-  - WorkerMode::Subprocess now requires Some(path); rejects with
-    Error::ConfigInvalid if None.
-  - Tests + Noop mode pass None.
-  - main.rs's serve and check-config pass Some(actual path).
+Missing log file (worker not yet started, or wiped) -> 200
+with an empty event stream rather than 404 or 500; matches
+the design's "stream is always available, just sometimes
+empty" shape.
 
-SubprocessWorkerHarness::for_daemon(exe, config_path, state_dir):
-
-  - New constructor that spawns `<exe> worker --job <id>
-    --config <config_path>`. The old `new(exe, state_dir)`
-    constructor stays for tests that don't need --config.
-
-main.rs worker subcommand:
-
-  - Parses --job + --config; dispatches to run_demo_worker.
-  - Backward compatibility test (old worker_subcommand_runs_
-    against_current_exe) replaced with worker_subcommand_rejects_
-    missing_config_arg: verifies the binary correctly errors with
-    a useful message when --config is absent.
-
-Test additions:
-
-  - tests/worker_pipeline.rs (6 cases, new file):
-      - demo_worker_publishes_synthetic_artifact: end-to-end;
-        assert pkg-meta and data-blob on disk with the right
-        content; sha256 of the synthesised payload precomputed.
-      - demo_worker_unknown_job_errors -> JobNotFound.
-      - demo_worker_unknown_recipe_in_registry_errors -> Publish.
-      - demo_worker_unknown_stage_repo_errors -> StageRepoUnknown.
-      - demo_worker_unknown_registry_errors -> RegistryUnknown.
-      - demo_worker_idempotent_on_repeated_run: two runs with the
-        same inputs both succeed (publisher's same-content
-        idempotency).
-  - tests/worker_subprocess.rs: old test renamed +
-    re-shaped (worker_subcommand_rejects_missing_config_arg).
-  - Inline (#[cfg(test)] mod tests in worker_pipeline.rs):
-    synthesize_is_deterministic, differs_across_recipes,
-    data_blob_path_uses_sha_shards (3 cases).
+Test additions (tests/api.rs +8 cases):
+  - job_log_without_auth_returns_401
+  - job_log_unknown_job_returns_404
+  - job_log_empty_when_no_file_yet (200 + 0 data lines)
+  - job_log_content_type_is_event_stream
+  - job_log_streams_lines_with_byte_offset_cursors
+    (pinned offsets: 0, 9, 18 for a 3-line file)
+  - job_log_filters_by_after_cursor (?after=0 skips first
+    line; exclusive resume)
+  - job_log_respects_limit (10 lines on disk; limit=3 yields
+    3 events)
+  - job_log_trailing_partial_line_is_emitted (last line
+    without trailing newline still emitted)
 
 Test totals: lib (16) + smoke (13) + state_sqlite (38) +
-scheduler (11) + executor (9) + auth_paseto (18) + api (30) +
+scheduler (11) + executor (9) + auth_paseto (18) + api (38) +
 signing_hot (15) + event_bus (7) + publisher_fs (13) +
 worker_subprocess (12) + daemon_uds (3) + worker_pipeline (6)
-= 191 cases.
+= 199 cases. cargo build --workspace clean.
 
-Progress 91% -> 94%. Phase still implementing. All six trait
-slots have real impls and the demo end-to-end works
-(synthetic artifacts appear in the stage repo when the daemon
-is configured with worker_mode = subprocess). The full real
-build pipeline is the remaining major piece.
+Progress 94% -> 96%. Every endpoint named in
+docs/design/autobuilder-pipeline.md's design table is now
+wired and tested. Phase still implementing only because the
+full real worker pipeline (sources, sandbox, autobuilder-core,
+real repro gate, real signing) is the remaining major piece.
 
-Remaining implementing-phase chunks (revisable):
+Remaining implementing-phase chunks:
 
-  - Full real worker pipeline: sources fetch from sources.toml
-    URLs (verify sha256), pkg-sandbox setup for the build root,
-    autobuilder-core phase runner invocation, real
-    reproducibility gate (build twice with diffoscope-shaped
-    comparison), classify subpackages, license discovery, real
-    pkg-format canonical-bytes manifest, real SigningService
-    signing per the design's signing-service-not-the-worker
-    boundary.
+  - Full real worker pipeline -- replaces the demo
+    synthesize_artifact in worker_pipeline.rs. Cross-component
+    into pkg-sandbox, autobuilder-core, pkg-format,
+    autobuilder-classify, autobuilder-license. Largest
+    remaining piece.
   - pkg-tuf metadata roll-forward in FilesystemPublisher.
-  - GET /api/v1/jobs/{id}/log + a LogEvent producer (the
-    worker subprocess captures stdout to the per-job log file
-    already; need a schema + replay endpoint).
-  - When the full pipeline is real, flip WorkerMode default to
-    Subprocess.
+  - Live-tail of the /log endpoint (file polling).
+  - When the full pipeline is real, flip WorkerMode default
+    to Subprocess.
 """
 
 [blockers]

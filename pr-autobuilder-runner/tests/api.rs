@@ -123,6 +123,7 @@ struct Fixture {
     _tmp: tempfile::TempDir,
     router: Router,
     state: Arc<SqliteStateStore>,
+    state_dir: std::path::PathBuf,
 }
 
 fn build_fixture() -> Fixture {
@@ -159,12 +160,14 @@ fn build_fixture() -> Fixture {
         executor,
         events: bus,
         registries: Arc::new(registries),
+        state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
     Fixture {
         _tmp: tmp,
         router,
         state: store,
+        state_dir,
     }
 }
 
@@ -728,6 +731,167 @@ async fn cancel_already_finished_run_returns_409() {
     assert_eq!(status, StatusCode::CONFLICT);
     let err: autobuilder_api::ApiError = serde_json::from_slice(&body).unwrap();
     assert_eq!(err.code, "conflict");
+}
+
+// -- GET /jobs/{id}/log SSE replay --------------------------------
+
+fn write_log(state_dir: &std::path::Path, job_id: &str, body: &[u8]) {
+    let p = state_dir.join("logs").join(format!("{job_id}.log"));
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, body).unwrap();
+}
+
+#[tokio::test]
+async fn job_log_without_auth_returns_401() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn job_log_unknown_job_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/nope/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn job_log_empty_when_no_file_yet() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    // Note: do NOT call write_log; the worker hasn't created the
+    // file yet (or it was wiped). The endpoint must return 200 with
+    // an empty event stream rather than 404 or 500.
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let data_lines = text.lines().filter(|l| l.starts_with("data:")).count();
+    assert_eq!(data_lines, 0, "expected empty stream: {text}");
+}
+
+#[tokio::test]
+async fn job_log_content_type_is_event_stream() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"hello\n");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ct.starts_with("text/event-stream"),
+        "unexpected content-type: {ct}"
+    );
+}
+
+#[tokio::test]
+async fn job_log_streams_lines_with_byte_offset_cursors() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"line one\nline two\nline three\n");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+
+    let data_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("data:")).collect();
+    assert_eq!(data_lines, vec!["data: line one", "data: line two", "data: line three"]);
+
+    let id_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("id:")).collect();
+    // Cursors are byte offsets of line starts: 0, 9 (len("line one\n")=9),
+    // 18 (9 + len("line two\n")=9).
+    assert_eq!(id_lines, vec!["id: 0", "id: 9", "id: 18"]);
+}
+
+#[tokio::test]
+async fn job_log_filters_by_after_cursor() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"alpha\nbeta\ngamma\n");
+    // alpha starts at 0; beta at 6; gamma at 11. ?after=0 should
+    // skip "alpha" (since the cursor is exclusive) and emit beta + gamma.
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log?after=0")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let data_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("data:")).collect();
+    assert_eq!(data_lines, vec!["data: beta", "data: gamma"]);
+}
+
+#[tokio::test]
+async fn job_log_respects_limit() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let body: Vec<u8> = (0..10)
+        .flat_map(|n| format!("line {n}\n").into_bytes())
+        .collect();
+    write_log(&fx.state_dir, "J-SSE", &body);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log?limit=3")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let count = text.lines().filter(|l| l.starts_with("data:")).count();
+    assert_eq!(count, 3);
+}
+
+#[tokio::test]
+async fn job_log_trailing_partial_line_is_emitted() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    // Last line has no trailing \n -- still emitted as an event.
+    write_log(&fx.state_dir, "J-SSE", b"complete\npartial");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("data: complete"), "{text}");
+    assert!(text.contains("data: partial"), "{text}");
 }
 
 // -- POST /registries/{name}/refresh -------------------------------

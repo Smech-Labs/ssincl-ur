@@ -59,6 +59,10 @@ pub struct AppState {
     pub executor: Arc<LayerExecutor>,
     pub registries: Arc<Vec<RegistryConfig>>,
     pub events: Arc<crate::event_bus::EventBus>,
+    /// State directory root. The `/jobs/{id}/log` handler reads
+    /// `<state_dir>/logs/<job-id>.log` from here -- the same path
+    /// the SubprocessWorkerHarness writes to.
+    pub state_dir: std::path::PathBuf,
 }
 
 /// Build the API router with all v1 endpoints attached.
@@ -67,6 +71,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
+        .route("/api/v1/jobs/{id}/log", get(job_log_stream))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/refresh",
@@ -389,6 +394,82 @@ async fn job_events_stream(
 fn make_sse_event(cursor: i64, event: &autobuilder_api::JobEvent) -> Event {
     let json = serde_json::to_string(event).unwrap_or_else(|_| String::from("{}"));
     Event::default().id(cursor.to_string()).data(json)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LogQuery {
+    /// Resume cursor: a byte offset from a prior stream's last event
+    /// id. Lines whose start offset is <= `after` are skipped.
+    after: Option<u64>,
+    limit: Option<usize>,
+}
+
+/// SSE replay of a job's captured stdout+stderr log file. v0 is
+/// replay-only -- read what's currently on disk and stream the
+/// lines once; the connection closes when the file is exhausted.
+/// Live-tail (file-growth polling) lands as a follow-up.
+///
+/// Each emitted SSE event:
+///
+/// - id: byte offset of the start of the line (so reconnecting
+///   clients can resume with `?after=<id>`).
+/// - data: the line bytes as a UTF-8-lossy String, with any trailing
+///   `\n` stripped.
+async fn job_log_stream(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<LogQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let job_id = autobuilder_api::JobId::from(id.as_str());
+
+    let exists = app.store.get_job(&job_id).map_err(ApiErr::from)?.is_some();
+    if !exists {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("job {id}"),
+        ));
+    }
+
+    let path = crate::worker_subprocess::log_path_for_job(&app.state_dir, &job_id);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            return Err(ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("read log {}: {e}", path.display()),
+            ));
+        }
+    };
+
+    let limit = q.limit.unwrap_or(10_000).min(100_000);
+    let mut events = Vec::new();
+    let mut offset: u64 = 0;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let line_offset = offset;
+        offset += line.len() as u64;
+        let visible = q.after.map_or(true, |c| line_offset > c);
+        if !visible {
+            continue;
+        }
+        let line_no_nl = line.strip_suffix(b"\n").unwrap_or(line);
+        let text = String::from_utf8_lossy(line_no_nl).into_owned();
+        events.push(
+            Event::default()
+                .id(line_offset.to_string())
+                .data(text),
+        );
+        if events.len() >= limit {
+            break;
+        }
+    }
+
+    let stream = tokio_stream::iter(events.into_iter().map(Ok::<_, Infallible>));
+    Ok(Sse::new(stream))
 }
 
 /// POST /api/v1/registries/{name}/refresh -- re-validate a registry

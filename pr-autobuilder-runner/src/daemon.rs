@@ -101,6 +101,7 @@ impl Daemon {
             executor,
             registries: Arc::new(config.registries.clone()),
             events: bus,
+            state_dir: config.state_dir.clone(),
         };
 
         Ok(Daemon { config, app_state })

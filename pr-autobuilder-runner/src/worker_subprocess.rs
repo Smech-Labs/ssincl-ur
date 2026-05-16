@@ -37,6 +37,15 @@ use autobuilder_api::JobId;
 use crate::Error;
 use crate::worker::{WorkerExit, WorkerHandle, WorkerHarness};
 
+/// Compute the path to a job's per-subprocess log file under the
+/// daemon's state directory. The supervising harness writes here;
+/// the API's `/jobs/{id}/log` endpoint reads from here.
+pub fn log_path_for_job(state_dir: &std::path::Path, job_id: &JobId) -> PathBuf {
+    state_dir
+        .join("logs")
+        .join(format!("{}.log", job_id.as_str()))
+}
+
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 type CommandBuilder = Box<dyn Fn(&JobId) -> Command + Send + Sync + 'static>;
@@ -111,9 +120,7 @@ impl SubprocessWorkerHarness {
     /// Path the worker's log file for a given job will be written to.
     /// Exposed for operator tooling and tests.
     pub fn log_path_for(&self, job_id: &JobId) -> PathBuf {
-        self.state_dir
-            .join("logs")
-            .join(format!("{}.log", job_id.as_str()))
+        log_path_for_job(&self.state_dir, job_id)
     }
 
     fn lock_children(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, Child>>, Error> {
