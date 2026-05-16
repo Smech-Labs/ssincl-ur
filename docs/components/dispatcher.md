@@ -178,13 +178,6 @@ dispatch check-config PATH
     Parse and validate a daemon TOML config without starting the
     daemon. Exits 0 on success, prints a diagnostic on failure.
 
-dispatch catalog-validate PATH [--owner-key HEX] [--schema N]
-    Parse and validate a checked-out catalog directory via the
-    `catalog` crate. Defaults: owner key from the compiled-in
-    fingerprint; schema from the daemon's compiled-in expectation.
-    Used by catalog-repo CI and by operators verifying a candidate
-    catalog before deploying it.
-
 dispatch version
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
@@ -192,6 +185,12 @@ dispatch version
 
 Subcommands deferred to implementing or MVP phase:
 
+- `catalog-validate PATH [--owner-key HEX] [--schema N]` -- parse and
+  validate a checked-out catalog directory via the `catalog` crate.
+  Lands alongside catalog-driven daemon config (the daemon must
+  depend on the `catalog` crate first, which it does not yet).
+  Intended consumers: catalog-repo CI and operators verifying a
+  candidate catalog before deploying it.
 - `migrate` -- run state-store schema migrations.
 - `token-mint` -- offline token minting (likely a separate binary).
 - `dump-state` / `dump-events` -- forensic export.
