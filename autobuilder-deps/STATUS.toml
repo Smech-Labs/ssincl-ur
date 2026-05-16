@@ -1,68 +1,80 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-deps.md"
-progress_pct = 10
-last_updated = "2026-05-15"
+progress_pct = 55
+last_updated = "2026-05-16"
 notes = """
-2026-05-15: Crate scaffolded.
+2026-05-16: order() and closure() landed; load() remains blocked.
 
-Public surface pinned so downstream consumers (pr-autobuilder-
-runner, signing-farm-controller) can compile against it while the
-parser + DAG land:
+order(registry, stage) is real:
 
-  - Registry / RegistryToml / RegistryHeader / RegistryRecipeEntry
-    (parse + cross-check shape)
-  - RecipeRef (one loaded recipe; wraps autobuilder_core::UpstreamTree
-    plus build_deps_needed / build_deps_host_only / stage_min /
-    stage_max)
-  - RecipeName (newtype around String to keep API positions typed)
-  - BuildOrder (Vec<Vec<RecipeName>>)
-  - ManifestRef (opaque pointer the runner round-trips through
-    ClosureResolver; never inspected here)
-  - Stage (Stage0 < Stage1 < Stage2 < Native, total ordering)
-  - ClosureResolver trait (impl'd by pkg-resolve in the runner;
-    keeps autobuilder-deps from linking pkg-resolve directly)
-  - Error (NotImplemented + the diagnostics the upcoming
-    parser/DAG will raise)
+  - Kahn's algorithm grouped into parallel layers; names within a
+    layer come from BTreeMap iteration order (sorted) so identical
+    input -> byte-identical BuildOrder.
+  - Edges drawn from both build_deps_needed and build_deps_host_only.
+    Duplicate dep across the two lists collapses to a single edge so
+    indegree accounting stays consistent.
+  - Stage filtering: a recipe participates iff
+    stage_min <= stage <= stage_max. Recipes outside the range are
+    dropped from the order entirely.
+  - Errors raised:
+      StageInversion       (stage_max < stage_min on a recipe)
+      UnknownDep           (build_dep names a recipe not in registry)
+      StageIncompatible    (included recipe depends on a recipe the
+                            stage filter excluded)
+      Cycle                (self-loop is caught early; multi-node
+                            cycles surface from Kahn-no-progress with
+                            a chain rendered via find_cycle DFS)
+  - Coverage: 14 cases in tests/order.rs -- linear, diamond,
+    multi-source, host_only-edge, unknown dep, self/two/three-node
+    cycle, stage inversion, stage-incompatible edge, stage-filter
+    exclusion, duplicate needed+host dep, determinism (a == b across
+    two calls, name-sorted layers).
 
-Entry points stub'd:
+closure(registry, recipe, resolver) is real:
 
-  - load(root)                        -> Err(NotImplemented)
-  - order(registry, stage)            -> Err(NotImplemented)
-  - closure(registry, recipe, resolv) -> Err(NotImplemented)
+  - Direct build_deps (needed + host_only) of the named recipe; each
+    distinct dep name is asked of the resolver at most once (the
+    resolver owns transitive runtime expansion -- pkg-resolve).
+  - Manifests deduped by (name, subpackage, version, release) and
+    sorted by the same tuple for determinism.
+  - New error variant: RecipeUnknown { name } for "recipe argument
+    not in the registry" -- distinct from UnknownDep, which is for
+    edge endpoints.
+  - Coverage: 7 cases in tests/closure.rs -- empty-deps, missing
+    recipe arg, multi-dep resolve, cross-dep dedup, dedup
+    distinguishing version, sorted output, resolver error
+    propagation, single resolver call when a dep is listed twice.
 
-Standalone-buildable via the temporary [workspace] block in
-Cargo.toml (cargo build --manifest-path autobuilder-deps/Cargo.toml).
-The block is dropped in its own commit immediately before the
-isolated commit that adds the crate to the root workspace members.
+load() still returns Error::NotImplemented. Surfaced as an internal
+blocker against autobuilder-core: that crate's overrides parser uses
+serde(deny_unknown_fields), so a recipe overrides.toml carrying the
+[build_deps] and [stage] tables documented in docs/design/recipes.md
+fails to parse via UpstreamTree::load. Until autobuilder-core
+acknowledges those tables (either by adding them to OverridesToml or
+by relaxing deny_unknown_fields), autobuilder-deps cannot populate
+RecipeRef.tree from a real recipe directory. Workaround paths
+(parsing overrides.toml twice; stripping sections before handing to
+core) would diverge from the docs and have been deliberately not
+taken.
 
-Smoke test (tests/smoke.rs, 10 cases) confirms:
+Phase transition: scaffolded -> implementing (this commit).
 
-  - Stage::from_str / Display round-trip for all four values.
-  - Stage total order matches the bootstrap chain.
-  - Stage::MIN_DEFAULT == Stage0, MAX_DEFAULT == Native.
-  - Stage::from_str on an unknown value yields Error::StageUnknown.
-  - RecipeName round-trips through &str/String.
-  - load / order / closure all return Error::NotImplemented.
-  - BuildOrder + ManifestRef PartialEq are value-based.
+Remaining for implementing -> mvp:
 
-Phase exits:
-  - design -> scaffolded: DONE (2026-05-15). Surface compiles
-    standalone; smoke tests green.
-  - scaffolded -> implementing: load() parses a real registry +
-    cross-checks vs sources.toml; first DAG end-to-end (linear
-    chain, then diamond).
-  - implementing -> mvp:
-      [ ] load() round-trips a registry tree without loss.
-      [ ] order() produces deterministic layers, rejects cycles.
-      [ ] closure() correct against a stub resolver.
-      [ ] Stage compatibility checked.
-      [ ] Coverage >=90%.
-      [ ] Determinism: identical input -> identical output bytes.
-
-[blockers] cleared at scaffold; reassess at implementing.
+  [x] order() produces deterministic layers, rejects cycles.
+  [x] closure() correct against a stub resolver.
+  [x] Stage compatibility checked.
+  [ ] load() round-trips a registry tree without loss (blocked).
+  [ ] Integration: load a fixture registry from test-corpus and
+      assert BuildOrder matches a golden (blocked on load()).
+  [ ] Property: random-DAG layering correctness.
+  [ ] Coverage >=90% measured.
+  [ ] Reproducibility: byte-identical output via serialize round-trip.
 """
 
 [blockers]
-internal = []
+internal = [
+  "autobuilder-core: overrides.toml parser rejects [build_deps] and [stage] tables (deny_unknown_fields); blocks load()",
+]
 external = []
