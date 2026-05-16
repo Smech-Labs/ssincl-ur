@@ -1,111 +1,111 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 35
+progress_pct = 42
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (late): LayerExecutor landed.
+2026-05-16 (night): PasetoTokenVerifier landed.
 
-Third concrete trait-driven piece. The orchestration vertical now
-runs end-to-end against a stub worker harness: a dispatched run
-flows through every state-machine transition, summary counters
-advance, finished_at is stamped. The runner crate has its first
-"the daemon does the thing" demo modulo real subprocess execution.
+Third concrete trait impl. Live now: StateStore (SqliteStateStore),
+Scheduler (LocalScheduler), TokenVerifier (PasetoTokenVerifier),
+plus LayerExecutor on top and NoopWorkerHarness as a useful stub.
+Remaining: real WorkerHarness subprocess management,
+StageRepoPublisher (pkg-tuf blocker), SigningService.
 
-LayerExecutor design:
+PASETO design choices pinned:
 
-  - Sync walk of (run, jobs). Reads jobs once, sorts deterministically
-    by (layer, recipe, id), iterates layers in ascending order.
-  - Per job: Pending -> Running (StateChange event emitted) ->
-    spawn worker -> wait -> Succeeded | Failed | Cancelled
-    (StateChange event emitted).
-  - Updates RunSummary at the end of every layer (layers_done++,
-    recipes_ok / fail / skip counters).
-  - Sets finished_at after all layers done OR after release-mode
-    abort.
+  - v4 public (Ed25519 signatures, JSON payload). Core layer only;
+    rusty_paseto's batteries_included / generic layers are gated
+    behind features we don't take.
+  - hex-encoded 32-byte public key in runner config
+    (auth_verify_key_hex). The matching secret is offline; the
+    daemon never has access to it. Token minting is out of scope
+    for this crate.
+  - Bearer token format: optional 'Bearer ' prefix is stripped;
+    the rest must be a v4.public.<payload>.<sig> token.
+  - Verification order: signature -> deserialise payload to
+    TokenClaims -> aud must equal TOKEN_AUDIENCE -> exp must be
+    in the future -> iat must not be > now + 60s skew tolerance.
+  - Role hierarchy: admin > operator > viewer (admin satisfies
+    operator/viewer endpoints). signer is orthogonal -- it
+    satisfies only signer endpoints; admin does not satisfy
+    signer endpoints (signing has its own trust domain).
 
-Failure semantics implemented:
+Scope authorization: simple glob match via Scope::matches_registry /
+Scope::matches_stage_repo (already in autobuilder-api). authorize()
+returns Granted iff role hierarchy + registry scope + stage-repo
+scope all pass.
 
-  - Release mode: first Failed worker flips an `aborted` flag.
-    Every subsequent Pending job (in this layer and all downstream
-    layers) is marked Skipped without invoking the harness. Per
-    docs/design/autobuilder-pipeline.md#failure-semantics.
-  - Bootstrap mode: aborted is never set. All jobs run; failures
-    are recorded.
-  - WorkerExit::Killed maps to JobState::Cancelled and counts in
-    recipes_skip (v0; a dedicated Cancelled counter can land later).
+Dependencies added per-crate (kept out of workspace.dependencies):
 
-Open semantic seams (documented in code + here):
+  - rusty_paseto = { version = "0.7", default-features = false,
+                     features = ["v4_public"] }
+  - hex = { workspace = true }
+  - ed25519-dalek = { workspace = true } (dev-deps only; tests
+    derive a deterministic keypair from a fixed seed)
 
-  - Bootstrap mode does not mark downstream-blocked jobs as Skipped.
-    Doing so requires per-job dep edges (which we don't carry at the
-    Job level; only the layer index is persisted). Future work
-    threads dep info, or recomputes per-recipe closure on the fly.
-  - Within-layer dispatch is sequential. Parallel intra-layer
-    fanout arrives when the WorkerHarness grows real subprocess
-    management (which itself wants tokio or a thread-pool).
-  - No SSE broadcast yet. StateChange events are persisted via
-    StateStore::append_event; the runtime broadcast channel arrives
-    with the HTTP+SSE API server.
-
-StateStore trait grew two methods:
-
-  - update_run_summary(id, summary): persist all six counter fields
-    + layers_done.
-  - set_run_finished_at(id, ts): set the (initially-NULL)
-    finished_at column.
-
-Both return Error::RunNotFound when the row is absent. Implemented
-in SqliteStateStore via UPDATE...WHERE id=?; rowcount checked.
-
-worker.rs gained NoopWorkerHarness: a #[derive(Default, Clone, Copy)]
-stub harness that always returns WorkerExit::Ok. Re-exported from
-lib.rs. Two consumers: daemon dev mode (the API server can wire
-this in to exercise the executor without builds), and integration
-tests for the happy path.
-
-Test totals: lib (2) + smoke (11) + state_sqlite (26) + scheduler
-(8) + executor (8) = 55 cases.
-
-executor.rs cases:
-  - executor_happy_path_marks_all_succeeded
-  - release_mode_first_failure_aborts_run (m4 fails -> make/perl/
-    bash all Skipped, fail=1 skip=3 ok=0)
-  - bootstrap_mode_failure_does_not_halt_other_recipes (m4 fails
-    -> make/perl/bash all Succeeded, fail=1 ok=3 skip=0)
-  - killed_worker_marks_job_cancelled (WorkerExit::Killed ->
-    JobState::Cancelled, counts in recipes_skip)
-  - release_mode_failure_in_layer_zero_skips_everything_downstream
-    (verifies the second scripted failure never executes)
-  - execute_run_increments_layers_done_per_layer
-  - execute_unknown_run_errors (Error::RunNotFound)
-  - execute_run_persists_finished_at_after_completion
-
-state_sqlite.rs cases for the new methods:
-  - update_run_summary_persists_all_six_counters
-  - update_run_summary_unknown_run_errors
-  - set_run_finished_at_persists
-  - set_run_finished_at_unknown_run_errors
+Pulls in rustls + rustls-webpki transitively via rusty_paseto;
+acceptable cost for hardened crypto.
 
 Public surface additions:
 
-  - LayerExecutor { new(state, harness), execute_run(run_id) }.
-  - NoopWorkerHarness (zero-sized, Default + Clone + Copy).
+  - PasetoTokenVerifier { from_hex_key(hex_str),
+                          public_key_bytes() }.
+  - TOKEN_AUDIENCE constant re-exported from autobuilder-api so
+    consumers don't need a direct autobuilder-api dep just to spell
+    the audience.
 
-Progress 25% -> 35%. Phase still implementing; remaining traits:
-WorkerHarness real impl (subprocess management), StageRepoPublisher
-(blocked on pkg-tuf), TokenVerifier (PASETO), SigningService.
+Inline unit tests (#[cfg(test)] mod tests) in auth_paseto.rs (8
+cases): role_satisfies hierarchy across all 4*4 role pairs,
+from_hex_key error paths (invalid hex, wrong length) and success
+(exactly 32 bytes), short_hex helper shape.
 
-Next implementing chunks (revisable):
+Integration test suite tests/auth_paseto.rs (18 cases):
+
+  - valid_token_verifies_and_returns_claims (happy path)
+  - bearer_prefix_is_stripped
+  - expired_token_rejected
+  - token_issued_far_in_future_rejected
+  - iat_within_skew_tolerance_accepted (60-sec window)
+  - wrong_audience_rejected
+  - tampered_signature_rejected (mutate last char of token)
+  - wrong_public_key_rejected (different keypair)
+  - malformed_token_string_rejected
+  - empty_bearer_rejected
+  - malformed_payload_rejected (valid PASETO, payload not JSON
+    claims)
+  - authorize_admin_grants_lower_role_endpoints (admin satisfies
+    operator + viewer; not signer)
+  - authorize_operator_grants_operator_and_viewer (not admin)
+  - authorize_viewer_grants_viewer_only
+  - authorize_signer_orthogonal_to_hierarchy (signer satisfies
+    only signer)
+  - authorize_scope_mismatch_registry_denied (dev-* matches
+    dev-foo, not release)
+  - authorize_scope_mismatch_stage_repo_denied (exact match
+    only when no wildcard)
+  - authorize_unrestricted_scope_matches_anything
+
+Test totals: lib (10) + smoke (11) + state_sqlite (26) +
+scheduler (8) + executor (8) + auth_paseto (18) = 81 cases.
+
+Progress 35% -> 42%. Phase still implementing.
+
+Remaining implementing-phase chunks (revisable):
 
   - SSE replay surface: StateStore::list_events(job_id, after_id).
     Schema already has job_events.id as a strictly-increasing
-    cursor; persist-side is done. Small.
-  - TokenVerifier with PASETO v4 public. Brings paseto crate.
-    Small.
-  - WorkerHarness real subprocess impl. Medium-large.
-  - HTTP+JSON+SSE API server (tokio + axum). Big. Pulls in async.
-  - Daemon::run wiring with shutdown signals.
+    cursor; persist-side done by the executor. Small.
+  - Real WorkerHarness subprocess impl. Medium-large. Touches the
+    `worker` subcommand body in main.rs too. Implements actual
+    autobuilder-core invocation.
+  - HTTP+JSON+SSE API server (tokio + axum). Big. First piece that
+    makes the daemon externally observable. The PASETO verifier
+    just landed wires straight in.
+  - StageRepoPublisher (pkg-tuf blocker).
+  - SigningService (hot key impl; ed25519-dalek workspace dep
+    already available).
+  - Daemon::run wiring.
 """
 
 [blockers]

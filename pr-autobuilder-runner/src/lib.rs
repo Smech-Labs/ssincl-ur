@@ -23,6 +23,7 @@
 //! Orchestration design: `docs/design/autobuilder-pipeline.md`.
 
 mod auth;
+mod auth_paseto;
 mod config;
 mod daemon;
 mod error;
@@ -36,6 +37,7 @@ mod state_sqlite;
 mod worker;
 
 pub use auth::{AuthorizationDecision, TokenVerifier};
+pub use auth_paseto::PasetoTokenVerifier;
 pub use config::{Config, RegistryConfig, StageRepoConfig, load_config};
 pub use daemon::Daemon;
 pub use error::Error;
@@ -55,5 +57,5 @@ pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
 pub use autobuilder_api::{
     ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
     RecipeName, RegistryName, Role, Run, RunId, RunSummary, Scope, StageRepoIndex, StageRepoName,
-    TokenClaims, Trigger,
+    TOKEN_AUDIENCE, TokenClaims, Trigger,
 };
