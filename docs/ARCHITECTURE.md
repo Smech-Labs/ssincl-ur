@@ -117,6 +117,8 @@ A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N rec
 
 The **autobuilder pipeline** (see [`design/autobuilder-pipeline.md`](design/autobuilder-pipeline.md)) is the orchestration around the per-package autobuilder: trigger model, DAG dispatch, worker supervision, reproducibility gate, signing, HTTP+SSE API, PASETO-based auth, and the CLI/TUI/web UI surfaces. The `pr-autobuilder-runner` crate is the daemon; UIs are thin clients over one wire protocol.
 
+The orchestrator's broader role -- driving both the build pipeline and the composition pipeline from a single signed [`catalog`](design/catalog.md) of recipe registries, image registries, stage repos, release repos, and signing endpoints -- is summarized end-to-end in [`design/orchestration.md`](design/orchestration.md). That doc is the read-this-first tie-in for how recipes, images, the catalog, and the daemon fit together.
+
 ## Composition
 
 Common pipeline; per-backend differs in `materialize` / `triggers` / `finalize`:

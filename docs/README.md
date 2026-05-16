@@ -9,6 +9,7 @@ Single-person BDFL project, early design phase. The architecture and design choi
 ## Documentation map
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) -- architectural summary; start here.
+- [`design/orchestration.md`](design/orchestration.md) -- how recipes, images, the catalog, and the orchestrator daemon fit together end-to-end. Read after ARCHITECTURE.md if you want one tie-in narrative before diving into individual design docs.
 - [`design/`](design/) -- established design choices, in topical chunks.
 - [`components/`](components/) -- per-component task specs, sized for individual assignment.
 - [`glossary.md`](glossary.md) -- terminology used throughout the project.
