@@ -113,6 +113,20 @@ fn worker_mode_default_is_subprocess() {
 }
 
 #[test]
+fn worker_run_pipeline_default_is_true() {
+    // A bare TOML config (no `worker_run_pipeline = ...`) parses
+    // with the real-pipeline path enabled. The opt-out (`false`)
+    // is the escape hatch, not the default.
+    let toml_str = r#"
+socket_path = "/run/autobuilder/api.sock"
+state_dir = "/var/lib/autobuilder"
+auth_verify_key_hex = "0000000000000000000000000000000000000000000000000000000000000000"
+"#;
+    let cfg: Config = toml::from_str(toml_str).expect("parse minimal config");
+    assert!(cfg.worker_run_pipeline);
+}
+
+#[test]
 fn authorization_decision_distinguishes_grant_and_deny() {
     let g = AuthorizationDecision::Granted;
     let d = AuthorizationDecision::Denied {

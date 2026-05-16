@@ -4,69 +4,48 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, eighth step): flip WorkerMode
-default to Subprocess.
+2026-05-16 (cross-component follow-up to chunk 8): flip
+`worker_run_pipeline` default to `true`.
 
-`WorkerMode::default()` was `Noop` while the real worker
-pipeline was being built out: an operator who shipped a TOML
-config without `worker_mode = ...` got a NoopWorkerHarness
-(returns Ok immediately, no actual work). With chunks 3-7
-landed (pipeline::run wired, all 11 probes, reproducibility
-gate, redundant sources_fetch removed), the real
-SubprocessWorkerHarness drives the full
-fetch + unpack + patches + probes + build + repro gate +
-publish chain. There is no longer a reason to default to the
-demo mode.
+After chunk 8 flipped `WorkerMode::default()` to Subprocess
+but left `worker_run_pipeline` defaulting to `false`, a bare
+TOML config produced "spawn a real worker subprocess that
+runs the demo synthesize_artifact" -- half-real, surprising.
+The field's doc still said "When real builds work end-to-end,
+this default flips to `true`." That's now.
 
-The flip is one Rust line:
-  WorkerMode::Noop -> WorkerMode::Subprocess
-plus a doc rewrite on the enum that re-orders the variants in
-the doc-comment (Subprocess first, Noop second) and tightens
-the prose around each.
-
-Behavioural change for operators:
-  - A bare TOML config without `worker_mode = ...` now produces
-    a Subprocess harness on `from_config`. That requires a
-    non-None `config_path` argument; the Daemon's `from_config`
-    already errors with ConfigInvalid if a Subprocess worker
-    can't find its config path, so misconfigurations surface
-    at daemon startup rather than at first job dispatch.
-  - Operators who actually want Noop set `worker_mode = "noop"`
-    explicitly.
-
-Test additions (tests/smoke.rs +1):
-  - worker_mode_default_is_subprocess: pins the new default
-    so any future accidental flip back to Noop fails CI.
-
-Test fixtures: every Config { ... } literal across smoke /
-daemon_uds / worker_pipeline already sets
-`worker_mode: WorkerMode::Noop` explicitly, so no fixture
-change was needed -- the flip only affects callers that rely
-on Default.
+The field stays as an opt-out (escape hatch for operators
+exercising worker supervision / IPC / publish plumbing
+against unreachable or expensive recipes without a real
+build), but the default is the production path.
 
 Per-crate changes:
-  - src/config.rs: WorkerMode::default() returns Subprocess;
-    enum doc rewritten to list Subprocess first as the
-    production default. The `worker_mode` field on Config keeps
-    `#[serde(default)]` so omitted-in-TOML still works.
+  - src/config.rs: `worker_run_pipeline` now uses
+    `#[serde(default = "default_worker_run_pipeline")]` which
+    returns `true`; doc rewritten to describe the production
+    default and call out the escape hatch.
+
+Test additions (tests/smoke.rs +1):
+  - worker_run_pipeline_default_is_true: parses a minimal
+    TOML config (no `worker_run_pipeline = ...` line) and
+    asserts the resulting Config has the field set to true.
+
+Test fixtures: every existing fixture pins
+`worker_run_pipeline: false` explicitly (smoke / daemon_uds /
+3 sites in worker_pipeline still use the demo synth path), so
+they're unaffected.
 
 What this commit does NOT do:
-  - Mark the runner as `phase = "stable"`. Phase transition
-    is a maintainer decision; the runner is feature-complete
-    for MVP at progress 99% but api_stable still = false
-    until the spec contract is signed off.
+  - Remove the field. Considered (option B in the design
+    fork); kept (option A) because the opt-out has a real
+    operator story for validating the orchestrator stack
+    without a fetch+build round trip.
+  - Mark the runner stable. Phase transition is a maintainer
+    decision; runner is feature-complete for MVP at 99%.
 
 Cross-component touch this chunk: none.
 
-Test totals: smoke 14 (was 13), other suites unchanged. cargo
-build --workspace clean.
-
-This chunk closes the cross-component build-out started after
-the in-runner-lane polish. The runner's worker subprocess now
-performs real builds end-to-end by default; production deploys
-can start using the runner as-shipped without flipping any
-config knob beyond the standard set (state_dir, socket_path,
-auth_verify_key_hex, registries, stage_repos).
+Test totals: smoke 15 (was 14). cargo build --workspace clean.
 """
 
 [blockers]

@@ -64,18 +64,19 @@ pub struct Config {
     /// [`WorkerHarness`]: crate::worker::WorkerHarness
     #[serde(default)]
     pub worker_mode: WorkerMode,
-    /// Whether the worker should invoke
+    /// Whether the worker invokes
     /// [`autobuilder_core::pipeline::run`] for real (fetch +
     /// unpack + patches + probes + build + classify + manifest
-    /// emit + signing) instead of the demo's
-    /// `synthesize_artifact`. Default `false`.
+    /// emit + signing, gated by the reproducibility check) or
+    /// falls through to the demo's `synthesize_artifact`.
     ///
-    /// Today's probe list is empty by default, so enabling this
-    /// gets you a pipeline that fetches + unpacks but produces
-    /// no manifests (no probe applies -> no build). Real probes
-    /// arrive in a follow-up chunk. When real builds work
-    /// end-to-end, this default flips to `true`.
-    #[serde(default)]
+    /// Default `true`: production. The escape hatch (`false`)
+    /// exists so operators and tests can exercise the worker
+    /// supervision, IPC, and publish plumbing without a real
+    /// fetch+build -- useful when validating queue, audit, and
+    /// stage-repo behaviour against a recipe whose sources are
+    /// unreachable or expensive.
+    #[serde(default = "default_worker_run_pipeline")]
     pub worker_run_pipeline: bool,
     /// One entry per recipe registry the daemon knows about.
     #[serde(default)]
@@ -84,6 +85,10 @@ pub struct Config {
     /// [`RegistryConfig::default_stage_repo`] must resolve here.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
+}
+
+fn default_worker_run_pipeline() -> bool {
+    true
 }
 
 fn default_max_parallel_builds() -> usize {
