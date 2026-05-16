@@ -7,7 +7,7 @@
 //! never spawns sandboxes.
 //!
 //! Status: scaffold. The public surface is pinned so the runner
-//! (`pr-autobuilder-runner`) can compile against it; `load()`,
+//! (`dispatcher`) can compile against it; `load()`,
 //! `order()`, and `closure()` return `Error::NotImplemented` until the
 //! parser + DAG land.
 //!

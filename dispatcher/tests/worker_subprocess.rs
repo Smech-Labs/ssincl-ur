@@ -199,7 +199,7 @@ fn worker_subcommand_rejects_missing_config_arg() {
     let runner_bin = exe
         .parent()
         .and_then(|p| p.parent())
-        .map(|p| p.join("pr-autobuilder-runner"));
+        .map(|p| p.join("dispatch"));
     let Some(runner_bin) = runner_bin else {
         return;
     };

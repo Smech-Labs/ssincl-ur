@@ -37,7 +37,7 @@ pub use pkg_sign::PrivateKey;
 ///
 /// Both are explicit parameters rather than XDG-resolved defaults:
 /// the autobuilder is a library and should not impose user-cache
-/// policy on its callers (CLI, pr-autobuilder-runner, tests).
+/// policy on its callers (CLI, dispatcher, tests).
 /// Additional pipeline-level config (sandbox tuning, output dir for
 /// emitted manifests) will be folded onto this struct as it lands.
 #[derive(Debug, Clone)]
@@ -116,7 +116,7 @@ pub struct RunConfig {
 /// registry: autobuilder-core owns the `Probe` trait, so depending
 /// on every probe crate to materialize a default set would invert
 /// the dependency direction and create a cycle. The runner
-/// (`pr-autobuilder-runner`) composes the probe set and hands it
+/// (`dispatcher`) composes the probe set and hands it
 /// in; tests pass small stub sets directly.
 pub fn run(
     tree: &UpstreamTree,

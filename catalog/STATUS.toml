@@ -76,8 +76,8 @@ compat with the documented spec):
     future catalog-schema extension that might admit both inline-
     path and git_url forms per registry.
 
-api_stable flips to true: downstream consumers (pr-autobuilder-
-runner, pkg-cli) can rely on the surface.
+api_stable flips to true: downstream consumers (dispatcher,
+pkg-cli) can rely on the surface.
 
 Remaining (post-MVP polish, not gating):
 
@@ -88,7 +88,7 @@ Remaining (post-MVP polish, not gating):
     error-variant boundaries.
   - Mutation testing pass (cargo mutants -p catalog).
   - A fixture catalog under test-corpus shared with downstream
-    consumers (pr-autobuilder-runner's catalog hot-reload tests).
+    consumers (dispatcher's catalog hot-reload tests).
 """
 
 [blockers]

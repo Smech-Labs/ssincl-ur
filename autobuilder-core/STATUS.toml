@@ -16,7 +16,7 @@ roundtrippable through their own consumer, and any downstream
 that tried `pkg_format::parse(...)` on the emitted bytes
 failed with `UnsupportedPayloadAlgorithm("sha256")`.
 
-Surfaced by pr-autobuilder-runner's live autotools build
+Surfaced by the dispatcher crate's live autotools build
 test, which drives autobuilder-core's pipeline::run from
 the worker subprocess and tries to verify the published
 pkg-meta after publish. Verify path was previously unreached
@@ -45,7 +45,7 @@ the serialized bytes.
 Cross-component context (lane discipline note): this fix
 was scoped, proposed, and authorised by the maintainer
 before touching autobuilder-core from outside its lane. The
-follow-up integration test in pr-autobuilder-runner ships
+follow-up integration test in the dispatcher crate ships
 in a separate commit on the runner side.
 
 [Earlier entries elided for brevity; see git log for full history.]

@@ -4,8 +4,8 @@ spec = "docs/components/autobuilder-api.md"
 progress_pct = 10
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: Scaffold landed. Public surface pinned so pr-autobuilder-
-runner (and future CLI/TUI/web clients) can compile against it.
+2026-05-16: Scaffold landed. Public surface pinned so dispatcher
+(and future CLI/TUI/web clients) can compile against it.
 
 Surface (no domain crate dependencies; only serde, serde_json,
 thiserror):
@@ -56,7 +56,7 @@ Phase exit (scaffolded -> implementing) requires:
 Phase exit (implementing -> mvp) requires:
 
   - All MVP acceptance criteria from docs/components/autobuilder-api.md.
-  - pr-autobuilder-runner imports this crate as its sole wire-type
+  - dispatcher imports this crate as its sole wire-type
     source and the daemon's request/response surfaces compile
     against it without local DTO duplication.
 """

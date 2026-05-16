@@ -21,7 +21,7 @@ use pkg_sandbox::{Command, NetMode};
 pub struct AutotoolsProbe;
 
 /// Probe constructor. Returns a value, not a `Box<dyn Probe>` -- the
-/// `pr-autobuilder-runner` boxes it at composition time.
+/// `dispatcher` boxes it at composition time.
 pub fn probe() -> AutotoolsProbe {
     AutotoolsProbe
 }
