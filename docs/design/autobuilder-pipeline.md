@@ -19,6 +19,8 @@ protocol.
 
 - Drive the full bootstrap (stage0 -> stage1 -> stage2 -> native) from a
   recipe registry without human intervention beyond pushing recipe changes.
+  See [`bootstrap-rebuild.md`](bootstrap-rebuild.md) for stage definitions
+  and the fixed-point check semantics.
 - Drive routine package rebuilds the same way (registry push -> closure
   recompute -> layered dispatch -> publish).
 - Be operable from a console, a terminal session, and a browser, with the

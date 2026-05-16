@@ -87,6 +87,8 @@ The conversion pipeline is reproducible (`rpm2cpio` + `tar --sort=name --owner=0
 
 `bootstrap-assets/` follows the standard build-asset shape from [`build-assets.md`](build-assets.md): `STATUS.toml`, `hashes.toml`, `recipes/<pkg>.toml` per converted RPM, `scripts/build.sh` and `scripts/verify.sh`, `keys/` for the stage0 signing key, `out/` gitignored.
 
+The full stage0 -> stage1 -> stage2 -> native progression and the fixed-point check that proves urlinux is self-hosting live in [`bootstrap-rebuild.md`](bootstrap-rebuild.md). This document only specifies the seed (stage0) and the buildroot mechanics; how the autobuilder pipeline chains the stages and proves convergence is specified there.
+
 ## Dependency-graph impact
 
 `pkg-build`'s core (sandbox + phase runner) stays at Tier 1 -- it depends only on `pkg-format` and `pkg-sandbox`. The hermetic-mode wiring depends on `pkg-resolve` (Tier 1) and `compose-fhs` (Tier 4), so the hermetic path comes online at Tier 5. Until then, `pkg-build` runs against either:

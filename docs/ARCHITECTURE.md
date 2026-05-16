@@ -195,7 +195,7 @@ Extensive testing, effective full coverage (>=90% measured). Per-class requireme
 | 7. Catalog growth | Useful for small audience | year 2+ |
 | 8. Governance transition | Maintainer team formed | year 3+ |
 
-Phase 5 (bootstrap) is ~2-3 weeks of focused work *if* the autobuilder is solid by that point.
+Phase 5 (bootstrap) is ~2-3 weeks of focused work *if* the autobuilder is solid by that point. The stage0/1/2/native progression, the fixed-point check that proves the distro is self-hosting, and the orchestration that drives a rebuild round are specified in [`design/bootstrap-rebuild.md`](design/bootstrap-rebuild.md).
 
 ## Risks worth naming
 

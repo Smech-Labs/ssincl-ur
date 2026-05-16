@@ -75,6 +75,8 @@ Goal: minimum viable OS that boots, runs the package manager, rebuilds itself.
 
 Deliverable: a `.pkgtar` of a self-hosting minimal system. Chicken-and-egg loop closed.
 
+The stage progression (stage0 from `bootstrap-assets`, stage1 native against stage0, stage2 native against stage1, fixed-point check stage1 = stage2) and the orchestration that drives a rebuild round are specified in [`bootstrap-rebuild.md`](bootstrap-rebuild.md).
+
 **Phase 5 is ~2-3 weeks if Phase 3's autobuilder is solid.** With a working autobuilder, bootstrap is mostly mechanical. Days inside the window are eaten by gcc multi-pass bootstrap, glibc weirdness, kernel + initramfs integration, and trigger ruleset's first run against a live system.
 
 ## Phase 6 -- Repo & ops infrastructure (months 11-16)
