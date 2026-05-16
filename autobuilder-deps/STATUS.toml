@@ -1,80 +1,63 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-deps.md"
-progress_pct = 55
+progress_pct = 80
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: order() and closure() landed; load() remains blocked.
+2026-05-16: load() landed; blocker against autobuilder-core cleared.
 
-order(registry, stage) is real:
+autobuilder-core now accepts [build_deps] and [stage] in
+overrides.toml (commit 59285b4), with deny_unknown_fields preserved
+on the new structs. autobuilder-deps consumes the parsed values
+directly off UpstreamTree.overrides; no parallel parser.
 
-  - Kahn's algorithm grouped into parallel layers; names within a
-    layer come from BTreeMap iteration order (sorted) so identical
-    input -> byte-identical BuildOrder.
-  - Edges drawn from both build_deps_needed and build_deps_host_only.
-    Duplicate dep across the two lists collapses to a single edge so
-    indegree accounting stays consistent.
-  - Stage filtering: a recipe participates iff
-    stage_min <= stage <= stage_max. Recipes outside the range are
-    dropped from the order entirely.
-  - Errors raised:
-      StageInversion       (stage_max < stage_min on a recipe)
-      UnknownDep           (build_dep names a recipe not in registry)
-      StageIncompatible    (included recipe depends on a recipe the
-                            stage filter excluded)
-      Cycle                (self-loop is caught early; multi-node
-                            cycles surface from Kahn-no-progress with
-                            a chain rendered via find_cycle DFS)
-  - Coverage: 14 cases in tests/order.rs -- linear, diamond,
-    multi-source, host_only-edge, unknown dep, self/two/three-node
-    cycle, stage inversion, stage-incompatible edge, stage-filter
-    exclusion, duplicate needed+host dep, determinism (a == b across
-    two calls, name-sorted layers).
+load(root) reads <root>/registry.toml, walks each [[recipe]] entry,
+and calls UpstreamTree::load on its directory. Cross-checks:
 
-closure(registry, recipe, resolver) is real:
+  - sha256 vs the recipe's primary [[source]] -- mismatch surfaces
+    as Sha256Mismatch.
+  - version vs overrides.toml [package].version when present;
+    skipped when absent (recipes.md does not require [package] to
+    declare version; the autobuilder fills it later via URL or
+    tree basename).
+  - Duplicate [[recipe]] names -> RecipeDuplicate.
+  - Missing recipe directory -> RecipeMissing.
+  - Unknown stage values are re-stamped with the recipe name (the
+    raw FromStr error carries an empty recipe field; load() fills
+    it in so error output points at the offending recipe).
 
-  - Direct build_deps (needed + host_only) of the named recipe; each
-    distinct dep name is asked of the resolver at most once (the
-    resolver owns transitive runtime expansion -- pkg-resolve).
-  - Manifests deduped by (name, subpackage, version, release) and
-    sorted by the same tuple for determinism.
-  - New error variant: RecipeUnknown { name } for "recipe argument
-    not in the registry" -- distinct from UnknownDep, which is for
-    edge endpoints.
-  - Coverage: 7 cases in tests/closure.rs -- empty-deps, missing
-    recipe arg, multi-dep resolve, cross-dep dedup, dedup
-    distinguishing version, sorted output, resolver error
-    propagation, single resolver call when a dep is listed twice.
+Defaults applied: stage_min = Stage::MIN_DEFAULT (stage0),
+stage_max = Stage::MAX_DEFAULT (native), build_deps lists empty
+when [build_deps] is absent.
 
-load() still returns Error::NotImplemented. Surfaced as an internal
-blocker against autobuilder-core: that crate's overrides parser uses
-serde(deny_unknown_fields), so a recipe overrides.toml carrying the
-[build_deps] and [stage] tables documented in docs/design/recipes.md
-fails to parse via UpstreamTree::load. Until autobuilder-core
-acknowledges those tables (either by adding them to OverridesToml or
-by relaxing deny_unknown_fields), autobuilder-deps cannot populate
-RecipeRef.tree from a real recipe directory. Workaround paths
-(parsing overrides.toml twice; stripping sections before handing to
-core) would diverge from the docs and have been deliberately not
-taken.
+Coverage:
 
-Phase transition: scaffolded -> implementing (this commit).
+  - tests/load.rs (10 cases): happy path with both deps and stage;
+    registry.toml missing; recipe directory missing; sha256
+    mismatch; version mismatch when overrides declares version;
+    version cross-check skipped when overrides omits it; duplicate
+    recipe name; unknown stage value carries recipe name; empty
+    registry; loaded registry feeds order() to the expected layered
+    output.
+  - Total suite: 38 tests green (10 load + 14 order + 7 closure +
+    7 smoke).
 
 Remaining for implementing -> mvp:
 
+  [x] load() round-trips a registry tree.
   [x] order() produces deterministic layers, rejects cycles.
   [x] closure() correct against a stub resolver.
   [x] Stage compatibility checked.
-  [ ] load() round-trips a registry tree without loss (blocked).
-  [ ] Integration: load a fixture registry from test-corpus and
-      assert BuildOrder matches a golden (blocked on load()).
   [ ] Property: random-DAG layering correctness.
-  [ ] Coverage >=90% measured.
-  [ ] Reproducibility: byte-identical output via serialize round-trip.
+  [ ] Coverage >=90% measured (cargo llvm-cov).
+  [ ] Reproducibility: byte-identical output via a stable
+      serialization round-trip (BuildOrder still has no Serialize
+      impl; needs to land with the coverage pass).
+  [ ] Integration: a 10-recipe synthetic bootstrap fixture in
+      test-corpus with a golden BuildOrder asserted byte-for-byte
+      (today's load.rs uses ad-hoc tempdirs).
 """
 
 [blockers]
-internal = [
-  "autobuilder-core: overrides.toml parser rejects [build_deps] and [stage] tables (deny_unknown_fields); blocks load()",
-]
+internal = []
 external = []
