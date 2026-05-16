@@ -169,6 +169,7 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-patch",
  "pkg-format",
+ "proptest",
  "serde",
  "tempfile",
  "thiserror 1.0.69",
