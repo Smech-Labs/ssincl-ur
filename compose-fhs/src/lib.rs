@@ -155,14 +155,18 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         Ok(())
     }
 
+    // `Ok(TriggerResults::default())` is provably equivalent to
+    // `Ok(Default::default())` here, so cargo-mutants would otherwise
+    // report a permanent missed mutant on this stub. The function is
+    // structurally a deferral marker (see the trigger-model section in
+    // this file's crate-level docs); compose-core's pipeline merge
+    // treats an empty value as "results land on finalize" so there is
+    // nothing distinguishable to test.
+    #[cfg_attr(test, mutants::skip)]
     fn run_triggers(
         &mut self,
         _mode: TriggerMode,
     ) -> Result<TriggerResults, compose_core::Error> {
-        // pkg-install runs triggers as the last step of apply (which
-        // we drive from finalize). Returning an empty TriggerResults
-        // lets compose-core's pipeline merge step fall through to the
-        // results finalize attaches to CompositionOutput.
         Ok(TriggerResults::default())
     }
 

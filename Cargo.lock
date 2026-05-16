@@ -577,6 +577,7 @@ version = "0.0.0"
 dependencies = [
  "compose-core",
  "hex",
+ "mutants",
  "pkg-format",
  "pkg-install",
  "pkg-payload",
@@ -1465,6 +1466,12 @@ dependencies = [
  "wasi",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "mutants"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc0287524726960e07b119cebd01678f852f147742ae0d925e6a520dca956126"
 
 [[package]]
 name = "nom"

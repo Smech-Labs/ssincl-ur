@@ -10,7 +10,7 @@ mod error;
 
 use ed25519_dalek::{Signature as DalekSig, Signer, SigningKey, Verifier, VerifyingKey};
 use pkg_format::Manifest;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub use error::Error;
 
@@ -39,7 +39,7 @@ impl PublicKey {
 }
 
 #[derive(Clone)]
-pub struct PrivateKey([u8; 32]);
+pub struct PrivateKey(Zeroizing<[u8; 32]>);
 
 impl std::fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -47,21 +47,13 @@ impl std::fmt::Debug for PrivateKey {
     }
 }
 
-impl Drop for PrivateKey {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
 impl PrivateKey {
     pub fn from_bytes(bytes: [u8; 32]) -> PrivateKey {
-        PrivateKey(bytes)
+        PrivateKey(Zeroizing::new(bytes))
     }
 
     pub fn to_bytes(self) -> [u8; 32] {
-        let bytes = self.0;
-        std::mem::forget(self);
-        bytes
+        *self.0
     }
 
     pub fn public_key(&self) -> PublicKey {
@@ -123,6 +115,8 @@ pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature {
     Signature(sk.sign(bytes).to_bytes())
 }
 
+
+
 pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result<(), Error> {
     let vk = VerifyingKey::from_bytes(&pubkey.0).map_err(|_| Error::InvalidPublicKey)?;
     let dalek_sig = DalekSig::from_bytes(&sig.0);
@@ -136,7 +130,7 @@ pub fn generate() -> (PublicKey, PrivateKey) {
     rand_core::OsRng.fill_bytes(&mut secret);
     let sk = SigningKey::from_bytes(&secret);
     let pk = PublicKey(sk.verifying_key().to_bytes());
-    (pk, PrivateKey(secret))
+    (pk, PrivateKey::from_bytes(secret))
 }
 
 pub fn encode_pubkey(k: &PublicKey) -> String {

@@ -22,3 +22,7 @@ test-vm = { path = "../test-vm" }
 sha2 = { workspace = true }
 hex = { workspace = true }
 tempfile = "3"
+# No-op marker crate consumed by cargo-mutants. The only use is the
+# `#[cfg_attr(test, mutants::skip)]` on `Composer::run_triggers` where
+# the body is a provably equivalent mutant target.
+mutants = "0.0.3"
