@@ -629,7 +629,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
     let computed_sha = format!("{:064x}", h.finalize());
     assert_eq!(m.payload.sha256, computed_sha);
     assert_eq!(m.payload.size, bytes.len() as u64);
-    assert_eq!(m.payload.algorithm, "sha256");
+    assert_eq!(m.payload.algorithm, "tar.zst");
 
     // Unsigned warning must surface.
     assert!(result.warnings.iter().any(|w| w.kind == "unsigned"));

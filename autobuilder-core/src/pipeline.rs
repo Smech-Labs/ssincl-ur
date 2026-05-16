@@ -394,7 +394,7 @@ fn emit_manifests(
         let mut manifest = Manifest {
             package: header,
             payload: PayloadRef {
-                algorithm: "sha256".to_string(),
+                algorithm: "tar.zst".to_string(),
                 sha256: "0".repeat(64),
                 size: 0,
             },
@@ -438,7 +438,7 @@ fn emit_manifests(
         let payload_sha = format!("{:064x}", hasher.finalize());
         let payload_size = bytes.len() as u64;
         manifest.payload = PayloadRef {
-            algorithm: "sha256".to_string(),
+            algorithm: "tar.zst".to_string(),
             sha256: payload_sha,
             size: payload_size,
         };

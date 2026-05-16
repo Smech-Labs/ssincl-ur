@@ -2,200 +2,51 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-15"
+last_updated = "2026-05-16"
 notes = """
-2026-05-15: probe-args injection via overrides.toml.
+2026-05-16: pkg-meta payload.algorithm field corrected from
+"sha256" to "tar.zst".
 
-Closes the gap surfaced by the ccache punt. overrides.toml gains a
-`[probe_args]` table -- a map from probe name to a list of args
-appended verbatim to that probe's Configure phase:
+pipeline.rs emitted `algorithm = "sha256"` in [payload];
+pkg-format::parse only accepts `algorithm = "tar.zst"` (per
+the wire-format spec the field names the payload format,
+not the hash algorithm -- `sha256 = "<hex>"` already carries
+the hash). Manifests written by autobuilder-core were not
+roundtrippable through their own consumer, and any downstream
+that tried `pkg_format::parse(...)` on the emitted bytes
+failed with `UnsupportedPayloadAlgorithm("sha256")`.
 
-  [probe_args]
-  cmake = [\"-DREDIS_STORAGE_BACKEND=OFF\", \"-DBUILD_TESTING=OFF\"]
-  autotools = [\"--disable-shared\", \"--with-foo=bar\"]
-  meson = [\"-Dauto_features=disabled\"]
+Surfaced by pr-autobuilder-runner's live autotools build
+test, which drives autobuilder-core's pipeline::run from
+the worker subprocess and tries to verify the published
+pkg-meta after publish. Verify path was previously unreached
+because autobuilder-core's own corpus tests assert against
+in-memory BuildResult (never serialize through pkg-format),
+and the runner's earlier pipeline tests only checked the
+fall-through (demo-synth) path which uses its own algorithm
+string.
 
-BuildEnv grew a `probe_args: Vec<String>` field, pre-filtered to
-the current probe's args. Probes that don't consume the field
-silently ignore it (consistent with the principle that overrides
-shouldn't fail when they overshoot). Args targeting an unregistered
-probe name are silently dropped (probe-set composition lives in
-the runner, not the autobuilder).
+Per-crate changes:
+  - src/pipeline.rs:397 (placeholder PayloadRef before write)
+    + :441 (real PayloadRef after hashing): "sha256" ->
+    "tar.zst". The placeholder is overwritten, but kept
+    consistent so a structural skim doesn't suggest the
+    field can carry the wrong shape.
+  - tests/scaffold.rs:632: pinned assertion flipped to
+    "tar.zst". This test is the structural shape check on
+    Manifest emitted by run() and is the kernel-verified
+    pin against future regressions.
 
-Schema validation: probe name non-empty, individual arg strings
-non-empty. Empty arg list is fine (semantically equivalent to
-omitting the entry).
+Test totals: cargo test -p autobuilder-core, 23 default
+tests, all green. Corpus tests (#[ignore]'d) unaffected by
+this change -- they read result.manifests in memory, not
+the serialized bytes.
 
-autotools + cmake probes wire probe_args into their Configure
-command via `.args(env.probe_args.iter().cloned())` -- appended
-after defaults so overrides win on conflicting flags (cmake's
-later `-D` wins, autotools' later `--enable-X`/`--disable-X` wins).
-Other probe crates have not been touched -- they accept the
-expanded BuildEnv shape (a mechanical Vec::new() in their test
-helpers) but don't consume the field yet. Each of those probes
-picks it up on its next touch; the trait surface is open for them.
-
-Tests added:
-  - overrides parser: probe_args section parses, empty list ok,
-    empty arg string rejected, missing section defaults empty.
-  - autotools build_plan: probe_args appended after defaults,
-    empty probe_args is no-op.
-  - cmake build_plan: probe_args appended after defaults.
-  - pipeline integration: run_routes_per_probe_args_from_
-    overrides_to_buildenv -- two probes get two distinct arg sets
-    from overrides.toml; a third (unregistered) entry is silently
-    dropped.
-
-This unblocks ccache and similar real-world packages whose builds
-need a handful of cmake `-D` flags to skip optional dependencies
-or features. The host-deps-closure question (separate gap noted
-last round) is unaffected -- still needs a separate design pass.
-
-Cross-component note: this round touches the workspace's probe
-test files (`autobuilder-probe-*/tests/build_plan.rs`) to add the
-new BuildEnv field. The edit is mechanical (one literal struct
-field add) -- forced by the BuildEnv API extension to keep the
-workspace green. Substantive autotools + cmake probe changes
-(probe_args consumption) ship in a separate commit so the lane-
-discipline boundary stays visible in history.
-
-2026-05-15: strip-components + cmake fixture + first real-tarball corpus.
-
-Three pieces of work in this round:
-
-1. **Unpack now strips a leading common top-level directory.** Real
-   upstream tarballs ship as `<name>-<version>/...`; without strip
-   every entry landed one level too deep and probes that look at
-   work_root found nothing. unpack() detects the shared top-level
-   component (rpmbuild `%setup` / `tar --strip-components=1`
-   convention) and strips it on extraction. Mixed-shape archives
-   (foo-1.0/ + a top-level README) and single-file archives are
-   left alone. Zip archives don't strip (it's a niche shape with
-   no shared convention).
-
-   unpack() now returns `Option<String>` -- the stripped prefix
-   when applicable, None otherwise. The pipeline threads that
-   through `resolve_package_identity` as the tree-basename
-   fallback signal, replacing the filesystem-scan path that no
-   longer finds the prefix dir post-strip.
-
-2. **Second corpus fixture: real CMakeLists.txt.** Validates the
-   same pipeline drives multiple probe variants with no per-probe
-   core changes. Real cmake on the host generates the build
-   system, the chosen generator (ninja on this dev box) compiles
-   the C source, `cmake --install` writes through staging.
-   Host-skip helper widens to require cmake on PATH.
-
-3. **First real upstream tarball: GNU m4-1.4.21.** The big one.
-   `corpus_real_m4_autotools_end_to_end` reads the real
-   m4-1.4.21.tar.xz from disk (URLINUX_CORPUS_DIR or
-   ~/Downloads), pins its sha256, primes the content-addressed
-   cache, and drives the full pipeline. End to end in 51s on a
-   warm cache: tarball -> unpack with strip -> autotools probe
-   detects -> configure -> make -> make install -> classify ->
-   discover GPL license -> emit signed manifest -> verify
-   /usr/bin/m4 ELF binary on disk + license string contains "GPL".
-
-   m4-1.4.21 chosen over 1.4.19: 1.4.19 hits a known gnulib /
-   modern-glibc incompat (`_GL_ATTRIBUTE_NODISCARD` macro
-   conflict) that needs patches to build on contemporary
-   systems. 1.4.21 builds clean. The fact that the failure is a
-   patches-shaped problem actually motivates the autobuilder-
-   patch flow for later -- the autobuilder is supposed to land
-   the gnulib fix as a pre-probe patch on the affected version.
-
-Skip path: tests skip cleanly (no failure) when the tarball isn't
-on disk or the host lacks cc/sh/make/cmake on PATH. URLINUX_CORPUS_DIR
-gives CI a way to point at a pre-staged cache without changing
-the test.
-
-ccache punted (recorded for the maintainer):
-  ccache 4.13 needs Blake3, fmt, xxhash, tl-expected, cpp-httplib
-  (last optional). None on the host. cmake's FetchContent can't
-  download under NetMode::None. Worse: the cmake probe has no
-  way for overrides.toml to inject `-D` flags
-  (`-DREDIS_STORAGE_BACKEND=OFF` etc.) -- a real probe-API gap
-  that's bigger than this work and shouldn't be slipped in as a
-  corpus side effect. Two follow-ups for the maintainer:
-    - probe-args injection: overrides.toml needs a way to pass
-      probe-specific flags. Affects autotools (`--enable-...`),
-      cmake (`-D...`), meson (`-Dname=val`), etc. Affects the
-      Probe trait shape.
-    - host-deps closure: real-world packages need their full
-      dev-dep tree on the host. The corpus model needs a way to
-      declare/check that.
-
-Three corpus tests now green:
-  corpus_hello_autotools_end_to_end   (~0.2s, hand-rolled fixture)
-  corpus_hellocm_cmake_end_to_end     (~0.6s, hand-rolled fixture)
-  corpus_real_m4_autotools_end_to_end (~51s, real GNU m4-1.4.21)
-
-105 default tests + 3 ignored corpus tests, all green.
-
-2026-05-15: First end-to-end corpus test green.
-
-`tests/corpus.rs` drives a real autotools-shape build through the
-full pipeline -- detect -> patch -> probe -> build (cc + make) ->
-install (DESTDIR) -> classify -> license -> emit -> sign -- and
-verifies:
-
-  - One manifest emitted, subpackage = main
-  - package.name / version / release / arch come from URL fallback
-  - main manifest lists /usr/bin/hello
-  - main payload bytes are non-empty and path ends in pkg-data
-  - On-disk staging contains a real ELF binary at
-    /usr/bin/hello inside the autotools probe's staging tree
-  - No unexpected warnings (only `unsigned` is allowed, since
-    the test runs without a signing key)
-
-Marked `#[ignore]` (opt-in via `cargo test -- --ignored`) because
-it invokes real cc + sh + make in a sandbox and takes
-seconds-not-milliseconds. Skipped cleanly on hosts without the
-toolchain.
-
-Fixture choice: a hand-rolled fake-autotools project (configure
-shell script + Makefile.in + hello.c), built into a tar.gz at
-test time and primed into the content-addressed cache so the
-fetch step finds it offline. NOT real autoconf output -- that
-would either require autoreconf at test time or commit a ~200KB
-generated configure script. The probe applies regardless because
-it only checks for a `configure` file at the root; the build
-phase shells out to real cc + make.
-
-Bugs surfaced while building the fixture (worth recording so
-future fixtures avoid them):
-  - Shell variable expansion needs care: `bindir='${exec_prefix}/bin'`
-    requires double-eval to resolve `$prefix`. Cleaner: compute
-    paths directly from `$prefix` in plain assignment.
-  - `DESTDIR =` in a Makefile shadows the env-var DESTDIR that
-    pkg-build sets at install time; `make` doesn't import env
-    for variables it assigns itself. Drop the explicit
-    assignment so env wins.
-
-102 default tests + 1 ignored corpus test, all green.
-progress_pct 98 -> 99. The remaining 1% is corpus expansion
-(more fixtures, ideally real upstream tarballs once strip-
-components lands).
-
-2026-05-15: Version-fallback chain wired.
-
-resolve_package_identity grew from override-only into a per-field
-precedence chain:
-
-  1. Explicit overrides.toml [package].name / .version (always wins
-     when set -- the maintainer's nudge beats every heuristic).
-  2. URL parse of the first source's archive filename.
-     `https://example.org/dl/foo-1.2.3.tar.gz` -> ("foo", "1.2.3").
-     Strips known archive extensions (.tar.gz, .tar.xz, .tar.zst,
-     .tar.bz2, .tar.lz, .tar.lzma, .tgz, .txz, .tbz2, .tar, .zip)
-     then splits on the rightmost '-' whose right side starts with
-     an ASCII digit. Hyphenated names like `qt-base-6.5.0.tar.xz`
-     are handled correctly (`qt-base`, `6.5.0`).
-  3. Tree-basename parse: the single visible top-level directory
-     under work_root (the unpacked archive's root). `staging/` and
-     dotfiles are skipped; ambiguity (zero or 2+ candidate dirs)
-     returns None.
-  4. Error::MissingPackageMetadata.
+Cross-component context (lane discipline note): this fix
+was scoped, proposed, and authorised by the maintainer
+before touching autobuilder-core from outside its lane. The
+follow-up integration test in pr-autobuilder-runner ships
+in a separate commit on the runner side.
 
 [Earlier entries elided for brevity; see git log for full history.]
 """
