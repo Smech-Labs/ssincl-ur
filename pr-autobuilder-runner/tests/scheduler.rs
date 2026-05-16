@@ -216,7 +216,7 @@ fn dispatch_single_recipe_is_not_implemented() {
 }
 
 #[test]
-fn cancel_run_is_not_implemented() {
+fn cancel_run_marks_pending_jobs_cancelled() {
     let fx = build_fixture();
     let req = DispatchRequest {
         registry: RegistryName::from("test"),
@@ -225,11 +225,94 @@ fn cancel_run_is_not_implemented() {
         trigger: Trigger::Scheduled,
     };
     let run_id = fx.scheduler.dispatch_run(req).unwrap();
+    fx.scheduler.cancel_run(&run_id).expect("cancel");
+
+    let jobs = fx
+        .state
+        .list_jobs(&pr_autobuilder_runner::JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(jobs.len(), 4);
+    for job in &jobs {
+        assert_eq!(
+            job.state,
+            pr_autobuilder_runner::JobState::Cancelled,
+            "job {} should be Cancelled, got {:?}",
+            job.recipe.as_str(),
+            job.state
+        );
+    }
+    let run = fx.state.get_run(&run_id).unwrap().unwrap();
+    assert!(run.finished_at.is_some(), "finished_at must be set");
+    assert_eq!(run.summary.recipes_skip, 4);
+}
+
+#[test]
+fn cancel_run_unknown_run_errors() {
+    let fx = build_fixture();
     let err = fx
         .scheduler
-        .cancel_run(&run_id)
-        .expect_err("cancel stubbed");
-    assert!(matches!(err, Error::NotImplemented), "got: {err:?}");
+        .cancel_run(&pr_autobuilder_runner::RunId::from("nope"))
+        .expect_err("unknown run");
+    assert!(matches!(&err, Error::RunNotFound(s) if s == "nope"), "{err:?}");
+}
+
+#[test]
+fn cancel_run_already_finished_is_conflict() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).unwrap();
+    // Mark the run finished out-of-band; then a cancel attempt should
+    // be a 409 Conflict.
+    fx.state
+        .set_run_finished_at(&run_id, "2026-05-16T23:59:59Z")
+        .unwrap();
+    let err = fx.scheduler.cancel_run(&run_id).expect_err("already done");
+    assert!(matches!(&err, Error::Conflict { .. }), "{err:?}");
+}
+
+#[test]
+fn cancel_run_emits_state_change_events() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).unwrap();
+    fx.scheduler.cancel_run(&run_id).unwrap();
+    let jobs = fx
+        .state
+        .list_jobs(&pr_autobuilder_runner::JobFilter {
+            run_id: Some(run_id),
+            ..Default::default()
+        })
+        .unwrap();
+    for job in &jobs {
+        let events = fx.state.list_events(&job.id, None, 100).unwrap();
+        assert_eq!(
+            events.len(),
+            1,
+            "expected one StateChange event for {}, got {:?}",
+            job.recipe.as_str(),
+            events
+        );
+        match &events[0].1 {
+            pr_autobuilder_runner::JobEvent::StateChange { from, to, .. } => {
+                assert_eq!(*from, pr_autobuilder_runner::JobState::Pending);
+                assert_eq!(*to, pr_autobuilder_runner::JobState::Cancelled);
+            }
+            other => panic!("unexpected event variant: {other:?}"),
+        }
+    }
 }
 
 #[test]

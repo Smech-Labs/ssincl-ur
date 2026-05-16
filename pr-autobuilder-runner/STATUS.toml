@@ -1,90 +1,83 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 65
+progress_pct = 70
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (closing): SSE replay surface landed.
+2026-05-16 (close): cancel_run + DELETE /jobs/{id} landed.
 
-GET /api/v1/jobs/{id}/events serves a job's persisted JobEvent log
-as a Server-Sent Events stream. v0 is replay-only: a snapshot at
-connect time; no live-tail fanout. Live broadcast arrives with a
-tokio::sync::broadcast channel wired into the executor (explicit
-follow-up).
+LocalScheduler::cancel_run implemented; the Scheduler trait surface
+is now fully implemented (dispatch_run + cancel_run). DELETE handler
+on /api/v1/jobs/{id} wired through the API.
 
-StateStore trait grew one method:
+cancel_run semantics, v0:
 
-  - list_events(job_id, after_id, limit) -> Vec<(i64, JobEvent)>.
-    Reads job_events table, autoinc id as cursor, ordered ASC.
-    NULL after_id is implemented via COALESCE(?2, -1) so the SQL
-    doesn't branch.
+  - get_run -> 404-shaped (Error::RunNotFound) on unknown.
+  - Already-finished run -> 409-shaped (Error::Conflict).
+  - Marks every Pending job in the run as Cancelled; emits a
+    JobEvent::StateChange (Pending -> Cancelled) per job;
+    increments recipes_skip by the number cancelled;
+    sets the run's finished_at.
+  - Running jobs are NOT interrupted. update_job_state has no
+    state-machine check, so an already-running executor task could
+    overwrite a Cancelled state on its next transition. Acceptable
+    v0 caveat; documented here and on the trait. Real interruption
+    needs either a watch channel into the executor or a state-
+    machine-aware update_job_state (TBD which lands first).
 
-SQLite impl deserialises the TEXT 'event' column back into JobEvent
-via serde_json::from_str. The TUF schema gained no new tables this
-chunk; the job_events table was already in place and populated by
-the executor since the LayerExecutor chunk.
+DELETE /api/v1/jobs/{id}:
 
-API surface additions:
+  - role = Operator. Viewer -> 403, no token -> 401.
+  - {id} per OpenAPI is a JobId. The handler looks the job up,
+    extracts its run_id, and calls Scheduler::cancel_run. So the
+    semantic effect is "cancel the dispatched unit containing this
+    job" -- a natural shortcut for clients holding any Job from
+    the run.
+  - Unknown job -> 404.
+  - Already-finished run -> 409 (carries `code: "conflict"`).
+  - Success -> 204 No Content.
 
-  - GET /api/v1/jobs/{id}/events[?after=<cursor>&limit=N]
-    role = Viewer
-    Content-Type: text/event-stream
-    Each event line is `id: <cursor>\\ndata: <json>\\n\\n`.
-    Unknown job_id -> 404 (explicit check before the SSE stream).
-    `after` cursor lets clients resume after disconnect.
-    `limit` defaults to 1000, capped at 10000.
-    No keepalive comments yet; replay-only means the stream closes
-    when the snapshot's exhausted.
-
-GET /api/v1/jobs/{id}/log NOT implemented this chunk. Worker
-subprocesses don't emit LogEvents yet (no schema for them, no
-producer). Lands with the real WorkerHarness.
-
-Dependency added per-crate:
-
-  - tokio-stream = { version = "0.1", default-features = false }
-    Just for stream::iter; small.
-
-Public surface additions:
-
-  - StateStore::list_events trait method (and SqliteStateStore
-    impl).
+Error enum gained Error::Conflict { message }, mapped to HTTP 409
++ ERR_CONFLICT code in api.rs.
 
 Test additions:
 
-  - tests/state_sqlite.rs (+5 cases): list_events returns persisted
-    in id order (cursors strictly increasing); filters by after
-    cursor; respects limit (0 returns empty); filters by job_id;
-    unknown job_id returns empty.
-  - tests/api.rs (+7 cases): SSE endpoint without auth -> 401;
-    unknown job -> 404; content-type starts with text/event-stream;
-    replays persisted events with kind tags visible in the
-    serialised JSON; after cursor skips earlier events; limit
-    respected; empty stream for job with no events.
+  - tests/scheduler.rs (+4 cases, -1):
+      - cancel_run_marks_pending_jobs_cancelled (replaces the
+        previous cancel_run_is_not_implemented).
+      - cancel_run_unknown_run_errors -> RunNotFound.
+      - cancel_run_already_finished_is_conflict -> Conflict.
+      - cancel_run_emits_state_change_events.
+  - tests/api.rs (+5 cases):
+      - cancel_job_without_auth_returns_401.
+      - cancel_job_with_viewer_returns_403.
+      - cancel_unknown_job_returns_404.
+      - cancel_job_with_operator_marks_pending_cancelled_and_
+        returns_204.
+      - cancel_already_finished_run_returns_409 (verifies the
+        response body shape carries `code: "conflict"`).
 
 Test totals: lib (13) + smoke (13) + state_sqlite (31) + scheduler
-(8) + executor (8) + auth_paseto (18) + api (21) + signing_hot (15)
-= 127 cases.
+(11) + executor (8) + auth_paseto (18) + api (26) + signing_hot
+(15) = 135 cases.
 
-Progress 60% -> 65%. Phase still implementing. Four-of-six trait
-slots have real impls; NoopWorkerHarness fills the harness slot for
-dev/test. StageRepoPublisher still stubbed (pkg-tuf hit MVP though
--- the blocker is now soft).
+Progress 65% -> 70%. Phase still implementing. Scheduler trait now
+fully implemented (dispatch + cancel); state-machine race on
+already-running jobs is the v0 acceptable seam.
 
 Remaining implementing-phase chunks (revisable):
 
-  - Live-tail SSE: tokio::sync::broadcast channel wired through the
+  - Live-tail SSE via tokio::sync::broadcast wired into the
     executor's transition() so subscribers see events as they
-    happen. Small-medium. Replay-only is in place; live tail is the
-    upgrade.
-  - GET /api/v1/jobs/{id}/log: needs a producer (worker subprocess)
-    and a schema (probably files on disk pointed at by a log_
-    pointers table, per autobuilder-pipeline.md's design).
-  - Scheduler::cancel_run + DELETE /api/v1/jobs/{id}. Small-medium.
-  - StageRepoPublisher real impl. Medium-large. pkg-tuf MVP-ready.
-  - Real WorkerHarness subprocess management. Medium-large.
+    happen.
+  - State-machine-aware update_job_state (refuses transitions from
+    terminal states like Cancelled/Succeeded/Failed). Removes the
+    cancellation-overwrite race.
+  - GET /api/v1/jobs/{id}/log + a LogEvent producer.
+  - StageRepoPublisher real impl (medium-large; pkg-tuf MVP-ready).
+  - Real WorkerHarness subprocess management (medium-large).
   - POST /api/v1/registries/{name}/refresh.
-  - Daemon UDS migration.
+  - Daemon UDS bind migration.
 """
 
 [blockers]

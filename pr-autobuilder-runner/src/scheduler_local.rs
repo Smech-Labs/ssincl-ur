@@ -30,14 +30,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use autobuilder_api::{
-    Job, JobId, JobState, RecipeName, RegistryName, Run, RunId, RunSummary, StageRepoName,
+    Job, JobEvent, JobId, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
+    StageRepoName,
 };
 use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
 
 use crate::Error;
 use crate::config::RegistryConfig;
 use crate::scheduler::{DispatchRequest, Scheduler};
-use crate::state::StateStore;
+use crate::state::{JobFilter, StateStore};
 
 /// Build a [`LocalScheduler`] from a list of registry configurations
 /// and a shared [`StateStore`].
@@ -135,8 +136,58 @@ impl Scheduler for LocalScheduler {
         Ok(run_id)
     }
 
-    fn cancel_run(&self, _id: &RunId) -> Result<(), Error> {
-        Err(Error::NotImplemented)
+    /// Cancel a dispatched run.
+    ///
+    /// Semantics, v0:
+    ///
+    /// - Looks up the run. Returns [`Error::RunNotFound`] for unknown.
+    /// - Returns [`Error::Conflict`] if the run already has
+    ///   `finished_at` set.
+    /// - Marks every `Pending` job in the run as `Cancelled`, emits a
+    ///   `StateChange` event for each, increments `recipes_skip`, and
+    ///   sets `finished_at` on the run.
+    /// - `Running` jobs are **not** interrupted. The state machine has
+    ///   no state-check yet on `update_job_state`, so an already-
+    ///   running executor task could overwrite a `Cancelled` state on
+    ///   its next transition. Acceptable v0 caveat; real interruption
+    ///   needs either a watch channel into the executor or a state-
+    ///   machine-aware update_job_state. Documented in STATUS.toml.
+    fn cancel_run(&self, id: &RunId) -> Result<(), Error> {
+        let run = self
+            .state
+            .get_run(id)?
+            .ok_or_else(|| Error::RunNotFound(id.as_str().to_string()))?;
+
+        if run.finished_at.is_some() {
+            return Err(Error::Conflict {
+                message: format!("run {} already finished", id.as_str()),
+            });
+        }
+
+        let jobs = self.state.list_jobs(&JobFilter {
+            run_id: Some(id.clone()),
+            ..Default::default()
+        })?;
+        let now = now_rfc3339();
+        let mut cancelled = 0u32;
+        for job in &jobs {
+            if job.state == JobState::Pending {
+                self.state
+                    .update_job_state(&job.id, JobState::Cancelled)?;
+                let event = JobEvent::StateChange {
+                    ts: now.clone(),
+                    from: JobState::Pending,
+                    to: JobState::Cancelled,
+                };
+                self.state.append_event(&job.id, &event)?;
+                cancelled += 1;
+            }
+        }
+        let mut summary = run.summary;
+        summary.recipes_skip = summary.recipes_skip.saturating_add(cancelled);
+        self.state.update_run_summary(id, &summary)?;
+        self.state.set_run_finished_at(id, &now)?;
+        Ok(())
     }
 }
 

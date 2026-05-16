@@ -637,6 +637,96 @@ async fn job_events_stream_empty_for_job_without_events() {
     assert_eq!(count, 0);
 }
 
+// -- DELETE /jobs/{id} (cancel) ------------------------------------
+
+#[tokio::test]
+async fn cancel_job_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/anything")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn cancel_job_with_viewer_returns_403() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/J-SSE")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn cancel_unknown_job_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/nope")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cancel_job_with_operator_marks_pending_cancelled_and_returns_204() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    // Job J-SSE was created in Running state. cancel_run only flips
+    // Pending. Set it to Pending so the cancel transition fires.
+    fx.state
+        .update_job_state(&JobId::from("J-SSE"), JobState::Pending)
+        .unwrap();
+
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/J-SSE")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let job = fx.state.get_job(&JobId::from("J-SSE")).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    let run = fx.state.get_run(&RunId::from("R-SSE")).unwrap().unwrap();
+    assert!(run.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn cancel_already_finished_run_returns_409() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    fx.state
+        .set_run_finished_at(&RunId::from("R-SSE"), "2026-05-16T23:59:59Z")
+        .unwrap();
+
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/jobs/J-SSE")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let err: autobuilder_api::ApiError = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err.code, "conflict");
+}
+
 #[tokio::test]
 async fn error_body_carries_machine_readable_code() {
     let fx = build_fixture();

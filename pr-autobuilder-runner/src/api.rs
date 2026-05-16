@@ -63,7 +63,7 @@ pub struct AppState {
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
-        .route("/api/v1/jobs/:id", get(get_job))
+        .route("/api/v1/jobs/:id", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/:id/events", get(job_events_stream))
         .route("/api/v1/registries", get(list_registries))
         .route("/api/v1/audit", get(audit_tail))
@@ -125,6 +125,9 @@ impl From<Error> for ApiErr {
             }
             Error::Unauthorized { message } => ApiErr::unauthorized(message),
             Error::Forbidden { message } => ApiErr::forbidden(message),
+            Error::Conflict { message } => {
+                ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, message)
+            }
             Error::ConfigInvalid { message } => ApiErr::bad_request(message),
             Error::NotImplemented => ApiErr::new(
                 StatusCode::NOT_IMPLEMENTED,
@@ -234,6 +237,30 @@ async fn get_job(
         .map_err(ApiErr::from)?
         .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
     Ok(Json(job))
+}
+
+/// DELETE /api/v1/jobs/{id} -- cancel the job's parent run.
+///
+/// Per OpenAPI, {id} is a JobId. Semantically the operation cancels
+/// the dispatched unit (the Run) that contains this job. Returns
+/// 204 on success, 404 if the job is unknown, 409 if the run is
+/// already finished.
+async fn cancel_job(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Operator)?;
+    let job_id = autobuilder_api::JobId::from(id.as_str());
+    let job = app
+        .store
+        .get_job(&job_id)
+        .map_err(ApiErr::from)?
+        .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
+    app.scheduler
+        .cancel_run(&job.run_id)
+        .map_err(ApiErr::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn submit_job(

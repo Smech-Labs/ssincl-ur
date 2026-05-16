@@ -49,6 +49,9 @@ pub enum Error {
     #[error("forbidden: {message}")]
     Forbidden { message: String },
 
+    #[error("conflict: {message}")]
+    Conflict { message: String },
+
     #[error("worker spawn: {message}")]
     WorkerSpawn { message: String },
 
