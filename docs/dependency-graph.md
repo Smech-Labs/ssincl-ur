@@ -26,6 +26,7 @@ Can all start on day one, in parallel.
 | `test-mutation` | cargo-mutants | S (2w) |
 | `test-coverage` | tarpaulin / cargo-llvm-cov | S (1w) |
 | `manifest-diff-ui` | TypeScript / Svelte/React/Vue | L (10w; frontend skill) |
+| `autobuilder-api` | -- | S (2w) |
 
 ### Tier 1 -- depend on Tier 0 only
 
@@ -68,7 +69,7 @@ Can all start on day one, in parallel.
 | `autobuilder-probe-*` (x11) | autobuilder-core, pkg-build, pkg-format |
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `upstream-watcher` | autobuilder-core (CLI) |
-| `pr-autobuilder-runner` | autobuilder-core, autobuilder-deps |
+| `pr-autobuilder-runner` | autobuilder-core, autobuilder-deps, autobuilder-api |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
 
@@ -183,7 +184,7 @@ Compressed from [`design/roadmap.md`](design/roadmap.md), filtered through this 
 | 22-34 | Tier 3 autobuilder: classify, license, patch, autobuilder-core, first 4 probes (autotools, cmake, meson, cargo), autobuilder-deps. |
 | 34-40 | Tier 3-5 composition: compose-core, compose-fhs, compose-slice, triggers-core, triggers-runner. |
 | 40-43 | Bootstrap dash: no new components; uses what exists to build a self-hosting OS image. |
-| Months 11-16 | Repo + ops: repo-server, upstream-watcher, pr-autobuilder-runner, manifest-diff-ui, signing-farm-controller. |
+| Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, pr-autobuilder-runner, manifest-diff-ui, signing-farm-controller. |
 | Months 12+ | Remaining composition (oci, disk), remaining 7 probes, submission-ui, removal-workflow. |
 
 ## Delegation guide
