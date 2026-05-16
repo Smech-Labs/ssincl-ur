@@ -28,6 +28,37 @@ pub struct OverridesToml {
     /// apply to this source tree).
     pub probe_args: BTreeMap<String, Vec<String>>,
     pub classify: ClassifyOverrides,
+    /// `[build_deps]` table -- urlinux package names the runner
+    /// installs in the sandbox rootfs before this recipe's probes
+    /// run. Authoritative for build ordering and (via `needed`) for
+    /// Requires emission on produced manifests. autobuilder-core
+    /// itself does not consume these; `autobuilder-deps` and the
+    /// runner do. Parsed here so the schema lives in one place.
+    pub build_deps: BuildDepsOverrides,
+    /// `[stage]` table -- optional pin into the bootstrap chain.
+    /// Stage strings are stored verbatim; semantic decoding is
+    /// `autobuilder-deps`' job (it owns the `Stage` enum).
+    pub stage: StageOverrides,
+}
+
+/// `[build_deps]` shape. Two lists of urlinux package names: `needed`
+/// (install at build time, also surfaces as Requires on the produced
+/// manifests) and `host_only` (install at build time but never
+/// becomes a Requires -- canonical example is autoreconf-generation
+/// tools regenerating configure ahead of the build phase).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildDepsOverrides {
+    pub needed: Vec<String>,
+    pub host_only: Vec<String>,
+}
+
+/// `[stage]` shape. Either bound may be absent; consumers default
+/// `min` to the earliest stage and `max` to "native" per
+/// docs/design/recipes.md.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageOverrides {
+    pub min: Option<String>,
+    pub max: Option<String>,
 }
 
 /// Per-upstream package identity. Any field can be left out -- emit
@@ -56,6 +87,28 @@ struct RawOverridesToml {
     probe_args: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     classify: RawClassify,
+    #[serde(default)]
+    build_deps: RawBuildDeps,
+    #[serde(default)]
+    stage: RawStage,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawBuildDeps {
+    #[serde(default)]
+    needed: Vec<String>,
+    #[serde(default)]
+    host_only: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawStage {
+    #[serde(default)]
+    min: Option<String>,
+    #[serde(default)]
+    max: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -187,6 +240,20 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         probe_args.insert(probe, args);
     }
 
+    for n in raw.build_deps.needed.iter().chain(raw.build_deps.host_only.iter()) {
+        if n.is_empty() {
+            return Err(Error::OverridesBuildDepsNameEmpty);
+        }
+    }
+
+    for which in [&raw.stage.min, &raw.stage.max] {
+        if let Some(s) = which.as_deref() {
+            if s.is_empty() {
+                return Err(Error::OverridesStageValueEmpty);
+            }
+        }
+    }
+
     Ok(OverridesToml {
         package: PackageOverrides {
             name: raw.package.name,
@@ -199,6 +266,14 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         extra_env,
         probe_args,
         classify: ClassifyOverrides { prepend },
+        build_deps: BuildDepsOverrides {
+            needed: raw.build_deps.needed,
+            host_only: raw.build_deps.host_only,
+        },
+        stage: StageOverrides {
+            min: raw.stage.min,
+            max: raw.stage.max,
+        },
     })
 }
 
@@ -476,6 +551,120 @@ cmake = ["-DFOO=1", ""]
         let text = r#"
 [mystery]
 x = 1
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn build_deps_table_parses() {
+        let text = r#"
+[build_deps]
+needed = ["gcc", "binutils", "make"]
+host_only = ["autoconf"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.build_deps.needed, vec!["gcc", "binutils", "make"]);
+        assert_eq!(o.build_deps.host_only, vec!["autoconf"]);
+    }
+
+    #[test]
+    fn build_deps_partial_parses() {
+        let text = r#"
+[build_deps]
+needed = ["m4"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.build_deps.needed, vec!["m4"]);
+        assert!(o.build_deps.host_only.is_empty());
+    }
+
+    #[test]
+    fn build_deps_missing_defaults_empty() {
+        let o = parse_overrides_str("").unwrap();
+        assert!(o.build_deps.needed.is_empty());
+        assert!(o.build_deps.host_only.is_empty());
+    }
+
+    #[test]
+    fn build_deps_empty_name_rejected() {
+        let text = r#"
+[build_deps]
+needed = ["gcc", ""]
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesBuildDepsNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn build_deps_empty_host_only_name_rejected() {
+        let text = r#"
+[build_deps]
+host_only = [""]
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesBuildDepsNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn build_deps_unknown_key_rejected() {
+        let text = r#"
+[build_deps]
+optional = ["foo"]
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn stage_table_parses() {
+        let text = r#"
+[stage]
+min = "stage0"
+max = "stage2"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.stage.min.as_deref(), Some("stage0"));
+        assert_eq!(o.stage.max.as_deref(), Some("stage2"));
+    }
+
+    #[test]
+    fn stage_partial_parses() {
+        let text = r#"
+[stage]
+max = "native"
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.stage.min, None);
+        assert_eq!(o.stage.max.as_deref(), Some("native"));
+    }
+
+    #[test]
+    fn stage_missing_defaults_to_none() {
+        let o = parse_overrides_str("").unwrap();
+        assert_eq!(o.stage.min, None);
+        assert_eq!(o.stage.max, None);
+    }
+
+    #[test]
+    fn stage_empty_string_rejected() {
+        let text = r#"
+[stage]
+min = ""
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesStageValueEmpty)
+        ));
+    }
+
+    #[test]
+    fn stage_unknown_key_rejected() {
+        let text = r#"
+[stage]
+preferred = "stage1"
 "#;
         assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
     }
