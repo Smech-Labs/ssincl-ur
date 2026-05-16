@@ -59,6 +59,7 @@ Can all start on day one, in parallel.
 | `autobuilder-core` | pkg-format, pkg-build, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch |
 | `compose-core` | pkg-format, pkg-payload, pkg-resolve, triggers-runner |
 | `repo-server` | pkg-format, pkg-tuf |
+| `catalog` | pkg-sign, pkg-tuf, pkg-format |
 
 ### Tier 4
 

@@ -215,7 +215,11 @@ Why detached Ed25519 and not TUF for the catalog itself:
 
 ## Validation rules
 
-The orchestrator runs all of these at load before any other work:
+Parsing and validation is implemented by the
+[`catalog`](../components/catalog.md) crate, a pure parser/validator
+that takes a checked-out catalog directory plus the owner key and
+returns a fully-validated `Catalog` value (or a typed error). The
+orchestrator runs all of these at load before any other work:
 
 - `schema` matches compiled-in expectation.
 - `catalog.toml.sig` verifies against compiled-in owner key.
@@ -229,7 +233,9 @@ The orchestrator runs all of these at load before any other work:
 - Every `arches` value is in the orchestrator's supported set
   (currently always `["x86_64"]`).
 - No two `[[recipe_registry]]` entries share `publishes_to`.
-- `revision` >= last-seen revision, if rollback protection is on.
+- `revision` >= last-seen revision, if rollback protection is on
+  (enforced by the orchestrator, not the `catalog` crate -- requires
+  per-host state).
 
 Any failure aborts startup; the orchestrator does not run with a
 partially-validated catalog.
