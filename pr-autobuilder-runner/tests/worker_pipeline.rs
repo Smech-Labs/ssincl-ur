@@ -11,8 +11,8 @@ use std::sync::Arc;
 use pr_autobuilder_runner::{
     ArtifactRef, BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobState, RecipeName,
     RegistryConfig, RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
-    StageRepoName, StateStore, Trigger, WorkerMode, data_blob_path, pkg_meta_path,
-    run_demo_worker,
+    StageRepoName, StateStore, Trigger, WorkerMode, data_blob_path, default_probes,
+    pkg_meta_path, run_demo_worker,
 };
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -518,6 +518,179 @@ fn demo_worker_real_pipeline_requires_signing_key() {
                  if message.contains("autobuilder-core pipeline requires one")),
         "{err:?}"
     );
+}
+
+#[test]
+fn default_probes_contains_autotools() {
+    let probes = default_probes();
+    let names: Vec<String> = probes.iter().map(|p| p.name().to_string()).collect();
+    assert!(
+        names.iter().any(|n| n == "autotools"),
+        "default_probes() should include autotools, got: {names:?}"
+    );
+}
+
+/// End-to-end: real pipeline + autotools probe wired, but the recipe
+/// tarball has no buildable shape (no `configure`, no
+/// `configure.ac + Makefile.am`). pipeline::run returns zero
+/// manifests; the worker falls back to demo synthesis and the
+/// synthesised artefact is published to the stage repo.
+///
+/// This exercises the runner's real-pipeline call site through
+/// pipeline::run end-to-end (fetch from the primed cache, unpack the
+/// tarball, run probe detection, see "no probe applies", return
+/// empty manifests). The wiring contract is: a primed-cache fetch
+/// works offline + autotools is iterated as a probe + the fall-
+/// through publishes via the demo synth path.
+#[test]
+fn demo_worker_real_pipeline_falls_through_when_no_probe_applies() {
+    use std::io::Write;
+    use tar::{Builder, Header};
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Build a tar.zst containing a single non-autotools file. The
+    // probe set (autotools) will not detect a buildable shape, so
+    // pipeline::run emits zero manifests.
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = Builder::new(&mut tar_bytes);
+        let body = b"hello\n";
+        let mut h = Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        builder
+            .append_data(&mut h, "nothing-1.0/README", body.as_slice())
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let archive = {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 0).unwrap();
+        encoder.write_all(&tar_bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(&archive);
+    let archive_sha = hex::encode(h.finalize());
+
+    // Recipe registry pointing at example.invalid with a sha that
+    // matches the planted cache entry. The URL parses as
+    // (name="nothing", version="1.0"), so identity resolution
+    // succeeds even with no [package] overrides.
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write(
+        &registry_path.join("registry.toml"),
+        &format!(
+            r#"[registry]
+name = "test"
+seed = "bootstrap-assets@stub"
+
+[[recipe]]
+name = "nothing"
+path = "recipes/nothing"
+version = "1.0"
+sha256 = "{archive_sha}"
+"#
+        ),
+    );
+    write(
+        &registry_path.join("recipes/nothing/sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/nothing-1.0.tar.gz"
+sha256 = "{archive_sha}"
+unpack_to = "."
+"#
+        ),
+    );
+    write(
+        &registry_path.join("recipes/nothing/overrides.toml"),
+        r#"[build_deps]
+needed = []
+"#,
+    );
+
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+
+    // Prime the autobuilder-core fetch cache so pipeline::run
+    // doesn't try to hit the network.
+    let cache_root = state_dir.join("cache");
+    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha);
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, &archive).unwrap();
+
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
+        worker_run_pipeline: true,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some("55".repeat(32)),
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    seed_run_and_job(&state, "R1", "J1", "nothing");
+
+    run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path,
+    })
+    .expect("worker should fall through to demo synth and publish");
+
+    // Pipeline produced 0 manifests; the demo synth path published
+    // its synthesised "urlinux-demo-build:nothing/1.0\n" artefact.
+    let payload = b"urlinux-demo-build:nothing/1.0\n";
+    let mut h = Sha256::new();
+    h.update(payload);
+    let payload_sha = hex::encode(h.finalize());
+    let data = data_blob_path(&stage_repo_root, &payload_sha);
+    assert!(
+        data.exists(),
+        "demo-synth fall-through data blob missing at {data:?}"
+    );
+    assert_eq!(fs::read(&data).unwrap(), payload);
+
+    let artifact = ArtifactRef {
+        name: "nothing".into(),
+        subpkg: "main".into(),
+        version: "1.0".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        sha256: payload_sha.clone(),
+    };
+    let meta_path = pkg_meta_path(&stage_repo_root, &artifact);
+    assert!(meta_path.exists(), "pkg-meta missing at {meta_path:?}");
+    let manifest = pkg_format::parse(&fs::read(&meta_path).unwrap()).unwrap();
+    assert_eq!(manifest.package.name, "nothing");
+    assert_eq!(manifest.package.version, "1.0");
+    let pubkey =
+        pkg_sign::decode_pubkey(&manifest.signature.public_key).unwrap();
+    let sig = pkg_sign::Signature::from_hex(&manifest.signature.value).unwrap();
+    pkg_sign::verify(&pubkey, &manifest, &sig).expect("signature verifies");
 }
 
 #[test]

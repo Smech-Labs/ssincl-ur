@@ -19,18 +19,23 @@
 //!    to [`FilesystemPublisher`]; publish_layer writes
 //!    pkgs/<...>/pkg-meta + data/<sha> + rolls TUF forward.
 //!
+//! With `worker_run_pipeline = true`, the worker invokes
+//! [`autobuilder_core::pipeline::run`] with the
+//! [`default_probes`] set (autotools today; the remaining ten
+//! probes join the list as they ramp up). The pipeline runs the
+//! whole fetch + unpack + patches + dispatch + build + classify +
+//! license + manifest emit + signing chain internally; the runner
+//! converts each emitted (manifest, payload) pair into a
+//! `PublishItem` and hands them to the
+//! [`FilesystemPublisher`]. If no probe applies, the worker falls
+//! back to the synthesise path documented above.
+//!
 //! What's left for the full real pipeline (each a follow-up chunk):
 //!
-//! - Sources fetch via `sources.toml` URLs (HTTP + sha256 verify +
-//!   archive extract). Today the payload is synthesised.
-//! - `pkg-sandbox` setup + `autobuilder-core` phase runner
-//!   invocation. Today the build doesn't actually run.
-//! - Real reproducibility gate (build twice + byte-compare). Today
-//!   the gate compares two synthesise() calls.
-//! - `autobuilder-classify` subpackages + `autobuilder-license`
-//!   discovery. Today subpkg=main, license="0BSD".
-//! - `[[files]]` entries from a real install tree. Today there are
-//!   none.
+//! - Wire the remaining ten probes into [`default_probes`].
+//! - Real reproducibility gate (build twice + byte-compare). The
+//!   v0 gate around the synthesise path is a placeholder; the real
+//!   pipeline path doesn't gate yet.
 //!
 //! [`worker`]: crate::main
 //! [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
@@ -326,7 +331,7 @@ fn run_real_pipeline(
         work_root,
         cache_root,
     };
-    let probes: Vec<Box<dyn autobuilder_core::Probe>> = Vec::new();
+    let probes = default_probes();
 
     let result =
         autobuilder_core::run(&recipe.tree, &probes, &config, Some(&privkey))?;
@@ -373,6 +378,21 @@ fn run_real_pipeline(
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
     Ok(count)
+}
+
+/// The probe set the runner hands to
+/// [`autobuilder_core::pipeline::run`] when `worker_run_pipeline` is
+/// enabled. Each probe constructor returns a value; the runner boxes
+/// it at composition time.
+///
+/// v0 set: autotools only. Additional probes (cmake, meson, cargo,
+/// go, setuptools, pep517, npm, yarn, maven, gradle) join here as
+/// they ramp up. autobuilder-core's overlap check (`Error::
+/// ProbeOverlap`) catches any cross-probe `owned_files()` collision
+/// at run time, so adding a new probe to this list is safe even if a
+/// specific upstream happens to look detectable to two probes.
+pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
+    vec![Box::new(autobuilder_probe_autotools::probe())]
 }
 
 fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {

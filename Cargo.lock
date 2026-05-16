@@ -1796,6 +1796,7 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-deps",
  "autobuilder-patch",
+ "autobuilder-probe-autotools",
  "axum",
  "ed25519-dalek",
  "hex",
