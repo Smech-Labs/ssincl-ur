@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         "version" | "-V" | "--version" => print_version(),
         "check-config" => check_config(&args),
         "serve" => serve_stub(),
-        "worker" => worker_stub(),
+        "worker" => worker(&args),
         "" => {
             eprintln!(
                 "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|version>"
@@ -82,10 +82,39 @@ fn serve(args: &[String]) -> Result<(), Error> {
     daemon.run()
 }
 
-fn worker_stub() -> Result<(), Error> {
-    eprintln!(
-        "pr-autobuilder-runner: 'worker' is not implemented in the scaffold. \
-         See docs/components/pr-autobuilder-runner.md for the implementation plan."
-    );
-    Err(Error::NotImplemented)
+/// `worker --job <id>` subcommand body.
+///
+/// v0: a real but minimal worker. Parses --job and (optionally)
+/// --state-dir, logs the parameters to stdout (captured by the
+/// supervising harness into the per-job log file), and exits 0.
+/// The full build pipeline (sources fetch, sandbox, autobuilder-
+/// core invocation, reproducibility gate, signing, publishing)
+/// lands in a follow-up chunk.
+fn worker(args: &[String]) -> Result<(), Error> {
+    let job_id = parse_flag(args, "--job").ok_or_else(|| Error::ConfigInvalid {
+        message: "worker requires --job <id>".into(),
+    })?;
+    let state_dir = parse_flag(args, "--state-dir").map(PathBuf::from);
+
+    println!("pr-autobuilder-runner worker: job_id={job_id}");
+    if let Some(sd) = state_dir.as_ref() {
+        println!("pr-autobuilder-runner worker: state_dir={}", sd.display());
+    }
+    println!("pr-autobuilder-runner worker: build pipeline not yet wired; exiting Ok.");
+    Ok(())
+}
+
+/// Parse a `--flag <value>` or `--flag=<value>` argument from a
+/// subcommand's argv (skips the program name + subcommand).
+fn parse_flag(args: &[String], flag: &str) -> Option<String> {
+    let mut it = args.iter().skip(2);
+    while let Some(a) = it.next() {
+        if a == flag {
+            return it.next().cloned();
+        }
+        if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
+            return Some(rest.to_string());
+        }
+    }
+    None
 }

@@ -1,118 +1,106 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 82
+progress_pct = 88
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (latest): FilesystemPublisher landed.
+2026-05-16 (latest): SubprocessWorkerHarness landed.
 
-Fifth concrete trait impl. Five of six trait slots have real impls:
-StateStore (SqliteStateStore), Scheduler (LocalScheduler),
-TokenVerifier (PasetoTokenVerifier), SigningService
-(HotSigningService), StageRepoPublisher (FilesystemPublisher).
-Only WorkerHarness remains a NoopWorkerHarness stub.
+Sixth concrete trait impl. All six trait slots now have real
+implementations: StateStore (SqliteStateStore), Scheduler
+(LocalScheduler), WorkerHarness (SubprocessWorkerHarness),
+StageRepoPublisher (FilesystemPublisher), TokenVerifier
+(PasetoTokenVerifier), SigningService (HotSigningService). The
+NoopWorkerHarness stub stays for dev/test use.
 
-FilesystemPublisher (src/publisher_fs.rs):
+SubprocessWorkerHarness (src/worker_subprocess.rs):
 
-  - Writes the stage-repo on-disk layout from
-    docs/design/stage-repo.md: pkgs/<name>/<subpkg>/<ver>/<rel>/
-    <arch>/pkg-meta (name-addressed), data/<sha[:2]>/<sha[2:4]>/
-    <sha> (content-addressed), runs/<run-id>/manifest.toml.
-    metadata/ (TUF) deferred.
-  - Atomic per-file writes: open <path>.tmp.<pid>, write, fsync,
-    rename. Crashes between fsync and rename leave an orphan tmp
-    file (daemon cold-start cleanup will sweep these in a future
-    chunk).
-  - Pre-pass validates: payload sha256 must match
-    artifact.sha256; existing pkg-meta at the target path must
-    byte-match the new manifest. Any failure rejects the whole
-    layer; no partial writes (test pinned).
-  - Two-stage write: data blobs first (content-addressed,
-    idempotent; sha collision check fires if existing bytes
-    hash to a different sha), then pkg-meta manifests (idempotent
-    for byte-identical content thanks to the pre-pass).
-  - run_record serialised to TOML at runs/<run-id>/manifest.toml
-    via the same atomic-write helper.
-  - One global Mutex<()> serialises every disk-touching method
-    across all repos. Adequate for single-machine v0.
+  - spawn() forks a subprocess; stdout + stderr captured to
+    <state_dir>/logs/<job-id>.log (combined). spawn returns a
+    WorkerHandle with the real PID and tracks the Child in an
+    internal Mutex<HashMap<JobId, Child>>.
+  - wait() polls try_wait with a 50ms sleep between polls, holding
+    the harness mutex only for the duration of try_wait so cancel
+    can preempt at any point.
+  - cancel() does Child::kill() (SIGKILL on Unix) then reaps
+    Child::wait() synchronously so a follow-up wait() finds nothing.
+    cancel on an unknown job is a silent Ok (matches the
+    NoopWorkerHarness contract).
+  - translate_exit() handles signal termination via
+    std::os::unix::process::ExitStatusExt::signal() ->
+    WorkerExit::Killed { signal }.
 
-Trait signature change: StageRepoPublisher::publish_layer now
-takes `&[PublishItem]` instead of `&[ArtifactRef]`. PublishItem
-carries the actual bytes: { manifest_bytes, payload_bytes,
-artifact }. The publisher trusts manifest_bytes as
-already-signed (signing happens in the worker pipeline); the
-sha256 in `artifact` is verified against the payload bytes at
-publish-time.
+Two constructors:
 
-Public surface additions:
+  - new(exe, state_dir): production. Spawns `<exe> worker --job
+    <id>` per job. The runner binary is the same one that runs
+    `serve` -- a single binary serves both subcommands.
+  - with_command_builder(closure, state_dir): tests inject any
+    Command-building closure. Tests use /bin/true, /bin/false,
+    /bin/sleep, /bin/echo, /bin/sh.
 
-  - PublishItem { manifest_bytes, payload_bytes, artifact }.
-  - FilesystemPublisher { new(roots),
-    from_stage_repo_configs(&[StageRepoConfig]) }.
+main.rs `worker` subcommand body (v0, minimal):
 
-NOT wired into Daemon yet. The natural consumer is a real
-WorkerHarness that produces manifest + payload outputs the
-publisher can consume; until that lands, the publisher is
-exercised only via tests.
+  - Parses --job <id> and optional --state-dir <path> (both
+    positional and =-form supported via parse_flag helper).
+  - Logs the parameters to stdout (captured by the harness into
+    the per-job log file).
+  - Exits 0.
+  - Full build pipeline (sources fetch + sandbox + autobuilder-
+    core invocation + reproducibility gate + signing +
+    publishing) is the natural next chunk.
 
-Deferred follow-ups, named here:
-
-  - pkg-tuf integration: targets / snapshot / timestamp roll-
-    forward; timestamp.json swap becomes the visible per-layer
-    commit point.
-  - Per-repo locking (currently one global Mutex).
-  - Cold-start cleanup: sweep orphan .tmp.<pid> files at daemon
-    boot.
-  - Daemon wiring once a WorkerHarness produces real outputs.
+NOT wired into Daemon. Daemon::from_config still constructs
+NoopWorkerHarness; swapping to SubprocessWorkerHarness is a
+one-line change that lands alongside the full build pipeline so
+the daemon doesn't try to spawn real workers until they
+actually build.
 
 Test additions:
 
-  - tests/publisher_fs.rs (13 cases, new file):
-      - sample_payload_sha_constant_is_correct (pins the
-        precomputed fixture sha).
-      - publish_layer_writes_data_and_pkg_meta (happy path;
-        verifies both addresses).
-      - publish_layer_unknown_stage_repo_errors -> StageRepoUnknown.
-      - publish_layer_empty_returns_noop.
-      - payload_sha_mismatch_errors -> Publish error with
-        "sha mismatch" message.
-      - republish_same_content_is_idempotent.
-      - republish_different_manifest_at_same_path_is_rejected
-        (PublishOutcome::Rejected; original preserved).
-      - rejected_layer_does_not_partially_apply (pre-pass catches
-        collision before any writes; good item in the same layer
-        is NOT written).
-      - from_stage_repo_configs_builds_publisher.
-      - data_blob_dedup_across_subpkgs_with_same_payload (one
-        blob, two pkg-metas).
-      - write_run_record_persists_toml_under_runs.
-      - write_run_record_unknown_stage_repo_errors.
-      - no_tmp_files_remain_after_successful_publish (atomicity).
+  - tests/worker_subprocess.rs (12 cases, new file):
+      - spawn_true_returns_ok.
+      - spawn_false_returns_failed (any non-zero exit_code).
+      - cancel_kills_long_running_subprocess (spawns /bin/sleep
+        60, cancels, observes the wait()-already-reaped error
+        path within a 5s budget).
+      - cancel_unknown_job_is_noop_ok.
+      - wait_unknown_job_errors -> WorkerSpawn.
+      - spawn_unknown_exe_errors -> WorkerSpawn.
+      - log_file_captures_stdout (echo).
+      - log_file_captures_stderr (sh -c '... 1>&2').
+      - multiple_spawns_track_each_independently (distinct PIDs).
+      - harness_is_send_and_sync (compile-time check) + usable
+        through Arc<dyn WorkerHarness>.
+      - log_path_for_uses_state_dir_subpath.
+      - worker_subcommand_runs_against_current_exe: end-to-end
+        through the actual runner binary in worker mode. The v0
+        body logs and exits 0; the supervisor captures the log
+        and observes the Ok exit. Skipped gracefully if the
+        binary isn't co-located with the test (rare).
 
-  - tests/smoke.rs: StubPublisher's publish_layer signature
-    updated to take &[PublishItem].
+Test totals: lib (13) + smoke (13) + state_sqlite (38) + scheduler
+(11) + executor (9) + auth_paseto (18) + api (26) + signing_hot
+(15) + event_bus (7) + publisher_fs (13) + worker_subprocess (12)
+= 175 cases.
 
-Test totals: lib (13) + smoke (13) + state_sqlite (38) +
-scheduler (11) + executor (9) + auth_paseto (18) + api (26) +
-signing_hot (15) + event_bus (7) + publisher_fs (13) = 163 cases.
+Progress 82% -> 88%. Phase still implementing, but every trait
+slot now has a real impl. The orchestrator is end-to-end real
+modulo the worker subcommand body's minimal v0 stub.
 
-Progress 76% -> 82%. Phase still implementing. Only
-WorkerHarness remains stubbed; everything else has a real
-implementation. The orchestrator can dispatch + execute + sign
-+ publish artifacts end-to-end as soon as a real worker exists.
+Remaining implementing-phase chunks (revisable):
 
-Remaining implementing-phase chunks:
-
-  - Real WorkerHarness subprocess management (medium-large).
-    Touches main.rs's `worker` subcommand body + autobuilder-
-    core invocation. The only path to actually building real
-    packages.
+  - Full worker build pipeline: sources fetch + sandbox via
+    pkg-sandbox + autobuilder-core invocation + reproducibility
+    gate + signing via SigningService + publishing via
+    FilesystemPublisher. Medium-large; the natural next vertical.
   - pkg-tuf metadata roll-forward in FilesystemPublisher.
   - GET /api/v1/jobs/{id}/log + a LogEvent producer.
   - POST /api/v1/registries/{name}/refresh.
   - Daemon UDS bind migration.
-  - Daemon wiring of FilesystemPublisher once the worker
-    produces real outputs.
+  - Daemon wiring: swap NoopWorkerHarness for
+    SubprocessWorkerHarness in from_config (alongside the real
+    worker pipeline).
 """
 
 [blockers]
