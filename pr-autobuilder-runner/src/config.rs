@@ -5,6 +5,36 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
+/// Which [`WorkerHarness`] backing the daemon should construct at
+/// startup.
+///
+/// - `Noop`: [`NoopWorkerHarness`]. Returns Ok immediately; useful
+///   for dev mode (you can drive the orchestrator end-to-end without
+///   real builds) and for tests.
+/// - `Subprocess`: [`SubprocessWorkerHarness`] spawning the daemon's
+///   own binary in `worker --job <id>` mode. Production-shaped, but
+///   the worker subcommand body itself is still a v0 stub until the
+///   full build pipeline lands.
+///
+/// [`WorkerHarness`]: crate::worker::WorkerHarness
+/// [`NoopWorkerHarness`]: crate::worker::NoopWorkerHarness
+/// [`SubprocessWorkerHarness`]: crate::worker_subprocess::SubprocessWorkerHarness
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkerMode {
+    Noop,
+    Subprocess,
+}
+
+impl Default for WorkerMode {
+    /// Default to Noop until the full worker build pipeline lands.
+    /// Once subprocess workers can actually build packages, this
+    /// flips to Subprocess.
+    fn default() -> Self {
+        WorkerMode::Noop
+    }
+}
+
 /// Top-level daemon configuration, loaded from TOML at startup.
 ///
 /// Field shapes are stable as part of the operator-facing surface;
@@ -24,6 +54,12 @@ pub struct Config {
     /// Hex-encoded PASETO v4 public verification key. The matching
     /// secret stays offline; the daemon only verifies tokens.
     pub auth_verify_key_hex: String,
+    /// Which [`WorkerHarness`] the daemon constructs. See
+    /// [`WorkerMode`] for the trade-offs.
+    ///
+    /// [`WorkerHarness`]: crate::worker::WorkerHarness
+    #[serde(default)]
+    pub worker_mode: WorkerMode,
     /// One entry per recipe registry the daemon knows about.
     #[serde(default)]
     pub registries: Vec<RegistryConfig>,

@@ -44,7 +44,7 @@ mod worker_subprocess;
 pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
-pub use config::{Config, RegistryConfig, StageRepoConfig, load_config};
+pub use config::{Config, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use daemon::Daemon;
 pub use error::Error;
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};

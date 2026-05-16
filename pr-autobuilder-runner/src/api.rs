@@ -65,9 +65,13 @@ pub struct AppState {
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
-        .route("/api/v1/jobs/:id", get(get_job).delete(cancel_job))
-        .route("/api/v1/jobs/:id/events", get(job_events_stream))
+        .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
+        .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/registries", get(list_registries))
+        .route(
+            "/api/v1/registries/{name}/refresh",
+            axum::routing::post(refresh_registry),
+        )
         .route("/api/v1/audit", get(audit_tail))
         .with_state(state)
 }
@@ -385,6 +389,39 @@ async fn job_events_stream(
 fn make_sse_event(cursor: i64, event: &autobuilder_api::JobEvent) -> Event {
     let json = serde_json::to_string(event).unwrap_or_else(|_| String::from("{}"));
     Event::default().id(cursor.to_string()).data(json)
+}
+
+/// POST /api/v1/registries/{name}/refresh -- re-validate a registry
+/// from disk. v0 has no in-memory cache to invalidate; this endpoint
+/// is effectively a `is the registry still parseable?` health check.
+/// Returns 202 Accepted on success.
+///
+/// role = Operator. Token must scope to the named registry.
+async fn refresh_registry(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+
+    let cfg = app
+        .registries
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::NOT_FOUND,
+                ERR_NOT_FOUND,
+                format!("registry {name}"),
+            )
+        })?;
+
+    // autobuilder_deps::load parses registry.toml + every recipe's
+    // sources.toml and cross-checks; an error here means the on-disk
+    // registry is malformed.
+    autobuilder_deps::load(&cfg.local_path).map_err(|e| Error::Deps(e))?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn list_registries(

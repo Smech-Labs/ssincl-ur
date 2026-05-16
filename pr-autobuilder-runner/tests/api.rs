@@ -730,6 +730,62 @@ async fn cancel_already_finished_run_returns_409() {
     assert_eq!(err.code, "conflict");
 }
 
+// -- POST /registries/{name}/refresh -------------------------------
+
+#[tokio::test]
+async fn refresh_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/registries/test/refresh")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refresh_with_viewer_returns_403() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/registries/test/refresh")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn refresh_unknown_registry_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/registries/ghost/refresh")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn refresh_with_operator_returns_202() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/registries/test/refresh")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
 #[tokio::test]
 async fn error_body_carries_machine_readable_code() {
     let fx = build_fixture();

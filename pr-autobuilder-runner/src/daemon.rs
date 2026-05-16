@@ -1,15 +1,16 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
+use crate::config::WorkerMode;
 use crate::event_bus::EventBus;
 use crate::executor::LayerExecutor;
 use crate::scheduler_local::LocalScheduler;
 use crate::state_sqlite::SqliteStateStore;
-use crate::worker::NoopWorkerHarness;
+use crate::worker::{NoopWorkerHarness, WorkerHarness};
+use crate::worker_subprocess::SubprocessWorkerHarness;
 use crate::{Config, Error, Scheduler, StateStore, TokenVerifier};
 
 /// Top-level daemon handle. Owns every component the API server
@@ -65,11 +66,16 @@ impl Daemon {
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
         let bus = Arc::new(EventBus::default());
-        let executor = Arc::new(LayerExecutor::new(
-            store.clone(),
-            Arc::new(NoopWorkerHarness),
-            bus.clone(),
-        ));
+        let harness: Arc<dyn WorkerHarness> = match config.worker_mode {
+            WorkerMode::Noop => Arc::new(NoopWorkerHarness),
+            WorkerMode::Subprocess => {
+                let exe = std::env::current_exe().map_err(|e| Error::ConfigInvalid {
+                    message: format!("current_exe: {e}"),
+                })?;
+                Arc::new(SubprocessWorkerHarness::new(exe, config.state_dir.clone()))
+            }
+        };
+        let executor = Arc::new(LayerExecutor::new(store.clone(), harness, bus.clone()));
 
         let app_state = AppState {
             store,
@@ -106,28 +112,46 @@ impl Daemon {
 
     /// Async variant of [`Daemon::run`]. Useful for callers that
     /// already have a runtime (the test suite does).
+    ///
+    /// Binds a Unix domain socket at `config.socket_path` per
+    /// `docs/design/autobuilder-pipeline.md` ("Unix domain socket
+    /// only in v0"). If the path already exists -- typically because
+    /// a prior daemon crashed before unlinking -- it is removed
+    /// before bind. The socket is unlinked on graceful shutdown.
     pub async fn run_async(self) -> Result<(), Error> {
-        // v0 bind: 127.0.0.1:0 -- ephemeral port; the config's
-        // socket_path is reserved for the eventual UDS migration. Real
-        // operators should bind through a reverse proxy until the UDS
-        // path lands.
-        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
-        let listener = TcpListener::bind(addr).await.map_err(|e| Error::State {
-            message: format!("bind {addr}: {e}"),
+        let socket_path = self.config.socket_path.clone();
+        if let Some(parent) = socket_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::State {
+                message: format!("mkdir {}: {e}", parent.display()),
+            })?;
+        }
+        // Best-effort cleanup of a stale socket from a previous run.
+        // Ignore failures here; if the path is e.g. a regular file
+        // (not a socket), the bind below will surface the error.
+        let _ = std::fs::remove_file(&socket_path);
+
+        let listener = UnixListener::bind(&socket_path).map_err(|e| Error::State {
+            message: format!("bind UDS {}: {e}", socket_path.display()),
         })?;
-        let bound = listener.local_addr().map_err(|e| Error::State {
-            message: format!("local_addr: {e}"),
-        })?;
-        eprintln!("pr-autobuilder-runner: serving on http://{bound}");
+        eprintln!(
+            "pr-autobuilder-runner: serving on unix:{}",
+            socket_path.display()
+        );
 
         let router = routes(self.app_state);
-        axum::serve(listener, router)
+        let serve_result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
             .await
             .map_err(|e| Error::State {
                 message: format!("serve: {e}"),
-            })?;
-        Ok(())
+            });
+
+        // Always try to unlink the socket on the way out so a clean
+        // restart doesn't see a stale file. The cleanup at startup
+        // catches the crashed-daemon case; this catches the graceful
+        // case.
+        let _ = std::fs::remove_file(&socket_path);
+        serve_result
     }
 }
 
