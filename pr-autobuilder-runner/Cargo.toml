@@ -12,6 +12,8 @@ description = "The autobuilder pipeline's orchestrator daemon: DAG dispatch, wor
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
 autobuilder-deps = { path = "../autobuilder-deps" }
+autobuilder-core = { path = "../autobuilder-core" }
+ureq = { version = "2", default-features = false, features = ["tls", "native-tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -35,4 +37,7 @@ pkg-format = { path = "../pkg-format" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tar = { workspace = true }
+zstd = { workspace = true }
+autobuilder-patch = { path = "../autobuilder-patch" }
 

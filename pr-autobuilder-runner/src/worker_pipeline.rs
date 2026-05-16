@@ -103,6 +103,28 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         run.stage_repo.as_str()
     );
 
+    // Optionally HTTP-fetch the recipe's sources and unpack them
+    // into a working directory under <state_dir>/work/<job-id>/. The
+    // fetched tree isn't consumed yet (the build phase is a future
+    // chunk); turning this on is the on-ramp for that work. Demo
+    // tests leave worker_fetch_sources = false so fixture recipes
+    // with placeholder URLs don't try to hit the network.
+    if cfg.worker_fetch_sources {
+        let work_dir = cfg
+            .state_dir
+            .join("work")
+            .join(&args.job_id);
+        std::fs::create_dir_all(&work_dir).map_err(|e| Error::Publish {
+            message: format!("mkdir {}: {e}", work_dir.display()),
+        })?;
+        let fetched = crate::sources_fetch::fetch_all(&recipe_ref.tree, &work_dir)?;
+        eprintln!(
+            "worker: fetched {} source(s) into {}",
+            fetched.len(),
+            work_dir.display()
+        );
+    }
+
     // Find the stage repo config to pull its signing key.
     let stage_cfg = cfg
         .stage_repos

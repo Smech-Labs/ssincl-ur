@@ -299,6 +299,7 @@ fn sample_config() -> Config {
         state_dir: PathBuf::from("/var/lib/autobuilder"),
         max_parallel_builds: 2,
         worker_mode: pr_autobuilder_runner::WorkerMode::Noop,
+        worker_fetch_sources: false,
         auth_verify_key_hex: "00".repeat(32),
         registries: vec![RegistryConfig {
             name: "native".into(),

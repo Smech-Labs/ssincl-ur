@@ -4,99 +4,88 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, first step): pkg-format manifests +
-pkg-sign signing.
+2026-05-16 (cross-component, second step): HTTP sources fetch +
+sha256 verify + archive unpack.
 
-The first cross-component cut into the worker pipeline. The demo
-worker now emits a real pkg_format::Manifest signed via
-pkg_sign::sign instead of a hand-rolled TOML stub. Per-crate dep
-on pkg-format added.
+The runner-side fetch path is now real. A worker with
+`worker_fetch_sources = true` in its config will:
 
-What's real now:
-  - Manifest structure: pkg_format::Manifest with PackageHeader,
-    PayloadRef, Deps, MultiInstallable, Drops, License, files,
-    Signature. Round-trips via pkg_format::parse + pkg_format
-    ::canonical_bytes.
-  - Manifest signing: pkg_sign::sign(privkey, &manifest)
-    internally clears signature.value, computes canonical bytes,
-    signs Ed25519. The worker writes the resulting signature back
-    into manifest.signature.value before serialising.
-  - Tests verify the signature via pkg_sign::verify(pubkey,
-    &parsed, &sig) against the public key embedded in the
-    manifest's signature block.
+  1. HTTP GET each source URL via ureq (with 120s timeout + 4GiB
+     body cap).
+  2. SHA-256 verify each downloaded body against the recipe's
+     declared `sha256`.
+  3. Write to a content-addressed cache under
+     `<state_dir>/work/<job-id>/.fetched/<sha>`.
+  4. Unpack via `autobuilder_core::unpack` (which already covers
+     tar.gz/xz/bz2/zstd/zip via magic-byte format detection).
+  5. Leave the unpacked tree under
+     `<state_dir>/work/<job-id>/<unpack_to>`.
 
-What's still synthesised in the worker:
-  - Payload bytes (same "urlinux-demo-build:<name>/<ver>" stand-in
-    as before). Real sources fetch is the next chunk.
-  - Deps (empty -- no real build, no real Requires/Provides).
-  - Drops (empty).
-  - License (placeholder "0BSD"). Real license discovery via
-    autobuilder-license is a later chunk.
-  - Files (empty -- no real install tree).
+The fetched tree is NOT YET consumed by the rest of the worker
+pipeline -- the build phase that reads it is the next chunk
+(pkg-sandbox + autobuilder-core invocation). Today the flag is
+default-false in config so demo tests with fixture
+example.invalid URLs don't try to hit the network; production
+flips it true when there's a real build to feed.
 
-build_manifest_and_payload now REQUIRES the stage repo's
-signing_key_seed_hex to be set. Passing through the worker
-without a signing key returns Error::ConfigInvalid. Test fixtures
-default to a real key; one regression test pins the no-key
-rejection.
+Per-crate deps added:
+  - ureq 2 (HTTP client; native-tls feature for https).
+  - autobuilder-core (direct path dep -- it was already
+    transitively present via autobuilder-deps; promoting it to
+    a direct dep so UpstreamTree types and the `unpack` function
+    are addressable from runner code).
 
-This is the first chunk of cross-component work since the
-maintainer explicitly approved that lane. Touched crates beyond
-the runner: pkg-format (added as a path dep + consumed via parse
-+ canonical_bytes; first runner-side consumer of its full
-Manifest shape).
+Re-export surface additions:
+  - pr_autobuilder_runner::fetch_all
+  - pr_autobuilder_runner::FetchedSource
+  - pr_autobuilder_runner::verify_sha256
 
-Tests added/updated:
+Config additions:
+  - Config.worker_fetch_sources: bool, default false.
 
-  - tests/worker_pipeline.rs:
-      - demo_worker_publishes_pkg_format_manifest (rewritten from
-        the previous synthetic-TOML assertion): parses via
-        pkg_format::parse, checks every PackageHeader field,
-        payload sha + size + algorithm, signature verifies via
-        pkg_sign::verify against the embedded public key.
-      - demo_worker_rejects_missing_signing_key (new):
-        worker errors ConfigInvalid when stage_repo has no
-        signing_key_seed_hex.
-      - build_fixture defaults signing_key_seed_hex = Some
-        ("33" repeated 32 times) so the rest of the suite hits
-        the signed-manifest path by default.
+Test additions:
+  - src/sources_fetch.rs inline (3 cases): verify_sha256 accepts
+    correct hash; rejects wrong hash; case-insensitive on the
+    expected hex.
+  - tests/sources_fetch.rs (3 cases, new file):
+      - fetch_all_downloads_and_unpacks_tar_zst: synthesises a
+        tar.zst archive in memory, spins up a sync TCP listener
+        on a 127.0.0.1 ephemeral port that responds to one GET
+        with the archive bytes, runs fetch_all against a hand-
+        constructed UpstreamTree pointing at that URL, asserts
+        the unpacked file appears at <working>/greeting.txt with
+        the right content AND the .fetched/<sha> cache entry is
+        populated.
+      - fetch_all_rejects_sha256_mismatch: same server fixture,
+        but with a bogus declared sha; expects Error::Publish
+        with "sha256 mismatch" in the message.
+      - fetch_all_errors_on_unreachable_url: 127.0.0.1:1
+        (reserved port); expects Error::Publish with "HTTP GET"
+        in the message.
+  - Test fixtures across smoke / daemon_uds / worker_pipeline
+    gained `worker_fetch_sources: false` in their Config
+    literals.
 
-  - src/worker_pipeline.rs inline tests:
-      - build_is_deterministic (canonical_bytes + Ed25519 are
-        deterministic; two builds yield identical bytes).
-      - build_differs_across_recipes.
-      - build_rejects_missing_signing_key -> ConfigInvalid.
-      - build_rejects_bad_seed_hex -> ConfigInvalid.
-      - manifest_parses_via_pkg_format (every PackageHeader
-        field + payload algorithm; files empty).
-      - manifest_signature_verifies (pkg_sign::verify).
-
-Remaining for implementing -> mvp (in rough order):
-
-  - Sources fetch via sources.toml URLs (HTTP + sha256 verify +
-    archive extract). Touches: new HTTP dep, archive deps. The
-    payload becomes a real tarball; manifest.payload.* numbers
-    come from the fetched bytes.
-  - pkg-sandbox setup for the build root. Touches: pkg-sandbox,
-    pkg-resolve (closure), compose-fhs (buildroot materialise).
-  - autobuilder-core phase runner invocation. Touches:
-    autobuilder-core, all probes.
-  - Real reproducibility gate (two builds, byte-compare via the
-    existing publisher path-immutability invariant).
-  - autobuilder-classify subpackages + autobuilder-license
-    discovery. Touches: autobuilder-classify, autobuilder-license.
-  - [[files]] entries from real install tree.
-  - Flip WorkerMode default to Subprocess.
-
-Each is a focused cross-component chunk landing behind the same
-shape as today's worker_pipeline.rs::build_manifest_and_payload.
-The signing path is now in place and stays put.
+The HTTP path is now end-to-end tested via the tiny sync TCP
+server. Adequate for v0 confidence; future work can add a
+larger fixture matrix (multiple sources, redirects, etc.) once
+real recipes drive the matrix.
 
 Test totals after this chunk:
-  worker_pipeline: 8 integration cases + 7 inline = 15 (was 7).
+  worker_pipeline: 8 integration + 7 inline.
+  sources_fetch: 3 integration + 3 inline.
   Other suites unchanged.
-  Approx 230 total across the crate.
+  Approx 240 total across the crate.
 cargo build --workspace clean.
+
+Cross-component touch this chunk: autobuilder-core (consumed
+via UpstreamTree types + `unpack` function; first runner-side
+consumer of those exports).
+
+Progress stays at 99% -- the build pipeline gate hasn't moved
+yet, but its inputs (sources on disk) are now real. Next
+chunk: pkg-sandbox setup + autobuilder-core phase runner
+invocation against the fetched tree.
 """
 
 [blockers]

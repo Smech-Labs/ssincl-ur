@@ -88,6 +88,7 @@ fn build_fixture() -> Fixture {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -224,6 +225,7 @@ fn demo_worker_rejects_missing_signing_key() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -360,6 +362,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
