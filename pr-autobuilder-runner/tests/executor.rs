@@ -402,6 +402,77 @@ fn execute_unknown_run_errors() {
 }
 
 #[test]
+fn executor_skips_jobs_cancelled_before_execute() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Release);
+
+    // Mark m4 Cancelled out-of-band before execution starts. The
+    // executor's Pending -> Running transition on m4 must be refused
+    // by the state machine; m4 stays Cancelled and the worker is
+    // never invoked. Other recipes run normally (cancelled != failed,
+    // so release-mode abort does not trigger).
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let m4_id = jobs
+        .iter()
+        .find(|j| j.recipe.as_str() == "m4")
+        .map(|j| j.id.clone())
+        .unwrap();
+    fx.state
+        .update_job_state(&m4_id, JobState::Cancelled)
+        .unwrap();
+
+    let exec = LayerExecutor::new(
+        fx.state.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+    );
+    exec.execute_run(&run_id).expect("execute");
+
+    let final_jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let by_recipe: HashMap<&str, JobState> = final_jobs
+        .iter()
+        .map(|j| (j.recipe.as_str(), j.state))
+        .collect();
+    assert_eq!(by_recipe.get("m4"), Some(&JobState::Cancelled));
+    assert_eq!(by_recipe.get("make"), Some(&JobState::Succeeded));
+    assert_eq!(by_recipe.get("perl"), Some(&JobState::Succeeded));
+    assert_eq!(by_recipe.get("bash"), Some(&JobState::Succeeded));
+
+    // m4's StateChange event log shows the Pending -> Cancelled
+    // transition only (no spurious Pending -> Running emitted by
+    // the executor on the refused transition).
+    let events = fx.state.list_events(&m4_id, None, 100).unwrap();
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|(_, e)| match e {
+            pr_autobuilder_runner::JobEvent::StateChange { .. } => "state-change",
+            _ => "other",
+        })
+        .collect();
+    // The out-of-band update_job_state call did not emit an event
+    // (that's a state store concern, not a transition emitter), so
+    // m4's event log should be empty modulo any state-change emitted
+    // by the executor. The executor's refused transition must NOT
+    // emit one.
+    assert_eq!(
+        kinds.len(),
+        0,
+        "no events expected on m4; got {kinds:?}"
+    );
+}
+
+#[test]
 fn execute_run_persists_finished_at_after_completion() {
     let fx = build_fixture();
     let run_id = dispatch(&fx, BuildMode::Release);

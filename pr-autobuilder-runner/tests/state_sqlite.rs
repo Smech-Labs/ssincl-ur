@@ -663,3 +663,99 @@ fn list_events_unknown_job_returns_empty() {
         .unwrap();
     assert!(out.is_empty());
 }
+
+// -- State machine on update_job_state -----------------------------
+
+fn make_job_in_state(store: &SqliteStateStore, job_id: &str, state: JobState) {
+    let run = sample_run("R-SM");
+    // Idempotent: create once, ignore SQLite conflict on re-creation
+    // (tests are independent so this is the simplest pattern).
+    let _ = store.create_run(&run);
+    let job = sample_job(job_id, "R-SM", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+    if state != JobState::Pending {
+        let _ = store.update_job_state(&JobId::from(job_id), state).unwrap();
+    }
+}
+
+#[test]
+fn update_job_state_pending_to_running_returns_true() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Pending);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Running)
+        .unwrap();
+    assert!(changed);
+    let got = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+    assert_eq!(got.state, JobState::Running);
+}
+
+#[test]
+fn update_job_state_running_to_pending_allowed() {
+    // The state machine only blocks transitions out of terminal
+    // states. Running -> Pending is semantically unusual but
+    // permitted; tests rely on it for reset-between-cases patterns.
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Running);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Pending)
+        .unwrap();
+    assert!(changed);
+    assert_eq!(
+        store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
+        JobState::Pending
+    );
+}
+
+#[test]
+fn update_job_state_refuses_from_cancelled() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Cancelled);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Running)
+        .unwrap();
+    assert!(!changed, "Cancelled is terminal; transition must be refused");
+    assert_eq!(
+        store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
+        JobState::Cancelled
+    );
+}
+
+#[test]
+fn update_job_state_refuses_from_succeeded() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Succeeded);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Running)
+        .unwrap();
+    assert!(!changed);
+}
+
+#[test]
+fn update_job_state_refuses_from_failed() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Failed);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Pending)
+        .unwrap();
+    assert!(!changed);
+}
+
+#[test]
+fn update_job_state_refuses_from_skipped() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Skipped);
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Running)
+        .unwrap();
+    assert!(!changed);
+}
+
+#[test]
+fn update_job_state_unknown_job_still_errors_not_found() {
+    let store = open_in_mem();
+    let err = store
+        .update_job_state(&JobId::from("ghost"), JobState::Running)
+        .expect_err("not found");
+    assert!(matches!(err, Error::JobNotFound(s) if s == "ghost"));
+}

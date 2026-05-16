@@ -147,7 +147,7 @@ impl StateStore for StubState {
         &self,
         _: &JobId,
         _: pr_autobuilder_runner::JobState,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         Err(Error::NotImplemented)
     }
     fn append_event(

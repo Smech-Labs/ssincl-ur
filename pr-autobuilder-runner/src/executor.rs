@@ -84,12 +84,20 @@ impl LayerExecutor {
         for layer in 0..=max_layer {
             for job in jobs.iter().filter(|j| j.layer == layer) {
                 if aborted {
-                    self.transition(&job.id, JobState::Pending, JobState::Skipped)?;
-                    summary.recipes_skip += 1;
+                    if self.transition(&job.id, JobState::Pending, JobState::Skipped)? {
+                        summary.recipes_skip += 1;
+                    }
                     continue;
                 }
 
-                self.transition(&job.id, JobState::Pending, JobState::Running)?;
+                // Pending -> Running. Refused transitions mean the job
+                // was cancelled out-of-band (e.g., via DELETE /jobs/
+                // {id} between dispatch and execute). Skip silently;
+                // counters were already updated by the cancellation
+                // path.
+                if !self.transition(&job.id, JobState::Pending, JobState::Running)? {
+                    continue;
+                }
 
                 let handle = self.harness.spawn(&job.id)?;
                 let exit = self.harness.wait(handle)?;
@@ -122,15 +130,21 @@ impl LayerExecutor {
         Ok(())
     }
 
-    fn transition(&self, id: &JobId, from: JobState, to: JobState) -> Result<(), Error> {
-        self.state.update_job_state(id, to)?;
-        let event = JobEvent::StateChange {
-            ts: now_rfc3339(),
-            from,
-            to,
-        };
-        self.state.append_event(id, &event)?;
-        Ok(())
+    /// Returns true if the transition was applied (state changed),
+    /// false if the job was already in a terminal state (refused).
+    /// The StateChange event is appended only on a successful
+    /// transition.
+    fn transition(&self, id: &JobId, from: JobState, to: JobState) -> Result<bool, Error> {
+        let changed = self.state.update_job_state(id, to)?;
+        if changed {
+            let event = JobEvent::StateChange {
+                ts: now_rfc3339(),
+                from,
+                to,
+            };
+            self.state.append_event(id, &event)?;
+        }
+        Ok(changed)
     }
 }
 

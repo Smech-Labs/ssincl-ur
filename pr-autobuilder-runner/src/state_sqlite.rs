@@ -368,16 +368,30 @@ impl StateStore for SqliteStateStore {
         Ok(())
     }
 
-    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<(), Error> {
+    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
         let conn = self.lock_conn()?;
         let n = conn.execute(
-            "UPDATE jobs SET state = ?1 WHERE id = ?2",
+            "UPDATE jobs SET state = ?1
+             WHERE id = ?2
+               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
             params![job_state_str(new), id.as_str()],
         )?;
-        if n == 0 {
-            return Err(Error::JobNotFound(id.as_str().to_string()));
+        if n == 1 {
+            return Ok(true);
         }
-        Ok(())
+        // Rowcount 0: either the job is in a terminal state, or it
+        // doesn't exist at all. Distinguish via a follow-up SELECT.
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM jobs WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match exists {
+            Some(_) => Ok(false),
+            None => Err(Error::JobNotFound(id.as_str().to_string())),
+        }
     }
 
     fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<(), Error> {

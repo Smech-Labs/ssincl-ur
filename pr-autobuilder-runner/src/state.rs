@@ -41,7 +41,11 @@ pub struct RunRecord {
 pub trait StateStore: Send + Sync {
     fn create_run(&self, run: &Run) -> Result<(), Error>;
     fn create_job(&self, job: &Job) -> Result<(), Error>;
-    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<(), Error>;
+    /// Transition a job to a new state. Refuses transitions out of
+    /// terminal states (Succeeded, Failed, Cancelled, Skipped) and
+    /// returns `Ok(false)`; a successful transition returns
+    /// `Ok(true)`. Unknown job ids return [`Error::JobNotFound`].
+    fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error>;
     fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<(), Error>;
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error>;
     fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
