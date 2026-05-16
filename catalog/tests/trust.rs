@@ -38,6 +38,33 @@ fn missing_trust_root_file_rejected() {
 }
 
 #[test]
+fn unreadable_trust_root_surfaces_as_io_not_missing() {
+    // Pairs with `missing_trust_root_file_rejected` to constrain the
+    // match guard `e.kind() == io::ErrorKind::NotFound` against the
+    // mutant that rewrites it to `true` (which would collapse every
+    // IO failure into TrustRootMissing).
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { geteuid() } == 0 {
+        eprintln!("skip: running as root would bypass the unreadable-file check");
+        return;
+    }
+    let fx = Fixture::build();
+    let p = fx.root().join("trust/stage-bootstrap.root.json");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("expected IO error");
+    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+    assert!(
+        matches!(err, Error::Io(_)),
+        "expected Error::Io for unreadable trust root, got {err:?}"
+    );
+}
+
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
+
+#[test]
 fn invalid_trust_root_json_rejected() {
     let mut fx = Fixture::build();
     let garbage = b"\xff\xfe\x00not json at all";

@@ -71,3 +71,30 @@ fn load_with_unrelated_owner_key_fails_sig() {
     let err = catalog::load(fx.root(), &other_pk, 1).expect_err("unrelated key");
     assert!(matches!(err, Error::SignatureUntrusted), "{err:?}");
 }
+
+#[test]
+fn unreadable_signature_file_surfaces_as_io_not_missing() {
+    // Pairs with `missing_signature_file` to constrain the match
+    // guard `e.kind() == io::ErrorKind::NotFound` against the mutant
+    // that turns it into `true` (which would collapse every IO
+    // failure into SignatureMissing).
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { geteuid() } == 0 {
+        eprintln!("skip: running as root would bypass the unreadable-file check");
+        return;
+    }
+    let fx = Fixture::build();
+    let sig = fx.sig_path();
+    fs::set_permissions(&sig, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("expected IO error");
+    let _ = fs::set_permissions(&sig, fs::Permissions::from_mode(0o600));
+    assert!(
+        matches!(err, Error::Io(_)),
+        "expected Error::Io for unreadable sig, got {err:?}"
+    );
+}
+
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
