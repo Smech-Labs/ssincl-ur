@@ -1,82 +1,142 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 96
+progress_pct = 98
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (latest): GET /api/v1/jobs/{id}/log landed.
+2026-05-16 (closing two-chunk): live-tail /log + TUF metadata
+roll-forward in FilesystemPublisher.
 
-The /log endpoint serves a Server-Sent Events replay of a job's
-captured stdout+stderr log file. v0 is replay-only -- read what
-is currently on disk, stream the lines once, close the
-connection. Live-tail (file-growth polling or notify-based
-watching) lands as a follow-up.
+#3 live-tail /log (api.rs):
 
-worker_subprocess.rs: log_path_for_job(state_dir, job_id) is
-extracted as a public free function so both
-SubprocessWorkerHarness (writer) and the api.rs /log handler
-(reader) construct the same path:
-<state_dir>/logs/<job-id>.log.
+  The /log endpoint that landed last chunk was replay-only; this
+  chunk adds live tail. After streaming the replay snapshot, a
+  background task polls the on-disk log file every 200ms; when
+  the file grows, the new bytes are split into complete (newline-
+  terminated) lines and pushed onto a tokio mpsc channel; the
+  SSE stream chains replay + ReceiverStream from that channel.
 
-AppState gained `state_dir: PathBuf`. Daemon::from_config
-threads config.state_dir.clone() in; tests/api.rs's
-build_fixture exposes the state_dir on the Fixture struct so
-tests can write log files at the right path.
+  Live-tail buffer rules: partial bytes (no trailing \\n) stay in
+  the buffer until the next poll; replay still emits trailing
+  partials as before. A consumer may receive an event at offset
+  N from replay (partial), then a more-complete event at the
+  same offset N from live-tail; consumer contract is "dedup by
+  id, take latest."
 
-Endpoint: GET /api/v1/jobs/{id}/log
-  role = Viewer.
-  Query params (both optional):
-    after: u64 byte-offset cursor; lines whose start offset
-           is <= `after` are skipped (exclusive resume).
-    limit: max lines to emit (default 10000, capped 100000).
-  Responses:
-    401 (no auth), 404 (unknown job), 500 (file read error),
-    200 (stream).
-  Each event: id = byte offset of line start; data = line
-  bytes (utf8-lossy String, trailing \\n stripped). The id
-  doubles as the resume cursor.
+  Extracted next_complete_lines(buf, start_offset) -> (Vec<(u64,
+  String)>, usize) for unit testing. HTTP-layer live-tail testing
+  is awkward with tower::ServiceExt::oneshot (stream never
+  terminates); the polling loop's correctness is exercised
+  through the unit tests + the existing replay HTTP tests cover
+  the chain plumbing.
 
-Missing log file (worker not yet started, or wiped) -> 200
-with an empty event stream rather than 404 or 500; matches
-the design's "stream is always available, just sometimes
-empty" shape.
+  Cargo.toml: tokio gains "fs" feature for tokio::fs::read.
 
-Test additions (tests/api.rs +8 cases):
-  - job_log_without_auth_returns_401
-  - job_log_unknown_job_returns_404
-  - job_log_empty_when_no_file_yet (200 + 0 data lines)
-  - job_log_content_type_is_event_stream
-  - job_log_streams_lines_with_byte_offset_cursors
-    (pinned offsets: 0, 9, 18 for a 3-line file)
-  - job_log_filters_by_after_cursor (?after=0 skips first
-    line; exclusive resume)
-  - job_log_respects_limit (10 lines on disk; limit=3 yields
-    3 events)
-  - job_log_trailing_partial_line_is_emitted (last line
-    without trailing newline still emitted)
+  Inline tests (#[cfg(test)] mod tests in api.rs, 5 cases):
+    - next_complete_lines_empty_buf
+    - next_complete_lines_no_newline (partial line does not emit)
+    - next_complete_lines_one_complete_line (cursor at start_offset,
+      consumed=line.len())
+    - next_complete_lines_multiple_with_trailing_partial (two
+      lines emitted, partial "ccc" stays in buffer, consumed=5)
+    - next_complete_lines_starts_at_arbitrary_offset
+    - next_complete_lines_handles_invalid_utf8_via_lossy
 
-Test totals: lib (16) + smoke (13) + state_sqlite (38) +
-scheduler (11) + executor (9) + auth_paseto (18) + api (38) +
-signing_hot (15) + event_bus (7) + publisher_fs (13) +
-worker_subprocess (12) + daemon_uds (3) + worker_pipeline (6)
-= 199 cases. cargo build --workspace clean.
+#2 TUF metadata roll-forward in FilesystemPublisher
+(src/publisher_fs.rs):
 
-Progress 94% -> 96%. Every endpoint named in
-docs/design/autobuilder-pipeline.md's design table is now
-wired and tested. Phase still implementing only because the
-full real worker pipeline (sources, sandbox, autobuilder-core,
-real repro gate, real signing) is the remaining major piece.
+  FilesystemPublisher gained an optional per-stage-repo TUF
+  signer (Arc<pkg_tuf::Signer>). When configured, publish_layer
+  rolls targets.json + snapshot.json + timestamp.json forward
+  after writing pkg-meta files. timestamp.json swap is the
+  visible per-layer commit point.
+
+  New constructor method:
+    FilesystemPublisher::with_tuf_signer(stage_repo_name, signer)
+
+  roll_tuf_metadata() reads each role's existing file (or
+  initializes empty at version 1), bumps version, updates the
+  body, signs via pkg_tuf::Signer::sign_role, atomically writes
+  via the same tmp + rename helper used for data + pkg-meta.
+
+  Targets: TargetFile entry per published artifact keyed by
+  `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`, with
+  length + sha256.
+  Snapshot.meta["targets.json"]: pins new Targets version +
+  length + sha256.
+  Timestamp.meta["snapshot.json"]: pins new Snapshot version +
+  length + sha256.
+
+  Per-crate deps added:
+    pkg-tuf = { path = "../pkg-tuf" }
+    pkg-sign = { path = "../pkg-sign" }
+  Both at workspace MVP level; this is pkg-tuf's first real
+  consumer per its STATUS.toml note "api_stable flip pending
+  real consumer feedback".
+
+  Single-key v0: the same Signer signs targets + snapshot +
+  timestamp. Real production needs a Root that enrolls multiple
+  role-specific keys + offline root key. The publisher's
+  surface stays put when that lands; only the construction
+  flow changes.
+
+  Expires field: hardcoded to 2099-01-01T00:00:00Z for v0.
+  Per docs/design/stage-repo.md, real production wants
+  timestamp.json TTL = 1 hour with automated rotation; a
+  follow-up.
+
+  root.json deferred. Producers writing TUF metadata without a
+  root.json are non-spec but readable by consumers that already
+  hold the trust root out of band. The bootstrap-root-from-
+  signer step lands when key custody design lands.
+
+  Backward compat: publishers without a TUF signer behave
+  exactly as before -- no metadata/ directory created;
+  existing tests pass unchanged.
+
+  Integration test additions (tests/publisher_fs.rs, 6 cases):
+    - publish_layer_without_tuf_signer_does_not_write_metadata
+    - publish_layer_with_tuf_signer_writes_three_role_files
+    - tuf_targets_contains_pkgs_path_with_sha256
+    - tuf_versions_increment_across_publishes (version 2 after
+      two publishes; targets contains both artifacts; snapshot +
+      timestamp version 2; snapshot.meta points at targets v2;
+      timestamp.meta points at snapshot v2)
+    - tuf_snapshot_pins_targets_hash (snapshot's sha256 of
+      targets.json matches recomputed sha)
+    - tuf_signatures_verify_with_pkg_tuf_root: build a Root
+      that enrolls the test signer for targets/snapshot/
+      timestamp; call pkg_tuf::verify_role on each published
+      envelope; each returns 1 valid signature meeting
+      threshold 1. End-to-end signature verification.
+
+Test totals (approximate after these two chunks, calculated
+from prior 199 + 5 inline live-tail + 6 publisher TUF):
+  approx 210 cases across 13 binaries.
+cargo build --workspace clean.
+
+Progress 96% -> 98%.
+
+The publisher now produces TUF-verifiable stage repos when
+configured with a signer. The /log endpoint streams new bytes
+as they arrive at the log file. Both close-outs are
+self-contained and don't change the public trait surface;
+follow-ups (root.json bootstrap, file-watching for /log
+instead of polling, daemon-side signer construction from
+config) drop in without API shape changes.
 
 Remaining implementing-phase chunks:
 
-  - Full real worker pipeline -- replaces the demo
-    synthesize_artifact in worker_pipeline.rs. Cross-component
-    into pkg-sandbox, autobuilder-core, pkg-format,
-    autobuilder-classify, autobuilder-license. Largest
-    remaining piece.
-  - pkg-tuf metadata roll-forward in FilesystemPublisher.
-  - Live-tail of the /log endpoint (file polling).
-  - When the full pipeline is real, flip WorkerMode default
+  - Full real worker pipeline: sources fetch, pkg-sandbox setup,
+    autobuilder-core invocation, real reproducibility gate,
+    classify, license discovery, real pkg-format manifest, real
+    SigningService signing. Cross-component into pkg-sandbox /
+    autobuilder-core / pkg-format / autobuilder-classify /
+    autobuilder-license. Largest remaining piece.
+  - root.json bootstrap + signer config wiring for production
+    daemons.
+  - File-watch-based live tail for /log (instead of polling).
+  - When the full worker pipeline lands, flip WorkerMode default
     to Subprocess.
 """
 

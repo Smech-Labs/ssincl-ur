@@ -21,12 +21,14 @@ ulid = "1"
 time = { version = "0.3", default-features = false, features = ["std", "formatting"] }
 rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
 hex = { workspace = true }
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 tower = "0.5"
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
+pkg-tuf = { path = "../pkg-tuf" }
+pkg-sign = { path = "../pkg-sign" }
 
 [dev-dependencies]
 tempfile = "3"

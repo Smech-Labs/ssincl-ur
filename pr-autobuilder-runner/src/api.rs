@@ -404,10 +404,9 @@ struct LogQuery {
     limit: Option<usize>,
 }
 
-/// SSE replay of a job's captured stdout+stderr log file. v0 is
-/// replay-only -- read what's currently on disk and stream the
-/// lines once; the connection closes when the file is exhausted.
-/// Live-tail (file-growth polling) lands as a follow-up.
+/// SSE stream of a job's captured stdout+stderr log file: replay
+/// snapshot at connect time, then live-tail any bytes that arrive
+/// after via a 200ms file-growth poll.
 ///
 /// Each emitted SSE event:
 ///
@@ -415,6 +414,12 @@ struct LogQuery {
 ///   clients can resume with `?after=<id>`).
 /// - data: the line bytes as a UTF-8-lossy String, with any trailing
 ///   `\n` stripped.
+///
+/// Replay-side emits trailing partial bytes (the worker may have
+/// died mid-line); the live-tail buffer holds partial bytes until a
+/// `\n` arrives. A consumer that sees an event at offset N from
+/// replay may later see a complete-line event at the same offset N
+/// from live-tail; the contract is "dedup by id, take latest."
 async fn job_log_stream(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -468,8 +473,140 @@ async fn job_log_stream(
         }
     }
 
-    let stream = tokio_stream::iter(events.into_iter().map(Ok::<_, Infallible>));
-    Ok(Sse::new(stream))
+    let replay_stream = tokio_stream::iter(events.into_iter().map(Ok::<_, Infallible>));
+
+    // Live tail: poll the file at LIVE_TAIL_POLL_INTERVAL, emit
+    // complete (newline-terminated) lines starting from where the
+    // replay snapshot ended.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    let live_path = path.clone();
+    let live_offset = bytes.len() as u64;
+    tokio::spawn(async move {
+        live_tail_task(live_path, live_offset, tx).await;
+    });
+    let live_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+
+    let merged = replay_stream.chain(live_stream);
+    Ok(Sse::new(merged))
+}
+
+const LIVE_TAIL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Background task: poll a log file for new bytes and send a
+/// complete-line SSE event per `\n`-terminated line. Partial bytes
+/// (no trailing newline yet) stay in the buffer until the next
+/// poll. Exits when the receiver is dropped (client disconnect).
+async fn live_tail_task(
+    path: std::path::PathBuf,
+    mut offset: u64,
+    tx: tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
+) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut interval = tokio::time::interval(LIVE_TAIL_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let file_bytes = match tokio::fs::read(&path).await {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        let absorbed = (offset as usize).saturating_add(buf.len());
+        if file_bytes.len() <= absorbed {
+            continue;
+        }
+        buf.extend_from_slice(&file_bytes[absorbed..]);
+
+        let (emitted, consumed) = next_complete_lines(&buf, offset);
+        if consumed == 0 {
+            continue;
+        }
+        for (cursor, text) in emitted {
+            let ev = Event::default().id(cursor.to_string()).data(text);
+            if tx.send(Ok(ev)).await.is_err() {
+                return; // client disconnected
+            }
+        }
+        buf.drain(..consumed);
+        offset += consumed as u64;
+    }
+}
+
+/// Walk `buf` (bytes starting at `start_offset` in the log file),
+/// yielding `(cursor, text)` for each newline-terminated line.
+/// Returns the emitted pairs and the number of buffer bytes
+/// consumed (always newline-aligned). Bytes after the final `\n`
+/// stay in the buffer for the next call. Extracted for testability.
+fn next_complete_lines(buf: &[u8], start_offset: u64) -> (Vec<(u64, String)>, usize) {
+    let mut out = Vec::new();
+    let mut consumed = 0;
+    let mut line_start = 0;
+    for i in 0..buf.len() {
+        if buf[i] == b'\n' {
+            let line_bytes = &buf[line_start..i]; // exclude \n
+            let line_offset = start_offset + line_start as u64;
+            let text = String::from_utf8_lossy(line_bytes).into_owned();
+            out.push((line_offset, text));
+            line_start = i + 1;
+            consumed = i + 1;
+        }
+    }
+    (out, consumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_complete_lines_empty_buf() {
+        let (events, consumed) = next_complete_lines(&[], 0);
+        assert!(events.is_empty());
+        assert_eq!(consumed, 0);
+    }
+
+    #[test]
+    fn next_complete_lines_no_newline() {
+        let (events, consumed) = next_complete_lines(b"partial-no-newline", 0);
+        assert!(events.is_empty(), "partial line must not emit");
+        assert_eq!(consumed, 0);
+    }
+
+    #[test]
+    fn next_complete_lines_one_complete_line() {
+        let (events, consumed) = next_complete_lines(b"hello\n", 100);
+        assert_eq!(events, vec![(100u64, "hello".to_string())]);
+        assert_eq!(consumed, 6);
+    }
+
+    #[test]
+    fn next_complete_lines_multiple_with_trailing_partial() {
+        let (events, consumed) = next_complete_lines(b"a\nbb\nccc", 50);
+        assert_eq!(
+            events,
+            vec![(50u64, "a".to_string()), (52u64, "bb".to_string())]
+        );
+        // "a\n" (2) + "bb\n" (3) = 5 bytes consumed; "ccc" remains.
+        assert_eq!(consumed, 5);
+    }
+
+    #[test]
+    fn next_complete_lines_starts_at_arbitrary_offset() {
+        let (events, _) = next_complete_lines(b"x\ny\n", 1000);
+        assert_eq!(events[0].0, 1000);
+        assert_eq!(events[1].0, 1002);
+    }
+
+    #[test]
+    fn next_complete_lines_handles_invalid_utf8_via_lossy() {
+        // 0xFF is not valid UTF-8; lossy conversion replaces it.
+        let buf = [b'a', 0xFFu8, b'\n'];
+        let (events, consumed) = next_complete_lines(&buf, 0);
+        assert_eq!(consumed, 3);
+        assert_eq!(events.len(), 1);
+        // The replacement char (U+FFFD) is non-empty after the 'a'.
+        assert!(events[0].1.starts_with('a'));
+        assert!(events[0].1.len() > 1);
+    }
 }
 
 /// POST /api/v1/registries/{name}/refresh -- re-validate a registry

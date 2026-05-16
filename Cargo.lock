@@ -1706,6 +1706,8 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "http-body-util",
+ "pkg-sign",
+ "pkg-tuf",
  "rusqlite",
  "rusty_paseto",
  "serde",

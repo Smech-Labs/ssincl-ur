@@ -371,6 +371,184 @@ fn write_run_record_unknown_stage_repo_errors() {
     assert!(matches!(err, Error::StageRepoUnknown(_)), "{err:?}");
 }
 
+// -- TUF roll-forward ---------------------------------------------
+
+fn make_signer(seed: u8) -> pkg_tuf::Signer {
+    let priv_bytes = [seed; 32];
+    let privkey = pkg_sign::PrivateKey::from_bytes(priv_bytes);
+    pkg_tuf::Signer::new(privkey).expect("signer")
+}
+
+#[test]
+fn publish_layer_without_tuf_signer_does_not_write_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    // With no signer, no metadata directory.
+    assert!(!root.join("metadata").exists());
+}
+
+#[test]
+fn publish_layer_with_tuf_signer_writes_three_role_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest-v1")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let meta = root.join("metadata");
+    assert!(meta.join("targets.json").exists(), "targets missing");
+    assert!(meta.join("snapshot.json").exists(), "snapshot missing");
+    assert!(meta.join("timestamp.json").exists(), "timestamp missing");
+}
+
+#[test]
+fn tuf_targets_contains_pkgs_path_with_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    let manifest = b"manifest-v1";
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, manifest)],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    let key = "pkgs/m4/main/1.0/1/x86_64/pkg-meta";
+    let entry = signed.signed.targets.get(key).expect("target entry");
+    assert_eq!(entry.length, manifest.len() as u64);
+    assert!(entry.hashes.get("sha256").is_some());
+}
+
+#[test]
+fn tuf_versions_increment_across_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest-a")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("make", "main", "4.4.1", 1, b"manifest-b")],
+        &RunId::from("R2"),
+    )
+    .unwrap();
+
+    let targets_bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let targets: pkg_tuf::Signed<pkg_tuf::Targets> =
+        pkg_tuf::Signed::parse(&targets_bytes).unwrap();
+    assert_eq!(targets.signed.version, 2);
+    assert_eq!(targets.signed.targets.len(), 2);
+
+    let snap_bytes = fs::read(root.join("metadata/snapshot.json")).unwrap();
+    let snapshot: pkg_tuf::Signed<pkg_tuf::Snapshot> =
+        pkg_tuf::Signed::parse(&snap_bytes).unwrap();
+    assert_eq!(snapshot.signed.version, 2);
+    let m = snapshot.signed.meta.get("targets.json").expect("meta");
+    assert_eq!(m.version, 2);
+
+    let ts_bytes = fs::read(root.join("metadata/timestamp.json")).unwrap();
+    let timestamp: pkg_tuf::Signed<pkg_tuf::Timestamp> =
+        pkg_tuf::Signed::parse(&ts_bytes).unwrap();
+    assert_eq!(timestamp.signed.version, 2);
+    let m = timestamp.signed.meta.get("snapshot.json").expect("meta");
+    assert_eq!(m.version, 2);
+}
+
+#[test]
+fn tuf_snapshot_pins_targets_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let targets_bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let snapshot_bytes = fs::read(root.join("metadata/snapshot.json")).unwrap();
+    let snap: pkg_tuf::Signed<pkg_tuf::Snapshot> =
+        pkg_tuf::Signed::parse(&snapshot_bytes).unwrap();
+    let m = snap.signed.meta.get("targets.json").unwrap();
+
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(&targets_bytes);
+    let expected = hex::encode(h.finalize());
+
+    let claimed = m.hashes.as_ref().unwrap().get("sha256").unwrap();
+    assert_eq!(claimed, &expected);
+    assert_eq!(m.length, Some(targets_bytes.len() as u64));
+}
+
+#[test]
+fn tuf_signatures_verify_with_pkg_tuf_root() {
+    // Build a Root that declares the test signer's key as the
+    // signer for targets/snapshot/timestamp; verify_role on each
+    // published envelope returns 1 (one valid signature, meeting
+    // threshold 1).
+    let signer = make_signer(7);
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root_dir.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    let mut tuf_root = pkg_tuf::Root::new(1, "2099-01-01T00:00:00Z".to_string());
+    for role in [
+        pkg_tuf::RoleName::Targets,
+        pkg_tuf::RoleName::Snapshot,
+        pkg_tuf::RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut tuf_root, role, &signer).expect("enroll");
+    }
+
+    let targets_bytes = fs::read(root_dir.join("metadata/targets.json")).unwrap();
+    let snapshot_bytes = fs::read(root_dir.join("metadata/snapshot.json")).unwrap();
+    let timestamp_bytes = fs::read(root_dir.join("metadata/timestamp.json")).unwrap();
+
+    let signed_targets: pkg_tuf::Signed<pkg_tuf::Targets> =
+        pkg_tuf::Signed::parse(&targets_bytes).unwrap();
+    let signed_snapshot: pkg_tuf::Signed<pkg_tuf::Snapshot> =
+        pkg_tuf::Signed::parse(&snapshot_bytes).unwrap();
+    let signed_timestamp: pkg_tuf::Signed<pkg_tuf::Timestamp> =
+        pkg_tuf::Signed::parse(&timestamp_bytes).unwrap();
+
+    assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_targets).unwrap(), 1);
+    assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_snapshot).unwrap(), 1);
+    assert_eq!(pkg_tuf::verify_role(&tuf_root, &signed_timestamp).unwrap(), 1);
+}
+
 #[test]
 fn no_tmp_files_remain_after_successful_publish() {
     let dir = tempfile::tempdir().unwrap();

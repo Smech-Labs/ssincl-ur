@@ -44,9 +44,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
+use pkg_tuf::{MetaFile, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -57,6 +58,12 @@ use crate::state::RunRecord;
 /// Filesystem-backed stage-repo publisher.
 pub struct FilesystemPublisher {
     roots: BTreeMap<String, PathBuf>,
+    /// Optional per-stage-repo TUF signer. When present, publish_layer
+    /// rolls targets.json / snapshot.json / timestamp.json forward
+    /// after writing pkg-meta files; the timestamp.json swap is the
+    /// visible commit point. When absent, the on-disk layout is just
+    /// data + pkg-meta + runs (no TUF metadata).
+    tuf_signers: BTreeMap<String, Arc<pkg_tuf::Signer>>,
     /// One global lock serialises every disk-touching method across
     /// all repos. v0 acceptable; revisit when write contention shows
     /// up in real traffic.
@@ -80,8 +87,27 @@ impl FilesystemPublisher {
     pub fn new(roots: impl IntoIterator<Item = (String, PathBuf)>) -> Self {
         FilesystemPublisher {
             roots: roots.into_iter().collect(),
+            tuf_signers: BTreeMap::new(),
             write_lock: Mutex::new(()),
         }
+    }
+
+    /// Attach a TUF signer for a stage repo. publish_layer rolls
+    /// targets.json + snapshot.json + timestamp.json forward after
+    /// writing the layer's pkg-meta files. The signer signs all
+    /// three roles (single-key v0; multi-role keys land with proper
+    /// trust-root bootstrap).
+    ///
+    /// Multiple calls for the same stage repo replace the prior
+    /// signer.
+    pub fn with_tuf_signer(
+        mut self,
+        stage_repo_name: impl Into<String>,
+        signer: pkg_tuf::Signer,
+    ) -> Self {
+        self.tuf_signers
+            .insert(stage_repo_name.into(), Arc::new(signer));
+        self
     }
 
     /// Construct from the [`StageRepoConfig`] entries in a daemon
@@ -187,6 +213,12 @@ impl StageRepoPublisher for FilesystemPublisher {
             }
         }
 
+        // Pass 4 (optional): TUF metadata roll-forward. Visible
+        // commit point is timestamp.json swap.
+        if let Some(signer) = self.tuf_signers.get(stage_repo.as_str()) {
+            roll_tuf_metadata(root, signer.as_ref(), items)?;
+        }
+
         Ok(PublishOutcome::Committed {
             artefacts: items.len(),
         })
@@ -273,6 +305,159 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         message: format!("rename {} -> {}: {e}", tmp.display(), path.display()),
     })?;
     Ok(())
+}
+
+/// Roll the stage repo's TUF metadata forward to include any new
+/// pkg-meta files. Reads existing targets/snapshot/timestamp (or
+/// initialises empty ones), adds entries for each item in `items`,
+/// signs with `signer`, atomically writes:
+///
+///   metadata/targets.json    (version bumped)
+///   metadata/snapshot.json   (pins new targets version + hash)
+///   metadata/timestamp.json  (pins new snapshot version + hash)
+///
+/// The timestamp.json rename is the visible commit point: until it
+/// completes, consumers verifying through TUF still see the prior
+/// snapshot.
+fn roll_tuf_metadata(
+    root: &Path,
+    signer: &pkg_tuf::Signer,
+    items: &[PublishItem],
+) -> Result<(), Error> {
+    let meta_dir = root.join("metadata");
+    fs::create_dir_all(&meta_dir).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", meta_dir.display()),
+    })?;
+
+    let targets_path = meta_dir.join("targets.json");
+    let snapshot_path = meta_dir.join("snapshot.json");
+    let timestamp_path = meta_dir.join("timestamp.json");
+
+    // -- Targets ---------------------------------------------------
+    let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
+        Targets::new(v, far_future_expires())
+    })?;
+    targets.version = next_version(&targets_path)?;
+    targets.expires = far_future_expires();
+    for item in items {
+        let path_key = pkgs_target_key(&item.artifact);
+        let length = item.manifest_bytes.len() as u64;
+        let mut hashes = BTreeMap::new();
+        hashes.insert("sha256".to_string(), sha256_hex(&item.manifest_bytes));
+        targets
+            .targets
+            .insert(path_key, TargetFile { length, hashes });
+    }
+    let signed_targets = signer.sign_role(targets).map_err(tuf_err)?;
+    let targets_bytes = signed_targets.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&targets_path, &targets_bytes)?;
+
+    // -- Snapshot --------------------------------------------------
+    let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
+        Snapshot::new(v, far_future_expires())
+    })?;
+    snapshot.version = next_version(&snapshot_path)?;
+    snapshot.expires = far_future_expires();
+    let mut targets_hashes = BTreeMap::new();
+    targets_hashes.insert("sha256".to_string(), sha256_hex(&targets_bytes));
+    snapshot.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: signed_targets.signed.version,
+            length: Some(targets_bytes.len() as u64),
+            hashes: Some(targets_hashes),
+        },
+    );
+    let signed_snapshot = signer.sign_role(snapshot).map_err(tuf_err)?;
+    let snapshot_bytes = signed_snapshot.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&snapshot_path, &snapshot_bytes)?;
+
+    // -- Timestamp (visible commit point) --------------------------
+    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
+        Timestamp::new(v, far_future_expires())
+    })?;
+    timestamp.version = next_version(&timestamp_path)?;
+    timestamp.expires = far_future_expires();
+    let mut snapshot_hashes = BTreeMap::new();
+    snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
+    timestamp.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: signed_snapshot.signed.version,
+            length: Some(snapshot_bytes.len() as u64),
+            hashes: Some(snapshot_hashes),
+        },
+    );
+    let signed_timestamp = signer.sign_role(timestamp).map_err(tuf_err)?;
+    let timestamp_bytes = signed_timestamp.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&timestamp_path, &timestamp_bytes)?;
+
+    Ok(())
+}
+
+/// Read and parse the signed envelope at `path`, returning its body
+/// `T` for in-place mutation. If the file does not exist, returns
+/// `init(1)` -- a fresh role at version 1.
+fn read_signed_or_init<T>(path: &Path, init: impl Fn(u64) -> T) -> Result<T, Error>
+where
+    T: pkg_tuf::Role,
+{
+    if !path.exists() {
+        return Ok(init(1));
+    }
+    let bytes = fs::read(path).map_err(|e| Error::Publish {
+        message: format!("read {}: {e}", path.display()),
+    })?;
+    let signed: Signed<T> = Signed::parse(&bytes).map_err(tuf_err)?;
+    Ok(signed.signed)
+}
+
+/// Next monotonic version for a role's metadata file: previous + 1
+/// (or 1 if the file doesn't exist).
+fn next_version(path: &Path) -> Result<u64, Error> {
+    if !path.exists() {
+        return Ok(1);
+    }
+    // Re-read for the version only; the field is always at the
+    // body's top level. Parse as a tagged Value to avoid coupling
+    // to a specific role type here.
+    let bytes = fs::read(path).map_err(|e| Error::Publish {
+        message: format!("read {}: {e}", path.display()),
+    })?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Error::Publish {
+        message: format!("parse {}: {e}", path.display()),
+    })?;
+    let cur = v
+        .get("signed")
+        .and_then(|s| s.get("version"))
+        .and_then(|n| n.as_u64())
+        .ok_or_else(|| Error::Publish {
+            message: format!("no signed.version in {}", path.display()),
+        })?;
+    Ok(cur + 1)
+}
+
+/// TUF target keys are slash-delimited paths relative to the stage
+/// repo root, with no leading slash. The pkgs/.../pkg-meta layout
+/// maps directly.
+fn pkgs_target_key(a: &ArtifactRef) -> String {
+    format!(
+        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
+        a.name, a.subpkg, a.version, a.release, a.arch
+    )
+}
+
+/// Expires field for the v0 demo: 10 years in the future. Real
+/// production would rotate metadata far more aggressively (per
+/// docs/design/stage-repo.md: 1-hour timestamp.json TTL).
+fn far_future_expires() -> String {
+    "2099-01-01T00:00:00Z".to_string()
+}
+
+fn tuf_err(e: pkg_tuf::Error) -> Error {
+    Error::Publish {
+        message: format!("tuf: {e}"),
+    }
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
