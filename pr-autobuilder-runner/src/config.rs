@@ -60,15 +60,6 @@ pub struct Config {
     /// [`WorkerHarness`]: crate::worker::WorkerHarness
     #[serde(default)]
     pub worker_mode: WorkerMode,
-    /// Whether the worker subcommand should HTTP-fetch sources
-    /// from the recipe's `sources.toml` URLs before constructing
-    /// the manifest. Default `false`: skip fetch entirely (the
-    /// fetch step is wired but not on the demo's hot path, since
-    /// the synthesised payload doesn't consume fetched bytes
-    /// yet). Production runs that consume the build pipeline
-    /// flip this to `true`.
-    #[serde(default)]
-    pub worker_fetch_sources: bool,
     /// Whether the worker should invoke
     /// [`autobuilder_core::pipeline::run`] for real (fetch +
     /// unpack + patches + probes + build + classify + manifest

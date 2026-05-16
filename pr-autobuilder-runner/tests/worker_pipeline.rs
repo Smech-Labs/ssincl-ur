@@ -88,7 +88,6 @@ fn build_fixture() -> Fixture {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
@@ -226,7 +225,6 @@ fn demo_worker_rejects_missing_signing_key() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
@@ -364,7 +362,6 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
@@ -437,7 +434,6 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: true,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
@@ -486,7 +482,6 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: true,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
@@ -660,7 +655,6 @@ needed = []
         state_dir: state_dir.clone(),
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
-        worker_fetch_sources: false,
         worker_run_pipeline: true,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {

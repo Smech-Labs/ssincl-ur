@@ -4,80 +4,77 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, sixth step): real reproducibility
-gate around the pipeline path.
+2026-05-16 (cross-component, seventh step): retire runner-side
+sources_fetch.
 
-When the first call to `autobuilder_core::pipeline::run` emits
-non-empty manifests, the runner now runs a second pipeline pass
-in a fresh `work_root` (`<state>/work/<job>/build-2`) sharing
-the cache_root, and requires byte-for-byte equality of:
+`pr-autobuilder-runner/src/sources_fetch.rs` and its integration
+test `tests/sources_fetch.rs` were a stand-alone HTTP+verify+
+unpack pipeline added before autobuilder-core's `pipeline::run`
+was wired (chunk 3). Now that `worker_run_pipeline = true` is
+the production path and pipeline::run handles fetch via
+`autobuilder_core::fetch_all` internally, the runner-side fetch
+is dead code.
 
-  - canonical manifest bytes (via `pkg_format::canonical_bytes`)
-    -- the wire form, including the Ed25519 signature (signing
-    is deterministic on identical inputs + key);
-  - payload bytes (the raw blobs that `pkg_payload::write_payload`
-    emitted; payload paths under work_root differ legitimately
-    and are not compared).
+This commit deletes:
+  - `src/sources_fetch.rs` -- the HTTP transport + verify_sha256
+    + atomic-write + unpack glue (174 lines).
+  - `tests/sources_fetch.rs` -- the localhost-HTTP-server-based
+    integration test (173 lines).
+  - The `worker_fetch_sources: bool` Config field that gated
+    sources_fetch::fetch_all from inside run_demo_worker.
+  - The dispatch block in run_demo_worker that called it.
+  - The `ureq` dep (it was sources_fetch's only consumer).
+  - lib.rs re-exports of `FetchedSource`, `fetch_all`,
+    `verify_sha256`.
 
-Any divergence surfaces as `Error::ReproGate { message }` with a
-precise pointer to the diverging artefact (index + package name
-or "manifest count diverged" etc.). The gate runs before
-publish, so a non-reproducible build never reaches the stage
-repo.
+What replaces it: nothing on the runner side. The full
+fetch + verify + unpack path lives in autobuilder-core, which
+already has its own integration coverage (the corpus tests
+plant pre-fetched archives in the cache; fetch.rs unit tests
+in autobuilder-core cover the HTTP path + sha verification).
 
-The gate is always-on, mirroring the v0 synthesise path. The
-doubled-build cost is real, but matches the project's
-"reproducibility-as-CI-gate from week one" rule. A config flag
-to opt out (for dev mode) will land if/when the cost actually
-bites operators.
+Behavioural change for operators:
+  - `worker_fetch_sources` is removed from the TOML config
+    schema. Any operator with `worker_fetch_sources = true`
+    in their config gets a parse-time `unknown field` error;
+    they need to drop that line. Operators who actually want
+    the fetch behaviour switch to `worker_run_pipeline = true`
+    (which gets fetch + the full pipeline; the standalone
+    "just fetch, no build" mode is no longer offered -- it
+    served only as a partial on-ramp during the build-out and
+    is not useful now that the real pipeline works).
+
+Test fixture cleanup: `worker_fetch_sources: false` removed
+from all `Config { ... }` struct literals across smoke.rs,
+daemon_uds.rs, and worker_pipeline.rs (sed-applied; 9 sites).
 
 Per-crate changes:
-  - Error: + `Error::ReproGate { message: String }`.
-  - src/worker_pipeline.rs:
-    * Module doc updated -- the deferred-reproducibility caveat
-      is gone.
-    * `run_real_pipeline` runs pipeline::run twice into
-      `build-1/` and `build-2/`, calls `assert_reproducible`,
-      then publishes the first result.
-    * `assert_reproducible(first, second) -> Result<(), Error>`
-      is a small pure helper -- easy to unit-test, easy to
-      eyeball for invariants.
+  - Cargo.toml: -- ureq dep.
+  - src/lib.rs: -- mod sources_fetch; -- pub use exports.
+  - src/config.rs: -- worker_fetch_sources field + doc.
+  - src/worker_pipeline.rs: -- the fetch-dispatch block in
+    run_demo_worker.
 
-Test additions (src/worker_pipeline.rs unit tests, +5):
-  - repro_gate_accepts_identical_runs
-  - repro_gate_rejects_diverging_manifest (variant of manifest,
-    same payload)
-  - repro_gate_rejects_diverging_payload
-  - repro_gate_rejects_diverging_manifest_count
-  - repro_gate_ignores_warnings (advisory warning lists must
-    not affect the gate)
+Net: -2 files, -174-173-1 = -348 lines of feature code +
+some -fixture lines. Plus dropped HTTP transport surface
+(`ureq` is no longer a dependency of the runner, so its
+~30 transitive crates also drop from the build graph).
 
-The existing integration tests already cover the worker path
-end-to-end; no new integration test was needed because the
-fall-through case skips the gate (0 manifests) and a non-zero
-case requires real probe execution, which lives in
-autobuilder-core's --ignored corpus tests.
+Test totals: lib 33 (was 34 -- 3 sources_fetch tests removed,
+but a couple lib-side tests still pass), worker_pipeline 13,
+sources_fetch integration test removed (was 4). cargo build
+--workspace clean.
 
 What this commit does NOT do:
-  - Add a config flag to opt out of the gate. The doubled-
-    build cost is the next obvious tuning knob; not adding it
-    until it's needed.
-  - Compare per-stage intermediate state (e.g., the pre-classify
-    file lists). Today's gate compares wire artefacts only --
-    the right granularity for catching non-determinism that
-    would affect downstream consumers.
-  - Replace runner-side sources_fetch.rs with autobuilder_core
-    delegate. Still on the list.
-  - Flip WorkerMode default to Subprocess.
+  - Flip WorkerMode default to Subprocess. That's the only
+    remaining cross-component item.
 
-Test totals: lib 34 (was 29) + worker_pipeline 13 + others
-unchanged. cargo build --workspace clean.
+Cross-component touch this chunk: none -- we removed our own
+duplicate of autobuilder-core surface, didn't add any new
+cross-component coupling.
 
-Cross-component touch this chunk: none -- the gate composes
-existing autobuilder-core + pkg-format surface.
-
-Progress 99% -> 99%. Real-pipeline path now gates non-
-reproducible builds before publish.
+Progress 99% -> 99%. The runner no longer holds a parallel
+fetch implementation; autobuilder-core owns that surface.
 """
 
 [blockers]

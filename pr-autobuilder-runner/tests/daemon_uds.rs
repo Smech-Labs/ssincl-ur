@@ -21,7 +21,6 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         max_parallel_builds: 2,
         worker_mode: WorkerMode::Noop,
         auth_verify_key_hex: "ab".repeat(32),
-        worker_fetch_sources: false,
         worker_run_pipeline: false,
         registries: vec![RegistryConfig {
             name: "test".into(),
