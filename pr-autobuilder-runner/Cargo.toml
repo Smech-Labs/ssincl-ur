@@ -24,10 +24,11 @@ hex = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query"] }
 tower = "0.5"
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-ed25519-dalek = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 

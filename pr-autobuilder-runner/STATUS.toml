@@ -1,131 +1,90 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 55
+progress_pct = 60
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (late night): HTTP+JSON API server skeleton landed.
+2026-05-16 (later): HotSigningService landed.
 
-The daemon now listens. POST a JobSubmitRequest with an operator-role
-PASETO bearer, the run lands in SQLite, the LayerExecutor walks it on
-a spawn_blocking task against NoopWorkerHarness, and the API
-synchronously returns the Run. First time end-to-end is observable
-from outside the process.
+Fourth concrete trait impl. Live now: StateStore (SqliteStateStore),
+Scheduler (LocalScheduler), TokenVerifier (PasetoTokenVerifier),
+SigningService (HotSigningService); plus LayerExecutor and the
+HTTP+JSON API; plus NoopWorkerHarness as a useful stub. Remaining
+trait slots: WorkerHarness real subprocess management,
+StageRepoPublisher (pkg-tuf blocker).
 
-axum 0.7 + tokio multi-thread runtime, default-features=false on both
-to keep transitive build cost in check. Bind: 127.0.0.1:<ephemeral>
-in v0 (UDS migration deferred -- axum::serve takes a TCP listener;
-UDS needs hyper directly or a different serve helper).
+HotSigningService design:
 
-Endpoints implemented this session:
+  - Three optional [u8; 32] Ed25519 seeds, one per SigningKeyRole
+    (StageHot, ReleaseTarget, Attestation). Construction is
+    by-role explicit (with_stage_hot_seed, with_release_target_seed,
+    with_attestation_seed) so a missing key is a constructor-side
+    decision, not a sign-time surprise.
+  - sign_manifest produces a Signature with algorithm = "ed25519",
+    key_id = first 16 hex chars of SHA-256(public_key_bytes),
+    bytes = 64-byte Ed25519 signature over the canonical input.
+  - Ed25519 is deterministic: same seed + same message -> same
+    signature. Tests pin this.
+  - The signing service is NOT wired into Daemon yet. Its natural
+    consumer is the (still-stubbed) StageRepoPublisher; wiring lands
+    when the publisher lands.
 
-  - GET  /api/v1/jobs[?run_id=&state=&registry=]   role=Viewer
-  - GET  /api/v1/jobs/{id}                          role=Viewer
-  - POST /api/v1/jobs                               role=Operator
-  - GET  /api/v1/registries                         role=Viewer
-  - GET  /api/v1/audit[?limit=N]                    role=Admin
+Dependencies promoted from dev-deps to deps:
 
-Auth model wired:
-
-  - require_role(state, headers, role) checks for Authorization:
-    Bearer header, runs PasetoTokenVerifier::verify (signature + aud
-    + exp + iat-skew), then verifier.authorize(_, role, None, None)
-    for the role hierarchy.
-  - require_scope() takes target_registry / target_stage_repo. POST
-    /api/v1/jobs uses it to gate on req.registry's scope match.
-  - The handler-level pattern keeps scope checks adjacent to the
-    request shape; extractor-based auth can land later if it
-    de-duplicates.
-
-Error mapping: Error -> ApiErr -> ApiError JSON body (status, code,
-message, optional details). Codes match the ERR_* constants in
-autobuilder-api. JobNotFound / RunNotFound / RegistryUnknown ->
-404 not-found; Unauthorized -> 401; Forbidden -> 403; ConfigInvalid
--> 400; NotImplemented -> 501; everything else -> 500.
-
-Daemon wiring (src/daemon.rs):
-
-  - from_config now does real construction: opens SqliteStateStore
-    against config.state_dir (must exist), parses
-    auth_verify_key_hex into a PasetoTokenVerifier, builds a
-    LocalScheduler over the configured registries, builds a
-    LayerExecutor wired to a NoopWorkerHarness. Errors surface as
-    ConfigInvalid where reasonable.
-  - run() builds a tokio multi-thread runtime and block_on's
-    run_async(). run_async() binds a TcpListener on 127.0.0.1:0,
-    prints the bound address, runs axum::serve with graceful
-    shutdown on Ctrl-C / SIGTERM.
-
-main.rs:
-
-  - serve subcommand parses --config <path> (positional or =), loads
-    config, builds Daemon, runs. Returns from run() on Ctrl-C.
-
-Job execution: POST /api/v1/jobs fire-and-forget spawns
-tokio::task::spawn_blocking(move || executor.execute_run(run_id)).
-The handler returns 202 + the freshly-dispatched Run (Pending or
-already advancing -- depends on whether the blocking task started
-before get_run runs).
-
-Deferred in this session, all explicitly named:
-
-  - DELETE /api/v1/jobs/{id} (depends on Scheduler::cancel_run,
-    still stubbed).
-  - GET /api/v1/jobs/{id}/log (SSE; needs StateStore::list_events).
-  - GET /api/v1/jobs/{id}/events (SSE).
-  - POST /api/v1/registries/{name}/refresh (needs registry reload
-    semantics).
-  - /api/v1/stage-repo/{name}/* passthroughs (need real
-    StageRepoPublisher).
-  - UDS bind. The design doc says local-only UDS; v0 binds TCP on
-    127.0.0.1. Reverse proxy is the operator's responsibility until
-    the UDS migration lands.
-  - Tracing wiring. The serve loop currently uses eprintln! for the
-    "binding on X" log and for background-task errors. Structured
-    logging via the tracing crate lands when it's worth a separate
-    workspace decision.
-
-Dependency additions (per-crate, not workspace-promoted):
-
-  - tokio 1.x with rt-multi-thread, macros, net, signal, sync, time
-  - axum 0.7 default-features=false, features=[http1, json, tokio,
-    query]
-  - tower 0.5 (and dev-dep with util feature)
-  - http-body-util (dev-deps only, for body.collect() in tests)
+  - ed25519-dalek (was dev-only via PASETO tests; now needed in
+    the lib).
+  - sha2 (workspace dep) added for the key_id derivation.
 
 Public surface additions:
 
-  - AppState { store, scheduler, verifier, executor, registries }.
-  - routes(state) -> axum::Router.
-  - ApiErr (the wire-error shape).
-  - Daemon::app_state() borrow for tests.
-  - Daemon::run_async() async variant of run() so existing tokio
-    runtimes can compose.
+  - HotSigningService { new, default, with_stage_hot_seed,
+    with_release_target_seed, with_attestation_seed,
+    public_key(role), key_id(role) }.
 
-Test additions:
+Inline unit tests (3 in signing_hot.rs's #[cfg(test)] mod tests):
+empty_service has no keys; with_key replaces prior; key_id is the
+documented SHA-256/8-byte/hex shape.
 
-  - tests/api.rs (14 cases): unauth -> 401, viewer list -> empty,
-    viewer submit -> 403, operator submit -> 202 + Run shape +
-    persisted, unknown registry -> 404, single-recipe (deferred)
-    -> 501, get unknown -> 404, list registries shape, audit
-    forbidden to viewer, audit ok for admin, bad state filter ->
-    400, jobs list after submit returns 2 jobs, malformed body ->
-    400/422, error body shape (code + status).
-  - tests/smoke.rs: daemon_run-not-implemented replaced with
-    daemon_from_config_builds_against_tempdir, +rejects_missing_
-    state_dir, +rejects_invalid_auth_key.
+Integration tests tests/signing_hot.rs (15 cases):
 
-Test totals: lib (10) + smoke (13) + state_sqlite (26) + scheduler
-(8) + executor (8) + auth_paseto (18) + api (14) = 97 cases.
+  - sign_with_unconfigured_role_errors (Error::Signing)
+  - signature_round_trips_via_dalek_verify (sign here, verify with
+    raw ed25519-dalek::VerifyingKey::verify)
+  - signature_algorithm_is_ed25519
+  - signature_bytes_are_64
+  - key_id_stable_across_signs
+  - key_id_differs_between_roles
+  - deterministic_signature_for_same_seed_and_message (Ed25519
+    determinism)
+  - different_seeds_produce_different_signatures
+  - different_messages_produce_different_signatures (same key, so
+    same key_id)
+  - all_three_roles_signable_in_one_service
+  - one_role_unconfigured_in_partial_service
+  - dyn_signing_service_usable (Arc<dyn SigningService>)
+  - signature_dropped_on_message_tamper
+  - signature_dropped_on_wrong_pubkey
+  - empty_payload_signs (Ed25519 over zero-length input)
 
-Progress 42% -> 55%. Phase still implementing. Five of six traits
-have impls now (StateStore, Scheduler, TokenVerifier, plus the
-NoopWorkerHarness stub for the harness slot). Remaining:
-  - Real WorkerHarness subprocess management (medium-large).
-  - SigningService (small; ed25519-dalek already workspace dep).
-  - StageRepoPublisher (blocked on pkg-tuf).
-  - Deferred API endpoints listed above.
-  - Daemon::run UDS migration when the operator workflow needs it.
+Test totals: lib (13) + smoke (13) + state_sqlite (26) + scheduler
+(8) + executor (8) + auth_paseto (18) + api (14) + signing_hot (15)
+= 115 cases.
+
+Progress 55% -> 60%. Phase still implementing.
+
+Remaining implementing-phase chunks (revisable):
+
+  - SSE replay surface: StateStore::list_events(job_id, after_id)
+    + GET /jobs/{id}/log + /events endpoints. Small-medium.
+  - Real WorkerHarness subprocess management. Medium-large.
+    Touches main.rs's `worker` subcommand body too. Implements
+    actual autobuilder-core invocation, fetch + verify of sources,
+    reproducibility gate, signature requests via SigningService.
+  - StageRepoPublisher real impl (pkg-tuf blocker). Wires
+    HotSigningService into the publish path.
+  - Scheduler::cancel_run + DELETE /jobs/{id}.
+  - POST /registries/{name}/refresh.
+  - Daemon UDS migration when operator workflow needs it.
 """
 
 [blockers]
