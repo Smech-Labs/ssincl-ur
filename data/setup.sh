@@ -133,19 +133,77 @@ sig_hex="$(xxd -p -c 0 "$sig_bin")"
 rm -f "$sig_bin"
 atomic_write "$sig_hex"$'\n' "$CATALOG/catalog.toml.sig"
 
-# --- 5. dev recipe registry manifest --------------------------------
+# --- 5. dev recipes: build source tarballs, prime cache, write TOMLs -
 #
-# Tracked (lives in git). Empty recipe list for now; recipes land
-# one at a time as bring-up progresses.
+# Each recipe under $RECIPES/recipes/<name>/ tracks its build inputs
+# in ./source/ and its overrides in ./overrides.toml. setup.sh
+# bundles ./source/ into a deterministic tar.zst (so the sha256 is a
+# function of the source bytes alone), primes the autobuilder's
+# content-addressed cache under $STATE/cache/, and writes the
+# matching ./sources.toml. The registry's [[recipe]] entries are
+# appended in registry-declaration order.
+#
+# Determinism contract: same source bytes -> same tar -> same sha.
+# Achieved with `tar --sort=name --owner=0 --group=0 --numeric-owner
+# --mtime=@0 --format=ustar` plus a fixed zstd compression level.
+# Cross-host determinism is not promised (different zstd/tar versions
+# may produce different bytes); each clone is self-consistent.
 
-registry_body='[registry]
-name = "urlinux-dev"
-description = "Dev recipe registry (scaffold)"
-stage_max = "stage2"
-'
-if [ ! -f "$RECIPES/registry.toml" ]; then
-    atomic_write "$registry_body" "$RECIPES/registry.toml"
-fi
+CACHE_ROOT="$STATE/cache"
+mkdir -p "$CACHE_ROOT"
+
+# Accumulator for [[recipe]] entries in registry.toml.
+registry_recipes=""
+
+build_recipe_tarball_and_prime() {
+    local recipe="$1"          # e.g. "hello"
+    local version="$2"         # e.g. "1.0.0"
+    local recipe_dir="$RECIPES/recipes/$recipe"
+    local src_dir="$recipe_dir/source"
+    local stage; stage="$(mktemp -d)"
+    local top="$recipe-$version"
+
+    mkdir "$stage/$top"
+    cp -a "$src_dir/." "$stage/$top/"
+
+    (cd "$stage" && tar --sort=name \
+        --owner=0 --group=0 --numeric-owner \
+        --mtime='@0' --format=ustar \
+        -cf "$stage/payload.tar" "$top/")
+    zstd -q -f -19 "$stage/payload.tar" -o "$stage/payload.tar.zst"
+
+    local sha; sha="$(sha256sum "$stage/payload.tar.zst" | cut -d' ' -f1)"
+    local shard="$CACHE_ROOT/${sha:0:2}/${sha:2:2}"
+    mkdir -p "$shard"
+    cp "$stage/payload.tar.zst" "$shard/$sha"
+    rm -rf "$stage"
+
+    local sources_body="[[source]]
+name = \"main\"
+url = \"file:///nonexistent/$recipe-$version.tar.zst\"
+sha256 = \"$sha\"
+unpack_to = \".\"
+"
+    atomic_write "$sources_body" "$recipe_dir/sources.toml"
+
+    registry_recipes="$registry_recipes
+[[recipe]]
+name = \"$recipe\"
+path = \"recipes/$recipe\"
+version = \"$version\"
+sha256 = \"$sha\"
+"
+    echo "  recipe: $recipe-$version sha256:${sha:0:12}..."
+}
+
+build_recipe_tarball_and_prime hello 1.0.0
+
+registry_body="[registry]
+name = \"urlinux-dev\"
+description = \"Dev recipe registry\"
+stage_max = \"stage2\"
+$registry_recipes"
+atomic_write "$registry_body" "$RECIPES/registry.toml"
 
 # --- 6. dispatch.toml ------------------------------------------------
 #
@@ -210,8 +268,11 @@ data tree initialized at: $DATA_ROOT
 
   dispatch check-config:  $config_check
 
-next steps once a recipe lands under data/recipes/dev/recipes/:
+to build the hello recipe end-to-end (real cc+make under pkg-sandbox):
   - flip worker_run_pipeline = true in $CONFIG/dispatch.toml
   - cargo run -p dispatcher --bin dispatch -- serve \\
         --config $CONFIG/dispatch.toml
+  - POST a job for registry "dev" / recipe "hello" against the
+    daemon's UDS at $STATE/api.sock (until dispatch-cli lands,
+    curl --unix-socket is the way)
 EOF

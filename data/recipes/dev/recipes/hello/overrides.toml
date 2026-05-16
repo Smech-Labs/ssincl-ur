@@ -1,0 +1,8 @@
+# Dev `hello` recipe overrides.
+#
+# Tracked. Combined at build time with the generated sources.toml
+# (which carries the sha256 of the tarball setup.sh built from
+# ./source/).
+
+[build_deps]
+needed = []

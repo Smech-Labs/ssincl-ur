@@ -13,6 +13,11 @@ catalog/catalog.toml
 catalog/catalog.toml.sig
 catalog/trust-roots/*.json
 
+# Recipe registry manifest + per-recipe sources.toml: generated from
+# the in-tree source/ trees + the deterministic tar.zst they produce.
+recipes/*/registry.toml
+recipes/*/recipes/*/sources.toml
+
 # Runtime output: stage repo writes, daemon state, bootstrap tarballs.
 repo/stage-dev/data/
 repo/stage-dev/pkgs/

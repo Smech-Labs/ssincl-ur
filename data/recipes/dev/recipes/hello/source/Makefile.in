@@ -1,0 +1,21 @@
+PREFIX = @PREFIX@
+BINDIR = @BINDIR@
+SYSCONFDIR = @SYSCONFDIR@
+CC ?= cc
+CFLAGS ?= -O2
+LDFLAGS ?=
+
+all: hello
+
+hello: hello.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o hello hello.c
+
+install: hello
+	mkdir -p $(DESTDIR)$(BINDIR)
+	cp hello $(DESTDIR)$(BINDIR)/hello
+	chmod 755 $(DESTDIR)$(BINDIR)/hello
+
+clean:
+	rm -f hello
+
+.PHONY: all install clean
