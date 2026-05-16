@@ -1,0 +1,331 @@
+//! Integration tests for [`LocalScheduler`]: build a fixture recipe
+//! registry on a tempdir, dispatch a run against a SQLite store, and
+//! verify the persisted [`Run`] + [`Job`] rows match the registry's
+//! [`autobuilder_deps::BuildOrder`].
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pr_autobuilder_runner::{
+    BuildMode, DispatchRequest, Error, JobFilter, JobState, LocalScheduler, RecipeName,
+    RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoName, StateStore, Trigger,
+};
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn write(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+}
+
+/// Write a registry of the shape:
+///
+/// ```text
+///   m4   (no deps)             layer 0
+///   make (needs m4)            layer 1
+///   perl (needs m4)            layer 1
+///   bash (needs m4, perl)      layer 2
+/// ```
+///
+/// Total 4 recipes across 3 layers.
+fn write_fixture_registry(root: &Path) {
+    write(
+        &root.join("registry.toml"),
+        &format!(
+            r#"[registry]
+name = "test"
+seed = "bootstrap-assets@stub"
+
+[[recipe]]
+name = "m4"
+path = "recipes/m4"
+version = "1.4.21"
+sha256 = "{SHA}"
+
+[[recipe]]
+name = "make"
+path = "recipes/make"
+version = "4.4.1"
+sha256 = "{SHA}"
+
+[[recipe]]
+name = "perl"
+path = "recipes/perl"
+version = "5.38.0"
+sha256 = "{SHA}"
+
+[[recipe]]
+name = "bash"
+path = "recipes/bash"
+version = "5.2"
+sha256 = "{SHA}"
+"#
+        ),
+    );
+
+    for (name, deps) in [
+        ("m4", vec![]),
+        ("make", vec!["m4"]),
+        ("perl", vec!["m4"]),
+        ("bash", vec!["m4", "perl"]),
+    ] {
+        let dir = root.join("recipes").join(name);
+        write(
+            &dir.join("sources.toml"),
+            &format!(
+                r#"[[source]]
+name = "main"
+url = "https://example.invalid/{name}.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
+"#
+            ),
+        );
+        let needed_list = deps
+            .iter()
+            .map(|d| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write(
+            &dir.join("overrides.toml"),
+            &format!(
+                r#"[build_deps]
+needed = [{needed_list}]
+
+[stage]
+min = "stage0"
+"#
+            ),
+        );
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    state: Arc<SqliteStateStore>,
+    scheduler: LocalScheduler,
+}
+
+fn build_fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let registry_path = dir.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_fixture_registry(&registry_path);
+
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
+
+    let registries = vec![RegistryConfig {
+        name: "test".to_string(),
+        git_url: "https://example.invalid/test".to_string(),
+        local_path: registry_path.clone(),
+        default_stage_repo: "test-stage".to_string(),
+        default_mode: BuildMode::Release,
+    }];
+
+    let scheduler = LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
+
+    Fixture {
+        _dir: dir,
+        state,
+        scheduler,
+    }
+}
+
+#[test]
+fn dispatch_full_registry_persists_run_and_jobs() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+    };
+    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
+
+    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
+    assert_eq!(run.registry, RegistryName::from("test"));
+    assert_eq!(run.mode, BuildMode::Release);
+    assert_eq!(run.stage_repo, StageRepoName::from("test-stage"));
+    assert!(!run.started_at.is_empty(), "started_at must be set");
+    assert!(run.finished_at.is_none());
+
+    assert_eq!(run.summary.recipes_total, 4);
+    assert_eq!(run.summary.layers_total, 3);
+    assert_eq!(run.summary.layers_done, 0);
+    assert_eq!(run.summary.recipes_ok, 0);
+    assert_eq!(run.summary.recipes_fail, 0);
+    assert_eq!(run.summary.recipes_skip, 0);
+
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs.iter().all(|j| j.state == JobState::Pending));
+    assert!(jobs.iter().all(|j| j.run_id == run_id));
+    assert!(jobs.iter().all(|j| j.artifacts.is_empty()));
+
+    // Verify layer assignment: m4 in layer 0, make+perl in layer 1, bash in layer 2.
+    let by_recipe: std::collections::BTreeMap<&str, u32> = jobs
+        .iter()
+        .map(|j| (j.recipe.as_str(), j.layer))
+        .collect();
+    assert_eq!(by_recipe.get("m4"), Some(&0));
+    assert_eq!(by_recipe.get("make"), Some(&1));
+    assert_eq!(by_recipe.get("perl"), Some(&1));
+    assert_eq!(by_recipe.get("bash"), Some(&2));
+}
+
+#[test]
+fn dispatch_unknown_registry_errors() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("not-there"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let err = fx.scheduler.dispatch_run(req).expect_err("unknown registry");
+    assert!(
+        matches!(&err, Error::RegistryUnknown(name) if name == "not-there"),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn dispatch_single_recipe_is_not_implemented() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: Some(RecipeName::from("m4")),
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let err = fx.scheduler.dispatch_run(req).expect_err("single recipe");
+    assert!(matches!(err, Error::NotImplemented), "got: {err:?}");
+}
+
+#[test]
+fn cancel_run_is_not_implemented() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).unwrap();
+    let err = fx
+        .scheduler
+        .cancel_run(&run_id)
+        .expect_err("cancel stubbed");
+    assert!(matches!(err, Error::NotImplemented), "got: {err:?}");
+}
+
+#[test]
+fn dispatch_with_missing_registry_path_errors_via_deps() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
+
+    // Point at a registry directory that doesn't exist on disk.
+    let registries = vec![RegistryConfig {
+        name: "ghost".to_string(),
+        git_url: "https://example.invalid/ghost".to_string(),
+        local_path: PathBuf::from("/nonexistent/ghost-registry"),
+        default_stage_repo: "ghost-stage".to_string(),
+        default_mode: BuildMode::Release,
+    }];
+    let scheduler = LocalScheduler::new(registries, state as Arc<dyn StateStore>);
+    let req = DispatchRequest {
+        registry: RegistryName::from("ghost"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let err = scheduler.dispatch_run(req).expect_err("missing registry");
+    assert!(matches!(err, Error::Deps(_)), "got: {err:?}");
+}
+
+#[test]
+fn dispatch_round_trips_each_trigger_variant() {
+    for trigger in [
+        Trigger::Manual {
+            operator: "alice".into(),
+        },
+        Trigger::Scheduled,
+        Trigger::RegistryPush {
+            git_sha: "f".repeat(40),
+        },
+    ] {
+        let fx = build_fixture();
+        let req = DispatchRequest {
+            registry: RegistryName::from("test"),
+            recipe: None,
+            mode: BuildMode::Release,
+            trigger: trigger.clone(),
+        };
+        let run_id = fx.scheduler.dispatch_run(req).unwrap();
+        let run = fx.state.get_run(&run_id).unwrap().unwrap();
+        assert_eq!(run.trigger, trigger);
+    }
+}
+
+#[test]
+fn dispatch_round_trips_both_modes() {
+    for mode in [BuildMode::Bootstrap, BuildMode::Release] {
+        let fx = build_fixture();
+        let req = DispatchRequest {
+            registry: RegistryName::from("test"),
+            recipe: None,
+            mode,
+            trigger: Trigger::Scheduled,
+        };
+        let run_id = fx.scheduler.dispatch_run(req).unwrap();
+        let run = fx.state.get_run(&run_id).unwrap().unwrap();
+        assert_eq!(run.mode, mode);
+    }
+}
+
+#[test]
+fn two_dispatches_get_distinct_run_ids() {
+    let fx = build_fixture();
+    let req = || DispatchRequest {
+        registry: RegistryName::from("test"),
+        recipe: None,
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let a = fx.scheduler.dispatch_run(req()).unwrap();
+    let b = fx.scheduler.dispatch_run(req()).unwrap();
+    assert_ne!(a, b);
+
+    // Both runs should be present and both should have 4 jobs each.
+    let jobs_a = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(a),
+            ..Default::default()
+        })
+        .unwrap();
+    let jobs_b = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(b),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(jobs_a.len(), 4);
+    assert_eq!(jobs_b.len(), 4);
+}

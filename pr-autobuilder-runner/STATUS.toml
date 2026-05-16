@@ -1,89 +1,102 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pr-autobuilder-runner.md"
-progress_pct = 18
+progress_pct = 25
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (afternoon): scaffolded -> implementing.
+2026-05-16 (evening): LocalScheduler landed.
 
-SqliteStateStore landed: the first concrete StateStore impl. Phase
-ticks to implementing on the strength of one trait being live; the
-remaining five (Scheduler, WorkerHarness, StageRepoPublisher,
+Second concrete trait impl. Two of six traits are now live:
+SqliteStateStore (this morning, commit 3cf8652) and LocalScheduler
+(this evening). Remaining four (WorkerHarness, StageRepoPublisher,
 TokenVerifier, SigningService) are still stubbed.
 
-SQLite backend choices pinned:
+LocalScheduler design choices pinned:
 
-  - rusqlite 0.32 with the `bundled` feature, declared per-crate
-    (not in workspace.dependencies). Bundled SQLite avoids a host
-    libsqlite3 version dependency and keeps the workspace
-    Cargo.toml unedited.
-  - Sync trait + Mutex<Connection>. SQLite serialises writes
-    internally; the orchestrator's per-machine throughput does not
-    justify a pool. Async lands later via spawn_blocking if needed.
-  - WAL mode + foreign_keys=ON + synchronous=NORMAL on open.
-  - Schema versioning via PRAGMA user_version; MIGRATIONS array
-    holds an ordered list of "from N-1 to N" SQL blobs. v1 ships;
-    future schema changes append.
-  - Composite types (Trigger, JobEvent, Vec<ArtifactRef>) stored
-    as JSON TEXT. Simple enums (BuildMode, JobState) stored as
-    their lowercase wire strings so SQL can filter on them.
+  - Holds registries in a BTreeMap<String, RegistryConfig> for
+    deterministic ordering and O(log n) lookup.
+  - Takes an Arc<dyn StateStore> -- the trait's Send+Sync supertrait
+    bound makes the dyn-pointer Send+Sync automatically.
+  - dispatch_run drives the full pipeline: lookup config -> load
+    registry via autobuilder_deps::load -> compute order via
+    autobuilder_deps::order(_, Stage::Native) -> persist Run +
+    per-recipe Pending Jobs in one go.
+  - ULIDs for RunId and JobId via the ulid crate. RFC3339 UTC
+    timestamps via the time crate (default-features=false,
+    features=["std", "formatting"]).
 
-Schema v1 tables:
-  - runs (15 cols): one row per orchestrator run, indexed on
-    stage_repo and registry.
-  - jobs (9 cols): per-recipe build job, FK -> runs ON DELETE
-    CASCADE, indexed on run_id and state.
-  - job_events (4 cols): append-only event log, FK -> jobs ON
-    DELETE CASCADE, indexed on job_id. Drives SSE replay once the
-    streaming surface lands.
-  - audit (6 cols): append-only privileged-action log, indexed on
-    ts.
+Scope of the skeleton (what's NOT done; tracked here so the next
+implementing chunk knows the seams):
+
+  - Single-recipe closure dispatch (req.recipe = Some(_)): returns
+    Error::NotImplemented. Needs a closure helper in autobuilder-
+    deps that walks transitive build_deps from one root. That helper
+    has not been authored.
+  - cancel_run: returns Error::NotImplemented. Cancellation depends
+    on the WorkerHarness existing first; without a worker to kill,
+    there is only the persisted state machine, and cancellation of
+    Pending Jobs is part of the per-layer executor's protocol.
+  - No per-layer fanout / no worker spawn / no SSE event emission.
+    The scheduler creates Pending Jobs and stops. The (future)
+    per-layer executor reads them, transitions them to Running,
+    spawns workers, and updates state on worker exit.
+  - Stage is hardcoded to Stage::Native. Bootstrap-stage selection
+    lands when the stage-repo config grows a stage marker (or when
+    DispatchRequest grows a stage field).
+  - Run.registry_sha is the empty string. Future work threads the
+    registry's git_sha through here once "registry pinned at commit
+    X" lives in autobuilder-deps.
+  - No caching of loaded registries. Each dispatch_run re-parses
+    the on-disk registry tree. Cheap enough for now; a SHA-keyed
+    cache lands when the API server measures hot paths.
 
 Public surface additions:
-  - SqliteStateStore { open(state_dir), open_in_memory(),
-    path(), schema_version() }.
-  - Error::Sqlite(#[from] rusqlite::Error).
 
-Integration test suite tests/state_sqlite.rs: 22 cases.
-  - Schema: open creates db at expected path, open is idempotent
-    across two opens, fresh in-memory db migrates to latest version
-    (tested via the embedded #[cfg(test)] module).
-  - create_run + get_run round-trip; unknown id returns None.
-  - All three Trigger variants round-trip (registry-push, scheduled,
-    manual). Both BuildMode values round-trip.
-  - create_job + round-trip including artifacts (Vec<ArtifactRef>
-    JSON), started_at, finished_at, duration_s.
-  - create_job without parent run returns Error::Sqlite (FK
-    enforced).
-  - update_job_state persists; second update overwrites; unknown
-    job returns Error::JobNotFound.
-  - list_jobs with empty filter returns all; filter by run_id,
-    state, registry (via join), combined filters; ordering by
-    layer ASC, recipe ASC, id ASC.
-  - list_runs filters by stage_repo and orders by started_at DESC.
-  - append_event round-trips every JobEvent variant (six); unknown
-    job returns Error::Sqlite via FK.
-  - audit_append + audit_tail returns LIFO order; limit=0 returns
-    empty.
-  - FK cascade: DELETE FROM runs removes child jobs.
+  - LocalScheduler { new(registries, state), Scheduler::dispatch_run,
+    Scheduler::cancel_run }.
 
-Test totals across the crate: smoke (11) + state_sqlite (22) = 33.
+Dependencies added per-crate (not promoted to workspace):
 
-Next implementing-phase chunks, in rough dep order:
+  - ulid = "1"
+  - time = { version = "0.3", default-features = false,
+            features = ["std", "formatting"] }
+
+Integration test suite tests/scheduler.rs: 8 cases.
+  - dispatch_full_registry_persists_run_and_jobs: 4-recipe fixture
+    (m4 -> [make, perl] -> bash), verifies counts (4 recipes, 3
+    layers), Pending state, exact per-recipe layer assignment, run
+    metadata (registry, mode, stage_repo, non-empty started_at,
+    finished_at = None, summary counters all zero except totals).
+  - dispatch_unknown_registry_errors -> Error::RegistryUnknown.
+  - dispatch_single_recipe_is_not_implemented -> Error::NotImplemented.
+  - cancel_run_is_not_implemented -> Error::NotImplemented.
+  - dispatch_with_missing_registry_path_errors_via_deps: Error::Deps
+    propagates correctly when local_path doesn't exist.
+  - dispatch_round_trips_each_trigger_variant: registry-push,
+    scheduled, manual.
+  - dispatch_round_trips_both_modes: bootstrap, release.
+  - two_dispatches_get_distinct_run_ids: ULIDs distinct, both
+    runs persist their full 4-job sets.
+
+Test totals across the crate: lib (2) + smoke (11) + state_sqlite
+(22) + scheduler (8) = 43.
+
+Next implementing-phase chunks (revisable):
 
   - SSE replay surface: list_events(job_id, after_id?) on
-    StateStore; the schema already has job_events.id as the cursor.
-  - TokenVerifier impl (PASETO v4 public; small).
-  - Scheduler skeleton over autobuilder_deps::order() + the
-    SqliteStateStore.
-  - WorkerHarness real spawn + supervise loop (no autobuilder-core
-    glue yet).
-  - StageRepoPublisher (depends on pkg-tuf maturing further).
-  - HTTP+JSON+SSE API server (axum + tokio).
+    StateStore. The job_events table already has the autoinc id
+    as the cursor.
+  - Per-layer executor: walks the run's layers, transitions Jobs
+    Pending -> Running, dispatches to a WorkerHarness, waits the
+    layer's barrier, transitions on worker exit. Today's stub
+    impl gets replaced.
+  - WorkerHarness implementation: subprocess spawn + supervise.
+    Needs tokio for async wait, OR a thread-pool driver in sync
+    mode.
+  - TokenVerifier (PASETO v4 public).
+  - StageRepoPublisher (waits on pkg-tuf).
+  - HTTP+JSON+SSE API (axum + tokio).
   - Daemon::run wiring.
-
-Phase exit (implementing -> MVP) gated on the full acceptance list
-in docs/components/pr-autobuilder-runner.md.
 """
 
 [blockers]
