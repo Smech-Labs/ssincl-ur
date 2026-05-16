@@ -7,13 +7,9 @@ use crate::types::{Arch, KeyFingerprint, RegistryName, RepoName, RepoSnapshotRef
 /// Variants are listed in the order surfaced during a `load()` call:
 /// I/O and TOML first, then signature and owner-key checks, then
 /// schema, then trust roots, then cross-references and field-level
-/// validation. `NotImplemented` is the scaffold-phase placeholder
-/// returned by `load()` until parsing lands.
+/// validation.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
-    #[error("catalog parser not yet implemented")]
-    NotImplemented,
-
     #[error("I/O error reading catalog: {0}")]
     Io(#[from] std::io::Error),
 

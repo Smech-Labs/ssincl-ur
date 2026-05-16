@@ -10,7 +10,7 @@ use crate::types::{
 /// Returned only by [`crate::load`]; never constructed by callers.
 /// Maps are keyed by the declarative name so downstream consumers can
 /// look entries up directly: `catalog.stage_repos[&RepoName::new("foo")]`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Catalog {
     pub schema: u32,
     pub name: String,
@@ -26,7 +26,7 @@ pub struct Catalog {
     pub signing: SigningDecl,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageRepoDecl {
     pub name: RepoName,
     pub tuf_root: TrustRoot,
@@ -34,14 +34,14 @@ pub struct StageRepoDecl {
     pub retention_days: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseRepoDecl {
     pub name: RepoName,
     pub url: String,
     pub tuf_root: TrustRoot,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecipeRegistryDecl {
     pub name: RegistryName,
     pub git_url: String,
@@ -51,7 +51,7 @@ pub struct RecipeRegistryDecl {
     pub stage_max: Stage,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageRegistryDecl {
     pub name: RegistryName,
     pub git_url: String,
@@ -63,14 +63,14 @@ pub struct ImageRegistryDecl {
 /// A TUF root referenced by a stage or release repo, loaded from
 /// `trust/<file>.root.json` under the catalog repo root, sha256-
 /// verified against the declared hash, and parsed via `pkg-tuf`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustRoot {
     pub path: PathBuf,
     pub sha256: String,
     pub root_json: pkg_tuf::Root,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigningDecl {
     pub farm_url: String,
 }

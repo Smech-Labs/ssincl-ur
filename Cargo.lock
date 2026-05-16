@@ -472,6 +472,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalog"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "pkg-sign",
+ "pkg-tuf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "cc"
 version = "1.2.62"
 source = "registry+https://github.com/rust-lang/crates.io-index"

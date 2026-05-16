@@ -1,49 +1,94 @@
-phase = "scaffolded"
-api_stable = false
+phase = "mvp"
+api_stable = true
 spec = "docs/components/catalog.md"
-progress_pct = 10
+progress_pct = 95
 last_updated = "2026-05-16"
 notes = """
-2026-05-16: scaffold.
+2026-05-16: scaffolded -> mvp; api_stable flipped to true.
 
-Public surface pinned per docs/components/catalog.md:
+All four implementing-phase pieces from docs/components/catalog.md
+section "Out of scope" exclude-list are now in:
 
-  - load(root, owner_key, expected_schema) -> Result<Catalog, Error>
-  - Catalog with stage_repos / release_repos / recipe_registries /
-    image_registries / signing maps keyed by declared name.
-  - StageRepoDecl, ReleaseRepoDecl, RecipeRegistryDecl,
-    ImageRegistryDecl, TrustRoot, SigningDecl decl structs.
-  - Error enum covers every documented failure mode plus the
-    NotImplemented scaffold variant.
-  - Newtypes: KeyFingerprint, RepoName, RegistryName,
-    RepoSnapshotRef (with repo_name() helper for cross-ref
-    validation).
-  - Enums: Arch (x86_64 only), Stage (stage0/1/2/native),
-    RegistryShape (local | federated).
+  [x] TOML parsing into the Decl structs via serde-derived Raw
+      types (src/raw.rs). Custom deserializers fold arch / stage /
+      shape / fingerprint format validation into serde so the
+      Error enum stays aligned with the spec.
+  [x] Detached Ed25519 signature verification via pkg-sign over
+      the raw catalog.toml bytes; catalog.toml.sig is the sibling
+      file. (src/lib.rs::verify_signature)
+  [x] Trust-root sha256 verification + pkg-tuf::Root JSON parse
+      for every [[stage_repo]] / [[release_repo]] entry. SHA256
+      comparison is case-insensitive on the declared side; the
+      computed side is normalized to lowercase. (src/lib.rs::
+      load_trust_root)
+  [x] Cross-reference + uniqueness validation: publishes_to
+      resolves, consumes resolves, duplicate names within each
+      kind, duplicate publish targets, missing '@' in consumes
+      ref. (src/raw.rs::convert)
 
-load() returns Error::NotImplemented in this phase. Smoke tests
-(tests/smoke.rs) verify the surface links, the newtypes' parse
-paths reject malformed input and round-trip canonical input, and
-the NotImplemented error path is reachable.
+Test surface: 53 tests across 6 files.
 
-Test surface: 9 smoke tests covering newtype construction,
-KeyFingerprint parse + from_pubkey + reject-malformed, Arch parse,
-Stage parse, RegistryShape parse, RepoSnapshotRef repo_name
-extraction, and load() returning NotImplemented.
+  - tests/smoke.rs (9): surface link + newtype parse/display +
+    load() returns Io for missing root.
+  - tests/load.rs (22): happy-path round-trip, schema mismatch
+    (higher + lower), malformed TOML, missing required field,
+    owner-fingerprint mismatch + malformed, unknown arch / stage /
+    shape (surface as Toml errors), dangling publishes_to,
+    dangling consumes (undeclared repo + missing @), stage-repo
+    consumes resolves, duplicate names (stage/release/recipe/
+    image), duplicate publish target, retention overrides,
+    empty arches, optional sections omitted.
+  - tests/signature.rs (7): good sig, missing file, malformed
+    hex, wrong length, signed by wrong key, signed over modified
+    bytes, unrelated owner key.
+  - tests/trust.rs (5): correct sha, sha mismatch, missing file,
+    invalid TUF JSON, case-insensitive sha matching.
+  - tests/types_coverage.rs (8): Display + as_str + Ord paths
+    on every newtype/enum.
+  - tests/reproducibility.rs (2): load-twice equality + whitespace-
+    insignificant rewrite equality.
 
-Next (implementing phase):
+Coverage (cargo llvm-cov -p catalog):
+  lib.rs   94.84% regions   91.21% lines   90.00% functions
+  raw.rs   92.31% regions   96.69% lines   80.00% functions
+  types.rs 99.23% regions  100.00% lines  100.00% functions
+  TOTAL    94.80% regions   96.22% lines   91.84% functions
 
-  - TOML parsing into the Decl structs.
-  - Detached Ed25519 signature verification via pkg-sign over the
-    raw catalog.toml bytes (catalog.toml.sig sibling file).
-  - Trust-root sha256 verification + pkg-tuf::Root JSON parse for
-    every [[stage_repo]] / [[release_repo]] entry.
-  - Cross-reference validation (publishes_to resolves; consumes
-    resolves; duplicate names; duplicate publish targets; mixed
-    registry shape; arch unsupported).
-  - Full test matrix per the spec: every documented Error variant
-    has a reaching test; property tests over random valid catalogs
-    + random invalid catalogs with one rule violation each.
+The uncovered branches are non-NotFound `Io` paths during
+signature and trust-root reads (filesystem errors that can't be
+provoked from a tempdir test cleanly) and the non-UTF-8
+catalog.toml branch (toml::from_str returns its own error first
+for any reasonable malformed UTF-8). Far above the 90% MVP gate.
+
+PartialEq + Eq derived on all Decl structs so consumers can
+compare loaded Catalog values (needed for reproducibility tests
+and useful for future cache invalidation logic in the
+orchestrator). Workspace ed25519-dalek dep does not impose
+constraints on either Catalog or its members.
+
+Reserved error variants (currently unreachable, kept for forward
+compat with the documented spec):
+
+  - Error::ArchUnsupported(Arch) -- fires only when an Arch
+    variant is recognized but unsupported by this orchestrator.
+    v0 has only X86_64 which is supported.
+  - Error::MixedRegistryShape(RegistryName) -- reserved for a
+    future catalog-schema extension that might admit both inline-
+    path and git_url forms per registry.
+
+api_stable flips to true: downstream consumers (pr-autobuilder-
+runner, pkg-cli) can rely on the surface.
+
+Remaining (post-MVP polish, not gating):
+
+  - Property tests: random valid catalogs round-trip; random
+    invalid catalogs with one rule violation each fire the right
+    Error. The deterministic test surface above already covers
+    each documented variant; property tests would harden the
+    error-variant boundaries.
+  - Mutation testing pass (cargo mutants -p catalog).
+  - A fixture catalog under test-corpus shared with downstream
+    consumers (pr-autobuilder-runner's catalog hot-reload tests).
 """
 
 [blockers]

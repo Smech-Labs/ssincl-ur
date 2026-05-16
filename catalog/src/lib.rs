@@ -16,9 +16,15 @@
 
 mod decl;
 mod error;
+mod raw;
 mod types;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 pub use decl::{
     Catalog, ImageRegistryDecl, RecipeRegistryDecl, ReleaseRepoDecl, SigningDecl,
@@ -28,6 +34,9 @@ pub use error::Error;
 pub use types::{
     Arch, KeyFingerprint, RegistryName, RegistryShape, RepoName, RepoSnapshotRef, Stage,
 };
+
+const CATALOG_TOML: &str = "catalog.toml";
+const CATALOG_SIG: &str = "catalog.toml.sig";
 
 /// Load and fully validate a catalog from a local checkout.
 ///
@@ -51,6 +60,94 @@ pub fn load(
     owner_key: &pkg_sign::PublicKey,
     expected_schema: u32,
 ) -> Result<Catalog, Error> {
-    let _ = (root, owner_key, expected_schema);
-    Err(Error::NotImplemented)
+    let toml_path = root.join(CATALOG_TOML);
+    let sig_path = root.join(CATALOG_SIG);
+
+    let toml_bytes = fs::read(&toml_path)?;
+    verify_signature(&sig_path, &toml_bytes, owner_key)?;
+
+    let toml_str = std::str::from_utf8(&toml_bytes).map_err(|e| {
+        Error::Toml(serde::de::Error::custom(format!(
+            "catalog.toml is not valid UTF-8: {e}"
+        )))
+    })?;
+    let raw: raw::RawCatalog = toml::from_str(toml_str)?;
+
+    let trust_root_paths: BTreeSet<String> = raw
+        .stage_repos
+        .iter()
+        .map(|sr| sr.tuf_root_path.clone())
+        .chain(raw.release_repos.iter().map(|rr| rr.tuf_root_path.clone()))
+        .collect();
+
+    let trust_root_shas: BTreeMap<String, String> = raw
+        .stage_repos
+        .iter()
+        .map(|sr| (sr.tuf_root_path.clone(), sr.tuf_root_sha256.clone()))
+        .chain(
+            raw.release_repos
+                .iter()
+                .map(|rr| (rr.tuf_root_path.clone(), rr.tuf_root_sha256.clone())),
+        )
+        .collect();
+
+    let mut trust_roots = BTreeMap::new();
+    for path in trust_root_paths {
+        let expected_sha = trust_root_shas
+            .get(&path)
+            .expect("path collected from same iterator");
+        let loaded = load_trust_root(root, &path, expected_sha)?;
+        trust_roots.insert(path, loaded);
+    }
+
+    raw::convert(raw, owner_key, expected_schema, trust_roots)
+}
+
+fn verify_signature(
+    sig_path: &Path,
+    toml_bytes: &[u8],
+    owner_key: &pkg_sign::PublicKey,
+) -> Result<(), Error> {
+    let sig_text = match fs::read_to_string(sig_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Error::SignatureMissing),
+        Err(e) => return Err(Error::Io(e)),
+    };
+    let trimmed = sig_text.trim();
+    let sig = pkg_sign::Signature::from_hex(trimmed)
+        .map_err(|e| Error::SignatureInvalid(format!("{e:?}")))?;
+    pkg_sign::verify_bytes(owner_key, toml_bytes, &sig).map_err(|_| Error::SignatureUntrusted)?;
+    Ok(())
+}
+
+fn load_trust_root(
+    root: &Path,
+    declared_path: &str,
+    expected_sha: &str,
+) -> Result<TrustRoot, Error> {
+    let path = root.join(declared_path);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::TrustRootMissing(declared_path.into()))
+        }
+        Err(e) => return Err(Error::Io(e)),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let actual_sha = hex::encode(hasher.finalize());
+    if actual_sha != expected_sha.to_ascii_lowercase() {
+        return Err(Error::TrustRootHashMismatch {
+            path: declared_path.into(),
+            expected: expected_sha.to_string(),
+            found: actual_sha,
+        });
+    }
+    let root_json: pkg_tuf::Root =
+        serde_json::from_slice(&bytes).map_err(|_| Error::TrustRootInvalid(declared_path.into()))?;
+    Ok(TrustRoot {
+        path: declared_path.into(),
+        sha256: actual_sha,
+        root_json,
+    })
 }

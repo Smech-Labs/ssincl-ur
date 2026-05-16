@@ -1,8 +1,5 @@
-//! Surface smoke tests. Confirm the public API links, the newtypes
-//! parse and round-trip, and the scaffold's NotImplemented error path
-//! is reachable.
-
-use std::path::Path;
+//! Surface smoke tests. Confirm the public API links and the
+//! newtypes' parse/display/from-pubkey paths round-trip.
 
 #[test]
 fn newtypes_construct() {
@@ -89,14 +86,10 @@ fn repo_snapshot_ref_repo_name() {
 }
 
 #[test]
-fn load_returns_not_implemented_in_scaffold() {
+fn load_returns_io_for_missing_root() {
+    use std::path::Path;
     let (pk, _sk) = pkg_sign::generate();
-    let err = catalog::load(Path::new("/nonexistent"), &pk, 1)
-        .expect_err("scaffold load() should not yet succeed");
-    let msg = format!("{}", err);
-    assert!(
-        msg.contains("not yet implemented"),
-        "unexpected error: {}",
-        msg,
-    );
+    let err = catalog::load(Path::new("/nonexistent/catalog"), &pk, 1)
+        .expect_err("missing root should fail");
+    assert!(matches!(err, catalog::Error::Io(_)), "got {err:?}");
 }
