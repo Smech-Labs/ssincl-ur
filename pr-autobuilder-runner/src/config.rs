@@ -69,6 +69,19 @@ pub struct Config {
     /// flip this to `true`.
     #[serde(default)]
     pub worker_fetch_sources: bool,
+    /// Whether the worker should invoke
+    /// [`autobuilder_core::pipeline::run`] for real (fetch +
+    /// unpack + patches + probes + build + classify + manifest
+    /// emit + signing) instead of the demo's
+    /// `synthesize_artifact`. Default `false`.
+    ///
+    /// Today's probe list is empty by default, so enabling this
+    /// gets you a pipeline that fetches + unpacks but produces
+    /// no manifests (no probe applies -> no build). Real probes
+    /// arrive in a follow-up chunk. When real builds work
+    /// end-to-end, this default flips to `true`.
+    #[serde(default)]
+    pub worker_run_pipeline: bool,
     /// One entry per recipe registry the daemon knows about.
     #[serde(default)]
     pub registries: Vec<RegistryConfig>,

@@ -4,88 +4,80 @@ spec = "docs/components/pr-autobuilder-runner.md"
 progress_pct = 99
 last_updated = "2026-05-16"
 notes = """
-2026-05-16 (cross-component, second step): HTTP sources fetch +
-sha256 verify + archive unpack.
+2026-05-16 (cross-component, third step): autobuilder-core
+pipeline::run wiring.
 
-The runner-side fetch path is now real. A worker with
-`worker_fetch_sources = true` in its config will:
+A `worker_run_pipeline: bool` config flag (default false) now
+routes the worker through autobuilder_core::pipeline::run instead
+of the demo synthesise path. pipeline::run does fetch + unpack +
+patches + dispatch + build + classify + license + manifest emit
++ signing internally; the runner just converts the resulting
+(manifest, payload) tuples into PublishItems and hands them to
+the FilesystemPublisher.
 
-  1. HTTP GET each source URL via ureq (with 120s timeout + 4GiB
-     body cap).
-  2. SHA-256 verify each downloaded body against the recipe's
-     declared `sha256`.
-  3. Write to a content-addressed cache under
-     `<state_dir>/work/<job-id>/.fetched/<sha>`.
-  4. Unpack via `autobuilder_core::unpack` (which already covers
-     tar.gz/xz/bz2/zstd/zip via magic-byte format detection).
-  5. Leave the unpacked tree under
-     `<state_dir>/work/<job-id>/<unpack_to>`.
+Probe list is empty in this chunk. Real probes (autobuilder-probe-
+autotools / cmake / meson / cargo / go / setuptools / pep517 / npm
+/ yarn / maven / gradle) wire in as their own chunks behind the
+same call site -- nothing in the runner changes.
 
-The fetched tree is NOT YET consumed by the rest of the worker
-pipeline -- the build phase that reads it is the next chunk
-(pkg-sandbox + autobuilder-core invocation). Today the flag is
-default-false in config so demo tests with fixture
-example.invalid URLs don't try to hit the network; production
-flips it true when there's a real build to feed.
+Failure semantics:
+  - No signing_key_seed_hex on the stage repo -> ConfigInvalid
+    before pipeline::run is invoked.
+  - autobuilder_core errors (FetchHttp, UnpackUnknownFormat,
+    BuildFailed, ...) flow through the new
+    `Error::Core(#[from] autobuilder_core::Error)` variant. The
+    runner doesn't try to interpret which probe failed; the
+    operator reads the wrapped variant.
+  - Pipeline returns empty manifests (no probes apply ->
+    no builds) -> the worker falls back to the demo synthesise
+    path. This keeps the chunk usable while probes ramp up.
+  - Non-empty manifests publish via FilesystemPublisher exactly
+    like the demo path.
 
-Per-crate deps added:
-  - ureq 2 (HTTP client; native-tls feature for https).
-  - autobuilder-core (direct path dep -- it was already
-    transitively present via autobuilder-deps; promoting it to
-    a direct dep so UpstreamTree types and the `unpack` function
-    are addressable from runner code).
+Per-crate changes:
+  - Error enum gained `Error::Core(#[from] autobuilder_core
+    ::Error)`.
+  - Config gained `worker_run_pipeline: bool`.
 
-Re-export surface additions:
-  - pr_autobuilder_runner::fetch_all
-  - pr_autobuilder_runner::FetchedSource
-  - pr_autobuilder_runner::verify_sha256
+Test additions (tests/worker_pipeline.rs +2):
+  - demo_worker_real_pipeline_surfaces_autobuilder_core_errors:
+    enables worker_run_pipeline + recipe pointing at
+    example.invalid; autobuilder_core's fetch step fails; the
+    runner returns Error::Core(...) (verifies the #[from]
+    conversion and that the pipeline call site is hit).
+  - demo_worker_real_pipeline_requires_signing_key: pipeline
+    enabled but signing_key_seed_hex absent -> ConfigInvalid
+    before pipeline::run is invoked.
 
-Config additions:
-  - Config.worker_fetch_sources: bool, default false.
+All Config literals across smoke / daemon_uds / worker_pipeline
+gained `worker_run_pipeline: false` to satisfy the new struct
+shape (sed applied; behavior unchanged).
 
-Test additions:
-  - src/sources_fetch.rs inline (3 cases): verify_sha256 accepts
-    correct hash; rejects wrong hash; case-insensitive on the
-    expected hex.
-  - tests/sources_fetch.rs (3 cases, new file):
-      - fetch_all_downloads_and_unpacks_tar_zst: synthesises a
-        tar.zst archive in memory, spins up a sync TCP listener
-        on a 127.0.0.1 ephemeral port that responds to one GET
-        with the archive bytes, runs fetch_all against a hand-
-        constructed UpstreamTree pointing at that URL, asserts
-        the unpacked file appears at <working>/greeting.txt with
-        the right content AND the .fetched/<sha> cache entry is
-        populated.
-      - fetch_all_rejects_sha256_mismatch: same server fixture,
-        but with a bogus declared sha; expects Error::Publish
-        with "sha256 mismatch" in the message.
-      - fetch_all_errors_on_unreachable_url: 127.0.0.1:1
-        (reserved port); expects Error::Publish with "HTTP GET"
-        in the message.
-  - Test fixtures across smoke / daemon_uds / worker_pipeline
-    gained `worker_fetch_sources: false` in their Config
-    literals.
+What this commit does NOT do (each is a follow-up chunk
+landing behind today's call site):
+  - Wire the 11 real probes. The plumbing accepts
+    Vec<Box<dyn Probe>>; today it's Vec::new().
+  - Integration test the real pipeline with a localhost
+    fixture (would need a working source tarball + at least
+    one probe that detects something -- doable but a
+    multi-component test setup that fits its own chunk).
+  - Replace runner-side sources_fetch.rs with a thin
+    delegate to autobuilder_core::fetch_all. My version is
+    now redundant; cleanup later.
 
-The HTTP path is now end-to-end tested via the tiny sync TCP
-server. Adequate for v0 confidence; future work can add a
-larger fixture matrix (multiple sources, redirects, etc.) once
-real recipes drive the matrix.
-
-Test totals after this chunk:
-  worker_pipeline: 8 integration + 7 inline.
-  sources_fetch: 3 integration + 3 inline.
-  Other suites unchanged.
-  Approx 240 total across the crate.
+Test totals: worker_pipeline 10 (was 8) + 7 inline. Other
+suites unchanged.
 cargo build --workspace clean.
 
-Cross-component touch this chunk: autobuilder-core (consumed
-via UpstreamTree types + `unpack` function; first runner-side
-consumer of those exports).
+Cross-component touch this chunk: autobuilder-core's full
+pipeline + result + probe + tree exports. The pipeline::run
+function is the load-bearing integration.
 
-Progress stays at 99% -- the build pipeline gate hasn't moved
-yet, but its inputs (sources on disk) are now real. Next
-chunk: pkg-sandbox setup + autobuilder-core phase runner
-invocation against the fetched tree.
+Progress 99% -> 99%. The wiring is in place; the build itself
+still produces nothing because no probes are wired. The next
+chunk wires at least one probe (probably autobuilder-probe-
+autotools) and adds an end-to-end fixture test that produces
+a real (signed, content-addressed) artifact in the stage repo.
 """
 
 [blockers]

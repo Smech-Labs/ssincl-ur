@@ -67,6 +67,9 @@ pub enum Error {
     #[error("deps: {0}")]
     Deps(#[from] autobuilder_deps::Error),
 
+    #[error("autobuilder-core: {0}")]
+    Core(#[from] autobuilder_core::Error),
+
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 

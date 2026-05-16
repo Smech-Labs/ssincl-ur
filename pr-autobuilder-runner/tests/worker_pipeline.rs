@@ -89,6 +89,7 @@ fn build_fixture() -> Fixture {
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
         worker_fetch_sources: false,
+        worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -226,6 +227,7 @@ fn demo_worker_rejects_missing_signing_key() {
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
         worker_fetch_sources: false,
+        worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -363,6 +365,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         max_parallel_builds: 1,
         worker_mode: WorkerMode::Noop,
         worker_fetch_sources: false,
+        worker_run_pipeline: false,
         auth_verify_key_hex: "ab".repeat(32),
         registries: vec![RegistryConfig {
             name: "test".into(),
@@ -411,6 +414,110 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
     // Targets contains the synthetic m4 pkg-meta entry.
     let key = "pkgs/m4/main/1.4.21/1/x86_64/pkg-meta";
     assert!(signed_targets.signed.targets.contains_key(key));
+}
+
+#[test]
+fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
+    // worker_run_pipeline=true with a recipe pointing at
+    // example.invalid: autobuilder_core::pipeline::run's fetch
+    // step fails. The error is wrapped as Error::Core via the
+    // #[from] conversion.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
+        worker_run_pipeline: true,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root.clone(),
+            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: Some("33".repeat(32)),
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    seed_run_and_job(&state, "R1", "J1", "m4");
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path,
+    })
+    .expect_err("pipeline fetch fails on example.invalid");
+    assert!(matches!(err, Error::Core(_)), "got: {err:?}");
+}
+
+#[test]
+fn demo_worker_real_pipeline_requires_signing_key() {
+    // worker_run_pipeline=true + no signing_key_seed_hex ->
+    // ConfigInvalid before pipeline::run is invoked.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let stage_repo_root = tmp.path().join("stage/test");
+    fs::create_dir_all(&stage_repo_root).unwrap();
+
+    let cfg = Config {
+        socket_path: tmp.path().join("api.sock"),
+        state_dir: state_dir.clone(),
+        max_parallel_builds: 1,
+        worker_mode: WorkerMode::Noop,
+        worker_fetch_sources: false,
+        worker_run_pipeline: true,
+        auth_verify_key_hex: "ab".repeat(32),
+        registries: vec![RegistryConfig {
+            name: "test".into(),
+            git_url: "https://example.invalid/test".into(),
+            local_path: registry_path,
+            default_stage_repo: "test".into(),
+            default_mode: BuildMode::Release,
+        }],
+        stage_repos: vec![StageRepoConfig {
+            name: "test".into(),
+            root: stage_repo_root,
+            trust_root_path: tmp.path().join("metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: None,
+        }],
+    };
+    let config_path = tmp.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    seed_run_and_job(&state, "R1", "J1", "m4");
+
+    let err = run_demo_worker(DemoWorkerArgs {
+        job_id: "J1".into(),
+        config_path,
+    })
+    .expect_err("no signing key");
+    assert!(
+        matches!(&err, Error::ConfigInvalid { message }
+                 if message.contains("autobuilder-core pipeline requires one")),
+        "{err:?}"
+    );
 }
 
 #[test]

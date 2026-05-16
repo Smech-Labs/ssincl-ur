@@ -134,6 +134,31 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             Error::StageRepoUnknown(run.stage_repo.as_str().to_string())
         })?;
 
+    // If the real autobuilder-core pipeline is enabled, run it and
+    // publish every (manifest, payload) the build emits. Falls
+    // through to the synthesise path below if the run produces no
+    // manifests -- documented behaviour while the probe set ramps
+    // up.
+    if cfg.worker_run_pipeline {
+        let published = run_real_pipeline(
+            &cfg.state_dir,
+            &args.job_id,
+            recipe_ref,
+            stage_cfg,
+            &cfg.stage_repos,
+            &run.stage_repo,
+            &job.run_id,
+        )?;
+        if published > 0 {
+            eprintln!("worker: real pipeline published {published} artefacts");
+            return Ok(());
+        }
+        eprintln!(
+            "worker: real pipeline produced 0 artefacts \
+             (no probes apply yet); falling back to demo synthesis"
+        );
+    }
+
     let (artifact, manifest_bytes, payload_bytes) = build_manifest_and_payload(
         recipe_ref.name.as_str(),
         &recipe_ref.version,
@@ -251,6 +276,103 @@ fn build_manifest_and_payload(
     };
 
     Ok((artifact, manifest_bytes, payload_bytes))
+}
+
+/// Invoke `autobuilder_core::pipeline::run` end-to-end against the
+/// recipe's UpstreamTree. Returns the number of artefacts published.
+///
+/// v0 caveats:
+///
+/// - Probe list is empty. Real probes (autobuilder-probe-autotools,
+///   -cmake, -meson, etc.) wire in as their own follow-up chunk; the
+///   call site here doesn't change.
+/// - One pipeline call per job; pipeline::run handles fetch + unpack
+///   + patches + dispatch + build + classify + license + manifest
+///   internally.
+/// - The signing key threaded in here is also the stage repo's TUF
+///   signing key. A separate "per-manifest signing key" lands when
+///   the trust-domain split lands.
+fn run_real_pipeline(
+    state_dir: &Path,
+    job_id: &str,
+    recipe: &autobuilder_deps::RecipeRef,
+    stage_cfg: &StageRepoConfig,
+    stage_repos: &[StageRepoConfig],
+    stage_repo_name: &autobuilder_api::StageRepoName,
+    run_id: &autobuilder_api::RunId,
+) -> Result<usize, Error> {
+    let seed_hex = stage_cfg
+        .signing_key_seed_hex
+        .as_ref()
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: format!(
+                "stage repo '{}' has no signing_key_seed_hex; \
+                 autobuilder-core pipeline requires one",
+                stage_cfg.name
+            ),
+        })?;
+    let (privkey, _pubkey_hex) = privkey_from_seed_hex(seed_hex)?;
+
+    let work_root = state_dir.join("work").join(job_id);
+    let cache_root = state_dir.join("cache");
+    std::fs::create_dir_all(&work_root).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", work_root.display()),
+    })?;
+    std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", cache_root.display()),
+    })?;
+
+    let config = autobuilder_core::RunConfig {
+        work_root,
+        cache_root,
+    };
+    let probes: Vec<Box<dyn autobuilder_core::Probe>> = Vec::new();
+
+    let result =
+        autobuilder_core::run(&recipe.tree, &probes, &config, Some(&privkey))?;
+
+    for warning in &result.warnings {
+        eprintln!(
+            "worker: pipeline warning [{}]: {}",
+            warning.kind, warning.message
+        );
+    }
+
+    if result.manifests.is_empty() {
+        return Ok(0);
+    }
+
+    let publisher = crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
+        stage_repos,
+    )
+    .with_tuf_signers_from_configs(stage_repos)?;
+
+    let mut items = Vec::with_capacity(result.manifests.len());
+    for (manifest, (_payload_path, payload_bytes)) in
+        result.manifests.iter().zip(result.payloads.iter())
+    {
+        let artifact = autobuilder_api::ArtifactRef {
+            name: manifest.package.name.clone(),
+            subpkg: manifest.package.subpkg.clone(),
+            version: manifest.package.version.clone(),
+            release: manifest.package.release as u64,
+            arch: manifest.package.arch.clone(),
+            sha256: manifest.payload.sha256.clone(),
+        };
+        let manifest_bytes = pkg_format::canonical_bytes(manifest);
+        items.push(crate::publisher::PublishItem {
+            manifest_bytes,
+            payload_bytes: payload_bytes.clone(),
+            artifact,
+        });
+    }
+    let count = items.len();
+    let _outcome = publisher
+        .publish_layer(stage_repo_name, &items, run_id)
+        .map_err(|e| Error::Publish {
+            message: format!("real-pipeline publish_layer: {e}"),
+        })?;
+    Ok(count)
 }
 
 fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
