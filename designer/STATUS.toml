@@ -1,97 +1,80 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 96
+progress_pct = 97
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: runner integration for curated rules. The design
-loop now consumes its own knowledge base on failure: when a
-dispatched attempt fails, designer scans curated rules for one
-whose condition matches the (verdict, error_excerpt), applies
-the rule's mutation to the recipe, and tries again.
+2026-05-17: attempt_replay MCP tool. The MCP surface is now
+feature-complete vs the doc-listed read / decide / control /
+audit tools.
 
-Per-iteration sequence in the Fail branch of process_target:
+  attempt_replay(id)
+      Look up the original attempt, insert a fresh child
+      attempt (parent_id = original; mutation =
+      {"source":"attempt_replay","of":<original_id>};
+      recipe_path = original.recipe_path; budget_class +
+      rule_id inherited), submit_scratch to the dispatcher,
+      set the new attempt's run_id, return
+      { original_attempt_id, replay_attempt_id, run_id,
+        designer_woken }.
 
-  1. Bump the budget read; if attempts_used >= explore_budget.
-     default, open a BudgetExhausted block (target -> blocked).
-     Stops the loop from spinning forever on a runaway target.
+Replay is fire-and-forget: designer-mcp doesn't wait for the
+new build to finish. The runner's main loop isn't aware of the
+replay's eventual verdict; operators use attempt_log_tail or
+the dispatcher's own audit surface to see what happened. This
+keeps attempt_replay cheap to chain across many attempts
+without serializing the operator's session.
 
-  2. Otherwise, scan curated rules. Pick the first whose
-     condition JSON matches:
+Context grew an optional DispatcherCtx (client + stage_repo
+name). designer-mcp serve tries to open the dispatcher from
+the same config.toml that designer run uses; failure is logged
+to stderr and the rest of the MCP surface stays usable, with
+attempt_replay surfacing a clean tool error ("designer-mcp was
+started without a dispatcher; attempt_replay disabled").
 
-       { "verdict": "fail_compile",          // optional
-         "log_match": "readline/readline.h" } // optional substring
+Robustness: the child attempt row is inserted BEFORE the
+dispatcher submit so a dispatcher failure leaves a traceable
+journal record. On submit failure the child attempt is
+attempt_finished with verdict=error + the error message; on
+success its run_id is set.
 
-     Both fields optional, but at least one must be set
-     (otherwise the rule would fire on every failure).
+215 designer tests; 2166 workspace-wide. (+3: dispatcher-
+disabled tool error, unknown-attempt tool error, end-to-end
+happy path using an in-test UDS dispatcher stub.)
 
-  3. On match, parse the rule's `mutation` JSON. Today V1
-     supports two equivalent shapes:
-
-       { "add_build_deps": ["readline"] }
-       { "set": { "build_deps": ["readline"] } }   (propose_rule's shape)
-
-     Other shapes fall through to step 4. Empty arrays do too.
-
-  4. Apply each dep through recipe_gen::add_build_dep -- the
-     same atomic-rename, fresh-candidate-dir flow used by
-     suggestion_accept. Target.recipe_path is updated to the
-     last candidate dir; state is reset to Pending; blocked_on
-     cleared. A rule_applications row is inserted with
-     outcome=neutral (refining to helped/harmful based on the
-     next attempt's verdict is a future slice).
-
-  5. The iteration returns a new Step::RuleApplied so
-     run_until_idle / run_watch counters and the CLI's
-     describe_step can report it distinctly from Failed /
-     Proposed.
-
-  6. If no rule matched or the mutation was malformed, the
-     branch falls through to the existing NovelFailure block
-     path (target -> blocked).
-
-run_until_idle's loop now counts rules_applied; the CLI prints
-"designer run: rule-applied (target X <- rule R; new recipe P)"
-on every such iteration.
-
-Failure modes handled:
-  - target has no recipe_path  -> no rule application (nothing
-                                  to clone)
-  - rule.condition is malformed JSON -> skip that rule
-                                  (operator will see it stay
-                                  curated; can rule_retire it)
-  - rule.mutation is malformed -> rule application skipped;
-                                  fall through to NovelFailure
-
-The runner only reads curated rules (RuleState::Curated).
-Candidates created via block_resolve(propose_rule) don't fire
-until an operator rule_promotes them, keeping the human gate.
-
-212 designer tests; 2159 workspace-wide. (+11: 4 condition
-matcher cases, 4 mutation parser cases including the
-propose_rule-emitted shape, 3 end-to-end runner tests
-covering the happy path, no-match fall-through, and budget
-exhaustion.)
+MCP tool catalog (23 tools, doc-listed surface complete):
+  read (12):    closure_list, closure_status, target_inspect,
+                attempt_inspect, attempt_log_tail,
+                proposal_list, proposal_inspect,
+                block_list, block_inspect, suggestion_list,
+                rule_list, rule_inspect
+  decide (4):   proposal_decide, block_resolve,
+                suggestion_accept, suggestion_reject
+  control (8):  closure_pause, closure_resume,
+                closure_abandon, target_abandon, target_retry,
+                rule_promote, rule_retire,
+                attempt_replay          <- new
+  audit (1):    journal_query
 
 What's NOT in this slice:
-  - Outcome refinement (helped vs harmful) on the next
-    attempt's verdict.
-  - Per-rule budget classes (`known_pattern = 3 attempts`
-    etc.). Currently V1 just gates on explore_budget.default.
-  - rule.successes / rule.failures counter bumps. Awaiting
-    outcome refinement.
-  - Operator-driven rule selection / priority. Today's first-
-    match-wins order is journal order (created_at ASC).
-  - attempt_replay MCP tool.
-
-Next slices:
-  - Outcome refinement: when an attempt completes after a
-    rule was applied, look back at the most-recent
-    rule_application for this target and update its outcome
-    plus bump the rule's successes / failures counters.
+  - Outcome refinement for rule_applications (helped/harmful
+    detection on next attempt's verdict + rule.successes /
+    rule.failures bumps).
   - Per-rule budget classes per the doc's explore_budget
     matrix.
-  - attempt_replay.
+  - Async dispatcher verdict polling: today the runner's main
+    loop polls its own dispatches synchronously; the replay
+    fire-and-forget path doesn't observe the replay verdict.
+    A future slice could thread replay attempts into the same
+    polling cadence so the journal eventually records the
+    replay's outcome too.
+
+Next slices:
+  - Outcome refinement: bump rule successes/failures on next
+    attempt verdict.
+  - Per-rule budget classes (known_pattern=3 etc).
+  - dispatcher-watch for replay verdicts so the journal
+    eventually records their outcomes.
 """
 
 [blockers]

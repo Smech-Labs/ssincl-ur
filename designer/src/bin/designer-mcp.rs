@@ -4,9 +4,10 @@
 //! tool surface lives in [`designer::mcp`]; this binary is just the
 //! CLI shim that opens the journal and hands it to `serve_stdio`.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use designer::{DataDirs, Journal, mcp};
+use designer::{Config, DataDirs, DispatcherClient, Journal, mcp};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -50,13 +51,38 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         "designer-mcp serve: ready (protocol {})",
         mcp::PROTOCOL_VERSION
     );
-    let ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
+    let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone());
+    // Optional dispatcher: present iff config.toml + token are
+    // readable and the socket is bindable. Failure here is logged
+    // to stderr and attempt_replay surfaces a clean tool error;
+    // the rest of the MCP surface stays usable.
+    match try_open_dispatcher(&dirs) {
+        Ok(dctx) => {
+            ctx = ctx.with_dispatcher(dctx);
+        }
+        Err(e) => {
+            eprintln!(
+                "designer-mcp serve: dispatcher unavailable ({e}); attempt_replay disabled"
+            );
+        }
+    }
     if let Err(e) = mcp::serve_stdio(&ctx) {
         eprintln!("designer-mcp serve: {e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn try_open_dispatcher(dirs: &DataDirs) -> Result<mcp::DispatcherCtx, String> {
+    let cfg = Config::read(&dirs.config_path).map_err(|e| format!("read config: {e}"))?;
+    let socket = PathBuf::from(&cfg.dispatcher_socket);
+    let client = DispatcherClient::from_token_source(socket, &cfg.dispatcher_token)
+        .map_err(|e| format!("token: {e}"))?;
+    Ok(mcp::DispatcherCtx {
+        client,
+        stage_repo: cfg.scratch_stage_repo,
+    })
 }
 
 const USAGE: &str = "\
@@ -66,10 +92,19 @@ usage:
     designer-mcp serve <data-dir>   start the JSON-RPC 2.0 MCP server on stdio
     designer-mcp version
 
-Tools advertised today (read-only):
-    closure_list             list every closure + per-state target counts
-    target_inspect           inspect one target + its attempt ladder
-    block_inspect            inspect one block + parent target snapshot
+Tools advertised today:
+    read    closure_list / closure_status / target_inspect /
+            attempt_inspect / attempt_log_tail /
+            proposal_list / proposal_inspect /
+            block_list / block_inspect /
+            suggestion_list / rule_list / rule_inspect
+    decide  proposal_decide / block_resolve /
+            suggestion_accept / suggestion_reject
+    control closure_pause / closure_resume / closure_abandon /
+            target_abandon / target_retry /
+            rule_promote / rule_retire /
+            attempt_replay  (requires a configured dispatcher)
+    audit   journal_query
 
 See docs/components/designer.md for the full planned surface.
 ";

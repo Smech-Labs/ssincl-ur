@@ -39,15 +39,27 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
+/// Optional dispatcher handle for tools that re-dispatch builds
+/// (today: `attempt_replay`). When `None`, those tools return a
+/// tool error explaining the dispatcher isn't configured. Carries
+/// the stage-repo name separately so the tool doesn't have to
+/// re-read config.
+pub struct DispatcherCtx {
+    pub client: crate::dispatcher::DispatcherClient,
+    pub stage_repo: String,
+}
+
 /// What designer-mcp's handlers see: a journal handle, an
 /// optional designer pidfile (decide-class tools signal it on
-/// successful writes), and an optional [`crate::layout::DataDirs`]
+/// successful writes), an optional [`crate::layout::DataDirs`]
 /// for tools that need to write under `data/designer/` (e.g.
-/// `suggestion_accept` materializes a mutated recipe).
+/// `suggestion_accept`), and an optional dispatcher client for
+/// re-dispatch-class tools (`attempt_replay`).
 pub struct Context<'a> {
     pub journal: &'a Journal,
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
+    pub dispatcher: Option<DispatcherCtx>,
 }
 
 impl<'a> Context<'a> {
@@ -57,6 +69,7 @@ impl<'a> Context<'a> {
             journal,
             pid_path: None,
             data_dirs: None,
+            dispatcher: None,
         }
     }
 
@@ -67,6 +80,7 @@ impl<'a> Context<'a> {
             journal,
             pid_path: Some(pid_path.into()),
             data_dirs: None,
+            dispatcher: None,
         }
     }
 
@@ -74,6 +88,15 @@ impl<'a> Context<'a> {
     /// (recipe mutation, etc.) know where to write.
     pub fn with_data_dirs(mut self, dirs: crate::layout::DataDirs) -> Self {
         self.data_dirs = Some(dirs);
+        self
+    }
+
+    /// Attach a DispatcherClient + stage repo so re-dispatch-class
+    /// tools can submit new builds. `None` is the default; missing
+    /// dispatcher surfaces as a tool error when the tool is
+    /// invoked.
+    pub fn with_dispatcher(mut self, d: DispatcherCtx) -> Self {
+        self.dispatcher = Some(d);
         self
     }
 }
@@ -473,6 +496,17 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "attempt_replay",
+                "description":
+                    "Re-dispatch the same recipe as an existing attempt. Inserts a fresh child attempt (parent_id = the original), submits a scratch build to the dispatcher, and returns the new run_id. Does not change the target's state -- the runner's main loop isn't aware of the replayed dispatch's verdict (operator inspects via the dispatcher's own audit surface). Returns a tool error when the dispatcher isn't configured.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "journal_query",
                 "description":
                     "Read-only SQL escape hatch over the journal. Statements that mutate (INSERT / UPDATE / DELETE / DDL / etc.) are rejected by sqlite's readonly guard. Result is { columns, rows, row_count, truncated }; rows is capped at `limit` (default 100, max 1000).",
@@ -521,6 +555,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "rule_inspect" => tool_rule_inspect(journal, &args),
         "rule_promote" => tool_rule_promote(ctx, &args),
         "rule_retire" => tool_rule_retire(ctx, &args),
+        "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         other => {
             return Err((
@@ -1358,6 +1393,75 @@ fn tool_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
+fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let id = crate::id::AttemptId::from(id_str.as_str());
+    let original = ctx
+        .journal
+        .get_attempt(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let Some(dispatcher) = ctx.dispatcher.as_ref() else {
+        return Err(
+            "designer-mcp was started without a dispatcher; attempt_replay disabled"
+                .to_string(),
+        );
+    };
+
+    // Insert the child attempt first so the journal records the
+    // intent even if the dispatcher call fails (we then update
+    // verdict=Error via attempt_finish).
+    let replay_id = ctx
+        .journal
+        .insert_attempt(&crate::rows::NewAttempt {
+            target_id: original.target_id.clone(),
+            parent_id: Some(id.clone()),
+            recipe_path: original.recipe_path.clone(),
+            mutation: json!({
+                "source": "attempt_replay",
+                "of": id.as_str(),
+            })
+            .to_string(),
+            rule_id: original.rule_id.clone(),
+            budget_class: original.budget_class.clone(),
+        })
+        .map_err(|e| format!("insert child attempt: {e}"))?;
+
+    let recipe_path = std::path::Path::new(&original.recipe_path);
+    let run = match dispatcher.client.submit_scratch(
+        recipe_path,
+        &dispatcher.stage_repo,
+        autobuilder_api::BuildMode::Release,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            // Mark the inserted child attempt as Error so callers
+            // see the dispatcher rejection in the journal too.
+            let _ = ctx.journal.attempt_finish(
+                &replay_id,
+                crate::model::AttemptVerdict::Error,
+                Some(&format!("{e}")),
+                None,
+            );
+            return Err(format!("dispatcher submit: {e}"));
+        }
+    };
+    ctx.journal
+        .attempt_set_run_id(&replay_id, run.id.as_str())
+        .map_err(|e| format!("attempt_set_run_id: {e}"))?;
+    // Note: we deliberately don't wait_for_job_done -- replay is
+    // fire-and-forget so the operator can chain multiple replays
+    // without blocking on each one. attempt_log_tail / dispatcher
+    // logs are the audit surface.
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "original_attempt_id": id,
+        "replay_attempt_id": replay_id,
+        "run_id": run.id.as_str(),
+        "designer_woken": woken,
+    }))
+}
+
 fn tool_suggestion_reject(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let decided_by = arg_string(args, "decided_by")?;
@@ -2035,6 +2139,7 @@ mod tests {
                 "rule_inspect",
                 "rule_promote",
                 "rule_retire",
+                "attempt_replay",
                 "journal_query",
             ]
         );
@@ -3401,6 +3506,122 @@ host_only = []
         }));
         let body = payload(&v);
         assert_eq!(body["rows"][0][0], Value::Null);
+    }
+
+    // ---- attempt_replay ----
+
+    #[test]
+    fn attempt_replay_without_dispatcher_is_tool_error() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let v = call(&j, "attempt_replay", json!({ "id": a.as_str() }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("dispatcher"));
+    }
+
+    #[test]
+    fn attempt_replay_unknown_id_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "attempt_replay", json!({ "id": "01ZZ000000000000000000000Z" }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("not found"));
+    }
+
+    /// Spawn a one-shot UDS stub that returns a single 202 with a
+    /// run JSON body. Returns once the listener has bound.
+    fn spawn_dispatcher_stub(socket: std::path::PathBuf, run_id: &str) {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc::sync_channel;
+        let body = format!(
+            r#"{{
+                "id": "{run_id}",
+                "trigger": {{ "kind": "manual", "operator": "designer" }},
+                "mode": "release",
+                "registry": "_scratch",
+                "registry_sha": "",
+                "stage_repo": "stage-dev",
+                "started_at": "2026-05-17T00:00:00Z",
+                "summary": {{"layers_total":1,"layers_done":0,"recipes_total":1,"recipes_ok":0,"recipes_fail":0,"recipes_skip":0}},
+                "recipe_path": "/abs"
+            }}"#
+        );
+        let resp = format!(
+            "HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let resp_bytes: Vec<u8> = resp.into_bytes();
+        let (ready_tx, ready_rx) = sync_channel::<()>(1);
+        std::thread::spawn(move || {
+            let listener = UnixListener::bind(&socket).unwrap();
+            ready_tx.send(()).unwrap();
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut buf = vec![0u8; 65536];
+                // Drain request through end of headers; the body
+                // length doesn't matter for the stub.
+                let _ = conn.read(&mut buf);
+                let _ = conn.write_all(&resp_bytes);
+                let _ = conn.flush();
+            }
+        });
+        ready_rx.recv().unwrap();
+    }
+
+    #[test]
+    fn attempt_replay_happy_path_inserts_child_attempt_and_returns_run_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        spawn_dispatcher_stub(socket.clone(), "01KAB000000000000000000000");
+
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        let original = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs/m4".into(),
+            mutation: r#"{"k":"v"}"#.into(),
+            rule_id: None,
+            budget_class: Some("default".into()),
+        }).unwrap();
+        j.attempt_finish(&original, crate::model::AttemptVerdict::FailCompile, None, None)
+            .unwrap();
+
+        let client = crate::dispatcher::DispatcherClient::new(&socket, "tok");
+        let dctx = DispatcherCtx {
+            client,
+            stage_repo: "stage-dev".into(),
+        };
+        let ctx = Context::read_only(&j).with_dispatcher_inline(dctx);
+        let v = call_with_ctx(&ctx, "attempt_replay", json!({ "id": original.as_str() }));
+        let body = payload(&v);
+        assert_eq!(body["original_attempt_id"], serde_json::to_value(&original).unwrap());
+        let replay_id_str = body["replay_attempt_id"].as_str().expect("replay id");
+        assert_eq!(body["run_id"], "01KAB000000000000000000000");
+        let replay_id = crate::id::AttemptId::from(replay_id_str);
+        let child = j.get_attempt(&replay_id).unwrap().unwrap();
+        assert_eq!(child.parent_id.as_ref(), Some(&original));
+        assert_eq!(child.recipe_path, "/abs/m4");
+        assert_eq!(child.run_id.as_deref(), Some("01KAB000000000000000000000"));
+    }
+
+    // Inline helper -- mirror of suggestion_accept's
+    // with_data_dirs_inline. Allows tests to set the dispatcher
+    // without reaching through with_dispatcher's by-value chain.
+    impl<'a> Context<'a> {
+        fn with_dispatcher_inline(mut self, d: DispatcherCtx) -> Self {
+            self.dispatcher = Some(d);
+            self
+        }
     }
 
     #[test]
