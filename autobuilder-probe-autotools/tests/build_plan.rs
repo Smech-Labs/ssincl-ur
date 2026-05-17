@@ -52,10 +52,89 @@ fn build_plan_env_carries_source_date_epoch() {
 
 #[test]
 fn build_plan_env_layers_extra_env_after_source_date_epoch() {
+    // Non-conflicting extra env passes through verbatim.
     let mut e = env();
-    e.extra_env.push(("CFLAGS".to_string(), "-O2".to_string()));
+    e.extra_env
+        .push(("MY_CUSTOM_VAR".to_string(), "yes".to_string()));
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
-    assert!(p.env.iter().any(|(k, v)| k == "CFLAGS" && v == "-O2"));
+    assert!(
+        p.env
+            .iter()
+            .any(|(k, v)| k == "MY_CUSTOM_VAR" && v == "yes")
+    );
+}
+
+#[test]
+fn build_plan_injects_file_prefix_map_into_cflags_by_default() {
+    // With no user CFLAGS, the probe still emits CFLAGS carrying
+    // its `-ffile-prefix-map=<src>=. -g -O2` reproducibility default.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "CFLAGS")
+        .expect("CFLAGS must be set");
+    assert_eq!(cflags.1, "-ffile-prefix-map=/src/foo=. -g -O2");
+}
+
+#[test]
+fn build_plan_injects_file_prefix_map_into_cxxflags_by_default() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cxxflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "CXXFLAGS")
+        .expect("CXXFLAGS must be set");
+    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -g -O2");
+}
+
+#[test]
+fn build_plan_injects_build_id_sha1_into_ldflags_by_default() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let ldflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "LDFLAGS")
+        .expect("LDFLAGS must be set");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1");
+}
+
+#[test]
+fn build_plan_user_cflags_are_appended_to_probe_default() {
+    let mut e = env();
+    e.extra_env
+        .push(("CFLAGS".to_string(), "-Werror -fno-omit-frame-pointer".to_string()));
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "CFLAGS")
+        .expect("CFLAGS must be set");
+    // Probe default first (so user can override -O-level etc.);
+    // user value second.
+    assert_eq!(
+        cflags.1,
+        "-ffile-prefix-map=/src/foo=. -Werror -fno-omit-frame-pointer"
+    );
+    // The probe must NOT also emit a duplicate verbatim CFLAGS entry.
+    let n = p.env.iter().filter(|(k, _)| k == "CFLAGS").count();
+    assert_eq!(n, 1, "CFLAGS appears once, composed");
+}
+
+#[test]
+fn build_plan_user_ldflags_are_appended_to_probe_default() {
+    let mut e = env();
+    e.extra_env
+        .push(("LDFLAGS".to_string(), "-Wl,-z,now".to_string()));
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let ldflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "LDFLAGS")
+        .expect("LDFLAGS must be set");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,now");
+    let n = p.env.iter().filter(|(k, _)| k == "LDFLAGS").count();
+    assert_eq!(n, 1);
 }
 
 #[test]

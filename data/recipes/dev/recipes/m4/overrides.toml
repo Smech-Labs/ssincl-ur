@@ -1,28 +1,17 @@
 # m4 1.4.19 overrides.
 #
-# Two reproducibility flags so the build is byte-identical across
-# the worker's repro-gate runs:
+# Empty -- the autotools probe now injects the reproducibility
+# defaults automatically:
 #
-#   LDFLAGS  -Wl,--build-id=none      drops the random
-#                                     `.note.gnu.build-id` ELF note.
-#   CFLAGS   -O2 -g0                  disables DWARF debug info.
-#     DWARF compilation units embed `DW_AT_comp_dir` and similar
-#     attributes that record the working directory the compiler ran
-#     in. The worker runs the two repro-gate builds out of
-#     $STATE/work/<job>/build-1/ and build-2/, so the embedded paths
-#     differ by exactly one character (`1` vs `2`) -- a 2-byte
-#     divergence per object's compunit. `-g0` strips the .debug_*
-#     sections entirely, sidestepping the problem.
+#   CFLAGS   "-ffile-prefix-map=<src>=. -g -O2"
+#   CXXFLAGS "-ffile-prefix-map=<src>=. -g -O2"
+#   LDFLAGS  "-Wl,--build-id=sha1"
 #
-# A cleaner long-term fix lives in autobuilder-probe-autotools:
-# the probe should pass `-ffile-prefix-map=<work_root>=.` (and the
-# DWARF/macro variants) so debug info still flows through, just
-# without absolute paths.
-
-[[env]]
-key   = "LDFLAGS"
-value = "-Wl,--build-id=none"
-
-[[env]]
-key   = "CFLAGS"
-value = "-O2 -g0"
+# Together these handle both sources of byte drift the repro
+# gate caught on this recipe:
+#   - DWARF DW_AT_comp_dir / __FILE__ embedding the build_root
+#     (different between build-1 and build-2) -> -ffile-prefix-map
+#   - random ELF .note.gnu.build-id per ld invocation -> --build-id=sha1
+#
+# Real overrides go here when this recipe needs probe args,
+# classify rules, or license hints.

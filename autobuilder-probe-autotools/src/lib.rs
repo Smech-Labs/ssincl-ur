@@ -62,14 +62,7 @@ impl Probe for AutotoolsProbe {
         let make = Command::new("/usr/bin/make");
         let make_install = Command::new("/usr/bin/make").arg("install");
 
-        let mut plan_env: Vec<(String, String)> = Vec::new();
-        plan_env.push((
-            "SOURCE_DATE_EPOCH".to_string(),
-            env.source_date_epoch.to_string(),
-        ));
-        for (k, v) in &env.extra_env {
-            plan_env.push((k.clone(), v.clone()));
-        }
+        let plan_env = compose_repro_env(source_tree, env);
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
@@ -82,4 +75,88 @@ impl Probe for AutotoolsProbe {
             net: NetMode::None,
         }
     }
+}
+
+/// Compose the env vars handed to configure / make.
+///
+/// Three categories layered in order:
+///
+///   1. `SOURCE_DATE_EPOCH` -- propagated from the runner so any
+///      timestamp embedding (gzip headers, info-page footers, ar
+///      archive members) is reproducible.
+///
+///   2. Reproducibility defaults the probe injects on every build:
+///
+///        CFLAGS    "-ffile-prefix-map=<src>=. -g -O2"
+///        CXXFLAGS  "-ffile-prefix-map=<src>=. -g -O2"
+///        LDFLAGS   "-Wl,--build-id=sha1"
+///
+///      `-ffile-prefix-map` rewrites paths in DWARF debug info,
+///      `__FILE__` macro expansions, and assertions to a relative
+///      `./` form, so debug-info paths don't bake in the worker's
+///      `$STATE/work/<job>/build-N/` directory (which differs
+///      between the repro-gate's two runs, then differs between
+///      build hosts). `--build-id=sha1` content-hashes the linker
+///      build-id note rather than seeding it from `/dev/urandom`,
+///      so the note is deterministic and still useful for
+///      debuginfod lookup.
+///
+///      `-g -O2` mirrors autotools' default; emitted only when the
+///      user hasn't already set CFLAGS/CXXFLAGS via overrides.
+///
+///   3. `extra_env` from `overrides.toml` -- user-supplied
+///      additions. Composed *with* the probe's defaults rather
+///      than replacing them: user CFLAGS get the prefix-map
+///      prepended, user LDFLAGS get the build-id flag prepended.
+///      A recipe that genuinely wants to opt out of these defaults
+///      can override the whole CFLAGS / LDFLAGS string -- a
+///      planned future override but not implemented yet (the
+///      cleaner shape: a per-recipe boolean in recipe.toml).
+fn compose_repro_env(source_tree: &Path, env: &BuildEnv) -> Vec<(String, String)> {
+    let prefix_map = format!("-ffile-prefix-map={}=.", source_tree.display());
+    let build_id = "-Wl,--build-id=sha1";
+
+    // Split user extra_env into the three flag bags + everything else.
+    let mut user_cflags: Option<String> = None;
+    let mut user_cxxflags: Option<String> = None;
+    let mut user_ldflags: Option<String> = None;
+    let mut other_env: Vec<(String, String)> = Vec::new();
+    for (k, v) in &env.extra_env {
+        match k.as_str() {
+            "CFLAGS" => user_cflags = Some(v.clone()),
+            "CXXFLAGS" => user_cxxflags = Some(v.clone()),
+            "LDFLAGS" => user_ldflags = Some(v.clone()),
+            _ => other_env.push((k.clone(), v.clone())),
+        }
+    }
+
+    // Compose final values. With user override: probe defaults
+    // prepended so user flags can shadow them when the option
+    // semantically supports later-wins (e.g. `-O0` after `-O2`).
+    // Without user override: probe defaults plus the autotools
+    // baseline (`-g -O2`) so the build doesn't lose debug + opt
+    // by virtue of us setting CFLAGS at all.
+    let cflags = match user_cflags {
+        Some(uc) => format!("{prefix_map} {uc}"),
+        None => format!("{prefix_map} -g -O2"),
+    };
+    let cxxflags = match user_cxxflags {
+        Some(uc) => format!("{prefix_map} {uc}"),
+        None => format!("{prefix_map} -g -O2"),
+    };
+    let ldflags = match user_ldflags {
+        Some(ul) => format!("{build_id} {ul}"),
+        None => build_id.to_string(),
+    };
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    out.push((
+        "SOURCE_DATE_EPOCH".to_string(),
+        env.source_date_epoch.to_string(),
+    ));
+    out.push(("CFLAGS".to_string(), cflags));
+    out.push(("CXXFLAGS".to_string(), cxxflags));
+    out.push(("LDFLAGS".to_string(), ldflags));
+    out.extend(other_env);
+    out
 }
