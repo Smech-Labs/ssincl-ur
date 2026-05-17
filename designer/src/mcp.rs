@@ -286,6 +286,23 @@ fn tools_list_result() -> Value {
                     "required": ["id", "decision", "decided_by"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "block_resolve",
+                "description":
+                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (apply the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`), 'propose_rule' (not yet implemented). retry / try_mutation return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "instruction": { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
+                        "resolved_by": { "type": "string" },
+                        "mutation":    { "type": "string" },
+                        "reason":      { "type": "string" }
+                    },
+                    "required": ["id", "instruction", "resolved_by"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -310,6 +327,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "block_list" => tool_block_list(journal, &args),
         "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
+        "block_resolve" => tool_block_resolve(ctx, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -839,6 +857,78 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     }))
 }
 
+fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let instruction = arg_string(args, "instruction")?;
+    let resolved_by = arg_string(args, "resolved_by")?;
+    let mutation = opt_arg_string(args, "mutation");
+    let reason = opt_arg_string(args, "reason");
+    let id = BlockId::from(id_str.as_str());
+    let after = match instruction.as_str() {
+        "retry" => ctx
+            .journal
+            .resolve_block(&id, &resolved_by, "retry")
+            .map_err(|e| format!("{e}"))?,
+        "try_mutation" => {
+            let mutation = mutation
+                .ok_or_else(|| "instruction 'try_mutation' requires a `mutation` arg".to_string())?;
+            let resolution = format!("try_mutation: {mutation}");
+            ctx.journal
+                .resolve_block(&id, &resolved_by, &resolution)
+                .map_err(|e| format!("{e}"))?
+        }
+        "abandon" => {
+            let reason = reason
+                .ok_or_else(|| "instruction 'abandon' requires a `reason` arg".to_string())?;
+            ctx.journal
+                .abandon_target_for_block(&id, &resolved_by, &reason)
+                .map_err(|e| format!("{e}"))?
+        }
+        "propose_rule" => {
+            return Err(
+                "instruction 'propose_rule' is not implemented yet (knowledge_rules CRUD pending)"
+                    .to_string(),
+            );
+        }
+        other => {
+            return Err(format!(
+                "instruction must be one of 'retry' / 'try_mutation' / 'abandon' / 'propose_rule'; got {other:?}"
+            ));
+        }
+    };
+    // Surface the parent target's post-resolve state so the
+    // operator can confirm at a glance which side designer will
+    // take next: building (retry / try_mutation) vs abandoned.
+    let target_after = match &after.target_id {
+        Some(tid) => ctx
+            .journal
+            .get_target(tid)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "name": t.name,
+                    "state": t.state.as_str(),
+                })
+            }),
+        None => None,
+    };
+    let woken = match &ctx.pid_path {
+        Some(p) => wake::wake_designer(p.as_path()),
+        None => false,
+    };
+    Ok(json!({
+        "id": after.id,
+        "state": after.state.as_str(),
+        "target_id": after.target_id,
+        "resolved_at": after.resolved_at,
+        "resolved_by": after.resolved_by,
+        "resolution": after.resolution,
+        "target_snapshot": target_after,
+        "designer_woken": woken,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,6 +1196,7 @@ mod tests {
                 "block_list",
                 "suggestion_list",
                 "proposal_decide",
+                "block_resolve",
             ]
         );
     }
@@ -1452,6 +1543,163 @@ mod tests {
         }));
         let body = payload(&v);
         assert_eq!(body["state"], "approved");
+        assert_eq!(body["designer_woken"], true);
+    }
+
+    // ---- block_resolve ----
+
+    fn seed_open_block(j: &Journal) -> (BlockId, TargetId) {
+        let c = seed_closure(j, "stage1");
+        let t = seed_target(j, &c, "m4");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "configure fails".into(),
+            detail: "...".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        (b, t)
+    }
+
+    #[test]
+    fn block_resolve_retry_returns_target_to_building() {
+        let j = fresh();
+        let (b, t) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "retry",
+            "resolved_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "resolved");
+        assert_eq!(body["resolution"], "retry");
+        assert_eq!(body["target_snapshot"]["state"], "building");
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Building);
+    }
+
+    #[test]
+    fn block_resolve_try_mutation_records_mutation_in_resolution() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "try_mutation",
+            "resolved_by": "auke",
+            "mutation": r#"{"set":{"build_deps":["readline"]}}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "resolved");
+        assert!(body["resolution"].as_str().unwrap().starts_with("try_mutation: "));
+        assert!(body["resolution"].as_str().unwrap().contains("readline"));
+        assert_eq!(body["target_snapshot"]["state"], "building");
+    }
+
+    #[test]
+    fn block_resolve_try_mutation_without_mutation_is_tool_error() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "try_mutation",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("mutation"));
+    }
+
+    #[test]
+    fn block_resolve_abandon_marks_target_abandoned() {
+        let j = fresh();
+        let (b, t) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "abandon",
+            "resolved_by": "auke",
+            "reason": "deprecated upstream",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "resolved");
+        assert_eq!(body["resolution"], "deprecated upstream");
+        assert_eq!(body["target_snapshot"]["state"], "abandoned");
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Abandoned);
+    }
+
+    #[test]
+    fn block_resolve_abandon_without_reason_is_tool_error() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "abandon",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("reason"));
+    }
+
+    #[test]
+    fn block_resolve_propose_rule_is_tool_error_for_now() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "propose_rule",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("not implemented"));
+    }
+
+    #[test]
+    fn block_resolve_invalid_instruction_is_tool_error() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "punt",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn block_resolve_already_resolved_is_tool_error() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let _ = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "retry",
+            "resolved_by": "auke",
+        }));
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "retry",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn block_resolve_with_pidfile_attempts_to_wake() {
+        wake::install_sigusr1_handler().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_path = tmp.path().join("designer.pid");
+        wake::write_pidfile(&pid_path).unwrap();
+
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        let ctx = Context::with_pidfile(&j, &pid_path);
+        let v = call_with_ctx(&ctx, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "retry",
+            "resolved_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "resolved");
         assert_eq!(body["designer_woken"], true);
     }
 

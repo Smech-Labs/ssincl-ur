@@ -1,84 +1,71 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 70
+progress_pct = 75
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: first decide-class MCP tool + designer wake channel.
+2026-05-17: block_resolve lands -- the decide surface is now
+complete enough to drive a closure end-to-end through humans.
 
-proposal_decide(id, decision, decided_by, note?) lands as the
-first write tool over designer-mcp. Decisions are 'approve' /
-'reject' / 'withdraw'. The decision is durable in the journal
-before designer-mcp attempts to wake designer; if the wake fails
-the next iteration of designer's polling loop will see the
-update regardless.
+block_resolve(id, instruction, resolved_by, mutation?, reason?)
+dispatches on instruction:
 
-Side effect: on 'reject' the parent target transitions back to
-'building' so designer picks up another mutation. 'approve' and
-'withdraw' leave the target alone -- promotion is the dispatch
-UI's job, and a withdrawal is a soft revoke that doesn't reopen
-the work. The transition lives inside journal::decide_proposal
-so any future caller (including a CLI escape hatch) gets the
-same semantics.
+  retry          -- "I edited code; just retry"
+                    resolve_block; target -> building.
+  try_mutation   -- "apply this mutation, then retry"
+                    requires `mutation`. Resolution text is
+                    "try_mutation: <mutation>" so the journal
+                    keeps a durable record of what was tried.
+                    target -> building.
+  abandon        -- "this target is hopeless"
+                    requires `reason`. abandon_target_for_block;
+                    target -> abandoned.
+  propose_rule   -- not implemented yet (knowledge_rules CRUD
+                    pending); returns a tool error.
 
-Wake channel:
-  - designer/src/wake.rs (best-effort, narrowly unsafe)
-    - install_sigusr1_handler   -- SIG_IGN for SIGUSR1; must run
-                                   before write_pidfile so an
-                                   incoming wake doesn't kill the
-                                   process (SIGUSR1's default).
-    - write_pidfile             -- atomic tmp+rename of <pid>\\n
-    - read_pidfile              -- tolerant of missing/malformed
-    - wake_designer             -- read pidfile, send SIGUSR1;
-                                   returns bool for telemetry only
-  - DataDirs gains `pid_path`   data/designer/designer.pid
-  - `designer run` installs the handler, writes the pidfile, and
-    removes it on every exit path via a PidfileGuard drop.
-  - designer-mcp serve now passes mcp::Context::with_pidfile so
-    decide-class handlers can wake the loop.
-  - Tests cover write/read round-trip, missing pidfile, malformed
-    pidfile, wake-self-without-terminating, and the end-to-end
-    proposal_decide-with-pidfile path that asserts woken=true.
+Response includes a `target_snapshot` so the operator can
+confirm at a glance which side designer will take next:
+building (retry / try_mutation) or abandoned. `designer_woken`
+mirrors proposal_decide: best-effort SIGUSR1 via pidfile,
+durable journal write either way.
 
-Crate-wide: forbid(unsafe_code) -> deny(unsafe_code) at lib root,
-allow(unsafe_code) in wake.rs only. Every other module remains
-unsafe-free.
+The journal layer already had resolve_block +
+abandon_target_for_block (added back in the journal CRUD slice);
+this slice is purely an MCP plumbing layer plus argument
+validation. Idempotency lives in the journal -- re-resolving a
+resolved block is a tool error.
 
-The new MCP tool's response includes designer_woken so a Claude
-Code session can tell whether the optimization fired; missing
-pidfile is a routine reading (designer's iteration is on-demand
-today) and surfaces as false, not an error.
+149 designer tests; 2083 workspace-wide. (+9 since previous
+slice: 8 block_resolve happy-path/edge-case tests + 1 wake
+round-trip.)
 
-Smoke (end-to-end via real stdio): hand-seed a closure +
-target(proposed) + attempt(pass) + proposal(pending);
-proposal_decide(approve) returns {state=approved, designer_woken=false}
-because no live designer; proposal_inspect on the same id reflects
-the new state and decided_by. proposal_decide(reject) flips the
-parent target's state back to building (asserted in unit tests).
-
-140 designer tests; 2074 workspace-wide. (+10: 5 wake + 5
-proposal_decide.)
+Smoke (end-to-end via real stdio): hand-seed a closure / target
+(state=blocked) / open block; block_resolve(try_mutation,
+{set:{build_deps:[readline]}}) flips the target back to
+building, target_inspect on the target shows state=building +
+the original blocked_on=null + recipe_path preserved. Resolution
+column on the block now reads
+'try_mutation: {"set":{"build_deps":["readline"]}}'.
 
 What's NOT in this slice:
-  - block_resolve write tool. Lands next, modelled exactly on
-    proposal_decide.
-  - rule_promote / rule_retire. Need knowledge_rules CRUD which
-    doesn't exist yet.
-  - closure_pause / closure_resume / closure_abandon /
-    target_abandon / target_retry / attempt_replay. The control
-    surface lands after the decide surface settles.
+  - propose_rule. Lands with the first knowledge_rules CRUD
+    path. Today it surfaces a clean tool-error so it's
+    documented in the surface but not silently misleading.
+  - rule_promote / rule_retire. Same dependency.
+  - Closure control surface (closure_pause, closure_resume,
+    closure_abandon). Each is a one-line journal update plus
+    a wake; small future slice.
+  - target_abandon / target_retry / attempt_replay. Same
+    shape.
   - journal_query (read-only SQL escape hatch).
-  - A long-running 'designer run --watch' mode that actually
-    benefits from the wake signal. Today's loop is run-to-idle;
-    SIGUSR1 just unblocks any poll. The infrastructure is in
-    place for when --watch lands.
+  - The long-running designer-run --watch mode that actually
+    benefits from the wake signal. The handler + pidfile are in
+    place; when --watch lands, the optimization takes effect.
 
 Next slices:
-  - block_resolve(Retry|TryMutation|Abandon|ProposeRule) +
-    target side effects (Retry/TryMutation -> building, Abandon
-    -> abandoned).
   - Long-running designer-run mode (--watch + signal-driven
     iteration).
+  - Closure control surface (pause / resume / abandon).
   - Designer recipe mutation when accepting a 'X needs Y'
     suggestion -- amend X's recipe.toml to declare Y as a
     build_dep so the next attempt on X has the dep available.
