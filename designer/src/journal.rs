@@ -793,6 +793,26 @@ impl Journal {
         })
     }
 
+    /// Record a single application of a rule against an attempt
+    /// with its provisional outcome. V1 inserts `outcome=neutral`
+    /// at application time; refining to `helped` / `harmful` based
+    /// on the next attempt's verdict is a future slice.
+    pub fn insert_rule_application(
+        &self,
+        rule_id: &RuleId,
+        attempt_id: &AttemptId,
+        outcome: RuleApplicationOutcome,
+    ) -> Result<RuleApplicationId, Error> {
+        let id = RuleApplicationId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO rule_applications (id, rule_id, attempt_id, outcome, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&id, rule_id, attempt_id, outcome.as_str(), &now],
+        )?;
+        Ok(id)
+    }
+
     // ---- proposals ----
 
     pub fn propose_promotion(&self, new: &NewProposal) -> Result<ProposalId, Error> {

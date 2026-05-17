@@ -25,19 +25,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use autobuilder_api::{ArtifactRef, BuildMode, JobState};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::dispatcher::DispatcherClient;
 use crate::error::Error;
-use crate::id::{BlockId, ClosureId, ProposalId, TargetId};
+use crate::id::{BlockId, ClosureId, ProposalId, RuleId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::manifest_scan;
 use crate::model::{
-    AttemptVerdict, BlockKind, SuggestionConfidence, SuggestionSource, TargetState,
+    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleState, SuggestionConfidence,
+    SuggestionSource, TargetState,
 };
-use crate::rows::{NewAttempt, NewBlock, NewProposal, NewSeedSuggestion, Target};
+use crate::rows::{KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion, Target};
 
 /// Outcome of one iteration of the loop.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +53,16 @@ pub enum Step {
     /// The seed has no `recipe_path` and designer can't generate
     /// recipes yet -- a `dep_inference_uncertain` block was opened.
     NeedRecipePath { target_id: TargetId, block_id: BlockId },
+    /// A curated rule matched this attempt's failure and was
+    /// applied automatically: the recipe was mutated, the target
+    /// is back in `Pending` for the next iteration, and a
+    /// rule_application row records the firing.
+    RuleApplied {
+        target_id: TargetId,
+        attempt_id: crate::id::AttemptId,
+        rule_id: RuleId,
+        new_recipe_path: std::path::PathBuf,
+    },
 }
 
 /// Counters across a multi-step `run_until_idle`.
@@ -61,6 +72,7 @@ pub struct RunSummary {
     pub proposed: u32,
     pub failed: u32,
     pub need_recipe_path: u32,
+    pub rules_applied: u32,
 }
 
 /// Polling cadence + per-build wait budget. Driven from `Config`
@@ -137,6 +149,7 @@ impl Runner {
                 Step::Proposed { .. } => summary.proposed += 1,
                 Step::Failed { .. } => summary.failed += 1,
                 Step::NeedRecipePath { .. } => summary.need_recipe_path += 1,
+                Step::RuleApplied { .. } => summary.rules_applied += 1,
             }
             summary.iterations += 1;
         }
@@ -293,6 +306,52 @@ impl Runner {
                         proposal_id,
                     })
                 } else {
+                    // ---- knowledge-rule application ----
+                    // Before escalating to a NovelFailure block,
+                    // look for a curated rule whose condition
+                    // matches this attempt's (verdict, log
+                    // excerpt). On match we clone the recipe with
+                    // the rule's mutation applied, set the target
+                    // back to Pending so the loop tries again,
+                    // and record a rule_application row.
+                    //
+                    // Budget guard: if the target already burned
+                    // through explore_budget.default attempts, we
+                    // skip rule application and surface a
+                    // BudgetExhausted block so the operator
+                    // sees the dead-end.
+                    let fresh_target = self
+                        .journal
+                        .get_target(&target.id)?
+                        .unwrap_or_else(|| target.clone());
+                    let budget_used = fresh_target.attempts_used as u32;
+                    let budget_cap = self.config.explore_budget.default;
+                    if budget_used >= budget_cap {
+                        let block_id = self.journal.open_block(&NewBlock {
+                            target_id: Some(target.id.clone()),
+                            closure_id: None,
+                            kind: BlockKind::BudgetExhausted,
+                            summary: format!(
+                                "exhausted explore budget ({budget_used}/{budget_cap}) on {}",
+                                target.name
+                            ),
+                            detail: error_excerpt.clone().unwrap_or_default(),
+                            attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                            waiting_for_target_id: None,
+                        })?;
+                        return Ok(Step::Failed {
+                            target_id: target.id.clone(),
+                            block_id,
+                        });
+                    }
+                    if let Some(applied) = self.try_apply_curated_rule(
+                        &fresh_target,
+                        &attempt_id,
+                        verdict,
+                        error_excerpt.as_deref(),
+                    )? {
+                        return Ok(applied);
+                    }
                     let block_id = self.journal.open_block(&NewBlock {
                         target_id: Some(target.id.clone()),
                         closure_id: None,
@@ -441,6 +500,88 @@ impl Runner {
         Ok(inserted)
     }
 
+    /// Iterate curated rules in journal order; return the first
+    /// whose `condition` JSON matches this attempt's (verdict,
+    /// error_excerpt). Returns `None` when no rule matches or the
+    /// rule body is malformed (malformed rules log nothing and
+    /// stay candidates for the operator to fix; the attempt
+    /// falls through to NovelFailure).
+    fn select_matching_rule(
+        &self,
+        verdict: AttemptVerdict,
+        error_excerpt: Option<&str>,
+    ) -> Result<Option<KnowledgeRule>, Error> {
+        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
+        for rule in curated {
+            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
+                continue;
+            };
+            if rule_condition_matches(&cond, verdict, error_excerpt) {
+                return Ok(Some(rule));
+            }
+        }
+        Ok(None)
+    }
+
+    /// On a matching curated rule, clone the recipe with the
+    /// rule's mutation applied, point the target at the new
+    /// candidate dir, set state back to Pending, and record a
+    /// rule_application row. Returns `None` (so the caller falls
+    /// through to NovelFailure) when:
+    /// - no rule matches,
+    /// - the matched rule's mutation can't be parsed into a
+    ///   shape the runner understands (today: build_deps adds),
+    /// - target has no recipe_path to clone from.
+    fn try_apply_curated_rule(
+        &self,
+        target: &Target,
+        attempt_id: &crate::id::AttemptId,
+        verdict: AttemptVerdict,
+        error_excerpt: Option<&str>,
+    ) -> Result<Option<Step>, Error> {
+        let Some(rule) = self.select_matching_rule(verdict, error_excerpt)? else {
+            return Ok(None);
+        };
+        let Some(src_recipe_path) = target.recipe_path.as_deref() else {
+            return Ok(None);
+        };
+        let Ok(deps) = parse_rule_mutation_build_deps(&rule.mutation) else {
+            return Ok(None);
+        };
+        if deps.is_empty() {
+            return Ok(None);
+        }
+        // Apply each dep through add_build_dep (idempotent +
+        // dedup); each call produces a fresh candidate dir so we
+        // chain through the last one only at the end.
+        let mut current = std::path::PathBuf::from(src_recipe_path);
+        for dep in &deps {
+            current = crate::recipe_gen::add_build_dep(
+                &self.dirs, &current, &target.name, dep,
+            )?;
+        }
+        let new_path_str = current.display().to_string();
+        let now = crate::journal::now_rfc3339_public();
+        self.journal.conn().execute(
+            "UPDATE targets SET recipe_path = ?1, state = 'pending', \
+                                 blocked_on = NULL, updated_at = ?2 \
+             WHERE id = ?3",
+            rusqlite::params![&new_path_str, &now, &target.id],
+        )?;
+        // Record the firing. Outcome stays Neutral at application
+        // time; refining to Helped / Harmful based on the next
+        // attempt's verdict is a future slice.
+        let _app_id = self
+            .journal
+            .insert_rule_application(&rule.id, attempt_id, RuleApplicationOutcome::Neutral)?;
+        Ok(Some(Step::RuleApplied {
+            target_id: target.id.clone(),
+            attempt_id: attempt_id.clone(),
+            rule_id: rule.id,
+            new_recipe_path: current,
+        }))
+    }
+
     fn surface_missing_recipe_path(&self, target: &Target) -> Result<Step, Error> {
         let block_id = self.journal.open_block(&NewBlock {
             target_id: Some(target.id.clone()),
@@ -465,6 +606,84 @@ impl Runner {
         })
     }
 
+}
+
+/// True if a rule's parsed condition JSON matches this attempt's
+/// (verdict, error excerpt). V1 condition shape:
+///
+/// ```json
+/// {
+///   "verdict": "fail_compile",          // optional
+///   "log_match": "readline/readline.h"   // optional substring
+/// }
+/// ```
+///
+/// Both fields are optional but at least one must be set for the
+/// rule to match anything; a totally-empty condition would match
+/// every failure, which is almost certainly a recipe bug -- the
+/// caller treats it as no-match.
+pub(crate) fn rule_condition_matches(
+    cond: &Value,
+    verdict: AttemptVerdict,
+    error_excerpt: Option<&str>,
+) -> bool {
+    let needed_verdict = cond.get("verdict").and_then(|v| v.as_str());
+    if let Some(v) = needed_verdict {
+        if v != verdict.as_str() {
+            return false;
+        }
+    }
+    let log_match = cond.get("log_match").and_then(|v| v.as_str());
+    if let Some(needle) = log_match {
+        match error_excerpt {
+            Some(text) if text.contains(needle) => {}
+            _ => return false,
+        }
+    }
+    // Refuse a totally-empty condition.
+    needed_verdict.is_some() || log_match.is_some()
+}
+
+/// Parse a rule's `mutation` JSON into a list of build_deps names
+/// to add. V1 accepts two shapes:
+///
+/// - `{"add_build_deps": ["readline","ncurses"]}`
+/// - `{"set": {"build_deps": ["readline"]}}`  (matches the shape
+///   the propose_rule MCP path emits)
+///
+/// Other shapes are rejected so a malformed rule falls through to
+/// NovelFailure rather than a silent no-op. Returns an empty Vec
+/// only when the recognized array is itself empty (also a no-op).
+pub(crate) fn parse_rule_mutation_build_deps(
+    mutation_json: &str,
+) -> Result<Vec<String>, Error> {
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    let arr = if let Some(arr) = v.get("add_build_deps").and_then(|x| x.as_array()) {
+        arr.clone()
+    } else if let Some(arr) = v.pointer("/set/build_deps").and_then(|x| x.as_array()) {
+        arr.clone()
+    } else {
+        return Err(Error::ConfigInvalid {
+            field: "rule.mutation",
+            reason: "no recognized shape; expected {add_build_deps: [...]} or {set: {build_deps: [...]}}".into(),
+        });
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        match v.as_str() {
+            Some(s) => out.push(s.to_string()),
+            None => {
+                return Err(Error::ConfigInvalid {
+                    field: "rule.mutation.build_deps",
+                    reason: "every entry must be a string".into(),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
@@ -897,6 +1116,275 @@ recipe_path = "/abs/b"
             params: LoopParams::default(),
         };
         assert_eq!(runner.run_once().unwrap(), Step::Idle);
+    }
+
+    // ---- rule condition matching ----
+
+    #[test]
+    fn rule_condition_matches_verdict_only() {
+        let cond = json!({ "verdict": "fail_compile" });
+        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None));
+        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailLink, None));
+    }
+
+    #[test]
+    fn rule_condition_matches_log_substring() {
+        let cond = json!({ "log_match": "readline/readline.h" });
+        assert!(rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailCompile,
+            Some("fatal error: readline/readline.h: No such file"),
+        ));
+        assert!(!rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailCompile,
+            Some("some other failure"),
+        ));
+        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailCompile, None));
+    }
+
+    #[test]
+    fn rule_condition_matches_combined() {
+        let cond = json!({ "verdict": "fail_compile", "log_match": "readline" });
+        assert!(rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailCompile,
+            Some("missing readline header"),
+        ));
+        // Verdict mismatch -> no match even with log match.
+        assert!(!rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailLink,
+            Some("missing readline header"),
+        ));
+    }
+
+    #[test]
+    fn rule_condition_empty_is_no_match() {
+        let cond = json!({});
+        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")));
+    }
+
+    // ---- mutation parser ----
+
+    #[test]
+    fn parse_mutation_recognizes_add_build_deps_shape() {
+        let m = r#"{"add_build_deps": ["readline", "ncurses"]}"#;
+        assert_eq!(
+            parse_rule_mutation_build_deps(m).unwrap(),
+            vec!["readline".to_string(), "ncurses".into()]
+        );
+    }
+
+    #[test]
+    fn parse_mutation_recognizes_set_build_deps_shape() {
+        let m = r#"{"set": {"build_deps": ["readline"]}}"#;
+        assert_eq!(
+            parse_rule_mutation_build_deps(m).unwrap(),
+            vec!["readline".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_mutation_rejects_unrecognized_shape() {
+        let m = r#"{"weird": 1}"#;
+        let err = parse_rule_mutation_build_deps(m).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("no recognized shape"));
+    }
+
+    #[test]
+    fn parse_mutation_rejects_non_string_entries() {
+        let m = r#"{"add_build_deps": [1, 2]}"#;
+        let err = parse_rule_mutation_build_deps(m).unwrap_err();
+        assert!(format!("{err}").contains("must be a string"));
+    }
+
+    // ---- end-to-end runner integration ----
+
+    fn seed_curated_rule(
+        j: &Journal,
+        slug: &str,
+        condition: &str,
+        mutation: &str,
+    ) -> crate::id::RuleId {
+        let id = j.insert_rule(&crate::rows::NewKnowledgeRule {
+            slug: slug.into(),
+            description: format!("{slug} test rule"),
+            condition: condition.into(),
+            mutation: mutation.into(),
+            derived_from_block_id: None,
+        }).unwrap();
+        let _ = j.promote_rule(&id, "test").unwrap();
+        id
+    }
+
+    fn write_test_recipe_dir(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = "GNU m4"
+
+[build_deps]
+needed = ["zlib"]
+host_only = []
+"#,
+        ).unwrap();
+        std::fs::write(dir.join("sources.toml"), b"").unwrap();
+        std::fs::write(dir.join("patches").join("series"), b"").unwrap();
+        dir
+    }
+
+    #[test]
+    fn fail_with_matching_curated_rule_applies_mutation_and_resets_to_pending() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Seed a curated rule that matches FailCompile and adds
+        // readline.
+        let rule_id = seed_curated_rule(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        let step = runner.run_once().unwrap();
+        let (returned_target, returned_rule, new_path) = match step {
+            Step::RuleApplied { target_id, rule_id: r, new_recipe_path, .. } =>
+                (target_id, r, new_recipe_path),
+            other => panic!("expected RuleApplied, got {other:?}"),
+        };
+        assert_eq!(returned_rule, rule_id);
+        // Target back to pending; recipe_path points at the new
+        // candidate dir.
+        let target_after = runner.journal.get_target(&returned_target).unwrap().unwrap();
+        assert_eq!(target_after.state, TargetState::Pending);
+        assert_eq!(target_after.recipe_path.as_deref(), Some(new_path.to_str().unwrap()));
+        // The new recipe contains readline AND zlib.
+        let body = std::fs::read_to_string(new_path.join("recipe.toml")).unwrap();
+        assert!(body.contains("readline"));
+        assert!(body.contains("zlib"));
+        // rule_applications row recorded.
+        let count: i64 = runner.journal.conn().query_row(
+            "SELECT COUNT(*) FROM rule_applications WHERE rule_id = ?1",
+            rusqlite::params![&rule_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn fail_without_matching_rule_falls_through_to_novel_failure() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Curated rule that matches a different verdict.
+        let _ = seed_curated_rule(
+            &runner.journal,
+            "wrong-verdict",
+            r#"{"verdict":"fail_link"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        let step = runner.run_once().unwrap();
+        match step {
+            Step::Failed { .. } => {}
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn budget_exhausted_skips_rule_application() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Force tiny budget so the very first bump exceeds it.
+        runner.config.explore_budget.default = 1;
+        // Curated rule that WOULD match.
+        let _ = seed_curated_rule(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        let step = runner.run_once().unwrap();
+        match step {
+            Step::Failed { block_id, .. } => {
+                let b = runner.journal.get_block(&block_id).unwrap().unwrap();
+                assert_eq!(b.kind, BlockKind::BudgetExhausted);
+            }
+            other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
+        }
     }
 
     #[test]

@@ -696,5 +696,9 @@ fn describe_step(step: &Step) -> String {
         Step::NeedRecipePath { target_id, block_id } => format!(
             "designer run: need-recipe-path (target {target_id} -> block {block_id})"
         ),
+        Step::RuleApplied { target_id, rule_id, new_recipe_path, .. } => format!(
+            "designer run: rule-applied (target {target_id} <- rule {rule_id}; new recipe {})",
+            new_recipe_path.display(),
+        ),
     }
 }
