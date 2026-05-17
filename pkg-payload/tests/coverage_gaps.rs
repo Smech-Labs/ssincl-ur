@@ -159,6 +159,28 @@ fn duplicate_tar_entry_rejected() {
 }
 
 #[test]
+fn multi_chunk_regular_file_extracts_correctly() {
+    // File larger than the 64 KiB read buffer exercises the chunk
+    // loop more than once. Crucially, it ALSO kills the `>` -> `<`
+    // mutant on the `copied > r.size` guard: under that mutation
+    // the first 64 KiB chunk would trip `copied < r.size` and the
+    // extract would fail with OversizedFile.
+    let actual = vec![b'A'; 200 * 1024];
+    let payload = build_zst(|builder| {
+        raw_regular(builder, "big", &actual);
+    });
+    let mut manifest = make_manifest(vec![regular("/big", 0o644, &actual)]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    open(&payload[..], &manifest)
+        .extract_to(dest.path())
+        .expect("multi-chunk extract");
+    let got = std::fs::read(dest.path().join("big")).unwrap();
+    assert_eq!(got.len(), actual.len());
+    assert_eq!(got, actual);
+}
+
+#[test]
 fn outer_size_mismatch_when_manifest_size_too_large() {
     // The OuterHasher caps the reader at manifest.payload.size; if the
     // manifest declares a larger size than the payload actually has, the
