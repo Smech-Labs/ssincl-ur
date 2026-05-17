@@ -1721,6 +1721,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-sysroot"
+version = "0.0.0"
+dependencies = [
+ "pkg-format",
+ "pkg-payload",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pkg-tar"
 version = "0.0.0"
 dependencies = [
