@@ -197,6 +197,7 @@ impl Runner {
             working_dir: self.root.clone(),
             env: Vec::new(),
             timeout: rule.timeout,
+            sysroot: None,
         }
     }
 

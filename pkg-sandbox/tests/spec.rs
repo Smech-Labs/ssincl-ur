@@ -281,6 +281,7 @@ fn well_formed_full_spec_validates() {
             ("HOME".to_string(), "/tmp/work".to_string()),
         ],
         timeout: Duration::from_secs(120),
+        sysroot: None,
     };
     spec.validate().unwrap();
 }

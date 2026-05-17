@@ -94,6 +94,7 @@ fn phase_spec(
         working_dir: source_tree.to_path_buf(),
         env,
         timeout: PHASE_TIMEOUT,
+        sysroot: None,
     }
 }
 

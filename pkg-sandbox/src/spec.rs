@@ -27,6 +27,29 @@ pub struct SandboxSpec {
     pub working_dir: PathBuf,
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Optional sysroot to overlay onto the child's mount namespace.
+    ///
+    /// When `Some(path)`, the launcher unshares a fresh mount
+    /// namespace, makes `/` private (so mount events do not leak to
+    /// the host), and bind-mounts a small fixed set of subdirectories
+    /// from the sysroot at the corresponding host paths:
+    ///
+    /// - `<sysroot>/usr` -> `/usr`   (always, if the source exists)
+    /// - `<sysroot>/etc` -> `/etc`   (if the source exists)
+    ///
+    /// Anything not bound stays as the host kernel surfaces it (so
+    /// `/proc`, `/dev`, `/tmp` are unchanged). Distros where `/bin`,
+    /// `/sbin`, `/lib`, `/lib64` are symlinks into `/usr` (the
+    /// "usrmerge" arrangement -- Fedora, Debian since bookworm,
+    /// Arch, etc.) follow those symlinks into the bound `/usr`
+    /// transparently; on a non-usrmerged host, those paths would
+    /// stay host-side.
+    ///
+    /// `None` is the legacy behaviour: the host's `/usr` and `/etc`
+    /// are visible directly. Builds against the host toolchain use
+    /// this; stage1+ builds against an assembled sysroot use the
+    /// Some variant.
+    pub sysroot: Option<PathBuf>,
 }
 
 impl SandboxSpec {
@@ -43,11 +66,15 @@ impl SandboxSpec {
             working_dir: working_dir.into(),
             env: Vec::new(),
             timeout: Duration::from_secs(60),
+            sysroot: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), Error> {
         validate_path("working_dir", &self.working_dir)?;
+        if let Some(ref p) = self.sysroot {
+            validate_path("sysroot", p)?;
+        }
 
         let mut seen_fs: BTreeSet<PathBuf> = BTreeSet::new();
         for rule in &self.fs_allow {

@@ -39,7 +39,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -155,6 +155,13 @@ where
     let fs_allow = spec.fs_allow.clone();
     let net_mode = spec.net;
     let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow)?;
+    // Build sysroot bind-mount specs in the parent (allocation-
+    // friendly context). pre_exec runs in async-signal-safe context
+    // and consumes these as already-null-terminated bytes.
+    let mounts: Vec<MountSpec> = match &spec.sysroot {
+        Some(root) => build_sysroot_mounts(root),
+        None => Vec::new(),
+    };
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
@@ -170,7 +177,7 @@ where
 
     unsafe {
         std_cmd.pre_exec(move || {
-            setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode)?;
+            setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode, &mounts)?;
             landlock_apply::apply(&fs_allow)?;
             seccomp_apply::apply(&seccomp_bpf)?;
             Ok(())
@@ -287,12 +294,51 @@ fn format_idmap(ranges: &[IdRange]) -> String {
     s
 }
 
+/// A single bind-mount the launcher applies inside the child's
+/// mount namespace, before landlock is on. Both fields are
+/// null-terminated byte strings so the post-fork pre_exec context
+/// (async-signal-safe, no allocations) can hand them to `mount(2)`
+/// as `*const c_char` directly.
+struct MountSpec {
+    source: Vec<u8>,
+    target: Vec<u8>,
+}
+
+/// Compose the set of sysroot bind-mounts to apply. Returns empty
+/// when the sysroot path is missing, or when none of the candidate
+/// subdirectories exist (in which case the namespace stays as a
+/// plain host view).
+///
+/// The fixed candidate list -- `usr`, `etc` -- covers what an
+/// autotools-shape build needs to see: `usr` for binaries +
+/// headers + libs, `etc` for `ld.so.conf`, `passwd`, etc. Distros
+/// with the usrmerge symlinks (`/bin` -> `/usr/bin` etc.) follow
+/// those into the bound `/usr` transparently.
+fn build_sysroot_mounts(sysroot: &Path) -> Vec<MountSpec> {
+    let mut out = Vec::new();
+    for sub in ["usr", "etc"] {
+        let src = sysroot.join(sub);
+        if !src.is_dir() {
+            continue;
+        }
+        let mut source = src.as_os_str().as_encoded_bytes().to_vec();
+        source.push(0);
+        let mut target = Vec::with_capacity(sub.len() + 2);
+        target.push(b'/');
+        target.extend_from_slice(sub.as_bytes());
+        target.push(0);
+        out.push(MountSpec { source, target });
+    }
+    out
+}
+
 /// Runs in the child after fork, before exec. Async-signal-safe context:
 /// no allocations, only libc syscalls and reads from pre-allocated bytes.
 fn setup_namespaces(
     uid_map: &[u8],
     gid_map: &[u8],
     net: NetMode,
+    mounts: &[MountSpec],
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
@@ -317,11 +363,100 @@ fn setup_namespaces(
         {
             return Err(std::io::Error::last_os_error());
         }
+        // Mount namespace. Required for sysroot bind mounts so they
+        // don't leak to the host. We unshare CLONE_NEWNS even when
+        // there are zero mounts because future composers may add
+        // more (e.g. tmpfs at /tmp) and the cost of an empty mount-
+        // namespace is essentially zero.
+        if !mounts.is_empty() {
+            if libc::unshare(libc::CLONE_NEWNS) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Make / private (recursively) so subsequent bind-mounts
+            // don't propagate to the host. MS_REC|MS_PRIVATE on /.
+            let slash = b"/\0".as_ptr() as *const libc::c_char;
+            let null_ptr = std::ptr::null::<libc::c_char>();
+            if libc::mount(
+                null_ptr,
+                slash,
+                null_ptr,
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            for m in mounts {
+                if libc::mount(
+                    m.source.as_ptr() as *const libc::c_char,
+                    m.target.as_ptr() as *const libc::c_char,
+                    null_ptr,
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
     }
     if matches!(net, NetMode::Loopback) {
         netns_loopback::bring_up_lo()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod sysroot_mount_tests {
+    use super::*;
+
+    #[test]
+    fn build_sysroot_mounts_skips_missing_subdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Only `usr` exists; no `etc`.
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        assert_eq!(mounts.len(), 1);
+        let target = &mounts[0].target;
+        assert_eq!(*target.last().unwrap(), 0, "target must be NUL-terminated");
+        let target_str = std::str::from_utf8(&target[..target.len() - 1]).unwrap();
+        assert_eq!(target_str, "/usr");
+    }
+
+    #[test]
+    fn build_sysroot_mounts_returns_both_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        let targets: Vec<String> = mounts
+            .iter()
+            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
+                .unwrap()
+                .to_string())
+            .collect();
+        assert_eq!(targets, vec!["/usr", "/etc"]);
+    }
+
+    #[test]
+    fn build_sysroot_mounts_returns_empty_when_no_subdirs_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        // sysroot exists but contains no `usr` or `etc`.
+        let mounts = build_sysroot_mounts(tmp.path());
+        assert!(mounts.is_empty());
+    }
+
+    #[test]
+    fn build_sysroot_mounts_source_is_absolute_nul_terminated() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        let src = &mounts[0].source;
+        assert_eq!(*src.last().unwrap(), 0);
+        let src_str = std::str::from_utf8(&src[..src.len() - 1]).unwrap();
+        assert!(src_str.starts_with('/'));
+        assert!(src_str.ends_with("/usr"));
+    }
 }
 
 unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<()> {
