@@ -27,7 +27,6 @@ use std::time::Duration;
 use autobuilder_api::{BuildMode, JobState};
 use serde_json::json;
 
-use crate::closure::ClosureSpec;
 use crate::config::Config;
 use crate::dispatcher::DispatcherClient;
 use crate::error::Error;
@@ -166,20 +165,15 @@ impl Runner {
     /// the wider system are dispatcher API calls.
     fn process_target(
         &self,
-        closure_id: &ClosureId,
+        _closure_id: &ClosureId,
         target: &Target,
     ) -> Result<Step, Error> {
-        let spec = self.load_spec_for_closure(closure_id)?;
-        let seed = spec.find_seed(&target.name).ok_or_else(|| Error::ConfigInvalid {
-            field: "closure.spec",
-            reason: format!(
-                "closure spec at {:?} has no seed named {:?}",
-                spec_path_for(closure_id, &self.journal).unwrap_or_default(),
-                target.name
-            ),
-        })?;
-
-        let recipe_path = match seed.recipe_path.as_deref() {
+        // targets.recipe_path is now the source of truth -- the
+        // closure loader populates it from seed.recipe_path at load
+        // time, and `designer add-seed` writes it directly. The
+        // closure.toml on disk is intent (committed); the journal
+        // is iteration state (mutable).
+        let recipe_path = match target.recipe_path.as_deref() {
             Some(p) => PathBuf::from(p),
             None => return self.surface_missing_recipe_path(target),
         };
@@ -244,6 +238,7 @@ impl Runner {
                                 .into()
                         }),
                         attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                        waiting_for_target_id: None,
                     })?;
                     Ok(Step::Failed {
                         target_id: target.id.clone(),
@@ -269,6 +264,7 @@ impl Runner {
                     summary: format!("dispatcher error while building {}", target.name),
                     detail: format!("{e}"),
                     attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                    waiting_for_target_id: None,
                 })?;
                 Ok(Step::Failed {
                     target_id: target.id.clone(),
@@ -325,6 +321,7 @@ impl Runner {
                 target.upstream
             ),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         })?;
         Ok(Step::NeedRecipePath {
             target_id: target.id.clone(),
@@ -332,19 +329,6 @@ impl Runner {
         })
     }
 
-    /// Load the on-disk closure spec for a closure id, resolving the
-    /// `spec_path` recorded in the journal row.
-    fn load_spec_for_closure(&self, id: &ClosureId) -> Result<ClosureSpec, Error> {
-        let closure = self.journal.get_closure(id)?.ok_or_else(|| Error::ConfigInvalid {
-            field: "closure.id",
-            reason: format!("no such closure {}", id.as_str()),
-        })?;
-        ClosureSpec::parse(Path::new(&closure.spec_path))
-    }
-}
-
-fn spec_path_for(id: &ClosureId, journal: &Journal) -> Option<String> {
-    journal.get_closure(id).ok().flatten().map(|c| c.spec_path)
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
@@ -363,6 +347,7 @@ pub fn job_state_to_verdict(state: JobState) -> AttemptVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::closure::ClosureSpec;
     use crate::config::{ExploreBudget, TokenSource};
     use std::io::{Read as _, Write as _};
     use std::os::unix::net::UnixListener;

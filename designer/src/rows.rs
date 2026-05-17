@@ -35,6 +35,11 @@ pub struct Target {
     pub state: TargetState,
     pub attempts_used: i64,
     pub blocked_on: Option<BlockId>,
+    /// Absolute path to a pre-existing recipe directory designer
+    /// dispatches as-is. None until designer's recipe generator
+    /// lands; today every dispatchable target carries this from
+    /// either the closure.toml seed or `designer add-seed`.
+    pub recipe_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -45,6 +50,7 @@ pub struct NewTarget {
     pub name: String,
     pub upstream: String,
     pub topo_rank: i64,
+    pub recipe_path: Option<String>,
 }
 
 /// `attempts` row.
@@ -114,6 +120,11 @@ pub struct Block {
     pub resolved_at: Option<String>,
     pub resolved_by: Option<String>,
     pub resolution: Option<String>,
+    /// Set when `kind = WaitingOnTarget`: the target this block is
+    /// pausing on. When that target reaches `Proposed`, the journal
+    /// auto-resolves this block and returns its parent target to
+    /// `Building`.
+    pub waiting_for_target_id: Option<TargetId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,4 +135,30 @@ pub struct NewBlock {
     pub summary: String,
     pub detail: String,
     pub attempts_ladder: String,
+    pub waiting_for_target_id: Option<TargetId>,
+}
+
+/// `seed_suggestions` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedSuggestion {
+    pub id: SuggestionId,
+    pub name: String,
+    pub detail: String,
+    pub source_kind: SuggestionSource,
+    pub source_attempt_id: Option<AttemptId>,
+    pub confidence: SuggestionConfidence,
+    pub state: SuggestionState,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSeedSuggestion {
+    pub name: String,
+    pub detail: String,
+    pub source_kind: SuggestionSource,
+    pub source_attempt_id: Option<AttemptId>,
+    pub confidence: SuggestionConfidence,
 }

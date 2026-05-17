@@ -1,67 +1,83 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 35
+progress_pct = 42
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: Phase exit: scaffolded -> implementing.
+2026-05-17: seed_suggestions + wait-graph slice landed.
 
-The design loop runs end-to-end now. designer run <data-dir>
-walks every active closure, picks pending targets in
-topo_rank/name order, dispatches scratch builds via the
-DispatcherClient that landed last commit, waits for terminal
-state, classifies coarsely (succeeded->Pass, failed->FailCompile,
-cancelled->Error, skipped->FailClassify), and writes the journal
-side-effects:
+Migration 0002 -- seed suggestions, wait-graph link, target recipe_path:
+  CREATE TABLE seed_suggestions
+  ALTER TABLE blocks ADD COLUMN waiting_for_target_id
+  ALTER TABLE targets ADD COLUMN recipe_path
+  + indexes
+The migration runner now applies migrations in version order with a
+schema_version gate so future migrations layer in cleanly.
 
-  on Pass     -> propose_promotion + target.state=proposed
-  on others   -> open_block(NovelFailure) + target.state=blocked
-  no path     -> open_block(DepInferenceUncertain), no dispatch
-  dispatcher
-   unreachable -> attempt.verdict=Error + NovelFailure block
-                  (loop never crashes on transport errors)
+Journal CRUD:
+  insert_suggestion / get_suggestion / list_suggestions_by_state
+  accept_suggestion / reject_suggestion (refuse pending + refuse re-decide)
+  wait_graph_has_cycle(from, to)
+  advance_target_state(Proposed) auto-resolves WaitingOnTarget blocks
+    pointing at this target -- waiter parents return to Building.
+  open_block runs the cycle guard for WaitingOnTarget kinds; refuses
+    self-wait / direct cycle / indirect cycle.
 
-runner.rs:
-  Runner { journal, dispatcher, dirs, config, params }
-  - open(data_dir) reads config.toml, opens journal, resolves
-    dispatcher token, builds DispatcherClient
-  - run_once() processes one pending target; returns Step::{Idle,
-    Proposed, Failed, NeedRecipePath}
-  - run_until_idle() loops until Idle; returns counter summary
-  - LoopParams: poll_interval + per_build_budget (defaults 2s/30m)
+Model: two new BlockKinds (WaitingOnTarget, DepCycle), three new
+enums (SuggestionState, SuggestionSource, SuggestionConfidence) +
+SuggestionId.
 
-closure.rs:
-  ClosureSeed gained an optional recipe_path. When present,
-  designer dispatches that path; when absent, surfaces a
-  DepInferenceUncertain block until the recipe generator lands.
+Rows: SeedSuggestion / NewSeedSuggestion; Block grew
+waiting_for_target_id; Target grew recipe_path; NewTarget grew
+recipe_path.
 
-CLI: 'designer run <data-dir> [--once]' is now real. --once
-processes one target and prints the step; default loops until idle.
+Runner: process_target now reads target.recipe_path directly (the
+old spec-file lookup is gone). Closure loader populates
+target.recipe_path from seed.recipe_path at load time.
 
-8 new tests: idle, success, failure, missing-recipe-path,
-dispatcher-unreachable, run-until-idle-summary, paused-closure
-skip, JobState->AttemptVerdict mapping. 75 designer tests in total.
+CLI:
+  designer add-seed <data-dir> <closure> <name>
+                    [--upstream URL] [--recipe-path PATH]
+    Adds a target row directly; creates the closure if absent
+    (no closure.toml required for ad-hoc seeds). Operator-driven.
 
-End-to-end smoke (no daemon, inline token, two seeds, one with
-and one without recipe_path) prints 'idle after 2 iterations
--- proposed=0 failed=1 need-recipe-path=1' and the journal
-shows 1 attempt row and 2 block rows.
+  designer suggest  <data-dir> <name>
+                    [--detail TEXT] [--source operator|...]
+    Records a seed suggestion for review. Confidence is inferred
+    from source_kind today (HIGH for operator/attempt_dep/
+    closure_expand/intercept_pkgconfig; LOW for attempt_optional/
+    upstream_link).
 
-What's NOT in the implementing phase yet:
-  - The MCP server (designer-mcp serve).
-  - SSE streaming over /jobs/{id}/events.
-  - Log retrieval + autobuilder-classify-driven fine-grained verdicts.
-  - Recipe generation (today every seed needs operator-provided
-    recipe_path).
-  - Knowledge rule application + rule_applications CRUD.
-  - Closure topology expansion (every seed is still topo_rank=0).
-  - Budgeted retry with mutations.
+End-to-end smoke verified:
+  designer init DATA
+  designer add-seed DATA _scratchpad flex --upstream https://...
+  designer suggest DATA readline --source attempt_dep
+  designer status DATA  -> 1 closure, 1 target, 1 suggestion
+
+14 new tests: every suggestion CRUD path, WaitingOnTarget link
+round-trip, auto-resolve on Proposed (and *not* on other states),
+self-wait/direct/indirect cycle rejection, non-cycle chain
+allowed, target.recipe_path round-trip. 89 designer tests in
+total; 2005 workspace-wide.
+
+What's still NOT done in this slice (intentional defer):
+  - The dep-discovery channels themselves (no manifest scanner
+    feeding seed_suggestions yet; designer just exposes the
+    table + the wait-graph mechanics).
+  - Recipe mutation when designer accepts a 'X needs Y' suggestion
+    (today: accepting just adds Y; X's recipe isn't amended to
+    declare Y as a build_dep).
+  - The seed-to-tarball resolver (upstream registry +
+    approved_hosts policy).
+  - Mocked build-tool intercepts (cross-cutting; pkg-shims doc
+    needed first).
+  - MCP server.
 
 Next slices:
-  - First MCP read tools (closure_list, target_inspect,
-    block_inspect) so a Claude Code session can browse blocks.
-  - Real autobuilder-classify integration on attempt_finish so
-    verdicts get more useful than 'fail_compile'.
+  - Seed resolver + approved-hosts allowlist (GNU + GitHub backends).
+  - Manifest-driven suggestions (after a successful attempt, parse
+    the published pkg-meta's [deps.requires] and emit suggestions).
+  - MCP read tools.
 """
 
 [blockers]

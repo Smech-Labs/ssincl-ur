@@ -10,7 +10,11 @@ use std::process::ExitCode;
 
 use std::path::Path;
 
-use designer::{Config, DataDirs, Journal, Runner, SCHEMA_VERSION, Step, closure, init_data_dir};
+use designer::{
+    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step, SuggestionConfidence,
+    SuggestionSource, closure, init_data_dir,
+};
+use designer::rows::{NewClosure, NewTarget};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -19,6 +23,8 @@ fn main() -> ExitCode {
         Some("init") => init(args),
         Some("status") => status(args),
         Some("load-closure") => load_closure(args),
+        Some("add-seed") => add_seed(args),
+        Some("suggest") => suggest(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -42,6 +48,13 @@ usage:
     designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
     designer status       <data-dir>                  report schema version + row counts
     designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
+    designer add-seed     <data-dir> <closure> <name> [--upstream URL] [--recipe-path PATH]
+                                                      add a target row directly; creates the
+                                                      closure if absent (scratchpad mode)
+    designer suggest      <data-dir> <name> [--detail TEXT] [--source operator|...]
+                                                      record a seed suggestion for review;
+                                                      `designer-mcp suggestion_accept` later
+                                                      turns it into a target
     designer run          <data-dir> [--once]         run the design loop until idle (or one step)
     designer version
 
@@ -112,6 +125,7 @@ fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         "blocks",
         "knowledge_rules",
         "rule_applications",
+        "seed_suggestions",
     ] {
         match j.count(t) {
             Ok(n) => println!("  {t:<20} = {n}"),
@@ -164,6 +178,176 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer load-closure: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    if args.len() < 3 {
+        eprintln!("designer add-seed: needs <data-dir> <closure> <name>");
+        return ExitCode::from(2);
+    }
+    let data_dir = &args[0];
+    let closure_name = &args[1];
+    let seed_name = &args[2];
+    let mut upstream: Option<String> = None;
+    let mut recipe_path: Option<String> = None;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--upstream" => {
+                i += 1;
+                upstream = args.get(i).cloned();
+                if upstream.is_none() {
+                    eprintln!("designer add-seed: --upstream needs a value");
+                    return ExitCode::from(2);
+                }
+            }
+            "--recipe-path" => {
+                i += 1;
+                recipe_path = args.get(i).cloned();
+                if recipe_path.is_none() {
+                    eprintln!("designer add-seed: --recipe-path needs a value");
+                    return ExitCode::from(2);
+                }
+            }
+            other => {
+                eprintln!("designer add-seed: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let upstream = upstream.unwrap_or_else(|| format!("(operator-added; no upstream URL yet)"));
+    let dirs = DataDirs::at(data_dir);
+    if let Err(e) = init_data_dir(&dirs) {
+        eprintln!("designer add-seed: layout: {e}");
+        return ExitCode::FAILURE;
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer add-seed: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Find or create the closure. Operator-driven seeding doesn't
+    // require a closure.toml on disk; spec_path is left empty for
+    // ad-hoc closures.
+    let closure_id = match journal.closure_by_name(closure_name) {
+        Ok(Some(c)) => c.id,
+        Ok(None) => match journal.insert_closure(&NewClosure {
+            name: closure_name.clone(),
+            spec_path: String::new(),
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("designer add-seed: create closure: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) => {
+            eprintln!("designer add-seed: lookup closure: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let new_target = NewTarget {
+        closure_id,
+        name: seed_name.clone(),
+        upstream,
+        topo_rank: 0,
+        recipe_path,
+    };
+    match journal.insert_target(&new_target) {
+        Ok(id) => {
+            println!(
+                "designer add-seed: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})"
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer add-seed: insert target: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    if args.len() < 2 {
+        eprintln!("designer suggest: needs <data-dir> <name>");
+        return ExitCode::from(2);
+    }
+    let data_dir = &args[0];
+    let name = &args[1];
+    let mut detail: Option<String> = None;
+    let mut source_str: Option<String> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--detail" => {
+                i += 1;
+                detail = args.get(i).cloned();
+            }
+            "--source" => {
+                i += 1;
+                source_str = args.get(i).cloned();
+            }
+            other => {
+                eprintln!("designer suggest: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let source_kind = match source_str.as_deref().unwrap_or("operator").parse::<SuggestionSource>() {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("designer suggest: --source: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let confidence = match source_kind {
+        SuggestionSource::Operator
+        | SuggestionSource::AttemptDep
+        | SuggestionSource::ClosureExpand
+        | SuggestionSource::InterceptPkgconfig => SuggestionConfidence::High,
+        SuggestionSource::AttemptOptional | SuggestionSource::UpstreamLink => {
+            SuggestionConfidence::Low
+        }
+    };
+    let dirs = DataDirs::at(data_dir);
+    if let Err(e) = init_data_dir(&dirs) {
+        eprintln!("designer suggest: layout: {e}");
+        return ExitCode::FAILURE;
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer suggest: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let new = NewSeedSuggestion {
+        name: name.clone(),
+        detail: detail.unwrap_or_else(|| "(no detail)".into()),
+        source_kind,
+        source_attempt_id: None,
+        confidence,
+    };
+    match journal.insert_suggestion(&new) {
+        Ok(id) => {
+            println!(
+                "designer suggest: ok\n  suggestion:   {name} (id {id})\n  source:       {}\n  confidence:   {}",
+                source_kind.as_str(),
+                confidence.as_str(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer suggest: insert: {e}");
             ExitCode::FAILURE
         }
     }

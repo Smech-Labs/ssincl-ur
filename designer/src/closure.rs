@@ -182,6 +182,7 @@ pub fn load_to_journal(
             name: seed.name.clone(),
             upstream: seed.upstream.clone(),
             topo_rank: 0,
+            recipe_path: seed.recipe_path.clone(),
         })?;
     }
     Ok(closure_id)

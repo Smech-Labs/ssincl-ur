@@ -114,6 +114,10 @@ id_type!(
     /// `rule_applications.id`
     RuleApplicationId
 );
+id_type!(
+    /// `seed_suggestions.id`
+    SuggestionId
+);
 
 #[cfg(test)]
 mod tests {

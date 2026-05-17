@@ -9,11 +9,13 @@ use std::str::FromStr;
 macro_rules! string_enum {
     (
         $(#[$meta:meta])*
-        $name:ident { $( $variant:ident = $s:literal ),+ $(,)? }
+        $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident = $s:literal ),+ $(,)?
+        }
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum $name { $( $variant ),+ }
+        pub enum $name { $( $(#[$vmeta])* $variant ),+ }
 
         impl $name {
             pub fn as_str(self) -> &'static str {
@@ -91,7 +93,9 @@ string_enum!(
 );
 
 string_enum!(
-    /// `blocks.kind` -- why designer is asking for help.
+    /// `blocks.kind` -- why designer is asking for help (or, for
+    /// the `WaitingOnTarget` variant, what designer is automatically
+    /// pausing on).
     BlockKind {
         NovelFailure         = "novel_failure",
         RustChangeNeeded     = "rust_change_needed",
@@ -100,6 +104,13 @@ string_enum!(
         UpstreamChoice       = "upstream_choice",
         BudgetExhausted      = "budget_exhausted",
         DepInferenceUncertain = "dep_inference_uncertain",
+        /// Target X is paused until target Y reaches `proposed`.
+        /// The `blocks.waiting_for_target_id` column points at Y;
+        /// when Y transitions to `proposed` the journal auto-
+        /// resolves the block and returns X to `building`.
+        WaitingOnTarget      = "waiting_on_target",
+        /// Detected cycle in the wait-graph; operator must break it.
+        DepCycle             = "dep_cycle",
     }
 );
 
@@ -118,6 +129,52 @@ string_enum!(
         Helped  = "helped",
         Neutral = "neutral",
         Harmful = "harmful",
+    }
+);
+
+string_enum!(
+    /// `seed_suggestions.state` -- review lifecycle.
+    SuggestionState {
+        Pending   = "pending",
+        Accepted  = "accepted",
+        Rejected  = "rejected",
+        Snoozed   = "snoozed",
+    }
+);
+
+string_enum!(
+    /// `seed_suggestions.source_kind` -- how designer (or the
+    /// operator) discovered this suggestion. See
+    /// `docs/components/designer.md` "Seed suggestions" for the
+    /// confidence semantics of each source.
+    SuggestionSource {
+        /// Operator typed `designer add-seed`. HIGH by definition.
+        Operator             = "operator",
+        /// Parsed from a successful build's manifest [deps.requires]
+        /// or .pc Requires:. HIGH.
+        AttemptDep           = "attempt_dep",
+        /// AC_CHECK_LIB / find_package(... OPTIONAL) / --with-X
+        /// surfaced in the build log. LOW.
+        AttemptOptional      = "attempt_optional",
+        /// build_deps declared in an accepted recipe.toml that
+        /// aren't yet seeded. HIGH.
+        ClosureExpand        = "closure_expand",
+        /// pkg-config or other mocked build-tool intercept caught
+        /// the build asking for it. HIGH (when intercepts land).
+        InterceptPkgconfig   = "intercept_pkgconfig",
+        /// HREFs/links chased from upstream metadata. LOW.
+        UpstreamLink         = "upstream_link",
+    }
+);
+
+string_enum!(
+    /// Confidence band attached to a suggestion. Drives the
+    /// auto-accept policy: HIGH may auto-accept into the scratchpad
+    /// closure, LOW waits for operator review.
+    SuggestionConfidence {
+        High   = "high",
+        Medium = "medium",
+        Low    = "low",
     }
 );
 

@@ -26,15 +26,19 @@ pub(crate) mod transport;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
 pub use config::{Config, ExploreBudget, TokenSource};
+pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
-pub use id::{AttemptId, BlockId, ClosureId, ProposalId, RuleApplicationId, RuleId, TargetId};
+pub use id::{
+    AttemptId, BlockId, ClosureId, ProposalId, RuleApplicationId, RuleId, SuggestionId, TargetId,
+};
 pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
     AttemptVerdict, BlockKind, BlockState, ClosureState, ProposalState,
-    RuleApplicationOutcome, RuleState, TargetState,
+    RuleApplicationOutcome, RuleState, SuggestionConfidence, SuggestionSource, SuggestionState,
+    TargetState,
 };
 pub use rows::{
     Attempt, Block, Closure, NewAttempt, NewBlock, NewClosure, NewProposal, NewTarget,

@@ -25,7 +25,15 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// All migrations in order. Each tuple is `(version, sql)`. The
+/// initial migration uses `IF NOT EXISTS` so it is safe to apply
+/// unconditionally; later migrations gate on `schema_version`.
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_seed_suggestions_and_waits.sql")),
+];
 
 /// Thin wrapper around a `rusqlite::Connection`.
 pub struct Journal {
@@ -38,14 +46,14 @@ impl Journal {
     /// itself so a hand-opened sqlite shell sees the same shape.
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA_SQL)?;
+        apply_migrations(&conn)?;
         Ok(Self { conn })
     }
 
     /// Open an in-memory journal. For tests only.
     pub fn open_in_memory() -> Result<Self, Error> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch(SCHEMA_SQL)?;
+        apply_migrations(&conn)?;
         Ok(Self { conn })
     }
 
@@ -119,8 +127,9 @@ impl Journal {
         let now = now_rfc3339();
         self.conn.execute(
             "INSERT INTO targets (id, closure_id, name, upstream, topo_rank, state, \
-                                  attempts_used, blocked_on, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?7)",
+                                  attempts_used, blocked_on, recipe_path, \
+                                  created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?8, ?8)",
             params![
                 &id,
                 &new.closure_id,
@@ -128,6 +137,7 @@ impl Journal {
                 &new.upstream,
                 new.topo_rank,
                 TargetState::Pending.as_str(),
+                new.recipe_path.as_deref(),
                 &now
             ],
         )?;
@@ -138,7 +148,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at \
                  FROM targets WHERE id = ?1",
                 params![id],
                 row_to_target,
@@ -154,7 +164,7 @@ impl Journal {
     ) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, created_at, updated_at \
+                    blocked_on, recipe_path, created_at, updated_at \
              FROM targets WHERE closure_id = ?1 AND state = ?2 \
              ORDER BY topo_rank ASC, name ASC",
         )?;
@@ -170,7 +180,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at \
                  FROM targets \
                  WHERE closure_id = ?1 AND state = 'pending' \
                  ORDER BY topo_rank ASC, name ASC LIMIT 1",
@@ -182,6 +192,12 @@ impl Journal {
     }
 
     /// Transition a target's state. Returns the new row.
+    ///
+    /// When `next == Proposed`, the journal also auto-resolves any
+    /// `WaitingOnTarget` blocks pointing at this target -- their
+    /// parent targets transition back to `Building` and re-enter
+    /// the design loop. This is what closes the dep-discovery loop:
+    /// X paused on Y resumes the moment Y has a successful attempt.
     pub fn advance_target_state(
         &self,
         id: &TargetId,
@@ -195,8 +211,207 @@ impl Journal {
         if updated == 0 {
             return Err(Error::NotImplemented("target not found in advance_target_state"));
         }
+        if matches!(next, TargetState::Proposed) {
+            self.auto_resolve_waiters_for(id)?;
+        }
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
+        })
+    }
+
+    /// For every open `WaitingOnTarget` block whose
+    /// `waiting_for_target_id` is `target_id`: resolve it (with a
+    /// canonical resolution string) and return its parent target to
+    /// `Building`. Called by `advance_target_state` when a target
+    /// becomes `Proposed`.
+    fn auto_resolve_waiters_for(&self, target_id: &TargetId) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let resolution = format!(
+            "auto-resolved: dependency target {} reached Proposed",
+            target_id.as_str()
+        );
+        // Find every open waiter, then resolve each via the
+        // existing path so target.state and target.blocked_on stay
+        // consistent.
+        let waiter_ids: Vec<BlockId> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id FROM blocks \
+                 WHERE state = 'open' AND kind = 'waiting_on_target' \
+                 AND waiting_for_target_id = ?1",
+            )?;
+            stmt.query_map(params![target_id], |row| row.get::<_, BlockId>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for bid in waiter_ids {
+            self.conn.execute(
+                "UPDATE blocks SET state = 'resolved', resolved_at = ?1, \
+                                   resolved_by = 'designer', resolution = ?2 \
+                 WHERE id = ?3",
+                params![&now, &resolution, &bid],
+            )?;
+            if let Some(parent) = self
+                .get_block(&bid)?
+                .and_then(|b| b.target_id)
+            {
+                self.conn.execute(
+                    "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
+                     WHERE id = ?3",
+                    params![TargetState::Building.as_str(), &now, &parent],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// True if adding a `WaitingOnTarget` block whose parent is
+    /// `from` and whose `waiting_for_target_id` is `to` would
+    /// create a cycle in the wait-graph. Walks the chain from `to`
+    /// through every other target's open WaitingOnTarget block
+    /// (bounded by total target count) and returns true if it lands
+    /// back at `from`.
+    pub fn wait_graph_has_cycle(
+        &self,
+        from: &TargetId,
+        to: &TargetId,
+    ) -> Result<bool, Error> {
+        if from == to {
+            return Ok(true);
+        }
+        let mut current = to.clone();
+        let mut steps = 0;
+        let limit: i64 = self.count("targets")?;
+        loop {
+            // What is `current` waiting on, if anything?
+            let next: Option<TargetId> = self
+                .conn
+                .query_row(
+                    "SELECT b.waiting_for_target_id FROM blocks b \
+                     WHERE b.state = 'open' AND b.kind = 'waiting_on_target' \
+                       AND b.target_id = ?1 \
+                     ORDER BY b.created_at DESC LIMIT 1",
+                    params![&current],
+                    |row| row.get::<_, Option<TargetId>>(0),
+                )
+                .optional()?
+                .flatten();
+            let Some(next_target) = next else {
+                return Ok(false);
+            };
+            if &next_target == from {
+                return Ok(true);
+            }
+            current = next_target;
+            steps += 1;
+            if steps > limit {
+                // Safety: shouldn't happen if the graph is sane, but
+                // never let the loop run forever.
+                return Ok(true);
+            }
+        }
+    }
+
+    // ---- seed_suggestions ----
+
+    pub fn insert_suggestion(&self, new: &NewSeedSuggestion) -> Result<SuggestionId, Error> {
+        let id = SuggestionId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO seed_suggestions \
+                (id, name, detail, source_kind, source_attempt_id, \
+                 confidence, state, created_at, decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL)",
+            params![
+                &id,
+                &new.name,
+                &new.detail,
+                new.source_kind.as_str(),
+                new.source_attempt_id.as_ref(),
+                new.confidence.as_str(),
+                SuggestionState::Pending.as_str(),
+                &now,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_suggestion(&self, id: &SuggestionId) -> Result<Option<SeedSuggestion>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
+                        state, created_at, decided_at, decided_by, decision_note \
+                 FROM seed_suggestions WHERE id = ?1",
+                params![id],
+                row_to_suggestion,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_suggestions_by_state(
+        &self,
+        state: SuggestionState,
+    ) -> Result<Vec<SeedSuggestion>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
+                    state, created_at, decided_at, decided_by, decision_note \
+             FROM seed_suggestions WHERE state = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![state.as_str()], row_to_suggestion)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Mark a suggestion accepted; record who accepted it.
+    /// Does NOT insert a target row -- that's the caller's job
+    /// (typically `Journal::insert_target` with a closure_id picked
+    /// at accept time).
+    pub fn accept_suggestion(
+        &self,
+        id: &SuggestionId,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<SeedSuggestion, Error> {
+        self.decide_suggestion(id, SuggestionState::Accepted, decided_by, note)
+    }
+
+    pub fn reject_suggestion(
+        &self,
+        id: &SuggestionId,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<SeedSuggestion, Error> {
+        self.decide_suggestion(id, SuggestionState::Rejected, decided_by, note)
+    }
+
+    fn decide_suggestion(
+        &self,
+        id: &SuggestionId,
+        state: SuggestionState,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<SeedSuggestion, Error> {
+        if matches!(state, SuggestionState::Pending) {
+            return Err(Error::ConfigInvalid {
+                field: "suggestion.state",
+                reason: "decide_suggestion cannot set state=pending".into(),
+            });
+        }
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE seed_suggestions \
+             SET state = ?1, decided_at = ?2, decided_by = ?3, decision_note = ?4 \
+             WHERE id = ?5 AND state = 'pending'",
+            params![state.as_str(), &now, decided_by, note, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "suggestion.id",
+                reason: "suggestion not found or already decided".into(),
+            });
+        }
+        self.get_suggestion(id)?.ok_or_else(|| {
+            Error::NotImplemented("suggestion disappeared between update and read")
         })
     }
 
@@ -386,11 +601,31 @@ impl Journal {
         }
         let id = BlockId::new();
         let now = now_rfc3339();
+        // Cycle guard: a WaitingOnTarget block must not introduce a
+        // cycle in the wait-graph. Walk from the target this block
+        // would wait on, following each blocked target's
+        // waiting_for_target_id, and refuse if we land back at the
+        // requesting target.
+        if matches!(new.kind, BlockKind::WaitingOnTarget) {
+            if let (Some(from), Some(to)) = (new.target_id.as_ref(), new.waiting_for_target_id.as_ref()) {
+                if self.wait_graph_has_cycle(from, to)? {
+                    return Err(Error::ConfigInvalid {
+                        field: "block.waiting_for_target_id",
+                        reason: format!(
+                            "would create wait-graph cycle: {} -> {} -> ... -> {}",
+                            from.as_str(),
+                            to.as_str(),
+                            from.as_str(),
+                        ),
+                    });
+                }
+            }
+        }
         self.conn.execute(
             "INSERT INTO blocks (id, target_id, closure_id, kind, summary, detail, \
                                  attempts_ladder, state, created_at, resolved_at, \
-                                 resolved_by, resolution) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL)",
+                                 resolved_by, resolution, waiting_for_target_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10)",
             params![
                 &id,
                 new.target_id.as_ref(),
@@ -401,6 +636,7 @@ impl Journal {
                 &new.attempts_ladder,
                 BlockState::Open.as_str(),
                 &now,
+                new.waiting_for_target_id.as_ref(),
             ],
         )?;
         // If the block is on a target, mark that target blocked.
@@ -418,7 +654,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, target_id, closure_id, kind, summary, detail, attempts_ladder, \
-                        state, created_at, resolved_at, resolved_by, resolution \
+                        state, created_at, resolved_at, resolved_by, resolution, waiting_for_target_id \
                  FROM blocks WHERE id = ?1",
                 params![id],
                 row_to_block,
@@ -430,7 +666,7 @@ impl Journal {
     pub fn list_blocks_by_state(&self, state: BlockState) -> Result<Vec<Block>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, closure_id, kind, summary, detail, attempts_ladder, \
-                    state, created_at, resolved_at, resolved_by, resolution \
+                    state, created_at, resolved_at, resolved_by, resolution, waiting_for_target_id \
              FROM blocks WHERE state = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -538,8 +774,9 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
         state: parse_state_column(row.get::<_, String>(5)?, "targets.state")?,
         attempts_used: row.get(6)?,
         blocked_on: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        recipe_path: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
@@ -581,6 +818,28 @@ fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
     })
 }
 
+fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion> {
+    Ok(SeedSuggestion {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        detail: row.get(2)?,
+        source_kind: parse_state_column(
+            row.get::<_, String>(3)?,
+            "seed_suggestions.source_kind",
+        )?,
+        source_attempt_id: row.get(4)?,
+        confidence: parse_state_column(
+            row.get::<_, String>(5)?,
+            "seed_suggestions.confidence",
+        )?,
+        state: parse_state_column(row.get::<_, String>(6)?, "seed_suggestions.state")?,
+        created_at: row.get(7)?,
+        decided_at: row.get(8)?,
+        decided_by: row.get(9)?,
+        decision_note: row.get(10)?,
+    })
+}
+
 fn row_to_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<Block> {
     Ok(Block {
         id: row.get(0)?,
@@ -595,6 +854,7 @@ fn row_to_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<Block> {
         resolved_at: row.get(9)?,
         resolved_by: row.get(10)?,
         resolution: row.get(11)?,
+        waiting_for_target_id: row.get(12)?,
     })
 }
 
@@ -632,12 +892,39 @@ fn validate_table_name(table: &str) -> Result<&'static str, Error> {
         "blocks" => Ok("blocks"),
         "knowledge_rules" => Ok("knowledge_rules"),
         "rule_applications" => Ok("rule_applications"),
+        "seed_suggestions" => Ok("seed_suggestions"),
         "schema_version" => Ok("schema_version"),
         other => Err(Error::ConfigInvalid {
             field: "table_name",
             reason: format!("unknown table {other:?}"),
         }),
     }
+}
+
+/// Apply every migration whose version is greater than the current
+/// `schema_version` row. Migration 0001 uses `IF NOT EXISTS` and
+/// runs unconditionally to bring a fresh DB up to baseline; later
+/// migrations only run when their version is unseen, and each one
+/// records itself in `schema_version` on success.
+fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(MIGRATIONS[0].1)?;
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    for (version, sql) in MIGRATIONS.iter().skip(1) {
+        if *version <= current {
+            continue;
+        }
+        conn.execute_batch(sql)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_version (version, applied_at) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            rusqlite::params![version],
+        )?;
+    }
+    Ok(())
 }
 
 fn now_rfc3339() -> String {
@@ -678,6 +965,7 @@ mod tests {
             name: name.into(),
             upstream: format!("https://example.com/{name}.tar.gz"),
             topo_rank: 0,
+            recipe_path: None,
         })
         .unwrap()
     }
@@ -729,12 +1017,14 @@ mod tests {
             name: "high".into(),
             upstream: "u".into(),
             topo_rank: 5,
+            recipe_path: None,
         }).unwrap();
         let _ = j.insert_target(&NewTarget {
             closure_id: c.clone(),
             name: "low".into(),
             upstream: "u".into(),
             topo_rank: 1,
+            recipe_path: None,
         }).unwrap();
         let next = j.next_pending_target(&c).unwrap().unwrap();
         assert_eq!(next.name, "low");
@@ -946,6 +1236,7 @@ mod tests {
             summary: "configure fails".into(),
             detail: "stack of attempts...".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         let after = j.get_target(&t).unwrap().unwrap();
         assert_eq!(after.state, TargetState::Blocked);
@@ -962,6 +1253,7 @@ mod tests {
             summary: "x".into(),
             detail: "y".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }));
     }
@@ -978,6 +1270,7 @@ mod tests {
             summary: "probe needs --foo".into(),
             detail: "...".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         let after_block = j.resolve_block(&b, "auke", "fixed in probe").unwrap();
         assert_eq!(after_block.state, BlockState::Resolved);
@@ -999,6 +1292,7 @@ mod tests {
             summary: "out of budget".into(),
             detail: "20 attempts, all failed".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         j.abandon_target_for_block(&b, "auke", "deprecated upstream").unwrap();
         let after = j.get_target(&t).unwrap().unwrap();
@@ -1017,6 +1311,7 @@ mod tests {
             summary: "x".into(),
             detail: "y".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         j.resolve_block(&b, "a", "first").unwrap();
         let err = j.resolve_block(&b, "a", "second").unwrap_err();
@@ -1036,6 +1331,7 @@ mod tests {
             summary: "x".into(),
             detail: "y".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         let _b2 = j.open_block(&NewBlock {
             target_id: Some(t2),
@@ -1044,6 +1340,7 @@ mod tests {
             summary: "x".into(),
             detail: "y".into(),
             attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
         }).unwrap();
         j.resolve_block(&b1, "a", "fixed").unwrap();
         let open = j.list_blocks_by_state(BlockState::Open).unwrap();
@@ -1075,8 +1372,264 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_one() {
+    fn schema_version_is_two() {
         let j = open();
         assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+    }
+
+    // ---- seed_suggestions ----
+
+    fn insert_basic_suggestion(j: &Journal, name: &str) -> SuggestionId {
+        j.insert_suggestion(&NewSeedSuggestion {
+            name: name.into(),
+            detail: format!("auto-discovered via pkg-meta deps.requires of m4"),
+            source_kind: SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: SuggestionConfidence::High,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn suggestion_insert_then_read_round_trips() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert_eq!(got.name, "readline");
+        assert_eq!(got.state, SuggestionState::Pending);
+        assert_eq!(got.source_kind, SuggestionSource::ClosureExpand);
+        assert_eq!(got.confidence, SuggestionConfidence::High);
+        assert!(got.decided_at.is_none());
+    }
+
+    #[test]
+    fn accept_suggestion_moves_state_to_accepted() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let after = j.accept_suggestion(&id, "auke", Some("looks reasonable")).unwrap();
+        assert_eq!(after.state, SuggestionState::Accepted);
+        assert_eq!(after.decided_by.as_deref(), Some("auke"));
+        assert_eq!(after.decision_note.as_deref(), Some("looks reasonable"));
+    }
+
+    #[test]
+    fn reject_suggestion_moves_state_to_rejected() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let after = j.reject_suggestion(&id, "auke", Some("optional only")).unwrap();
+        assert_eq!(after.state, SuggestionState::Rejected);
+    }
+
+    #[test]
+    fn decide_suggestion_refuses_pending() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let err = j.decide_suggestion(&id, SuggestionState::Pending, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn decide_suggestion_refuses_re_decide() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        j.accept_suggestion(&id, "auke", None).unwrap();
+        let err = j.reject_suggestion(&id, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn list_suggestions_by_state_filters() {
+        let j = open();
+        let a = insert_basic_suggestion(&j, "a");
+        let _b = insert_basic_suggestion(&j, "b");
+        j.accept_suggestion(&a, "auke", None).unwrap();
+        let pending = j.list_suggestions_by_state(SuggestionState::Pending).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].name, "b");
+        let accepted = j.list_suggestions_by_state(SuggestionState::Accepted).unwrap();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].name, "a");
+    }
+
+    // ---- wait-graph ----
+
+    #[test]
+    fn waiting_on_target_block_carries_link() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        let got = j.get_block(&b).unwrap().unwrap();
+        assert_eq!(got.kind, BlockKind::WaitingOnTarget);
+        assert_eq!(got.waiting_for_target_id, Some(y));
+        let x_after = j.get_target(&x).unwrap().unwrap();
+        assert_eq!(x_after.state, TargetState::Blocked);
+    }
+
+    #[test]
+    fn advance_to_proposed_auto_resolves_waiters() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        let _b = j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        // y reaches Proposed -- x should auto-return to Building.
+        j.advance_target_state(&y, TargetState::Proposed).unwrap();
+        let x_after = j.get_target(&x).unwrap().unwrap();
+        assert_eq!(x_after.state, TargetState::Building);
+        assert!(x_after.blocked_on.is_none());
+    }
+
+    #[test]
+    fn advance_to_other_state_does_not_resolve_waiters() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        j.advance_target_state(&y, TargetState::Building).unwrap();
+        let x_after = j.get_target(&x).unwrap().unwrap();
+        assert_eq!(x_after.state, TargetState::Blocked); // still blocked
+    }
+
+    #[test]
+    fn cycle_detection_refuses_direct_cycle() {
+        // x waits on y; trying to make y wait on x is a 2-node cycle.
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        let err = j.open_block(&NewBlock {
+            target_id: Some(y.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "y waits on x".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(x.clone()),
+        }).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("cycle"), "{msg}");
+    }
+
+    #[test]
+    fn cycle_detection_refuses_self_wait() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let err = j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on x".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(x),
+        }).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("cycle"), "{msg}");
+    }
+
+    #[test]
+    fn cycle_detection_refuses_indirect_cycle() {
+        // x waits on y, y waits on z, z waits on x -> cycle.
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        let z = seed_target(&j, &c, "z");
+        j.open_block(&NewBlock {
+            target_id: Some(x.clone()), closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "".into(), detail: "".into(), attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        j.open_block(&NewBlock {
+            target_id: Some(y.clone()), closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "".into(), detail: "".into(), attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(z.clone()),
+        }).unwrap();
+        let err = j.open_block(&NewBlock {
+            target_id: Some(z.clone()), closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "".into(), detail: "".into(), attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(x),
+        }).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn non_cycle_waiting_chain_is_allowed() {
+        // x waits on y, y waits on z -> ok (no cycle).
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        let z = seed_target(&j, &c, "z");
+        j.open_block(&NewBlock {
+            target_id: Some(x), closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "".into(), detail: "".into(), attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        // This must succeed.
+        j.open_block(&NewBlock {
+            target_id: Some(y), closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "".into(), detail: "".into(), attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(z),
+        }).unwrap();
+    }
+
+    // ---- targets.recipe_path ----
+
+    #[test]
+    fn insert_target_with_recipe_path_round_trips() {
+        let j = open();
+        let c = seed_closure(&j);
+        let id = j.insert_target(&NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some("/abs/recipe".into()),
+        }).unwrap();
+        let got = j.get_target(&id).unwrap().unwrap();
+        assert_eq!(got.recipe_path.as_deref(), Some("/abs/recipe"));
     }
 }
