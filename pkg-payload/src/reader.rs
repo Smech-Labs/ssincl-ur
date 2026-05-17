@@ -80,6 +80,11 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
         by_path.insert(fe.path(), fe);
     }
     let mut seen: HashSet<String> = HashSet::with_capacity(manifest.files.len());
+    // Tmp paths of regular files already processed in this run.
+    // Used as hardlink-source lookups when a later tar Link entry
+    // points to one of them. Keyed by manifest path (with leading
+    // `/`). Empty in verify_only mode.
+    let mut regular_tmps: HashMap<String, PathBuf> = HashMap::new();
     let mut guard = CleanupGuard::arm();
     let mut counter: u64 = 0;
 
@@ -88,7 +93,15 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
         for entry in tar.entries()? {
             let mut entry = entry?;
             counter += 1;
-            process_entry(&mut entry, &by_path, &mut seen, &mut guard, dest, counter)?;
+            process_entry(
+                &mut entry,
+                &by_path,
+                &mut seen,
+                &mut regular_tmps,
+                &mut guard,
+                dest,
+                counter,
+            )?;
         }
     }
 
@@ -124,6 +137,7 @@ fn process_entry<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     by_path: &HashMap<&str, &FileEntry>,
     seen: &mut HashSet<String>,
+    regular_tmps: &mut HashMap<String, PathBuf>,
     guard: &mut CleanupGuard,
     dest: Option<&Path>,
     counter: u64,
@@ -142,7 +156,20 @@ fn process_entry<R: Read>(
 
     let tar_type = entry.header().entry_type();
     match fe {
-        FileEntry::Regular(r) => extract_regular(entry, r, dest, guard, counter, tar_type),
+        FileEntry::Regular(r) => {
+            // A tar Link entry where the manifest says regular is a
+            // hardlink to an earlier-processed regular entry, not
+            // a type mismatch. tar (with --sort=name) emits the
+            // first occurrence of the shared inode as Regular and
+            // every later occurrence as Link; honoring that here
+            // keeps the wire format compact without burdening the
+            // manifest with a Hardlink variant.
+            if tar_type == EntryType::Link {
+                extract_hardlink(entry, r, by_path, regular_tmps, dest, guard, counter)
+            } else {
+                extract_regular(entry, r, regular_tmps, dest, guard, counter, tar_type)
+            }
+        }
         FileEntry::Symlink(s) => extract_symlink(entry, s, dest, guard, counter, tar_type),
         FileEntry::Directory(d) => extract_directory(d, dest, tar_type),
     }
@@ -164,6 +191,7 @@ fn type_name(t: EntryType) -> &'static str {
 fn extract_regular<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     r: &pkg_format::RegularFile,
+    regular_tmps: &mut HashMap<String, PathBuf>,
     dest: Option<&Path>,
     guard: &mut CleanupGuard,
     counter: u64,
@@ -248,6 +276,7 @@ fn extract_regular<R: Read>(
                 f.sync_all()?;
                 drop(f);
                 std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))?;
+                regular_tmps.insert(r.path.clone(), tmp.clone());
                 guard.stage(tmp, final_path);
             }
             Ok(())
@@ -260,6 +289,87 @@ fn extract_regular<R: Read>(
             Err(e)
         }
     }
+}
+
+/// Process a tar `Link` (hardlink) entry whose manifest entry is a
+/// regular file. Validates that the linked-from path is also a
+/// regular file in the manifest with matching sha256+size, then in
+/// dest mode hardlinks the source's already-staged tmp file to a
+/// new tmp for this path and stages the rename.
+///
+/// Invariants the caller upholds:
+/// - tar `--sort=name` (which the bootstrap-assets writer uses, and
+///   `pkg-payload::write_payload` produces only Regular/Symlink/Dir
+///   entries) puts the canonical regular entry alphabetically first
+///   and every shared-inode peer as a `Link` after it, so the
+///   target's tmp is already in `regular_tmps`. Tar files that
+///   violate this surface as `HardlinkOutOfOrder`.
+/// - The link target must itself be a manifest regular file with
+///   the same sha256 and size as the link entry's manifest record.
+///   If they differ, the wire format is internally inconsistent
+///   (the same on-disk content can't satisfy two different hashes)
+///   and we refuse with `HardlinkInconsistent`.
+fn extract_hardlink<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    r: &pkg_format::RegularFile,
+    by_path: &HashMap<&str, &FileEntry>,
+    regular_tmps: &HashMap<String, PathBuf>,
+    dest: Option<&Path>,
+    guard: &mut CleanupGuard,
+    counter: u64,
+) -> Result<(), Error> {
+    let link = entry
+        .link_name()?
+        .ok_or_else(|| Error::MissingHardlinkTarget(r.path.clone()))?;
+    let link_key = normalize_tar_path(&link)?;
+    let target_manifest_key = format!("/{}", link_key);
+    let target_fe = by_path
+        .get(target_manifest_key.as_str())
+        .copied()
+        .ok_or_else(|| Error::HardlinkTargetUnknown {
+            path: r.path.clone(),
+            target: target_manifest_key.clone(),
+        })?;
+    let target_regular = match target_fe {
+        FileEntry::Regular(t) => t,
+        _ => {
+            return Err(Error::HardlinkTargetNotRegular {
+                path: r.path.clone(),
+                target: target_manifest_key,
+            });
+        }
+    };
+    if target_regular.sha256 != r.sha256 || target_regular.size != r.size {
+        return Err(Error::HardlinkInconsistent {
+            path: r.path.clone(),
+            target: target_manifest_key,
+        });
+    }
+    if let Some(dest) = dest {
+        let target_tmp = regular_tmps.get(&target_regular.path).ok_or_else(|| {
+            Error::HardlinkOutOfOrder {
+                path: r.path.clone(),
+                target: target_manifest_key,
+            }
+        })?;
+        let final_path = build_dest_path(dest, &r.path)?;
+        if let Some(parent) = final_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = tmp_sibling(&final_path, counter);
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::hard_link(target_tmp, &tmp)?;
+        // Mode is set per-entry: a hardlink shares the inode (and
+        // thus a single mode bit-pattern) with its target. We still
+        // call set_permissions for symmetry with extract_regular;
+        // it is a no-op when target and link share mode (the only
+        // case Linux's stat reports as a hardlink), and a write to
+        // the shared inode otherwise -- which is fine because we
+        // already required matching sha256+size.
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))?;
+        guard.stage(tmp, final_path);
+    }
+    Ok(())
 }
 
 fn extract_symlink<R: Read>(

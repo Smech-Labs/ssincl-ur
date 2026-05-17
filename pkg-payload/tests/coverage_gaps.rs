@@ -238,10 +238,11 @@ fn tar_regular_against_manifest_directory_is_type_mismatch() {
 }
 
 #[test]
-fn tar_hardlink_against_manifest_regular_is_type_mismatch() {
-    // Hardlink (EntryType::Link) is not in the {Regular, Continuous} set
-    // the reader accepts for regular files; the TypeMismatch error names
-    // "hardlink" via type_name().
+fn tar_hardlink_with_no_target_in_manifest_is_unknown_target() {
+    // EntryType::Link against a manifest regular file is no longer a
+    // type mismatch -- the reader now accepts tar hardlinks. But the
+    // linkname must point at another manifest regular entry; if it
+    // doesn't, surfacing the broken reference is the right error.
     let payload = build_zst(|builder| {
         let mut header = Header::new_gnu();
         header.set_path("file").unwrap();
@@ -256,8 +257,8 @@ fn tar_hardlink_against_manifest_regular_is_type_mismatch() {
     let dest = tempdir().unwrap();
     let err = open(&payload[..], &manifest).extract_to(dest.path()).unwrap_err();
     match err {
-        Error::TypeMismatch { actual, .. } => assert_eq!(actual, "hardlink"),
-        other => panic!("expected TypeMismatch, got {other:?}"),
+        Error::HardlinkTargetUnknown { target, .. } => assert_eq!(target, "/other"),
+        other => panic!("expected HardlinkTargetUnknown, got {other:?}"),
     }
 }
 
@@ -514,6 +515,183 @@ fn writer_staging_size_mismatch() {
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
     assert!(matches!(err, Error::StagingSizeMismatch { .. }), "{err:?}");
+}
+
+// ---- Hardlink tests ----
+
+fn raw_hardlink(builder: &mut tar::Builder<impl Write>, rel: &str, link_to: &str, mode: u32) {
+    let mut header = Header::new_gnu();
+    header.set_path(rel).unwrap();
+    header.set_link_name(link_to).unwrap();
+    header.set_entry_type(EntryType::Link);
+    fill_common(&mut header, mode, 0);
+    header.set_cksum();
+    builder.append(&header, std::io::empty()).unwrap();
+}
+
+#[test]
+fn hardlink_roundtrip_extracts_both_paths_with_shared_content() {
+    let content = b"shared inode body";
+    let sha = sha256_hex(content);
+    let payload = build_zst(|builder| {
+        raw_regular(builder, "a", content);
+        raw_hardlink(builder, "b", "a", 0o644);
+    });
+    let mut manifest = make_manifest(vec![
+        FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: sha.clone(),
+            size: content.len() as u64,
+        }),
+        FileEntry::Regular(RegularFile {
+            path: "/b".into(),
+            mode: 0o644,
+            sha256: sha,
+            size: content.len() as u64,
+        }),
+    ]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    open(&payload[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap();
+    let a = std::fs::read(dest.path().join("a")).unwrap();
+    let b = std::fs::read(dest.path().join("b")).unwrap();
+    assert_eq!(a, content);
+    assert_eq!(b, content);
+    use std::os::unix::fs::MetadataExt;
+    let mda = std::fs::metadata(dest.path().join("a")).unwrap();
+    let mdb = std::fs::metadata(dest.path().join("b")).unwrap();
+    assert_eq!(
+        mda.ino(),
+        mdb.ino(),
+        "extracted hardlinks should share an inode"
+    );
+}
+
+#[test]
+fn hardlink_verify_only_accepts_well_formed_payload() {
+    let content = b"verify mode payload";
+    let sha = sha256_hex(content);
+    let payload = build_zst(|builder| {
+        raw_regular(builder, "a", content);
+        raw_hardlink(builder, "b", "a", 0o644);
+    });
+    let mut manifest = make_manifest(vec![
+        FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: sha.clone(),
+            size: content.len() as u64,
+        }),
+        FileEntry::Regular(RegularFile {
+            path: "/b".into(),
+            mode: 0o644,
+            sha256: sha,
+            size: content.len() as u64,
+        }),
+    ]);
+    finalize_outer(&mut manifest, &payload);
+    open(&payload[..], &manifest).verify_only().unwrap();
+}
+
+#[test]
+fn hardlink_inconsistent_sha_rejected() {
+    let content = b"first body";
+    let sha = sha256_hex(content);
+    let other_sha = sha256_hex(b"different body");
+    let payload = build_zst(|builder| {
+        raw_regular(builder, "a", content);
+        raw_hardlink(builder, "b", "a", 0o644);
+    });
+    let mut manifest = make_manifest(vec![
+        FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: sha,
+            size: content.len() as u64,
+        }),
+        FileEntry::Regular(RegularFile {
+            path: "/b".into(),
+            mode: 0o644,
+            sha256: other_sha,
+            size: content.len() as u64,
+        }),
+    ]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    let err = open(&payload[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::HardlinkInconsistent { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn hardlink_target_is_symlink_rejected() {
+    // Link in tar pointing at a manifest symlink entry -- the
+    // reader requires the target to be Regular.
+    let payload = build_zst(|builder| {
+        raw_symlink(builder, "a", "/elsewhere");
+        raw_hardlink(builder, "b", "a", 0o644);
+    });
+    let mut manifest = make_manifest(vec![
+        symlink("/a", "/elsewhere"),
+        FileEntry::Regular(RegularFile {
+            path: "/b".into(),
+            mode: 0o644,
+            sha256: sha256_hex(b""),
+            size: 0,
+        }),
+    ]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    let err = open(&payload[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::HardlinkTargetNotRegular { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn hardlink_out_of_order_rejected() {
+    let content = b"out of order";
+    let sha = sha256_hex(content);
+    let payload = build_zst(|builder| {
+        // Link first, target second -- tar --sort=name wouldn't do
+        // this for a real shared inode, but a malformed payload
+        // could.
+        raw_hardlink(builder, "a", "b", 0o644);
+        raw_regular(builder, "b", content);
+    });
+    let mut manifest = make_manifest(vec![
+        FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: sha.clone(),
+            size: content.len() as u64,
+        }),
+        FileEntry::Regular(RegularFile {
+            path: "/b".into(),
+            mode: 0o644,
+            sha256: sha,
+            size: content.len() as u64,
+        }),
+    ]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    let err = open(&payload[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::HardlinkOutOfOrder { .. }),
+        "got {err:?}"
+    );
 }
 
 fn empty_files_manifest_with_outer(payload: &[u8]) -> Manifest {

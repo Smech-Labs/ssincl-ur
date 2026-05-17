@@ -55,4 +55,19 @@ pub enum Error {
 
     #[error("manifest sha256 hex {0:?} could not be parsed")]
     BadSha256Hex(String),
+
+    #[error("hardlink entry {0:?} missing tar linkname")]
+    MissingHardlinkTarget(String),
+
+    #[error("hardlink entry {path:?} -> {target:?}: target has no manifest entry")]
+    HardlinkTargetUnknown { path: String, target: String },
+
+    #[error("hardlink entry {path:?} -> {target:?}: target is not a regular file")]
+    HardlinkTargetNotRegular { path: String, target: String },
+
+    #[error("hardlink entry {path:?} -> {target:?}: manifest sha256/size differ from target's")]
+    HardlinkInconsistent { path: String, target: String },
+
+    #[error("hardlink entry {path:?} -> {target:?}: target appeared after the hardlink in the tar (out-of-order)")]
+    HardlinkOutOfOrder { path: String, target: String },
 }
