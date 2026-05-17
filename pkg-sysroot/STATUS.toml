@@ -1,0 +1,80 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/pkg-sysroot.md"
+progress_pct = 25
+last_updated = "2026-05-17"
+notes = """
+2026-05-17: scaffold landed.
+
+A small library that turns a stage repo + a list of package names
+into a populated sysroot directory. The composition:
+
+  - Walk `<stage_repo>/pkgs/<name>/<subpkg>/<v>/<r>/<arch>/pkg-meta`
+    to find each requested manifest (no version selection yet --
+    first by lexicographic sort wins; pkg-resolve plugs in later).
+  - Open the matching content-addressed payload at
+    `<stage_repo>/data/<sha[0:2]>/<sha[2:4]>/<sha>`.
+  - Hand to `pkg_payload::open(reader, &manifest).extract_to(sysroot)`,
+    which verifies per-file sha256 against the manifest's
+    `[[files]]` block, applies the tmp+rename commit protocol, and
+    refuses to follow symlinks during extraction.
+
+Public surface:
+
+  AssembleRequest { stage_repo, install, sysroot }
+  AssembleSummary { installed: Vec<InstalledPackage>, bytes_extracted }
+  InstalledPackage { name, subpkg, version, release, arch, file_count }
+  Error { NotADirectory, StageRepoEmpty, PackageNotFound,
+          PackageDirEmpty, PayloadMissing, Read, Parse, Extract, Io }
+  fn assemble(req: &AssembleRequest) -> Result<AssembleSummary, Error>
+
+Test surface:
+  - src/assemble.rs (5): payload-path sharding, package-not-found,
+    package-dir-empty, stage-repo-not-a-dir, stage-repo-no-pkgs.
+  - tests/smoke.rs (5): default/InstalledPackage shape, no-stage-repo
+    error, empty-install-set creates the sysroot, name/subpkg syntax.
+  - Total: 10 cases pass under `cargo test`.
+
+NOT in scope here (deferred to follow-ups):
+
+  - Closure expansion via pkg-resolve. Today's stage0 manifests have
+    empty `[deps.requires]` (bootstrap-assets pre-resolved the
+    closure via dnf), so explicit-list assembly is sufficient. Once
+    stage1+ recipes carry real Requires this crate gains a
+    `with_closure(install)` mode that runs `Resolver::resolve`
+    against a `RepoIndex::from_manifests(stage_repo_manifests)`.
+
+  - Conflict detection between packages. Two manifests touching
+    the same path: pkg-payload's tmp+rename gives atomic per-file
+    commits, so the second write wins -- correct in isolation,
+    surprising at the sysroot level. Real conflict semantics
+    belong in a compose-time merge pass, not here.
+
+  - Cache. Re-running assemble() against the same stage repo +
+    same install set re-extracts everything. A content-addressed
+    cache (sha256 of (manifest, payload) -> already-extracted dir)
+    is a clear future win once sysroot assembly is hot-path.
+
+  - Integration with the dispatcher worker. The crate is a library
+    today; nothing in dispatcher calls it yet. Worker integration
+    lands together with pkg-sandbox's "use this sysroot instead of
+    host /usr" support.
+
+Phase exit (scaffolded -> implementing) requires:
+  - Live wire test: assemble against data/repo/stage0/ producing a
+    real `/usr` tree containing a chosen package's files. The
+    fixture is large enough that it lives as an `#[ignore]`'d
+    integration test, opt in via --ignored.
+  - pkg-resolve closure expansion option.
+  - Worker integration: dispatcher's worker_pipeline calls
+    assemble() before pkg-sandbox spawn for recipes that declare
+    `[stage] min = "stage1"+` or similar opt-in.
+  - Coverage >=90%.
+
+Not yet wired into the workspace `members` array; that lands in a
+separate isolated commit per workspace convention.
+"""
+
+[blockers]
+internal = []
+external = []

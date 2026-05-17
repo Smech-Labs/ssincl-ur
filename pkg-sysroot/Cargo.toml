@@ -1,0 +1,33 @@
+# Temporary while this crate is scaffolded outside the workspace.
+# The workspace.package block mirrors the root workspace so
+# `version.workspace = true` etc. resolve during standalone build;
+# this whole stanza is removed in the same commit that adds
+# pkg-sysroot to the root Cargo.toml `members` array.
+[workspace]
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+[workspace.dependencies]
+thiserror = "1"
+
+[package]
+name = "pkg-sysroot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Assemble a sysroot tree from a stage repo's pkg-meta + payload set. Reads a stage repo's content-addressed layout, extracts requested packages' payloads (via pkg-payload's verifying reader) into a target directory."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+pkg-payload = { path = "../pkg-payload" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

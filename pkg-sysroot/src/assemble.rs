@@ -1,0 +1,270 @@
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+use pkg_format::Manifest;
+
+use crate::Error;
+
+/// Request to populate a sysroot tree from a stage repo.
+///
+/// The stage repo's layout is the one the dispatcher's
+/// `FilesystemPublisher` writes: content-addressed payloads under
+/// `<root>/data/<sha[0:2]>/<sha[2:4]>/<sha>` and name-addressed
+/// manifests at `<root>/pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta`.
+#[derive(Debug)]
+pub struct AssembleRequest<'a> {
+    pub stage_repo: &'a Path,
+    /// Packages to install. Each entry is `"name"` (which picks the
+    /// `main` subpackage) or `"name/subpkg"` for an explicit
+    /// subpackage. Version selection is "the one and only matching
+    /// manifest in the stage repo"; multi-version stage repos will
+    /// surface as `MultipleVersions` when that grows.
+    pub install: &'a [String],
+    /// Target directory for the assembled sysroot. Created if
+    /// absent; pre-existing files are preserved (the user is
+    /// responsible for clearing the dir if they want a clean
+    /// rebuild).
+    pub sysroot: &'a Path,
+}
+
+/// One package successfully extracted into the sysroot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPackage {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub file_count: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct AssembleSummary {
+    pub installed: Vec<InstalledPackage>,
+    pub bytes_extracted: u64,
+}
+
+/// Walk a stage repo, find each named package, and extract its
+/// payload into `sysroot` via `pkg_payload`'s verifying reader.
+///
+/// The reader verifies every file's sha256 against the manifest's
+/// `[[files]]` entries before committing the file to its final
+/// path (per pkg-payload's tmp+rename protocol), and refuses to
+/// follow symlinks during extraction. A failure mid-way leaves
+/// already-installed packages in place -- caller should treat the
+/// partial sysroot as untrusted.
+pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
+    if !req.stage_repo.is_dir() {
+        return Err(Error::NotADirectory(req.stage_repo.to_path_buf()));
+    }
+    let pkgs_dir = req.stage_repo.join("pkgs");
+    if !pkgs_dir.is_dir() {
+        return Err(Error::StageRepoEmpty {
+            root: req.stage_repo.to_path_buf(),
+        });
+    }
+    fs::create_dir_all(req.sysroot)?;
+
+    let mut summary = AssembleSummary::default();
+    for spec in req.install {
+        let (name, subpkg) = match spec.split_once('/') {
+            Some((n, s)) => (n.to_string(), s.to_string()),
+            None => (spec.clone(), "main".to_string()),
+        };
+        let manifest_path = find_manifest(&pkgs_dir, &name, &subpkg)?;
+        let manifest = load_manifest(&manifest_path)?;
+        let payload_path = payload_path(req.stage_repo, &manifest.payload.sha256);
+        extract(&manifest, &payload_path, req.sysroot)?;
+        summary.bytes_extracted += manifest.payload.size;
+        summary.installed.push(InstalledPackage {
+            name: manifest.package.name.clone(),
+            subpkg: manifest.package.subpkg.clone(),
+            version: manifest.package.version.clone(),
+            release: manifest.package.release,
+            arch: manifest.package.arch.clone(),
+            file_count: manifest.files.len(),
+        });
+    }
+    Ok(summary)
+}
+
+/// Resolve `pkgs/<n>/<subpkg>/.../pkg-meta` from a stage repo.
+///
+/// Returns the path of the (single) `pkg-meta` under
+/// `pkgs/<n>/<subpkg>/<v>/<r>/<arch>/`. When multiple manifests
+/// exist (a multi-version stage repo), the first by
+/// (version, release, arch) lexicographic order wins. Version
+/// constraints are a future caller concern.
+fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, Error> {
+    let pkg_dir = pkgs_dir.join(name).join(subpkg);
+    if !pkg_dir.is_dir() {
+        return Err(Error::PackageNotFound {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            root: pkgs_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| pkgs_dir.to_path_buf()),
+        });
+    }
+    // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir
+    // levels deep, collect, sort, take first. The sort makes
+    // multi-version behaviour at least deterministic until version
+    // selection lands.
+    let mut candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
+    candidates.sort();
+    candidates
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::PackageDirEmpty {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            dir: pkg_dir,
+        })
+}
+
+fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut out = Vec::new();
+    for v in fs::read_dir(root).map_err(|e| Error::Read {
+        path: root.to_path_buf(),
+        source: e,
+    })? {
+        let v = v?;
+        if !v.file_type()?.is_dir() {
+            continue;
+        }
+        for r in fs::read_dir(v.path())? {
+            let r = r?;
+            if !r.file_type()?.is_dir() {
+                continue;
+            }
+            for a in fs::read_dir(r.path())? {
+                let a = a?;
+                if !a.file_type()?.is_dir() {
+                    continue;
+                }
+                let candidate = a.path().join("pkg-meta");
+                if candidate.is_file() {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn load_manifest(path: &Path) -> Result<Manifest, Error> {
+    let bytes = fs::read(path).map_err(|e| Error::Read {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    pkg_format::parse(&bytes).map_err(|e| Error::Parse {
+        path: path.to_path_buf(),
+        source: e,
+    })
+}
+
+pub(crate) fn payload_path(stage_repo: &Path, sha256: &str) -> PathBuf {
+    stage_repo
+        .join("data")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256)
+}
+
+fn extract(manifest: &Manifest, payload: &Path, sysroot: &Path) -> Result<(), Error> {
+    if !payload.is_file() {
+        return Err(Error::PayloadMissing {
+            path: payload.to_path_buf(),
+        });
+    }
+    let f = File::open(payload).map_err(|e| Error::Read {
+        path: payload.to_path_buf(),
+        source: e,
+    })?;
+    pkg_payload::open(f, manifest)
+        .extract_to(sysroot)
+        .map_err(|e| Error::Extract {
+            name: manifest.package.name.clone(),
+            subpkg: manifest.package.subpkg.clone(),
+            version: manifest.package.version.clone(),
+            release: manifest.package.release,
+            arch: manifest.package.arch.clone(),
+            sysroot: sysroot.to_path_buf(),
+            source: e,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_path_shards_by_first_two_pairs() {
+        let p = payload_path(
+            Path::new("/r"),
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        );
+        assert_eq!(
+            p,
+            PathBuf::from(
+                "/r/data/ab/cd/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+            )
+        );
+    }
+
+    #[test]
+    fn find_manifest_returns_pkgnotfound_when_dir_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("pkgs")).unwrap();
+        let err = find_manifest(&tmp.path().join("pkgs"), "ghost", "main").unwrap_err();
+        assert!(
+            matches!(&err, Error::PackageNotFound { name, subpkg, .. }
+                if name == "ghost" && subpkg == "main"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_returns_dir_empty_when_no_pkg_meta_below() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkgs/foo/main");
+        fs::create_dir_all(&p).unwrap();
+        let err = find_manifest(&tmp.path().join("pkgs"), "foo", "main").unwrap_err();
+        assert!(
+            matches!(&err, Error::PackageDirEmpty { name, subpkg, .. }
+                if name == "foo" && subpkg == "main"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn assemble_errors_when_stage_repo_is_not_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("notadir");
+        fs::write(&f, "").unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let install = vec!["x".to_string()];
+        let req = AssembleRequest {
+            stage_repo: &f,
+            install: &install,
+            sysroot: &sysroot,
+        };
+        let err = assemble(&req).unwrap_err();
+        assert!(matches!(err, Error::NotADirectory(_)));
+    }
+
+    #[test]
+    fn assemble_errors_when_stage_repo_has_no_pkgs_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let install = vec!["x".to_string()];
+        let req = AssembleRequest {
+            stage_repo: tmp.path(),
+            install: &install,
+            sysroot: &sysroot,
+        };
+        let err = assemble(&req).unwrap_err();
+        assert!(matches!(err, Error::StageRepoEmpty { .. }));
+    }
+}
