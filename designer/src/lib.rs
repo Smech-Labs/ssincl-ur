@@ -14,15 +14,18 @@
 
 pub mod closure;
 pub mod config;
+pub mod dispatcher;
 pub mod error;
 pub mod id;
 pub mod journal;
 pub mod layout;
 pub mod model;
 pub mod rows;
+pub(crate) mod transport;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
 pub use config::{Config, ExploreBudget, TokenSource};
+pub use dispatcher::{DispatcherClient, is_terminal};
 pub use error::Error;
 pub use id::{AttemptId, BlockId, ClosureId, ProposalId, RuleApplicationId, RuleId, TargetId};
 pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};

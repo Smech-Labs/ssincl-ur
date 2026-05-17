@@ -1,0 +1,563 @@
+//! Typed client for the dispatcher's HTTP API over a Unix socket.
+//!
+//! Endpoint coverage today (enough to drive designer's loop):
+//!
+//! - `POST /api/v1/jobs`              -- submit a scratch build
+//! - `GET  /api/v1/jobs?run_id=ID`    -- list jobs in a run
+//! - `GET  /api/v1/jobs/{id}`         -- inspect one job
+//! - `wait_for_job_done` (polling)    -- block until terminal state
+//!
+//! SSE on `/jobs/{id}/events` is a follow-up; polling every second
+//! is below the dispatcher's per-job cost and matches the latency
+//! the design loop actually cares about.
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use autobuilder_api::{
+    BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeName, RegistryName, Run, RunId,
+    StageRepoName,
+};
+use serde::Deserialize;
+
+use crate::config::TokenSource;
+use crate::error::Error;
+use crate::transport;
+
+/// Identifies the dispatcher daemon designer is talking to. Cheap
+/// to clone; methods take `&self`.
+#[derive(Debug, Clone)]
+pub struct DispatcherClient {
+    socket: PathBuf,
+    token: String,
+    /// Per-request read timeout. Applies to the socket; not a total
+    /// wall-clock budget for the operation. `None` disables.
+    pub request_timeout: Option<Duration>,
+}
+
+impl DispatcherClient {
+    /// Construct from a socket path + an already-resolved bearer
+    /// token. Use [`Self::from_config`] if you want the token
+    /// resolved from a TokenSource (inline or file).
+    pub fn new(socket: impl Into<PathBuf>, token: impl Into<String>) -> Self {
+        Self {
+            socket: socket.into(),
+            token: token.into(),
+            request_timeout: Some(Duration::from_secs(30)),
+        }
+    }
+
+    /// Resolve a [`TokenSource`] (read the file if needed) and
+    /// construct the client. Errors with [`Error::DispatcherToken`]
+    /// when the source can't be loaded; the message names the path
+    /// so an operator can fix it.
+    pub fn from_token_source(
+        socket: impl Into<PathBuf>,
+        source: &TokenSource,
+    ) -> Result<Self, Error> {
+        let token = match source {
+            TokenSource::Inline { token } => token.clone(),
+            TokenSource::File { path } => std::fs::read_to_string(path)
+                .map(|s| s.trim().to_string())
+                .map_err(|e| Error::DispatcherToken {
+                    reason: format!("read {path}: {e}"),
+                })?,
+        };
+        if token.is_empty() {
+            return Err(Error::DispatcherToken {
+                reason: "token is empty after trim".into(),
+            });
+        }
+        Ok(Self::new(socket, token))
+    }
+
+    /// Submit a scratch build for a recipe directory. The recipe
+    /// path must be absolute and readable by the dispatcher daemon.
+    /// Returns the daemon's [`Run`] record (carries `run_id` plus
+    /// orchestrator summary).
+    pub fn submit_scratch(
+        &self,
+        recipe_path: &Path,
+        stage_repo: &str,
+        mode: BuildMode,
+    ) -> Result<Run, Error> {
+        if !recipe_path.is_absolute() {
+            return Err(Error::ConfigInvalid {
+                field: "recipe_path",
+                reason: format!(
+                    "must be absolute (daemon-readable); got {:?}",
+                    recipe_path.display()
+                ),
+            });
+        }
+        let req = JobSubmitRequest {
+            registry: None,
+            recipe: None,
+            recipe_path: Some(recipe_path.display().to_string()),
+            stage_repo: Some(StageRepoName::from(stage_repo)),
+            mode,
+        };
+        let body = serde_json::to_vec(&req)?;
+        let (status, bytes) = self.post("/api/v1/jobs", &body)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        let run: Run = serde_json::from_slice(&bytes)?;
+        Ok(run)
+    }
+
+    /// Submit a registry-driven build (the production path, not used
+    /// by designer's scratch iteration today but exposed here so the
+    /// API surface is complete).
+    pub fn submit_registry(
+        &self,
+        registry: &str,
+        recipe: Option<&str>,
+        stage_repo: Option<&str>,
+        mode: BuildMode,
+    ) -> Result<Run, Error> {
+        let req = JobSubmitRequest {
+            registry: Some(RegistryName::from(registry)),
+            recipe: recipe.map(RecipeName::from),
+            recipe_path: None,
+            stage_repo: stage_repo.map(StageRepoName::from),
+            mode,
+        };
+        let body = serde_json::to_vec(&req)?;
+        let (status, bytes) = self.post("/api/v1/jobs", &body)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        let run: Run = serde_json::from_slice(&bytes)?;
+        Ok(run)
+    }
+
+    /// List jobs in a run. For a scratch dispatch this is typically
+    /// one job; the design loop picks the first.
+    pub fn list_jobs_for_run(&self, run_id: &RunId) -> Result<Vec<Job>, Error> {
+        let url = format!(
+            "/api/v1/jobs?run_id={}",
+            url_encode(run_id.as_str())
+        );
+        let (status, bytes) = self.get(&url)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        let jobs: Vec<Job> = serde_json::from_slice(&bytes)?;
+        Ok(jobs)
+    }
+
+    /// Inspect one job by id.
+    pub fn get_job(&self, job_id: &JobId) -> Result<Job, Error> {
+        let url = format!("/api/v1/jobs/{}", url_encode(job_id.as_str()));
+        let (status, bytes) = self.get(&url)?;
+        if status == 404 {
+            return Err(Error::DispatcherHttp {
+                status,
+                message: format!("job {} not found", job_id.as_str()),
+            });
+        }
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        let job: Job = serde_json::from_slice(&bytes)?;
+        Ok(job)
+    }
+
+    /// Poll `get_job` every `interval` until the job reaches a
+    /// terminal state (Succeeded / Failed / Skipped / Cancelled).
+    /// Returns the final Job. Times out per `total_budget`.
+    ///
+    /// Designer's loop is the primary caller. Tests can stub out the
+    /// dispatcher by using a fake [`DispatcherClient`] + a stub UDS
+    /// server (see this module's tests).
+    pub fn wait_for_job_done(
+        &self,
+        job_id: &JobId,
+        interval: Duration,
+        total_budget: Duration,
+    ) -> Result<Job, Error> {
+        let started = Instant::now();
+        loop {
+            let job = self.get_job(job_id)?;
+            if is_terminal(job.state) {
+                return Ok(job);
+            }
+            if started.elapsed() >= total_budget {
+                return Err(Error::DispatcherWaitTimeout {
+                    job_id: job_id.as_str().to_string(),
+                    state: format!("{:?}", job.state),
+                });
+            }
+            thread::sleep(interval);
+        }
+    }
+
+    // ---- internals ----
+
+    fn get(&self, path: &str) -> Result<(u16, Vec<u8>), Error> {
+        let auth = format!("Bearer {}", self.token);
+        let headers = [("authorization", auth.as_str()), ("accept", "application/json")];
+        transport::request(&self.socket, "GET", path, &headers, None, self.request_timeout)
+    }
+
+    fn post(&self, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), Error> {
+        let auth = format!("Bearer {}", self.token);
+        let headers = [
+            ("authorization", auth.as_str()),
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ];
+        transport::request(
+            &self.socket,
+            "POST",
+            path,
+            &headers,
+            Some(body),
+            self.request_timeout,
+        )
+    }
+
+    fn api_error(&self, status: u16, bytes: &[u8]) -> Error {
+        // Dispatcher returns ApiError JSON: { code, message, ... }.
+        #[derive(Deserialize)]
+        struct ApiErrorBody {
+            #[serde(default)]
+            message: String,
+        }
+        let message = serde_json::from_slice::<ApiErrorBody>(bytes)
+            .ok()
+            .filter(|e| !e.message.is_empty())
+            .map(|e| e.message)
+            .unwrap_or_else(|| {
+                String::from_utf8_lossy(bytes).chars().take(512).collect()
+            });
+        Error::DispatcherHttp { status, message }
+    }
+}
+
+/// Terminal job states -- once a job is here, no further polling.
+pub fn is_terminal(state: JobState) -> bool {
+    matches!(
+        state,
+        JobState::Succeeded | JobState::Failed | JobState::Skipped | JobState::Cancelled
+    )
+}
+
+/// Percent-encode the characters URLs care about. Designer URL-encodes
+/// dispatcher IDs (ULIDs are alphanumeric so this is overkill in
+/// practice, but it future-proofs the path if dispatcher IDs ever
+/// grow `?`, `#`, `/`, or `&`).
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc::{Receiver, sync_channel};
+    use std::thread;
+    use tempfile::tempdir;
+
+    /// A stub dispatcher that accepts N connections and replies to
+    /// each with a fixed canned response. Captures the raw request
+    /// bytes for assertions.
+    fn stub(socket: PathBuf, responses: Vec<&'static [u8]>) -> Receiver<Vec<u8>> {
+        let (tx, rx) = sync_channel::<Vec<u8>>(responses.len().max(1));
+        let (ready_tx, ready_rx) = sync_channel::<()>(1);
+        thread::spawn(move || {
+            let listener = UnixListener::bind(&socket).unwrap();
+            ready_tx.send(()).unwrap();
+            for resp in responses {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 65536];
+                let mut read = 0;
+                loop {
+                    let n = conn.read(&mut buf[read..]).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    read += n;
+                    if let Some(idx) = find_marker(&buf[..read], b"\r\n\r\n") {
+                        if let Some(cl) = parse_content_length(&buf[..read]) {
+                            let total = idx + 4 + cl;
+                            while read < total {
+                                let n = conn.read(&mut buf[read..]).unwrap_or(0);
+                                if n == 0 { break; }
+                                read += n;
+                            }
+                        }
+                        break;
+                    }
+                }
+                let _ = tx.send(buf[..read].to_vec());
+                conn.write_all(resp).unwrap();
+                conn.flush().unwrap();
+            }
+        });
+        ready_rx.recv().unwrap();
+        rx
+    }
+
+    fn find_marker(buf: &[u8], pat: &[u8]) -> Option<usize> {
+        buf.windows(pat.len()).position(|w| w == pat)
+    }
+    fn parse_content_length(buf: &[u8]) -> Option<usize> {
+        std::str::from_utf8(buf).ok()?.split("\r\n").find_map(|l| {
+            l.strip_prefix("Content-Length:")
+                .or_else(|| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse().ok())
+        })
+    }
+
+    fn ok_with(body: &str) -> &'static [u8] {
+        let s = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(s.into_bytes().into_boxed_slice())
+    }
+
+    fn accepted_with(body: &str) -> &'static [u8] {
+        let s = format!(
+            "HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(s.into_bytes().into_boxed_slice())
+    }
+
+    fn err_response(status: u16, message: &str) -> &'static [u8] {
+        let body = format!(r#"{{"code":"bad","message":"{message}"}}"#);
+        let s = format!(
+            "HTTP/1.1 {status} Boom\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(s.into_bytes().into_boxed_slice())
+    }
+
+    const SAMPLE_RUN: &str = r#"{
+        "id": "01KAB000000000000000000000",
+        "trigger": { "kind": "manual", "operator": "designer" },
+        "mode": "release",
+        "registry": "_scratch",
+        "registry_sha": "",
+        "stage_repo": "stage-dev",
+        "started_at": "2026-05-17T00:00:00Z",
+        "summary": {
+            "layers_total": 1, "layers_done": 0,
+            "recipes_total": 1, "recipes_ok": 0,
+            "recipes_fail": 0, "recipes_skip": 0
+        },
+        "recipe_path": "/abs/recipe"
+    }"#;
+
+    fn sample_job(state: &str) -> String {
+        format!(
+            r#"{{
+                "id": "01KJB000000000000000000000",
+                "run_id": "01KAB000000000000000000000",
+                "recipe": "m4",
+                "layer": 0,
+                "state": "{state}",
+                "artifacts": []
+            }}"#
+        )
+    }
+
+    #[test]
+    fn submit_scratch_sends_correct_request_and_parses_run() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let rx = stub(socket.clone(), vec![accepted_with(SAMPLE_RUN)]);
+        let client = DispatcherClient::new(&socket, "tok123");
+        let run = client
+            .submit_scratch(Path::new("/abs/recipe"), "stage-dev", BuildMode::Release)
+            .unwrap();
+        assert_eq!(run.id.as_str(), "01KAB000000000000000000000");
+        let req = rx.recv().unwrap();
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("POST /api/v1/jobs HTTP/1.1\r\n"));
+        assert!(s.contains("authorization: Bearer tok123\r\n"));
+        assert!(s.contains("content-type: application/json\r\n"));
+        assert!(s.contains("\"recipe_path\":\"/abs/recipe\""));
+        assert!(s.contains("\"stage_repo\":\"stage-dev\""));
+    }
+
+    #[test]
+    fn submit_scratch_rejects_relative_path() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client
+            .submit_scratch(Path::new("relative/path"), "stage", BuildMode::Release)
+            .unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field: "recipe_path", .. }));
+    }
+
+    #[test]
+    fn submit_surfaces_http_error_body() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![err_response(400, "missing field")]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client
+            .submit_scratch(Path::new("/abs"), "stage", BuildMode::Release)
+            .unwrap_err();
+        match err {
+            Error::DispatcherHttp { status, message } => {
+                assert_eq!(status, 400);
+                assert!(message.contains("missing field"), "got {message:?}");
+            }
+            other => panic!("expected DispatcherHttp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_jobs_uses_run_id_query() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let body = format!("[{}]", sample_job("running"));
+        let leaked: &'static str = Box::leak(body.into_boxed_str());
+        let rx = stub(socket.clone(), vec![ok_with(leaked)]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let jobs = client
+            .list_jobs_for_run(&RunId::from("01KAB000000000000000000000"))
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].state, JobState::Running);
+        let req = rx.recv().unwrap();
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("GET /api/v1/jobs?run_id=01KAB000000000000000000000 HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn get_job_404_is_typed_error() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![err_response(404, "no such job")]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client.get_job(&JobId::from("X")).unwrap_err();
+        match err {
+            Error::DispatcherHttp { status: 404, .. } => {}
+            other => panic!("expected 404, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wait_for_job_done_polls_until_terminal() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let running = sample_job("running");
+        let succeeded = sample_job("succeeded");
+        let r1: &'static str = Box::leak(running.into_boxed_str());
+        let r2: &'static str = Box::leak(succeeded.into_boxed_str());
+        let _ = stub(socket.clone(), vec![ok_with(r1), ok_with(r2)]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let job = client
+            .wait_for_job_done(
+                &JobId::from("01KJB000000000000000000000"),
+                Duration::from_millis(10),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
+    }
+
+    #[test]
+    fn wait_for_job_done_times_out() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let running = sample_job("running");
+        let leaked: &'static str = Box::leak(running.into_boxed_str());
+        // Many "running" replies; the client must give up.
+        let _ = stub(socket.clone(), vec![ok_with(leaked); 8]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client
+            .wait_for_job_done(
+                &JobId::from("X"),
+                Duration::from_millis(20),
+                Duration::from_millis(80),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::DispatcherWaitTimeout { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn is_terminal_classifies_states() {
+        assert!(is_terminal(JobState::Succeeded));
+        assert!(is_terminal(JobState::Failed));
+        assert!(is_terminal(JobState::Skipped));
+        assert!(is_terminal(JobState::Cancelled));
+        assert!(!is_terminal(JobState::Pending));
+        assert!(!is_terminal(JobState::Running));
+    }
+
+    #[test]
+    fn token_inline_round_trips() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let client = DispatcherClient::from_token_source(
+            &socket,
+            &TokenSource::Inline { token: "abc".into() },
+        )
+        .unwrap();
+        assert_eq!(client.token, "abc");
+    }
+
+    #[test]
+    fn token_file_strips_trailing_newline() {
+        let tmp = tempdir().unwrap();
+        let p = tmp.path().join("t.txt");
+        std::fs::write(&p, "abc\n").unwrap();
+        let socket = tmp.path().join("d.sock");
+        let client = DispatcherClient::from_token_source(
+            &socket,
+            &TokenSource::File { path: p.to_string_lossy().into() },
+        )
+        .unwrap();
+        assert_eq!(client.token, "abc");
+    }
+
+    #[test]
+    fn token_file_missing_surfaces_typed_error() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let err = DispatcherClient::from_token_source(
+            &socket,
+            &TokenSource::File { path: tmp.path().join("nope").to_string_lossy().into() },
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::DispatcherToken { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn empty_inline_token_rejected() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let err = DispatcherClient::from_token_source(
+            &socket,
+            &TokenSource::Inline { token: "".into() },
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::DispatcherToken { .. }));
+    }
+
+    #[test]
+    fn url_encode_passes_safe_chars_escapes_unsafe() {
+        assert_eq!(url_encode("01KAB000"), "01KAB000");
+        assert_eq!(url_encode("a/b?c"), "a%2Fb%3Fc");
+        assert_eq!(url_encode("x y"), "x%20y");
+    }
+}

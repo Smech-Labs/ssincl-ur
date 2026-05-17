@@ -760,6 +760,7 @@ dependencies = [
 name = "designer"
 version = "0.0.0"
 dependencies = [
+ "autobuilder-api",
  "rusqlite",
  "serde",
  "serde_json",

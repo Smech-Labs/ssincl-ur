@@ -30,4 +30,19 @@ pub enum Error {
 
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+
+    #[error("dispatcher returned HTTP {status}: {message}")]
+    DispatcherHttp { status: u16, message: String },
+
+    #[error("dispatcher protocol: {0}")]
+    DispatcherProtocol(String),
+
+    #[error("dispatcher response JSON parse failed: {0}")]
+    DispatcherJson(#[from] serde_json::Error),
+
+    #[error("dispatcher token not configured or unreadable: {reason}")]
+    DispatcherToken { reason: String },
+
+    #[error("waited too long for job {job_id} to finish (last state: {state:?})")]
+    DispatcherWaitTimeout { job_id: String, state: String },
 }

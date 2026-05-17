@@ -1,44 +1,62 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 18
+progress_pct = 25
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: Closure loader landed.
+2026-05-17: Dispatcher HTTP client landed.
 
-closure.rs:
-  - ClosureSpec / ClosureHeader / ClosureSeed (serde TOML types).
-  - parse() / parse_str() with shape validation: non-empty name,
-    name matches [a-z0-9][a-z0-9._-]*, >=1 seeds, no empty seed
-    names/upstreams, no duplicate seeds.
-  - load_to_journal(journal, spec, spec_path) -> ClosureId:
-    inserts the closure row + one target row per seed at
-    topo_rank=0; refuses if a closure with the same name already
-    exists (operator abandons + recreates explicitly).
+transport.rs (internal):
+  Minimal HTTP/1.1 over Unix socket. Buffered request/response only
+  (SSE streaming is a follow-up). Supports Content-Length and
+  Transfer-Encoding: chunked response framings. No keep-alive, no
+  compression. read_timeout maps to SO_RCVTIMEO.
 
-CLI:
-  designer load-closure <data-dir> <closure.toml>
-  Parses the spec, opens/creates the journal, applies the load.
+dispatcher.rs (public client):
+  DispatcherClient { socket, token, request_timeout }
+  - new(socket, token)
+  - from_token_source(socket, &TokenSource)   resolves Inline/File
+  - submit_scratch(recipe_path, stage_repo, BuildMode) -> Run
+    rejects relative paths up front
+  - submit_registry(registry, recipe?, stage_repo?, mode) -> Run
+  - list_jobs_for_run(&RunId) -> Vec<Job>
+  - get_job(&JobId) -> Job (404 -> typed DispatcherHttp{status:404,..})
+  - wait_for_job_done(&JobId, interval, total_budget) -> Job
+    polls get_job until terminal (Succeeded/Failed/Skipped/Cancelled);
+    times out via DispatcherWaitTimeout
 
-Today every seed becomes a flat target at topo_rank=0. The real
-topological planner (walk build_deps.needed to expand the
-transitive closure) is a follow-up; the journal schema already
-supports it -- the planner only has to fill topo_rank.
+The client talks to the existing dispatcher at /api/v1/* and uses
+Bearer-token auth. JobSubmitRequest / Run / Job / JobState come
+from autobuilder-api so designer is coupled only to the wire
+contract, not to dispatcher internals.
 
-12 new tests covering parse paths + validation rejections +
-journal application + duplicate-closure refusal. End-to-end CLI
-smoke verified: 'designer load-closure DATA SPEC' creates one
-closures row + N targets rows; 'designer status' reflects the
-counts. 50 total designer tests passing.
+17 new tests:
+  - transport: round-trip Content-Length, chunked, POST body
+    + content-length, closed-before-status protocol-error path.
+  - dispatcher: submit-scratch happy path with request-header
+    assertions, relative-path rejection, HTTP error surfacing,
+    list-jobs query-string shaping, 404 typed error, wait-poll
+    happy and timeout paths, is_terminal classifier, every
+    TokenSource branch (inline / file / file-missing /
+    empty-inline), url_encode pass/escape.
+
+Stub UDS servers under tempfile::tempdir, bound-then-signal
+synchronization keeps the tests race-free.
+
+What's still NOT in the scaffold:
+  - The design loop (`designer run`).
+  - The MCP server (`designer-mcp serve`).
+  - SSE streaming over /jobs/{id}/events (polling is the v0).
+  - Log retrieval (/jobs/{id}/log).
+  - Knowledge rule application + rule_applications CRUD.
+  - Closure topology expansion (today every seed is topo_rank=0).
 
 Next phase (implementing):
-  - Dispatcher HTTP client (PASETO-authed POST /jobs, GET /jobs/{id},
-    SSE /jobs/{id}/events).
-  - First MCP read tools (closure_list, target_inspect,
-    block_inspect) over a UDS at data/designer/mcp.sock.
-  - The design loop itself: pull next_pending_target, transition
-    pending -> building, dispatch (via the new client), wait
-    via SSE, classify, advance state, repeat.
+  - The design loop: pull next_pending_target, advance to
+    'building', dispatch via DispatcherClient.submit_scratch,
+    wait_for_job_done, record an attempts row with the outcome,
+    transition state or open_block on failure.
+  - First MCP read tools.
 """
 
 [blockers]
