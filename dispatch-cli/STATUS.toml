@@ -1,0 +1,57 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/dispatch-cli.md"
+progress_pct = 20
+last_updated = "2026-05-17"
+notes = """
+2026-05-17: scaffold landed.
+
+Thin client over the dispatch daemon's HTTP API. Uses
+autobuilder-api as the sole wire-type source; no domain-crate
+dependencies beyond that and stdlib + serde + thiserror.
+
+v0 subcommands:
+  - submit --registry NAME [--recipe NAME] [--mode release|bootstrap]
+  - runs       (derived from listing jobs + deduping run_id; the
+               daemon has no /runs collection in v0)
+  - jobs [--run RUN_ID] [--state STATE]
+  - job ID
+  - log JOB_ID  (snapshot of $STATE_DIR/logs/<id>.log via the
+                 daemon; not the live SSE feed)
+  - registries
+  - version
+
+Transport: a minimal HTTP/1.1-over-UDS implementation in src/http.rs.
+Single request per connection, Content-Length-framed, Connection:
+close. The dispatcher serves HTTP/1.1 over tokio::net::UnixListener,
+so the wire is plain bytes -- no framing wrapper.
+
+Socket resolution: --socket flag > $DISPATCH_SOCKET env var > error.
+Token resolution: --token flag > $DISPATCH_TOKEN env var > error
+(for endpoints that need auth).
+
+Test surface (tests/smoke.rs, 5 cases): version output shape,
+no-subcommand and unknown-subcommand exit codes + stderr, submit
+without --registry surfaces usage, submit without DISPATCH_SOCKET
+surfaces a typed NoSocket error.
+
+Phase exit (scaffolded -> implementing) requires:
+  - Live wire test against the dispatcher's UDS in an integration
+    fixture (submit -> watch job state -> verify pkg-meta in the
+    stage repo).
+  - SSE-tail support for `log` (`--follow`) and `events` subcommand.
+  - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
+  - --help output per subcommand (currently just the usage string).
+  - Coverage >=90%.
+
+Phase exit (implementing -> mvp): full coverage of the v1 API
+endpoints + property tests over argv parsing.
+
+Not yet wired into the workspace `members` array; that lands in a
+separate isolated commit per workspace convention (CLAUDE.md
+"Scaffold workspace edit in its own commit").
+"""
+
+[blockers]
+internal = []
+external = []
