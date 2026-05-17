@@ -73,6 +73,7 @@ impl Probe for AutotoolsProbe {
             ],
             env: plan_env,
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }

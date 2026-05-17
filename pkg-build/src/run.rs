@@ -294,6 +294,7 @@ mod tests {
             phases: vec![Phase::Build(c())],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         };
         match run(plan, Path::new("staging")) {
             Err(Error::StagingNotAbsolute(got)) => assert_eq!(got, PathBuf::from("staging")),
@@ -310,6 +311,7 @@ mod tests {
             phases: vec![Phase::Build(c())],
             env: vec![],
             net: NetMode::None,
+            sysroot: None,
         };
         match run(plan, staging.path()) {
             Err(Error::MissingSourceDateEpoch) => {}
@@ -329,6 +331,7 @@ mod tests {
             })],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         };
         let out = run(plan, staging.path()).unwrap();
         assert!(out.files.is_empty(), "Lua phase does not populate staging");
@@ -351,6 +354,7 @@ mod tests {
             })],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         };
         match run(plan, staging.path()) {
             Err(Error::LuaFailed {
@@ -370,6 +374,7 @@ mod tests {
             phases: vec![],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         };
         match run(plan, staging.path()) {
             Err(Error::EmptyPhases) => {}
@@ -387,6 +392,7 @@ mod tests {
             phases: vec![Phase::Build(c())],
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         };
         match run(plan, staging.path()) {
             Err(Error::StagingNotEmpty(got)) => assert_eq!(got, staging.path()),

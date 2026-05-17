@@ -9,6 +9,7 @@ fn minimal_plan() -> BuildPlan {
         phases: vec![],
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
+        sysroot: None,
     }
 }
 

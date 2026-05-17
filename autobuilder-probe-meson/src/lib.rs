@@ -80,6 +80,7 @@ impl Probe for MesonProbe {
             ],
             env: plan_env,
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }

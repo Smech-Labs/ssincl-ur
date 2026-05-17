@@ -86,6 +86,7 @@ mod tests {
                 phases: Vec::new(),
                 env: Vec::new(),
                 net: NetMode::None,
+                sysroot: None,
             }
         }
     }

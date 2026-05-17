@@ -26,6 +26,9 @@ pub struct BuildPlan {
     pub phases: Vec<Phase>,
     pub env: Vec<(String, String)>,
     pub net: NetMode,
+    /// Optional pre-assembled sysroot. See SandboxSpec::sysroot;
+    /// pkg-build threads this into spec.sysroot.
+    pub sysroot: Option<PathBuf>,
 }
 
 /// One phase of a build plan.
@@ -140,6 +143,7 @@ mod tests {
             phases: vec![Phase::Build(cmd("/usr/bin/make"))],
             env: Vec::new(),
             net: NetMode::None,
+            sysroot: None,
         }
     }
 

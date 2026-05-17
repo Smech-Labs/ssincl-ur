@@ -263,6 +263,7 @@ impl Probe for RecordingProbe {
             phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }
@@ -387,6 +388,7 @@ impl Probe for OwnsProbe {
             phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }
@@ -511,6 +513,7 @@ impl Probe for InstallingProbe {
             )],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }
@@ -917,6 +920,7 @@ impl Probe for NoopProbe {
             phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }

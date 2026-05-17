@@ -75,6 +75,7 @@ impl Probe for CmakeProbe {
             ],
             env: plan_env,
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }

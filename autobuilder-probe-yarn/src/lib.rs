@@ -76,6 +76,7 @@ impl Probe for YarnProbe {
             phases: vec![Phase::Build(build), Phase::Install(install)],
             env: plan_env,
             net: NetMode::None,
+            sysroot: None,
         }
     }
 }

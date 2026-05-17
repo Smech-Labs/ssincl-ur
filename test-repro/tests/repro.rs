@@ -45,6 +45,7 @@ fn install_plan_writing(script: &str) -> (tempfile::TempDir, BuildPlan) {
         phases: vec![Phase::Install(Command::new("/usr/bin/sh").arg("-c").arg(script))],
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
+        sysroot: None,
     };
     (keep, plan)
 }
