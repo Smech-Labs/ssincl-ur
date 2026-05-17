@@ -1,87 +1,84 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 88
+progress_pct = 90
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: recipe mutation on accept. designer-mcp can now
-turn a 'X needs Y' suggestion into a real, dispatchable recipe
-without an operator ever touching disk.
+2026-05-17: suggestion_accept auto-seeds Y in X's closure.
 
-  suggestion_accept(id, decided_by, note?)
-      1. Mark suggestion accepted (durable).
-      2. If source_attempt_id resolves to a target with a
-         recipe_path AND a DataDirs is available:
-         - clone the recipe to a fresh candidate dir under
-           data/designer/candidates/<target_name>/<ulid>/
-         - append the suggestion's name to [build_deps].needed
-           (sorted + deduped; idempotent)
-         - copy sources.toml + patches/series verbatim
-         - update target.recipe_path
-         - if the target is non-terminal, retry_target it
-           (open block resolves with 'retry', state -> building)
-      3. Return a structured summary including target_mutated_id,
-         new_recipe_path, new_target_state, and skipped_reason
-         for the cases where mutation didn't apply.
-      4. Wake designer.
+Accepting a 'X needs Y' suggestion now produces TWO side effects
+when the parent target X is locatable via source_attempt_id:
 
-  suggestion_reject(id, decided_by, note?)
-      Symmetric. Records the decision; no side effect on any
-      target or recipe.
+  1. (Existing) Clone X's recipe to a fresh candidate dir with
+     Y appended to [build_deps].needed; retry X.
 
-When mutation is skipped (no source_attempt_id, no recipe_path,
-no DataDirs), the accept is still durable -- skipped_reason
-just explains *why* the recipe wasn't changed, and the operator
-can decide whether to follow up with target_retry / add-seed
-manually. Three explicit skip paths covered by tests.
+  2. (New) Insert a fresh pending target Y in X's closure if no
+     target by that name already exists. Y's recipe_path is None;
+     when the runner picks it up it surfaces as NeedRecipePath,
+     the operator runs `designer add-seed --from-url ...` to
+     populate it, and the closure grows itself end-to-end.
 
-recipe_gen gained add_build_dep(dirs, src, name, dep):
-  - toml::Value parsing (forgiving across schema evolution)
-  - creates [build_deps] section if absent
-  - rejects non-array `needed` so a corrupt recipe surfaces a
-    clear error rather than silently reshaping the schema
-  - fresh ULID per call so older candidates stay readable for
-    audit
-  - copies sources.toml + patches/series verbatim
+The two side effects are independent. Mutation can skip (no
+recipe_path; no DataDirs) and the seed still happens; the seed
+can skip (closure terminal; name collision) and the mutation
+still applies. Each side reports its own skip reason; the
+response payload carries:
 
-Context grew an Option<DataDirs> field so the production binary
-(designer-mcp serve) can pass it in via with_data_dirs(); the
-read-only path (Context::read_only) leaves it None so unit
-tests of read-only tools don't have to mock a data dir.
+  mutation_skipped_reason  why recipe mutation was a no-op
+  seed_skipped_reason      why auto-seed was a no-op
+  target_mutated_id        X (if mutation applied)
+  new_recipe_path          new candidate dir (if mutation applied)
+  new_target_state         building | promoted | abandoned
+  seeded_target_id         Y's TargetId (if auto-seed applied)
+  skipped_reason           back-compat alias for
+                           mutation_skipped_reason
 
-185 designer tests; 2119 workspace-wide. (+11: 5 add_build_dep
-recipe_gen cases + 5 suggestion_accept happy-path/skip-path/
-re-accept-error + 1 suggestion_reject.)
+Auto-seed guards:
+  - Refuses to seed into a terminal closure (abandoned or
+    completed). Operator must closure_resume first.
+  - Refuses if the closure no longer exists.
+  - Dedups against any existing target by the same name in the
+    same closure (operator-added, prior accept, etc.).
+  - Y's upstream column gets a placeholder string with the
+    suggestion id so audit queries trace the seed back.
 
-Smoke (end-to-end via real stdio): hand-seeded a closure +
-m4 target (state=blocked, recipe_path=/operator/recipes/m4) +
-attempt(fail_compile) + suggestion(readline, source=
-closure_expand, source_attempt_id=attempt). suggestion_accept
-produced:
-  - data/candidates/m4/01KRVQ.../recipe.toml with
+189 designer tests; 2123 workspace-wide. (+4: 3 auto-seed
+happy/skip paths + 1 cross-update for the renamed skip reason
+on the prior accept-without-source-attempt case.)
+
+Smoke (end-to-end via real stdio): hand-seeded m4 + a
+readline suggestion linked via source_attempt_id. After
+suggestion_accept:
+  - data/candidates/m4/<ulid>/recipe.toml carries
     needed = ["readline", "zlib"]
-  - target.recipe_path updated to the new dir
-  - target state back to building, block auto-resolved
-  - suggestion.state = accepted, decision_note = "yep"
+  - target_mutated_id = m4, new_target_state = building
+  - seeded_target_id = a new pending readline target
+  - closure_status now shows target_counts = {pending:1,
+    building:1, ...} -- closure grew from 1 target to 2 in a
+    single MCP call.
 
 What's NOT in this slice:
-  - Cascading insert of Y itself as a new pending target. The
-    user's brief was 'amend X's recipe so the next attempt has
-    Y available'; whether Y becomes its own target in the
-    closure is a follow-on choice handled by add-seed or a
-    future auto-promotion path.
-  - propose_rule / rule_promote / rule_retire (need
-    knowledge_rules CRUD).
+  - Automatic discovery of *transitive* deps: accepting
+    readline doesn't auto-seed its own future dependencies.
+    That's manifest_scan's job, after readline successfully
+    builds and produces its own pkg-meta with [deps.requires].
+    The loop closes itself once readline reaches a Pass attempt.
+  - Wait-graph automation: today's mutated X recipe + freshly
+    seeded Y don't automatically create a WaitingOnTarget block
+    on X. X's next attempt will fail if Y isn't built yet, then
+    the manifest-scan / dep-inference path can re-emit the
+    relationship. Closing this loop fully needs more thought.
+  - propose_rule / rule_promote / rule_retire (knowledge_rules
+    CRUD).
   - attempt_replay (needs DispatcherClient in designer-mcp).
 
 Next slices:
+  - Wait-graph automation on accept: when auto-seeding Y in X's
+    closure, also open a WaitingOnTarget block from X to Y so
+    X doesn't try to dispatch before Y is built.
   - knowledge_rules CRUD + rule_list / rule_inspect /
     rule_promote / rule_retire / block_resolve(propose_rule).
-  - attempt_replay (the last doc-listed control tool).
-  - Auto-insert of accepted-suggestion target_name into the
-    parent target's closure as a fresh pending target (so
-    accepting 'm4 needs readline' also seeds 'readline' as a
-    target to design).
+  - attempt_replay.
 """
 
 [blockers]

@@ -1229,38 +1229,48 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         .accept_suggestion(&id, &decided_by, note.as_deref())
         .map_err(|e| format!("{e}"))?;
 
-    let mut target_mutated_id: Option<crate::id::TargetId> = None;
-    let mut new_recipe_path: Option<String> = None;
-    let mut new_target_state: Option<&'static str> = None;
-    let mut skipped_reason: Option<&'static str> = None;
-
-    'mutate: {
-        let Some(attempt_id) = after.source_attempt_id.as_ref() else {
-            skipped_reason = Some("suggestion has no source_attempt_id; no target to mutate");
-            break 'mutate;
-        };
-        let Some(attempt) = ctx
+    // Locate the "X" target via the suggestion's source attempt,
+    // if any. This is the precondition for both recipe mutation
+    // and the auto-seeded Y target; we resolve it once so the two
+    // side effects share a consistent view of the journal.
+    let parent_target = match after.source_attempt_id.as_ref() {
+        Some(attempt_id) => match ctx
             .journal
             .get_attempt(attempt_id)
             .map_err(|e| format!("{e}"))?
-        else {
-            skipped_reason = Some("source_attempt_id points at a missing attempt");
-            break 'mutate;
-        };
-        let Some(target) = ctx
-            .journal
-            .get_target(&attempt.target_id)
-            .map_err(|e| format!("{e}"))?
-        else {
-            skipped_reason = Some("target for source_attempt_id no longer exists");
+        {
+            Some(attempt) => ctx
+                .journal
+                .get_target(&attempt.target_id)
+                .map_err(|e| format!("{e}"))?,
+            None => None,
+        },
+        None => None,
+    };
+
+    let mut target_mutated_id: Option<crate::id::TargetId> = None;
+    let mut new_recipe_path: Option<String> = None;
+    let mut new_target_state: Option<&'static str> = None;
+    let mut mutation_skipped_reason: Option<&'static str> = None;
+
+    let mut seeded_target_id: Option<crate::id::TargetId> = None;
+    let mut seed_skipped_reason: Option<&'static str> = None;
+
+    // ---- recipe mutation on X (if possible) ----
+    'mutate: {
+        let Some(target) = parent_target.as_ref() else {
+            mutation_skipped_reason = Some(
+                "suggestion has no resolvable source target; nothing to mutate"
+            );
             break 'mutate;
         };
         let Some(current_recipe_path) = target.recipe_path.clone() else {
-            skipped_reason = Some("target has no recipe_path; cannot mutate");
+            mutation_skipped_reason = Some("target has no recipe_path; cannot mutate");
             break 'mutate;
         };
         let Some(dirs) = ctx.data_dirs.as_ref() else {
-            skipped_reason = Some("designer-mcp not configured with a data dir; cannot mutate");
+            mutation_skipped_reason =
+                Some("designer-mcp not configured with a data dir; cannot mutate");
             break 'mutate;
         };
         let new_dir = crate::recipe_gen::add_build_dep(
@@ -1296,6 +1306,72 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         }
     }
 
+    // ---- auto-seed Y as a fresh pending target in X's closure ----
+    // Independent of recipe mutation: the closure expansion is the
+    // primary purpose of ClosureExpand suggestions even when there's
+    // no recipe to mutate yet (operator may add-seed Y's recipe
+    // later via --from-url).
+    'seed: {
+        let Some(target) = parent_target.as_ref() else {
+            seed_skipped_reason = Some(
+                "no parent target; cannot infer closure for auto-seed"
+            );
+            break 'seed;
+        };
+        // Refuse to seed into a terminal closure -- the operator
+        // either wants the closure dead or wants it revived first
+        // via closure_resume.
+        match ctx
+            .journal
+            .get_closure(&target.closure_id)
+            .map_err(|e| format!("{e}"))?
+        {
+            Some(c) if matches!(
+                c.state,
+                ClosureState::Abandoned | ClosureState::Completed
+            ) => {
+                seed_skipped_reason = Some(
+                    "parent closure is in terminal state; refusing to auto-seed"
+                );
+                break 'seed;
+            }
+            None => {
+                seed_skipped_reason = Some(
+                    "parent target's closure no longer exists"
+                );
+                break 'seed;
+            }
+            Some(_) => {}
+        };
+        // Dedup: don't seed if a target by this name already exists
+        // in the closure (operator-added, prior accept, etc.).
+        if ctx
+            .journal
+            .target_name_exists_in_closure(&target.closure_id, &after.name)
+            .map_err(|e| format!("{e}"))?
+        {
+            seed_skipped_reason = Some(
+                "target by this name already exists in the closure"
+            );
+            break 'seed;
+        }
+        let new_target = crate::rows::NewTarget {
+            closure_id: target.closure_id.clone(),
+            name: after.name.clone(),
+            upstream: format!(
+                "(auto-seeded from suggestion {}; no upstream URL yet)",
+                after.id.as_str()
+            ),
+            topo_rank: 0,
+            recipe_path: None,
+        };
+        let new_id = ctx
+            .journal
+            .insert_target(&new_target)
+            .map_err(|e| format!("{e}"))?;
+        seeded_target_id = Some(new_id);
+    }
+
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "id": after.id,
@@ -1307,7 +1383,12 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         "target_mutated_id": target_mutated_id,
         "new_recipe_path": new_recipe_path,
         "new_target_state": new_target_state,
-        "skipped_reason": skipped_reason,
+        "mutation_skipped_reason": mutation_skipped_reason,
+        "seeded_target_id": seeded_target_id,
+        "seed_skipped_reason": seed_skipped_reason,
+        // Back-compat alias: prior to the auto-seed slice, the
+        // only skip reason was the mutation one.
+        "skipped_reason": mutation_skipped_reason,
         "designer_woken": woken,
     }))
 }
@@ -2478,7 +2559,14 @@ host_only = []
         let body = payload(&v);
         assert_eq!(body["state"], "accepted");
         assert!(body["target_mutated_id"].is_null());
-        assert_eq!(body["skipped_reason"], "suggestion has no source_attempt_id; no target to mutate");
+        assert_eq!(
+            body["skipped_reason"],
+            "suggestion has no resolvable source target; nothing to mutate"
+        );
+        assert_eq!(
+            body["seed_skipped_reason"],
+            "no parent target; cannot infer closure for auto-seed"
+        );
     }
 
     #[test]
@@ -2539,6 +2627,125 @@ host_only = []
             "decided_by": "auke",
         }));
         assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn suggestion_accept_auto_seeds_y_in_x_closure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, x, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        // Recipe mutation happened, AND a fresh target for
+        // readline was seeded in the same closure.
+        let seeded_id_str = body["seeded_target_id"].as_str().expect("seeded");
+        assert!(body["seed_skipped_reason"].is_null(), "got {:?}", body["seed_skipped_reason"]);
+        let seeded_id = crate::id::TargetId::from(seeded_id_str);
+        let seeded = j.get_target(&seeded_id).unwrap().unwrap();
+        assert_eq!(seeded.name, "readline");
+        let x_target = j.get_target(&x).unwrap().unwrap();
+        assert_eq!(seeded.closure_id, x_target.closure_id);
+        assert_eq!(seeded.state, TargetState::Pending);
+        assert!(seeded.recipe_path.is_none(),
+            "seeded target has no recipe yet; operator runs add-seed --from-url later");
+    }
+
+    #[test]
+    fn suggestion_accept_skips_seed_when_name_already_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, x, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        // Pre-existing target by the same name in X's closure.
+        let x_row = j.get_target(&x).unwrap().unwrap();
+        let _ = j.insert_target(&crate::rows::NewTarget {
+            closure_id: x_row.closure_id.clone(),
+            name: "readline".into(),
+            upstream: "operator-added".into(),
+            topo_rank: 0,
+            recipe_path: Some("/already/exists".into()),
+        }).unwrap();
+
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert!(body["seeded_target_id"].is_null());
+        assert_eq!(
+            body["seed_skipped_reason"],
+            "target by this name already exists in the closure"
+        );
+    }
+
+    #[test]
+    fn suggestion_accept_skips_seed_for_terminal_closure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, x, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        let x_row = j.get_target(&x).unwrap().unwrap();
+        j.set_closure_state(
+            "stage1",
+            ClosureState::Abandoned,
+            &[ClosureState::Active, ClosureState::Paused],
+            Some("done"),
+        ).unwrap();
+        let _ = x_row;
+
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert!(body["seeded_target_id"].is_null());
+        assert_eq!(
+            body["seed_skipped_reason"],
+            "parent closure is in terminal state; refusing to auto-seed"
+        );
+    }
+
+    #[test]
+    fn suggestion_accept_seeds_even_without_recipe_path() {
+        // Mutation skipped (no recipe_path), but auto-seed still
+        // happens because we have a parent target -> closure.
+        let j = fresh();
+        let (sid, _x, _a) = seed_suggestion_with_attempt(&j, None, "readline");
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(
+            body["mutation_skipped_reason"],
+            "target has no recipe_path; cannot mutate"
+        );
+        assert!(body["seeded_target_id"].as_str().is_some(),
+            "expected an auto-seeded target even without recipe mutation");
     }
 
     #[test]
