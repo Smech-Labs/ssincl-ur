@@ -37,19 +37,25 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
-/// What designer-mcp's handlers see: a journal handle plus the
-/// (optional) path to designer's pidfile. Decide-class tools
-/// best-effort signal designer via the pidfile after the journal
-/// write commits.
+/// What designer-mcp's handlers see: a journal handle, an
+/// optional designer pidfile (decide-class tools signal it on
+/// successful writes), and an optional [`crate::layout::DataDirs`]
+/// for tools that need to write under `data/designer/` (e.g.
+/// `suggestion_accept` materializes a mutated recipe).
 pub struct Context<'a> {
     pub journal: &'a Journal,
     pub pid_path: Option<PathBuf>,
+    pub data_dirs: Option<crate::layout::DataDirs>,
 }
 
 impl<'a> Context<'a> {
     /// Read-only context for tests / read-only tools.
     pub fn read_only(journal: &'a Journal) -> Self {
-        Self { journal, pid_path: None }
+        Self {
+            journal,
+            pid_path: None,
+            data_dirs: None,
+        }
     }
 
     /// Full context with a pidfile path; decide-class handlers use
@@ -58,7 +64,15 @@ impl<'a> Context<'a> {
         Self {
             journal,
             pid_path: Some(pid_path.into()),
+            data_dirs: None,
         }
+    }
+
+    /// Attach a DataDirs handle so tools that materialize files
+    /// (recipe mutation, etc.) know where to write.
+    pub fn with_data_dirs(mut self, dirs: crate::layout::DataDirs) -> Self {
+        self.data_dirs = Some(dirs);
+        self
     }
 }
 
@@ -373,6 +387,36 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "suggestion_accept",
+                "description":
+                    "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":         { "type": "string" },
+                        "decided_by": { "type": "string" },
+                        "note":       { "type": "string" }
+                    },
+                    "required": ["id", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "suggestion_reject",
+                "description":
+                    "Reject a pending seed suggestion. No recipe mutation. Records the decision and decided_by; designer keeps iterating without this seed.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":         { "type": "string" },
+                        "decided_by": { "type": "string" },
+                        "note":       { "type": "string" }
+                    },
+                    "required": ["id", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "journal_query",
                 "description":
                     "Read-only SQL escape hatch over the journal. Statements that mutate (INSERT / UPDATE / DELETE / DDL / etc.) are rejected by sqlite's readonly guard. Result is { columns, rows, row_count, truncated }; rows is capped at `limit` (default 100, max 1000).",
@@ -415,6 +459,8 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "closure_abandon" => tool_closure_abandon(ctx, &args),
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
+        "suggestion_accept" => tool_suggestion_accept(ctx, &args),
+        "suggestion_reject" => tool_suggestion_reject(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         other => {
             return Err((
@@ -1135,6 +1181,137 @@ fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
+fn tool_suggestion_reject(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let note = opt_arg_string(args, "note");
+    let id = crate::id::SuggestionId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .reject_suggestion(&id, &decided_by, note.as_deref())
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "id": after.id,
+        "state": after.state.as_str(),
+        "name": after.name,
+        "decided_at": after.decided_at,
+        "decided_by": after.decided_by,
+        "decision_note": after.decision_note,
+        "designer_woken": woken,
+    }))
+}
+
+/// Accept a pending seed suggestion. If the suggestion's
+/// source_attempt_id resolves to a target with a recipe_path,
+/// clone that recipe into a fresh candidate dir with the
+/// suggestion's name appended to [build_deps].needed; point the
+/// target at the new dir; transition non-terminal targets back to
+/// `building` so the next iteration tries again with the mutated
+/// recipe.
+///
+/// Skips the recipe-mutation step (cleanly, with a note) when:
+/// - the suggestion has no source_attempt_id (it came in via
+///   `add-seed` / `notify-version` / operator typing),
+/// - the source attempt's target has no recipe_path yet, or
+/// - the context wasn't built with a DataDirs handle (which is
+///   the production path; in-process tests opt in explicitly).
+fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let note = opt_arg_string(args, "note");
+    let id = crate::id::SuggestionId::from(id_str.as_str());
+
+    // Accept first so the operator's decision is durable even if
+    // the recipe mutation hits an I/O error mid-way.
+    let after = ctx
+        .journal
+        .accept_suggestion(&id, &decided_by, note.as_deref())
+        .map_err(|e| format!("{e}"))?;
+
+    let mut target_mutated_id: Option<crate::id::TargetId> = None;
+    let mut new_recipe_path: Option<String> = None;
+    let mut new_target_state: Option<&'static str> = None;
+    let mut skipped_reason: Option<&'static str> = None;
+
+    'mutate: {
+        let Some(attempt_id) = after.source_attempt_id.as_ref() else {
+            skipped_reason = Some("suggestion has no source_attempt_id; no target to mutate");
+            break 'mutate;
+        };
+        let Some(attempt) = ctx
+            .journal
+            .get_attempt(attempt_id)
+            .map_err(|e| format!("{e}"))?
+        else {
+            skipped_reason = Some("source_attempt_id points at a missing attempt");
+            break 'mutate;
+        };
+        let Some(target) = ctx
+            .journal
+            .get_target(&attempt.target_id)
+            .map_err(|e| format!("{e}"))?
+        else {
+            skipped_reason = Some("target for source_attempt_id no longer exists");
+            break 'mutate;
+        };
+        let Some(current_recipe_path) = target.recipe_path.clone() else {
+            skipped_reason = Some("target has no recipe_path; cannot mutate");
+            break 'mutate;
+        };
+        let Some(dirs) = ctx.data_dirs.as_ref() else {
+            skipped_reason = Some("designer-mcp not configured with a data dir; cannot mutate");
+            break 'mutate;
+        };
+        let new_dir = crate::recipe_gen::add_build_dep(
+            dirs,
+            std::path::Path::new(&current_recipe_path),
+            &target.name,
+            &after.name,
+        )
+        .map_err(|e| format!("recipe mutation: {e}"))?;
+        let new_path_str = new_dir.display().to_string();
+        ctx.journal
+            .conn()
+            .execute(
+                "UPDATE targets SET recipe_path = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![&new_path_str, &crate::journal::now_rfc3339_public(), &target.id],
+            )
+            .map_err(|e| format!("update target.recipe_path: {e}"))?;
+        target_mutated_id = Some(target.id.clone());
+        new_recipe_path = Some(new_path_str);
+        // If the target was non-terminal, return it to Building so
+        // designer picks up the mutated recipe on the next loop.
+        if !matches!(
+            target.state,
+            TargetState::Promoted | TargetState::Abandoned
+        ) {
+            let _ = ctx
+                .journal
+                .retry_target(&target.id, &decided_by)
+                .map_err(|e| format!("retry_target: {e}"))?;
+            new_target_state = Some("building");
+        } else {
+            new_target_state = Some(target.state.as_str());
+        }
+    }
+
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "id": after.id,
+        "state": after.state.as_str(),
+        "name": after.name,
+        "decided_at": after.decided_at,
+        "decided_by": after.decided_by,
+        "decision_note": after.decision_note,
+        "target_mutated_id": target_mutated_id,
+        "new_recipe_path": new_recipe_path,
+        "new_target_state": new_target_state,
+        "skipped_reason": skipped_reason,
+        "designer_woken": woken,
+    }))
+}
+
 fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Value, String> {
     const DEFAULT_LIMIT: usize = 100;
     const MAX_LIMIT: usize = 1000;
@@ -1490,6 +1667,8 @@ mod tests {
                 "closure_abandon",
                 "target_abandon",
                 "target_retry",
+                "suggestion_accept",
+                "suggestion_reject",
                 "journal_query",
             ]
         );
@@ -2161,6 +2340,222 @@ mod tests {
             "resolved_by": "auke",
         }));
         assert_eq!(v["result"]["isError"], true);
+    }
+
+    // ---- suggestion_accept / suggestion_reject ----
+
+    fn seed_suggestion_with_attempt(
+        j: &Journal,
+        target_recipe_path: Option<String>,
+        suggestion_name: &str,
+    ) -> (crate::id::SuggestionId, crate::id::TargetId, crate::id::AttemptId) {
+        let c = seed_closure(j, "stage1");
+        let t = j.insert_target(&NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: target_recipe_path,
+        }).unwrap();
+        // Target into Blocked so we can verify the accept transitions
+        // it to Building.
+        let _b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::DepInferenceUncertain,
+            summary: "needs a dep".into(),
+            detail: "...".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: suggestion_name.into(),
+            detail: "manifest-driven".into(),
+            source_kind: crate::model::SuggestionSource::ClosureExpand,
+            source_attempt_id: Some(a.clone()),
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+        }).unwrap();
+        (sid, t, a)
+    }
+
+    fn make_test_recipe_on_disk(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = "GNU m4"
+
+[build_deps]
+needed = ["zlib"]
+host_only = []
+"#,
+        ).unwrap();
+        std::fs::write(dir.join("sources.toml"), b"[[sources]]\nname=\"m4\"\n").unwrap();
+        std::fs::write(dir.join("patches").join("series"), b"").unwrap();
+    }
+
+    fn ctx_with_dirs<'a>(j: &'a Journal, tmp: &tempfile::TempDir) -> (Context<'a>, crate::layout::DataDirs) {
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer-data"));
+        crate::init_data_dir(&dirs).unwrap();
+        let ctx = Context::read_only(j).with_data_dirs_inline(dirs.clone());
+        (ctx, dirs)
+    }
+
+    // Local helper since Context::with_data_dirs takes self by value
+    // but read_only doesn't chain easily across call_with_ctx; this
+    // wires the same field directly for tests.
+    impl<'a> Context<'a> {
+        fn with_data_dirs_inline(mut self, dirs: crate::layout::DataDirs) -> Self {
+            self.data_dirs = Some(dirs);
+            self
+        }
+    }
+
+    #[test]
+    fn suggestion_accept_mutates_recipe_and_returns_target_to_building() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, t, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+            "note": "looks right",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "accepted");
+        assert_eq!(body["target_mutated_id"], serde_json::to_value(&t).unwrap());
+        assert_eq!(body["new_target_state"], "building");
+        let new_path = body["new_recipe_path"].as_str().unwrap();
+        // The mutated recipe.toml must contain readline + zlib.
+        let body_str = std::fs::read_to_string(
+            std::path::Path::new(new_path).join("recipe.toml"),
+        ).unwrap();
+        assert!(body_str.contains("readline"), "missing readline:\n{body_str}");
+        assert!(body_str.contains("zlib"), "missing zlib:\n{body_str}");
+        // Target now points at the new candidate dir + state is
+        // building (via retry_target).
+        let target_after = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target_after.recipe_path.as_deref(), Some(new_path));
+        assert_eq!(target_after.state, TargetState::Building);
+    }
+
+    #[test]
+    fn suggestion_accept_without_source_attempt_skips_mutation() {
+        let j = fresh();
+        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "operator-typed".into(),
+            detail: "".into(),
+            source_kind: crate::model::SuggestionSource::Operator,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+        }).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "accepted");
+        assert!(body["target_mutated_id"].is_null());
+        assert_eq!(body["skipped_reason"], "suggestion has no source_attempt_id; no target to mutate");
+    }
+
+    #[test]
+    fn suggestion_accept_target_without_recipe_path_skips_mutation() {
+        let j = fresh();
+        // Target with no recipe_path -> mutation skipped.
+        let (sid, _t, _a) = seed_suggestion_with_attempt(&j, None, "readline");
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "accepted");
+        assert_eq!(body["skipped_reason"], "target has no recipe_path; cannot mutate");
+    }
+
+    #[test]
+    fn suggestion_accept_without_data_dirs_skips_mutation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, _t, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        // Context without data_dirs.
+        let v = call(&j, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "accepted");
+        assert_eq!(body["skipped_reason"], "designer-mcp not configured with a data dir; cannot mutate");
+    }
+
+    #[test]
+    fn suggestion_accept_re_accept_is_tool_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, _t, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let _ = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn suggestion_reject_records_decision_only() {
+        let j = fresh();
+        let (sid, t, _a) = seed_suggestion_with_attempt(&j, Some("/abs/m4".into()), "readline");
+        let v = call(&j, "suggestion_reject", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+            "note": "optional only",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "rejected");
+        assert_eq!(body["decision_note"], "optional only");
+        // Target untouched -- still blocked from the seed setup.
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Blocked);
     }
 
     // ---- journal_query ----

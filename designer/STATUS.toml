@@ -1,74 +1,87 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 85
+progress_pct = 88
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: journal_query lands -- the read-only SQL escape
-hatch. designer-mcp now advertises 18 tools (read + decide +
-control + audit).
+2026-05-17: recipe mutation on accept. designer-mcp can now
+turn a 'X needs Y' suggestion into a real, dispatchable recipe
+without an operator ever touching disk.
 
-  journal_query(sql, limit?)        SELECT / PRAGMA only.
-                                    limit default 100, max 1000.
-                                    truncated=true when sqlite
-                                    has more rows than the cap.
+  suggestion_accept(id, decided_by, note?)
+      1. Mark suggestion accepted (durable).
+      2. If source_attempt_id resolves to a target with a
+         recipe_path AND a DataDirs is available:
+         - clone the recipe to a fresh candidate dir under
+           data/designer/candidates/<target_name>/<ulid>/
+         - append the suggestion's name to [build_deps].needed
+           (sorted + deduped; idempotent)
+         - copy sources.toml + patches/series verbatim
+         - update target.recipe_path
+         - if the target is non-terminal, retry_target it
+           (open block resolves with 'retry', state -> building)
+      3. Return a structured summary including target_mutated_id,
+         new_recipe_path, new_target_state, and skipped_reason
+         for the cases where mutation didn't apply.
+      4. Wake designer.
 
-Result shape: { columns: [...], rows: [[..]], row_count, truncated, limit }.
-Cells convert to JSON: NULL -> null, INTEGER/REAL -> JSON number,
-TEXT -> JSON string (with a lossy fallback for non-UTF-8), BLOB
--> { blob_bytes: N } digest (designer's journal never stores
-blobs, but the path stays robust).
+  suggestion_reject(id, decided_by, note?)
+      Symmetric. Records the decision; no side effect on any
+      target or recipe.
 
-Read-only enforcement: rusqlite's Statement::readonly() (which
-wraps sqlite3_stmt_readonly) gates the query before execution.
-UPDATE / INSERT / DELETE / DDL / mutating-PRAGMA all surface as
-the tool error 'journal_query is read-only; statement would
-write to the journal'. The underlying connection is the same
-one designer-mcp serves reads from; opening a separate read-
-only handle was considered but the statement-level guard is
-sufficient and avoids a second sqlite connection.
+When mutation is skipped (no source_attempt_id, no recipe_path,
+no DataDirs), the accept is still durable -- skipped_reason
+just explains *why* the recipe wasn't changed, and the operator
+can decide whether to follow up with target_retry / add-seed
+manually. Three explicit skip paths covered by tests.
 
-PRAGMA table_info / index_list etc. round-trip through the same
-path, so the escape hatch doubles as a schema-introspection
-tool (covered by a test that asserts >=6 columns on closures).
+recipe_gen gained add_build_dep(dirs, src, name, dep):
+  - toml::Value parsing (forgiving across schema evolution)
+  - creates [build_deps] section if absent
+  - rejects non-array `needed` so a corrupt recipe surfaces a
+    clear error rather than silently reshaping the schema
+  - fresh ULID per call so older candidates stay readable for
+    audit
+  - copies sources.toml + patches/series verbatim
 
-174 designer tests; 2108 workspace-wide. (+8 journal_query
-cases: SELECT round-trip, write-rejection happy-path, DELETE
-rejection, malformed SQL, limit-and-truncated, limit clamping,
-PRAGMA introspection, NULL cell handling.)
+Context grew an Option<DataDirs> field so the production binary
+(designer-mcp serve) can pass it in via with_data_dirs(); the
+read-only path (Context::read_only) leaves it None so unit
+tests of read-only tools don't have to mock a data dir.
 
-Smoke (end-to-end via real stdio): journal_query 'SELECT name,
-state FROM targets ORDER BY name' returned the m4/pending row;
-journal_query 'UPDATE targets SET state=...' surfaced isError=
-true with the read-only message; the target row was unchanged.
+185 designer tests; 2119 workspace-wide. (+11: 5 add_build_dep
+recipe_gen cases + 5 suggestion_accept happy-path/skip-path/
+re-accept-error + 1 suggestion_reject.)
 
-The MCP surface is now feature-complete for the read /
-decide / control / audit categories minus three deferred
-items:
-  - attempt_replay (would need designer-mcp to hold a
-    DispatcherClient; target_retry covers the common case)
+Smoke (end-to-end via real stdio): hand-seeded a closure +
+m4 target (state=blocked, recipe_path=/operator/recipes/m4) +
+attempt(fail_compile) + suggestion(readline, source=
+closure_expand, source_attempt_id=attempt). suggestion_accept
+produced:
+  - data/candidates/m4/01KRVQ.../recipe.toml with
+    needed = ["readline", "zlib"]
+  - target.recipe_path updated to the new dir
+  - target state back to building, block auto-resolved
+  - suggestion.state = accepted, decision_note = "yep"
+
+What's NOT in this slice:
+  - Cascading insert of Y itself as a new pending target. The
+    user's brief was 'amend X's recipe so the next attempt has
+    Y available'; whether Y becomes its own target in the
+    closure is a follow-on choice handled by add-seed or a
+    future auto-promotion path.
   - propose_rule / rule_promote / rule_retire (need
-    knowledge_rules CRUD which doesn't exist yet)
-
-Tool catalog today:
-  read (10):    closure_list, closure_status, target_inspect,
-                attempt_inspect, attempt_log_tail,
-                proposal_list, proposal_inspect, block_list,
-                block_inspect, suggestion_list
-  decide (2):   proposal_decide, block_resolve
-  control (5):  closure_pause, closure_resume,
-                closure_abandon, target_abandon, target_retry
-  audit (1):    journal_query
+    knowledge_rules CRUD).
+  - attempt_replay (needs DispatcherClient in designer-mcp).
 
 Next slices:
   - knowledge_rules CRUD + rule_list / rule_inspect /
     rule_promote / rule_retire / block_resolve(propose_rule).
-  - Designer recipe mutation when accepting a 'X needs Y'
-    suggestion -- amend X's recipe.toml to declare Y as a
-    build_dep so the next attempt on X has the dep available.
-  - attempt_replay (once designer-mcp's design accepts a
-    DispatcherClient dep, which is also what
-    recipe-mutation-on-accept would need).
+  - attempt_replay (the last doc-listed control tool).
+  - Auto-insert of accepted-suggestion target_name into the
+    parent target's closure as a fresh pending target (so
+    accepting 'm4 needs readline' also seeds 'readline' as a
+    target to design).
 """
 
 [blockers]

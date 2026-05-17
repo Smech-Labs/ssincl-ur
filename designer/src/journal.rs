@@ -1109,6 +1109,14 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Public re-export of the internal timestamp helper. Used by
+/// callers that drive raw SQL UPDATEs on journal tables and want
+/// the same RFC 3339 millisecond format the typed helpers emit.
+#[doc(hidden)]
+pub fn now_rfc3339_public() -> String {
+    now_rfc3339()
+}
+
 fn now_rfc3339() -> String {
     // SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` is what the
     // migration uses for `schema_version`; matching format keeps the

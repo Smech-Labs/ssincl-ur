@@ -147,6 +147,118 @@ fn strip_archive_ext(filename: &str) -> Option<&str> {
     None
 }
 
+/// Clone an existing recipe directory into a fresh candidate dir
+/// with `dep` appended to `[build_deps].needed`. Used by the
+/// `suggestion_accept` MCP flow: when the operator accepts a
+/// "this target needs X" suggestion, designer materializes the
+/// mutated recipe so the next attempt picks it up.
+///
+/// Behavior:
+/// - `[build_deps].needed` is parsed, `dep` is appended if absent,
+///   then sorted + deduped. Idempotent: accepting the same
+///   suggestion twice produces the same set.
+/// - Missing `[build_deps]` section is created.
+/// - `sources.toml` and `patches/series` are copied verbatim from
+///   the source recipe dir if present.
+/// - The new directory lives at
+///   `<dirs.candidates>/<name>/<ulid>/` -- a fresh ULID per call,
+///   so older candidates stay readable for audit.
+///
+/// Errors when `src_recipe_dir/recipe.toml` is missing or the file
+/// isn't valid TOML. Other recipe shape oddities (unknown keys,
+/// non-array `needed`, etc.) surface as `Error::ConfigInvalid`.
+pub fn add_build_dep(
+    dirs: &DataDirs,
+    src_recipe_dir: &Path,
+    name: &str,
+    dep: &str,
+) -> Result<PathBuf, Error> {
+    let src_recipe_path = src_recipe_dir.join("recipe.toml");
+    let bytes = std::fs::read(&src_recipe_path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", src_recipe_path.display()),
+    })?;
+    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", src_recipe_path.display()),
+    })?;
+    mutate_build_deps(&mut doc, dep)?;
+
+    let candidate_dir = dirs
+        .candidates
+        .join(name)
+        .join(Ulid::new().to_string());
+    std::fs::create_dir_all(candidate_dir.join("patches"))?;
+    write_atomic(
+        &candidate_dir.join("recipe.toml"),
+        toml::to_string_pretty(&doc)
+            .map_err(|e| Error::ConfigInvalid {
+                field: "recipe.toml",
+                reason: format!("serialize: {e}"),
+            })?
+            .as_bytes(),
+    )?;
+    // Copy sources.toml verbatim if present.
+    let src_sources = src_recipe_dir.join("sources.toml");
+    if src_sources.is_file() {
+        let bytes = std::fs::read(&src_sources)?;
+        write_atomic(&candidate_dir.join("sources.toml"), &bytes)?;
+    }
+    // Copy patches/series verbatim if present.
+    let src_series = src_recipe_dir.join("patches").join("series");
+    if src_series.is_file() {
+        let bytes = std::fs::read(&src_series)?;
+        write_atomic(&candidate_dir.join("patches").join("series"), &bytes)?;
+    } else {
+        // Make sure the directory exists with an empty series file
+        // so the autobuilder probes a uniform shape.
+        write_atomic(&candidate_dir.join("patches").join("series"), b"")?;
+    }
+    Ok(candidate_dir)
+}
+
+/// Mutate `doc` in place: ensure `[build_deps].needed` contains
+/// `dep`. Creates the section if absent. Rejects malformed shapes
+/// (non-array `needed`, etc.) so a recipe with a corrupt
+/// build_deps key surfaces a clear error rather than silently
+/// reshaping the schema.
+fn mutate_build_deps(doc: &mut toml::Value, dep: &str) -> Result<(), Error> {
+    let root = doc.as_table_mut().ok_or(Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: "top-level must be a table".into(),
+    })?;
+    let bd = root
+        .entry("build_deps".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+    let bd_table = bd.as_table_mut().ok_or(Error::ConfigInvalid {
+        field: "recipe.toml[build_deps]",
+        reason: "must be a table".into(),
+    })?;
+    let needed = bd_table
+        .entry("needed".to_string())
+        .or_insert_with(|| toml::Value::Array(Vec::new()));
+    let arr = needed.as_array_mut().ok_or(Error::ConfigInvalid {
+        field: "recipe.toml[build_deps].needed",
+        reason: "must be an array of strings".into(),
+    })?;
+    // Collect to Vec<String> for sort + dedup; reject non-string
+    // entries up front for the same reason as above.
+    let mut names: Vec<String> = Vec::with_capacity(arr.len() + 1);
+    for v in arr.iter() {
+        let s = v.as_str().ok_or(Error::ConfigInvalid {
+            field: "recipe.toml[build_deps].needed",
+            reason: "every entry must be a string".into(),
+        })?;
+        names.push(s.to_string());
+    }
+    names.push(dep.to_string());
+    names.sort();
+    names.dedup();
+    *arr = names.into_iter().map(toml::Value::String).collect();
+    Ok(())
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -274,6 +386,112 @@ mod tests {
             let got = parse_name_version_from_url(&url);
             assert_eq!(got, Some(("foo".into(), "1.0".into())), "ext={ext}");
         }
+    }
+
+    fn make_recipe_dir(tmp: &tempfile::TempDir, body: &str) -> PathBuf {
+        let dir = tmp.path().join("src-recipe");
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(dir.join("recipe.toml"), body).unwrap();
+        std::fs::write(dir.join("sources.toml"), b"[[sources]]\nname=\"m4\"\n").unwrap();
+        std::fs::write(dir.join("patches").join("series"), b"01-fix.patch\n").unwrap();
+        dir
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    const BASE_RECIPE: &str = r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = "GNU m4"
+
+[build_deps]
+needed = ["zlib"]
+host_only = []
+"#;
+
+    #[test]
+    fn add_build_dep_appends_and_dedups() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+
+        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
+        let body = read(&out.join("recipe.toml"));
+        // Sorted + deduped.
+        assert!(body.contains("needed = [\"readline\", \"zlib\"]") ||
+                body.contains("needed = [\n    \"readline\",\n    \"zlib\",\n]"),
+                "expected sorted needed, got:\n{body}");
+        // sources.toml and patches/series copied.
+        assert_eq!(read(&out.join("sources.toml")),
+                   "[[sources]]\nname=\"m4\"\n");
+        assert_eq!(read(&out.join("patches/series")), "01-fix.patch\n");
+    }
+
+    #[test]
+    fn add_build_dep_is_idempotent_on_same_dep() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        let out = add_build_dep(&dirs, &src, "m4", "zlib").unwrap();
+        let body = read(&out.join("recipe.toml"));
+        // Only one "zlib" -- ensure dedup. Look for the literal
+        // array contents.
+        let count = body.matches("zlib").count();
+        // Acceptable shapes: ["zlib"] (1) or 1 in a multiline form.
+        assert_eq!(count, 1, "expected zlib exactly once, body:\n{body}");
+    }
+
+    #[test]
+    fn add_build_dep_creates_missing_build_deps_section() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let bare = r#"[recipe]
+name = "m4"
+version = "1.0"
+release = 1
+description = ""
+"#;
+        let src = make_recipe_dir(&tmp, bare);
+        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
+        let body = read(&out.join("recipe.toml"));
+        assert!(body.contains("[build_deps]"), "missing section, got:\n{body}");
+        assert!(body.contains("readline"), "missing dep, got:\n{body}");
+    }
+
+    #[test]
+    fn add_build_dep_rejects_non_array_needed() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let broken = r#"[recipe]
+name = "m4"
+version = "1.0"
+release = 1
+description = ""
+[build_deps]
+needed = "not an array"
+"#;
+        let src = make_recipe_dir(&tmp, broken);
+        let err = add_build_dep(&dirs, &src, "m4", "readline").unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("must be an array"), "got: {msg}");
+    }
+
+    #[test]
+    fn add_build_dep_produces_fresh_candidate_dir_per_call() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        let a = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
+        let b = add_build_dep(&dirs, &src, "m4", "ncurses").unwrap();
+        assert_ne!(a, b);
     }
 
     #[test]
