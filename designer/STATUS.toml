@@ -1,69 +1,64 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 55
+progress_pct = 60
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: upstream-watcher channel + manifest-driven dep discovery.
+2026-05-17: first MCP read tools land. designer-mcp speaks
+JSON-RPC 2.0 over stdio (line-delimited per the MCP stdio
+transport spec, protocol 2025-03-26) and advertises three
+read tools:
 
-Two slices landed back-to-back on top of the pkg-fetch integration.
+  closure_list             -> every closure + per-state target counts
+  target_inspect(id)       -> target row + full attempt ladder
+  block_inspect(id)        -> block row + parent target snapshot
 
-Slice A -- upstream-watcher channel (commit fc11196):
-  Migration 0003 adds a nullable `version` TEXT column to
-  seed_suggestions. New SuggestionSource::UpstreamBump
-  (HIGH confidence) always carries one. CLI:
-    designer notify-version <data-dir> <name> <version> [--detail TEXT]
-  Smoke test (file://, no network): notify-version writes pending
-  upstream_bump rows that designer-mcp will surface for review.
+Server handshake: initialize / tools/list / tools/call. Pings
+return {}. Notifications (e.g. notifications/initialized) are
+accepted and produce no response. Unknown methods return JSON-RPC
+-32601; unknown tool names inside tools/call return -32601 in the
+envelope; tool errors (id not found, missing arguments) come back
+as `isError: true` content in a successful envelope, matching the
+MCP guidance to keep transport errors separate from tool errors.
 
-Slice B -- manifest-driven ClosureExpand suggestions:
-  After a Pass attempt, the runner reads each
-  published artifact's pkg-meta from <stage_repo_root>/pkgs/...,
-  parses [deps.requires] via pkg-format, and inserts one
-  ClosureExpand-source seed_suggestion per unique dep name
-  (deduped against existing targets in the same closure and any
-  pending suggestion of the same name). The scan is best-effort:
-  missing manifest or parse failure logs nothing and doesn't
-  unwind the Pass. Gated on a new optional Config field
-  `scratch_stage_repo_root` (None = scan disabled).
+Designer-mcp serve <data-dir> wires the journal in read mode and
+loops on stdin until EOF. One stderr line on startup signals the
+operator that the server is up without polluting the JSON-RPC
+stream.
 
-  Wired in runner.rs:
-    dispatch_and_wait now returns Vec<ArtifactRef> alongside the
-    verdict; the Pass branch invokes scan_artifacts_for_deps
-    after marking the target Proposed.
+Smoke (end-to-end via real stdio): init data, notify-version on
+m4, add-seed on stage1/m4, then pipe three JSON-RPC lines to
+designer-mcp serve -> initialize, tools/list, closure_list all
+round-trip; closure_list reports the stage1 closure with
+pending=1 and zeros elsewhere.
 
-  Two journal helpers added for dedup:
-    target_name_exists_in_closure(closure_id, name) -> bool
-    pending_suggestion_exists_for_name(name) -> bool
-
-  New module designer::manifest_scan exposes the pkg-meta path
-  helper (mirror of dispatcher::worker_pipeline::pkg_meta_path --
-  designer doesn't link the dispatcher crate) and the pure
-  parse_requires_names(bytes) -> Vec<String> entrypoint.
-
-  Designer now depends on pkg-format (foundation crate, already
-  in the workspace).
-
-107 designer tests; 2041 workspace-wide.
+119 designer tests; 2053 workspace-wide. (+12 since slice B:
+11 new mcp::tests + 1 refactor-discovered case.)
 
 What's NOT in this slice:
-  - Auto-accept of ClosureExpand suggestions into a scratchpad
-    closure (insertion of a fresh target row). Today suggestions
-    stay Pending; the designer-mcp suggestion_accept flow (also
-    not yet built) is what promotes them to targets.
-  - HTTP integration test for pkg-fetch -- still only file:// in
-    unit tests.
-  - GitHub release-asset checksum probing in pkg-fetch's Auto
-    mode.
-  - First MCP read tools (closure_list / target_inspect /
-    block_inspect over UDS at data/designer/mcp.sock).
+  - Decide / control / audit tools (proposal_decide,
+    block_resolve, closure_pause, journal_query). Read-only
+    surface only.
+  - attempt_inspect / attempt_log_tail / proposal_list /
+    proposal_inspect / block_list / rule_list / rule_inspect.
+    Each is a small follow-up modelled on the three landed
+    today.
+  - The designer notify channel (SIGUSR1 / UDS) used by
+    designer-mcp to wake designer on decide-class writes --
+    not needed until the first write tool lands.
+  - Real MCP client integration test (we exercise handle_line
+    directly today). Adding a bin smoke-test that spawns
+    designer-mcp and round-trips a JSON-RPC pair lands next.
 
 Next slices:
-  - First MCP read tools.
-  - Auto-accept ClosureExpand suggestions in scratchpad closures.
+  - Round out the read surface: attempt_inspect,
+    attempt_log_tail, proposal_list/inspect, block_list,
+    rule_list/inspect.
+  - First decide tool: proposal_decide(Approve|Reject).
+    Wakes designer via SIGUSR1.
   - Designer recipe mutation when accepting a 'X needs Y'
-    suggestion -- amend X's recipe.toml to declare Y as a build_dep
-    so the next attempt on X has the dep available.
+    suggestion -- amend X's recipe.toml to declare Y as a
+    build_dep so the next attempt on X has the dep available.
 """
 
 [blockers]
