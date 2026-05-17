@@ -1,10 +1,24 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 45
+progress_pct = 50
 last_invocation_works = true
 last_updated = "2026-05-17"
 notes = """
+2026-05-17 (fourth turn): SIGPIPE handling. `dispatch-cli ... |
+head -1` no longer panics; the binary now resets SIGPIPE from
+Rust's default SIG_IGN back to SIG_DFL on startup, so a write
+to a closed pipe terminates the process cleanly (status 141 =
+128 + SIGPIPE) rather than producing a "failed printing to
+stdout: Broken pipe" stacktrace. This is what grep / cat / find
+do; nothing in this binary handles SIGPIPE itself.
+
+The regression is guarded by tests/smoke.rs::closed_stdout_pipe_
+does_not_panic, which spawns `dispatch-cli version` with a
+piped stdout closed immediately and asserts stderr never carries
+a panic stacktrace.
+
+----------------------------------------------------------------
 2026-05-17 (third turn): SSE streaming refactor so `--follow`
 actually does what it says.
 
@@ -85,9 +99,10 @@ Test surface:
   - src/sse.rs unit (11): one-shot single/multi/multi-data/comment/
     other-fields/no-space/CRLF/empty/trailing + incremental
     feed-completion + byte-by-byte feed.
-  - tests/smoke.rs (5): version output, no-subcommand /
-    unknown-subcommand exits, submit usage, NoSocket surface.
-  - Total: 29 tests pass under `cargo test -p dispatch-cli`.
+  - tests/smoke.rs (6): version output, no-subcommand /
+    unknown-subcommand exits, submit usage, NoSocket surface,
+    closed-stdout-pipe-does-not-panic.
+  - Total: 30 tests pass under `cargo test -p dispatch-cli`.
 
 Live wire smoke against the dispatch daemon on the dev data tree:
   - log <job>:   3 worker lines (snapshot, exits in ~2s)
@@ -104,12 +119,6 @@ Phase exit (scaffolded -> implementing) requires:
   - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
   - --help output per subcommand (currently just the usage string).
   - Coverage >=90%.
-  - SIGPIPE handling: piping submit's output to `head` panics with
-    "Broken pipe" because println! propagates the IO error. Either
-    install a SIGPIPE handler that exits 141 cleanly, or use a
-    write-with-explicit-error path that distinguishes pipe-closed
-    from other failures.
-
 Phase exit (implementing -> mvp): full coverage of the v1 API
 endpoints + property tests over argv parsing.
 """

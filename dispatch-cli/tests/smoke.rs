@@ -4,7 +4,8 @@
 //! they need a live UDS; the CLI's own tests cover only argv parsing
 //! and the version path.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 
 fn cli_bin() -> std::path::PathBuf {
     // CARGO_BIN_EXE_<name> is set by cargo for the binary defined in
@@ -55,6 +56,47 @@ fn submit_without_registry_errors_with_usage() {
     assert_eq!(out.status.code(), Some(2));
     let s = String::from_utf8_lossy(&out.stderr);
     assert!(s.contains("--registry"), "stderr = {s:?}");
+}
+
+/// Writing to a closed pipe must NOT panic. Rust's runtime ignores
+/// SIGPIPE by default; the CLI restores it to SIG_DFL so the
+/// kernel terminates us cleanly (status 141 = 128 + SIGPIPE)
+/// rather than letting println!'s EPIPE bubble into a "failed
+/// printing to stdout: Broken pipe" panic.
+///
+/// We spawn `dispatch-cli version`, capture stdout via a pipe we
+/// immediately close, and assert that stderr never contains a
+/// panic stacktrace. The exit code on success is either 0 (we
+/// finished writing before the close) or 141 (SIGPIPE) -- both
+/// acceptable; what's *not* acceptable is 101 / 134 (panic/abort).
+#[test]
+fn closed_stdout_pipe_does_not_panic() {
+    let mut child = Command::new(cli_bin())
+        .arg("version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dispatch-cli version");
+    // Close the read side of stdout immediately. Any subsequent
+    // write from the child triggers SIGPIPE.
+    drop(child.stdout.take());
+    let mut stderr_buf = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut stderr_buf);
+    }
+    let status = child.wait().expect("wait");
+    assert!(
+        !stderr_buf.contains("panicked"),
+        "stderr contained a panic stacktrace: {stderr_buf:?}"
+    );
+    // Either we finished before the drop noticed (status 0) or we
+    // got killed by SIGPIPE (signaled; status.code() is None on
+    // Unix when a signal terminates the child).
+    let code = status.code();
+    assert!(
+        code == Some(0) || code.is_none(),
+        "unexpected exit code: {status:?}"
+    );
 }
 
 #[test]

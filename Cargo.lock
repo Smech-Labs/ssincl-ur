@@ -771,9 +771,9 @@ name = "dispatch-cli"
 version = "0.0.0"
 dependencies = [
  "autobuilder-api",
+ "libc",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 1.0.69",
 ]
 

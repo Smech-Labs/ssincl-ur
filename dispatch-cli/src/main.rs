@@ -35,6 +35,7 @@ mod sse;
 use error::Error;
 
 fn main() -> ExitCode {
+    reset_sigpipe();
     let args: Vec<String> = std::env::args().collect();
     let exe = args
         .first()
@@ -69,6 +70,29 @@ fn main() -> ExitCode {
             eprintln!("{exe}: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// Restore SIGPIPE to its default disposition.
+///
+/// Rust's runtime sets SIGPIPE to `SIG_IGN` before `main` runs.
+/// That means a write to a closed pipe (e.g. `dispatch-cli submit
+/// | head -1`) returns `EPIPE` from `write(2)` instead of killing
+/// the process, and `println!` / `writeln!` macros panic on the
+/// returned IO error -- producing an ugly "Broken pipe (os error
+/// 32)" stack trace where a real Unix CLI would just exit
+/// silently with status 141 (128 + SIGPIPE).
+///
+/// Resetting to `SIG_DFL` here is what `grep`, `cat`, `find`, and
+/// most other Unix tools do at startup. The first write to a
+/// closed pipe terminates us via the signal; nothing in this
+/// binary handles SIGPIPE itself.
+fn reset_sigpipe() {
+    // Safety: signal(2) with SIG_DFL is async-signal-safe and has
+    // no preconditions on prior signal state. We call it exactly
+    // once before any I/O.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 
