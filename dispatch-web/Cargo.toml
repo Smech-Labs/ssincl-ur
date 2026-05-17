@@ -1,0 +1,24 @@
+[package]
+name = "dispatch-web"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Browser-facing surface for the dispatch daemon: loopback HTTP server that reverse-proxies /api/v1/* and SSE endpoints to the daemon's Unix domain socket and serves a static read-only dashboard SPA."
+
+[lib]
+
+[[bin]]
+name = "dispatch-web"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+
+[dev-dependencies]
+tempfile = "3"

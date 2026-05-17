@@ -1,0 +1,115 @@
+//! TOML config for `dispatch-web`.
+//!
+//! Per-host shape: the listen address (default `127.0.0.1:8080`)
+//! and the dispatcher UDS path to proxy to (default
+//! `/run/dispatch/api.sock`). Everything else is post-MVP.
+
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+
+    #[serde(default = "default_socket_path")]
+    pub socket_path: PathBuf,
+
+    #[serde(default)]
+    pub cors_origin: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: default_listen(),
+            socket_path: default_socket_path(),
+            cors_origin: None,
+        }
+    }
+}
+
+fn default_listen() -> SocketAddr {
+    "127.0.0.1:8080".parse().expect("default listen parses")
+}
+
+fn default_socket_path() -> PathBuf {
+    PathBuf::from("/run/dispatch/api.sock")
+}
+
+pub fn load_config(path: &Path) -> Result<Config, Error> {
+    let bytes = fs::read_to_string(path).map_err(|source| Error::ConfigRead {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let config: Config = toml::from_str(&bytes).map_err(|source| Error::ConfigParse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    validate(&config)?;
+    Ok(config)
+}
+
+fn validate(config: &Config) -> Result<(), Error> {
+    if config.socket_path.as_os_str().is_empty() {
+        return Err(Error::ConfigInvalid("socket_path must not be empty".into()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_round_trip() {
+        let c = Config::default();
+        let s = toml::to_string(&c).unwrap();
+        let back: Config = toml::from_str(&s).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
+    fn parses_minimal() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn parses_overrides() {
+        let c: Config = toml::from_str(
+            r#"
+listen = "0.0.0.0:9000"
+socket_path = "/tmp/api.sock"
+cors_origin = "https://example.com"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.listen, "0.0.0.0:9000".parse::<SocketAddr>().unwrap());
+        assert_eq!(c.socket_path, PathBuf::from("/tmp/api.sock"));
+        assert_eq!(c.cors_origin.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn rejects_empty_socket_path() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            tmp.path(),
+            "listen = \"127.0.0.1:8080\"\nsocket_path = \"\"\n",
+        )
+        .unwrap();
+        let err = load_config(tmp.path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn missing_file_is_read_error() {
+        let err = load_config(Path::new("/nonexistent/dispatch-web.toml")).unwrap_err();
+        assert!(matches!(err, Error::ConfigRead { .. }), "got {err:?}");
+    }
+}

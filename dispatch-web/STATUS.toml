@@ -1,0 +1,31 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/dispatch-web.md"
+progress_pct = 10
+last_invocation_works = true
+last_updated = "2026-05-17"
+notes = """
+2026-05-17 (first turn): crate scaffolded.
+
+Public surface pinned: `Config`, `load_config`, `Server`, `Error`.
+Binary subcommands: `serve`, `check-config`, `version` -- all
+exit-coded correctly and tested by tests/smoke.rs.
+
+`serve` brings up an axum HTTP server on the configured TCP
+listener and serves a stub `index.html` at `/`. Any request under
+`/api/v1/*` currently returns 501 Not Implemented with a clear
+message; this is the proxy seam that lands in the implementing
+phase. Everything else returns 404.
+
+Static asset (`static/index.html`) is embedded via include_bytes!
+so the binary is self-contained at deploy time.
+
+Next phase (implementing) replaces the 501 stub with a real
+UDS reverse proxy: forward request line + headers + body to
+`config.socket_path`, stream response back end-to-end so SSE
+frames reach the browser as they arrive (no buffering).
+"""
+
+[blockers]
+internal = []
+external = []
