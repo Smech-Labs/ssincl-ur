@@ -23,8 +23,8 @@ recipe       = "recipes/autoconf.toml"
 generated_by = "scripts/build.sh"
 
 [automake]
-sha256       = "c88aa3c762e6d34d0d8ce7316af4da8cd255637e1b2964114877e10219cf59f9"
-size_bytes   = 691143
+sha256       = "1b45af95197a79093442b4613042856f357bbc0cf27d12e7964dfdc1ff387de2"
+size_bytes   = 691895
 recipe       = "recipes/automake.toml"
 generated_by = "scripts/build.sh"
 
@@ -107,8 +107,8 @@ recipe       = "recipes/cpp.toml"
 generated_by = "scripts/build.sh"
 
 [crypto-policies]
-sha256       = "2b58eccbb302ddbd234d17a3d75a8b2f67321c8844989767e1b810628b687398"
-size_bytes   = 30767
+sha256       = "b3b106fe82b41009aaf20a5ab45352eb8abb9b221e135eacb66bcbbee6eb8374"
+size_bytes   = 31076
 recipe       = "recipes/crypto-policies.toml"
 generated_by = "scripts/build.sh"
 
@@ -215,14 +215,14 @@ recipe       = "recipes/flex.toml"
 generated_by = "scripts/build.sh"
 
 [gcc-c++]
-sha256       = "3920822c18bcec0671f99960378302b2bf827f43d2f9b4d5cde8420170c80877"
-size_bytes   = 15811006
+sha256       = "c9678d9504a4893788672fb0292843c9727a8598ec736875d1cdfd5d2fcc3b67"
+size_bytes   = 15816129
 recipe       = "recipes/gcc-c++.toml"
 generated_by = "scripts/build.sh"
 
 [gcc]
-sha256       = "a7d387a6a35b4bff09f86dcd941874b2c5ad40d14a1f47fd92e7a090a13cc746"
-size_bytes   = 35856628
+sha256       = "2ff1258d14677d82ab35c955acb12f6489b715947d6cd988eb541e2246b48999"
+size_bytes   = 36062767
 recipe       = "recipes/gcc.toml"
 generated_by = "scripts/build.sh"
 
@@ -287,8 +287,8 @@ recipe       = "recipes/glibc-minimal-langpack.toml"
 generated_by = "scripts/build.sh"
 
 [glibc]
-sha256       = "a4668cfecc02d0c03d1c5b9a5bb04a66cd3cbb8105ca0ef5b6977d13ccbf849a"
-size_bytes   = 2232138
+sha256       = "194a0320fc47455f8660b24e18b221bab4f5252a5085eb222a9baa2f326225b0"
+size_bytes   = 2232055
 recipe       = "recipes/glibc.toml"
 generated_by = "scripts/build.sh"
 
@@ -509,8 +509,8 @@ recipe       = "recipes/libstdc++-devel.toml"
 generated_by = "scripts/build.sh"
 
 [libstdc++]
-sha256       = "d004723b139efc17f526f8e183cd4b61a50a9d01ce165369a2ebd63029ecd129"
-size_bytes   = 903052
+sha256       = "7f4c6651616e787b02476742450e75cf721895bca1c589d8c018dedf2abea7d7"
+size_bytes   = 903165
 recipe       = "recipes/libstdc++.toml"
 generated_by = "scripts/build.sh"
 
@@ -623,8 +623,8 @@ recipe       = "recipes/make.toml"
 generated_by = "scripts/build.sh"
 
 [meson]
-sha256       = "eef19153153c3744093f246f1881aaa7ae7f2219ecbc25929411ac0bc17ff28f"
-size_bytes   = 2274191
+sha256       = "18cbcc98b848b7ff0f472610ca6447a2e0f9eb4ae06a7c2858c4720c0b1f1226"
+size_bytes   = 2280613
 recipe       = "recipes/meson.toml"
 generated_by = "scripts/build.sh"
 
@@ -641,8 +641,8 @@ recipe       = "recipes/mpfr.toml"
 generated_by = "scripts/build.sh"
 
 [ncurses-base]
-sha256       = "9853e855a3e6885e817405b16605171eee26643084229ba22a7ccc1c960b21d9"
-size_bytes   = 35672
+sha256       = "c11e7c0b12b36a77cf3b5e47934ca130660fb814ac7440c9acf881a5e9009372"
+size_bytes   = 35796
 recipe       = "recipes/ncurses-base.toml"
 generated_by = "scripts/build.sh"
 
@@ -1025,8 +1025,8 @@ recipe       = "recipes/perl-if.toml"
 generated_by = "scripts/build.sh"
 
 [perl-interpreter]
-sha256       = "1dd8c26258d5a526e57815bf3aee3ebc46830ca683ededb68b0ba64e98c629e3"
-size_bytes   = 61340
+sha256       = "af8b82147a1d237c68e6867ade58dbef985680f924f1080a16a5845fc5e46d17"
+size_bytes   = 61326
 recipe       = "recipes/perl-interpreter.toml"
 generated_by = "scripts/build.sh"
 
@@ -1127,14 +1127,14 @@ recipe       = "recipes/python-pip-wheel.toml"
 generated_by = "scripts/build.sh"
 
 [python3-libs]
-sha256       = "6f25fd07fdaad328375a1babb45df20181716a41266c251f09e721f489591f56"
-size_bytes   = 8612821
+sha256       = "c4c811d3cacd78e2d1630e413c030540880ba3315a96e1b2f72c11e94068be7f"
+size_bytes   = 8639956
 recipe       = "recipes/python3-libs.toml"
 generated_by = "scripts/build.sh"
 
 [python3-setuptools]
-sha256       = "39075c4d25e38eb7d57e86c9dd00f5627897602e4b3da7c7048bd89bebfd5afb"
-size_bytes   = 1856650
+sha256       = "f1df0ab0c2732d2efde79d5261fbf2ff7dba6051edd19798297e6713c5bc46f3"
+size_bytes   = 1865842
 recipe       = "recipes/python3-setuptools.toml"
 generated_by = "scripts/build.sh"
 
@@ -1199,8 +1199,8 @@ recipe       = "recipes/tar.toml"
 generated_by = "scripts/build.sh"
 
 [tzdata]
-sha256       = "cea2fcf3db37d122026ada4256a91e6ece98013c38b9912d4f2bf9475affafac"
-size_bytes   = 202429
+sha256       = "38f352677d6848d638bb2ad045a27e76cd3307fb678ddf5c51f35c9174ad46db"
+size_bytes   = 205681
 recipe       = "recipes/tzdata.toml"
 generated_by = "scripts/build.sh"
 

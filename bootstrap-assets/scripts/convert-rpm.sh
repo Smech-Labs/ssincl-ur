@@ -27,9 +27,15 @@
 #          --mtime=@$SOURCE_DATE_EPOCH --format=pax
 #          --pax-option=delete=atime,delete=ctime
 #          --no-xattrs --no-acls --no-selinux
+#          --hard-dereference
 #     (pax instead of ustar to lift the 100-char hardlink-name limit
 #     that ustar enforces; pax-option delete=atime,ctime keeps the
-#     extended headers deterministic.)
+#     extended headers deterministic. --hard-dereference rewrites
+#     each hardlink as a full regular entry; pkg-payload's manifest
+#     model is regular+symlink+directory and has no Hardlink variant,
+#     so hardlink tar entries would surface as type mismatches at
+#     extraction time. Trading the small disk overhead for a simpler
+#     wire format is the right call at the bootstrap layer.)
 #   - Compression: `zstd --long -19` (fixed level).
 #   - Manifest: [[files]] in LC_ALL=C path-sorted order.
 #   - SOURCE_DATE_EPOCH is the RPM BuildTime header (set by caller).
@@ -237,6 +243,7 @@ echo "==> tar + zstd -> ${payload_path}"
         --pax-option=delete=atime,delete=ctime \
         --no-xattrs --no-acls --no-selinux \
         --no-recursion \
+        --hard-dereference \
         --files-from "${manifest_files}.paths" \
         --create
 ) | zstd --quiet --long -19 -o "${payload_path}.tmp"
