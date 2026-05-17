@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use autobuilder_api::{BuildMode, JobState};
+use autobuilder_api::{ArtifactRef, BuildMode, JobState};
 use serde_json::json;
 
 use crate::config::Config;
@@ -33,8 +33,11 @@ use crate::error::Error;
 use crate::id::{BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{AttemptVerdict, BlockKind, TargetState};
-use crate::rows::{NewAttempt, NewBlock, NewProposal, Target};
+use crate::manifest_scan;
+use crate::model::{
+    AttemptVerdict, BlockKind, SuggestionConfidence, SuggestionSource, TargetState,
+};
+use crate::rows::{NewAttempt, NewBlock, NewProposal, NewSeedSuggestion, Target};
 
 /// Outcome of one iteration of the loop.
 #[derive(Debug, PartialEq, Eq)]
@@ -199,7 +202,7 @@ impl Runner {
         let dispatch_result = self.dispatch_and_wait(&recipe_path);
 
         match dispatch_result {
-            Ok((verdict, run_id_str, error_excerpt)) => {
+            Ok((verdict, run_id_str, error_excerpt, artifacts)) => {
                 self.journal.attempt_set_run_id(&attempt_id, &run_id_str)?;
                 self.journal.attempt_finish(
                     &attempt_id,
@@ -210,7 +213,7 @@ impl Runner {
                 if verdict == AttemptVerdict::Pass {
                     let proposal_id = self.journal.propose_promotion(&NewProposal {
                         target_id: target.id.clone(),
-                        winning_attempt_id: attempt_id,
+                        winning_attempt_id: attempt_id.clone(),
                         rationale: format!(
                             "1 attempt; operator-provided recipe at {} passed scratch build (run {})",
                             recipe_path.display(),
@@ -219,6 +222,17 @@ impl Runner {
                     })?;
                     self.journal
                         .advance_target_state(&target.id, TargetState::Proposed)?;
+                    // Best-effort manifest scan: each Pass artifact's
+                    // [deps.requires] becomes a ClosureExpand seed
+                    // suggestion (dedup'd against existing targets +
+                    // pending suggestions). Failures here don't
+                    // unwind the Pass; they're logged via the
+                    // returned Vec<Error> being ignored.
+                    let _ = self.scan_artifacts_for_deps(
+                        target,
+                        &attempt_id,
+                        &artifacts,
+                    );
                     Ok(Step::Proposed {
                         target_id: target.id.clone(),
                         proposal_id,
@@ -277,7 +291,7 @@ impl Runner {
     fn dispatch_and_wait(
         &self,
         recipe_path: &Path,
-    ) -> Result<(AttemptVerdict, String, Option<String>), Error> {
+    ) -> Result<(AttemptVerdict, String, Option<String>, Vec<ArtifactRef>), Error> {
         let run = self.dispatcher.submit_scratch(
             recipe_path,
             &self.config.scratch_stage_repo,
@@ -302,7 +316,74 @@ impl Runner {
                 final_job.state
             ))
         };
-        Ok((verdict, run.id.as_str().to_string(), excerpt))
+        Ok((
+            verdict,
+            run.id.as_str().to_string(),
+            excerpt,
+            final_job.artifacts,
+        ))
+    }
+
+    /// Scan each artifact's published `pkg-meta` for `[deps.requires]`
+    /// entries and insert a `ClosureExpand`-source seed suggestion
+    /// per unique name. No-op when `scratch_stage_repo_root` isn't
+    /// configured or a manifest is missing on disk (best-effort).
+    /// Dedups against existing targets in the same closure and any
+    /// pending suggestion for the same name.
+    fn scan_artifacts_for_deps(
+        &self,
+        target: &Target,
+        attempt_id: &crate::id::AttemptId,
+        artifacts: &[ArtifactRef],
+    ) -> Result<u32, Error> {
+        let Some(root) = self.config.scratch_stage_repo_root.as_deref() else {
+            return Ok(0);
+        };
+        let root = Path::new(root);
+        let mut inserted: u32 = 0;
+        let mut seen_in_this_run: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for artifact in artifacts {
+            let meta_path = manifest_scan::pkg_meta_path(root, artifact);
+            let bytes = match std::fs::read(&meta_path) {
+                Ok(b) => b,
+                Err(_) => continue, // missing manifest is best-effort skip
+            };
+            let names = match manifest_scan::parse_requires_names(&bytes) {
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            for name in names {
+                if name == target.name {
+                    continue; // self-dep, ignore
+                }
+                if !seen_in_this_run.insert(name.clone()) {
+                    continue; // already proposed this iteration
+                }
+                if self
+                    .journal
+                    .target_name_exists_in_closure(&target.closure_id, &name)?
+                {
+                    continue;
+                }
+                if self.journal.pending_suggestion_exists_for_name(&name)? {
+                    continue;
+                }
+                self.journal.insert_suggestion(&NewSeedSuggestion {
+                    name: name.clone(),
+                    detail: format!(
+                        "manifest scan: pkg-meta of {}/{} {} requires {name}",
+                        artifact.name, artifact.subpkg, artifact.version,
+                    ),
+                    source_kind: SuggestionSource::ClosureExpand,
+                    source_attempt_id: Some(attempt_id.clone()),
+                    confidence: SuggestionConfidence::High,
+                    version: None,
+                })?;
+                inserted += 1;
+            }
+        }
+        Ok(inserted)
     }
 
     fn surface_missing_recipe_path(&self, target: &Target) -> Result<Step, Error> {
@@ -409,6 +490,35 @@ mod tests {
         )
     }
 
+    fn sample_job_single_with_artifact(
+        state: &str,
+        name: &str,
+        subpkg: &str,
+        version: &str,
+        release: u64,
+        arch: &str,
+    ) -> String {
+        format!(
+            r#"{{
+                "id": "01KJB000000000000000000000",
+                "run_id": "01KAB000000000000000000000",
+                "recipe": "m4",
+                "layer": 0,
+                "state": "{state}",
+                "artifacts": [
+                    {{
+                        "name": "{name}",
+                        "subpkg": "{subpkg}",
+                        "version": "{version}",
+                        "release": {release},
+                        "arch": "{arch}",
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                    }}
+                ]
+            }}"#
+        )
+    }
+
     fn stub(socket: PathBuf, responses: Vec<&'static [u8]>) -> Receiver<Vec<u8>> {
         let (tx, rx) = sync_channel::<Vec<u8>>(responses.len().max(1));
         let (ready_tx, ready_rx) = sync_channel::<()>(1);
@@ -476,6 +586,7 @@ mod tests {
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -518,6 +629,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "x".into(),
+                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -681,6 +793,7 @@ recipe_path = "/abs/b"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -721,6 +834,7 @@ recipe_path = "/abs/b"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -736,5 +850,153 @@ recipe_path = "/abs/b"
         assert_eq!(job_state_to_verdict(JobState::Failed), AttemptVerdict::FailCompile);
         assert_eq!(job_state_to_verdict(JobState::Cancelled), AttemptVerdict::Error);
         assert_eq!(job_state_to_verdict(JobState::Skipped), AttemptVerdict::FailClassify);
+    }
+
+    /// Write a minimal pkg-meta TOML with one require: `<dep>/main`,
+    /// using the same shape as test-corpus/manifests/happy/01-minimal.
+    fn write_pkg_meta_with_one_dep(path: &Path, dep_name: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = format!(
+            r#"[package]
+name    = "m4"
+subpkg  = "main"
+version = "1.4.19"
+release = 1
+arch    = "x86_64"
+
+[payload]
+sha256    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+size      = 0
+algorithm = "tar.zst"
+
+[deps.requires]
+"{dep_name}/main" = "*"
+
+[deps.provides]
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+
+[drops.tmpfiles]
+
+[drops.preset]
+
+[license]
+spdx  = "MIT"
+files = []
+
+[signature]
+algorithm  = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+"#,
+        );
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn pass_with_stage_root_emits_closure_expand_suggestion() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let stage_root = tmp.path().join("stage");
+        // Pre-stage a pkg-meta the runner will scan after Pass.
+        let meta_path = stage_root
+            .join("pkgs/m4/main/1.4.19/1/x86_64/pkg-meta");
+        write_pkg_meta_with_one_dep(&meta_path, "readline");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single_with_artifact(
+                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                )),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
+        let _ = runner.run_once().unwrap();
+        let pending = runner
+            .journal
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        assert_eq!(pending.len(), 1, "exactly one suggestion expected");
+        assert_eq!(pending[0].name, "readline");
+        assert_eq!(pending[0].source_kind, SuggestionSource::ClosureExpand);
+    }
+
+    #[test]
+    fn pass_without_stage_root_skips_scan() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single_with_artifact(
+                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                )),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // No scratch_stage_repo_root set -> manifest path disabled.
+        let _ = runner.run_once().unwrap();
+        let pending = runner
+            .journal
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn pass_dedups_against_existing_target_in_same_closure() {
+        let tmp = tempdir().unwrap();
+        let spec_body = r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "/abs/m4"
+[[seeds]]
+name = "readline"
+upstream = "u"
+recipe_path = "/abs/readline"
+"#;
+        let spec_path = write_spec(tmp.path(), "stage1-core", spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let stage_root = tmp.path().join("stage");
+        write_pkg_meta_with_one_dep(
+            &stage_root.join("pkgs/m4/main/1.4.19/1/x86_64/pkg-meta"),
+            "readline", // already a target in this closure -> skipped
+        );
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single_with_artifact(
+                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                )),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
+        let _ = runner.run_once().unwrap();
+        let pending = runner
+            .journal
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        assert!(pending.is_empty(), "readline is already a target -> no suggestion");
     }
 }

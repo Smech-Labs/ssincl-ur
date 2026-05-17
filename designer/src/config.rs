@@ -21,6 +21,14 @@ pub struct Config {
     /// configures.
     pub scratch_stage_repo: String,
 
+    /// On-disk root of `scratch_stage_repo`. When set, the runner
+    /// scans each successful build's published `pkg-meta` files for
+    /// `[deps.requires]` entries and seeds a ClosureExpand suggestion
+    /// per unique transitive-dep name. Absent means the manifest-
+    /// driven suggestion path is disabled (build still proceeds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_stage_repo_root: Option<String>,
+
     /// Authorization token used when calling the dispatcher API.
     /// Either an inline PASETO token or a path to a file containing
     /// one.
@@ -70,6 +78,7 @@ impl Config {
         Self {
             dispatcher_socket: "data/state/api.sock".to_string(),
             scratch_stage_repo: "stage-dev".to_string(),
+            scratch_stage_repo_root: None,
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },

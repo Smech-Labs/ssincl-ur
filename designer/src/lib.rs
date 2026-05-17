@@ -19,6 +19,7 @@ pub mod error;
 pub mod id;
 pub mod journal;
 pub mod layout;
+pub mod manifest_scan;
 pub mod model;
 pub mod recipe_gen;
 pub mod rows;

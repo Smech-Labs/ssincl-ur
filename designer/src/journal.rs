@@ -350,6 +350,35 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// True if any target in `closure_id` carries this name. The
+    /// manifest-driven suggestion path uses this to avoid proposing
+    /// a dep that's already a target.
+    pub fn target_name_exists_in_closure(
+        &self,
+        closure_id: &ClosureId,
+        name: &str,
+    ) -> Result<bool, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM targets WHERE closure_id = ?1 AND name = ?2",
+            params![closure_id, name],
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// True if a pending `seed_suggestions` row already exists for
+    /// `name`. Used together with [`target_name_exists_in_closure`]
+    /// to dedup the manifest-driven suggestion path.
+    pub fn pending_suggestion_exists_for_name(&self, name: &str) -> Result<bool, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM seed_suggestions \
+             WHERE state = 'pending' AND name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn list_suggestions_by_state(
         &self,
         state: SuggestionState,
