@@ -142,6 +142,44 @@ pub struct NewBlock {
     pub waiting_for_target_id: Option<TargetId>,
 }
 
+/// `knowledge_rules` row -- a mutation pattern designer (or the
+/// operator) believes generalizes across recipes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeRule {
+    pub id: RuleId,
+    /// Short slug, unique. Conventionally kebab-case
+    /// (e.g. "add-readline-to-build-deps").
+    pub slug: String,
+    pub state: RuleState,
+    pub description: String,
+    /// JSON / TOML body describing when the rule applies. Parsed
+    /// downstream; the journal treats it as opaque text.
+    pub condition: String,
+    /// JSON / TOML body describing the mutation the rule emits.
+    pub mutation: String,
+    pub successes: i64,
+    pub failures: i64,
+    pub derived_from_block_id: Option<BlockId>,
+    pub created_at: String,
+    pub promoted_at: Option<String>,
+    pub promoted_by: Option<String>,
+    pub retired_at: Option<String>,
+    pub retired_by: Option<String>,
+    pub retire_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewKnowledgeRule {
+    pub slug: String,
+    pub description: String,
+    pub condition: String,
+    pub mutation: String,
+    /// Set when the rule was proposed from a specific block's
+    /// resolution (the typical path via `block_resolve(propose_rule)`).
+    /// `None` when the operator authors a rule directly.
+    pub derived_from_block_id: Option<BlockId>,
+}
+
 /// `seed_suggestions` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeedSuggestion {

@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -35,6 +35,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_seed_suggestions_and_waits.sql")),
     (3, include_str!("../migrations/0003_suggestion_version.sql")),
     (4, include_str!("../migrations/0004_closure_note.sql")),
+    (5, include_str!("../migrations/0005_rule_retirement.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -678,6 +679,120 @@ impl Journal {
         Ok(())
     }
 
+    // ---- knowledge_rules ----
+
+    pub fn insert_rule(&self, new: &NewKnowledgeRule) -> Result<RuleId, Error> {
+        let id = RuleId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO knowledge_rules \
+                (id, slug, state, description, condition, mutation, \
+                 successes, failures, derived_from_block_id, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8)",
+            params![
+                &id,
+                &new.slug,
+                RuleState::Candidate.as_str(),
+                &new.description,
+                &new.condition,
+                &new.mutation,
+                new.derived_from_block_id.as_ref(),
+                &now,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_rule(&self, id: &RuleId) -> Result<Option<KnowledgeRule>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, slug, state, description, condition, mutation, \
+                        successes, failures, derived_from_block_id, created_at, \
+                        promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+                 FROM knowledge_rules WHERE id = ?1",
+                params![id],
+                row_to_rule,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn rule_by_slug(&self, slug: &str) -> Result<Option<KnowledgeRule>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, slug, state, description, condition, mutation, \
+                        successes, failures, derived_from_block_id, created_at, \
+                        promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+                 FROM knowledge_rules WHERE slug = ?1",
+                params![slug],
+                row_to_rule,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_rules_by_state(&self, state: RuleState) -> Result<Vec<KnowledgeRule>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, state, description, condition, mutation, \
+                    successes, failures, derived_from_block_id, created_at, \
+                    promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+             FROM knowledge_rules WHERE state = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![state.as_str()], row_to_rule)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Candidate -> Curated. Records who promoted and when.
+    pub fn promote_rule(
+        &self,
+        id: &RuleId,
+        promoted_by: &str,
+    ) -> Result<KnowledgeRule, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE knowledge_rules \
+             SET state = ?1, promoted_at = ?2, promoted_by = ?3 \
+             WHERE id = ?4 AND state = 'candidate'",
+            params![RuleState::Curated.as_str(), &now, promoted_by, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "rule.id",
+                reason: "rule not found or not in candidate state".into(),
+            });
+        }
+        self.get_rule(id)?.ok_or_else(|| {
+            Error::NotImplemented("rule disappeared between update and read")
+        })
+    }
+
+    /// Any non-retired state -> Retired. Records audit metadata.
+    pub fn retire_rule(
+        &self,
+        id: &RuleId,
+        retired_by: &str,
+        reason: &str,
+    ) -> Result<KnowledgeRule, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE knowledge_rules \
+             SET state = ?1, retired_at = ?2, retired_by = ?3, retire_reason = ?4 \
+             WHERE id = ?5 AND state != 'retired'",
+            params![RuleState::Retired.as_str(), &now, retired_by, reason, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "rule.id",
+                reason: "rule not found or already retired".into(),
+            });
+        }
+        self.get_rule(id)?.ok_or_else(|| {
+            Error::NotImplemented("rule disappeared between update and read")
+        })
+    }
+
     // ---- proposals ----
 
     pub fn propose_promotion(&self, new: &NewProposal) -> Result<ProposalId, Error> {
@@ -1019,6 +1134,26 @@ fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion
         decided_at: row.get(9)?,
         decided_by: row.get(10)?,
         decision_note: row.get(11)?,
+    })
+}
+
+fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeRule> {
+    Ok(KnowledgeRule {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        state: parse_state_column(row.get::<_, String>(2)?, "knowledge_rules.state")?,
+        description: row.get(3)?,
+        condition: row.get(4)?,
+        mutation: row.get(5)?,
+        successes: row.get(6)?,
+        failures: row.get(7)?,
+        derived_from_block_id: row.get(8)?,
+        created_at: row.get(9)?,
+        promoted_at: row.get(10)?,
+        promoted_by: row.get(11)?,
+        retired_at: row.get(12)?,
+        retired_by: row.get(13)?,
+        retire_reason: row.get(14)?,
     })
 }
 
@@ -1657,12 +1792,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_four() {
+    fn schema_version_is_five() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(4));
+        assert_eq!(j.schema_version().unwrap(), Some(5));
     }
 
     #[test]

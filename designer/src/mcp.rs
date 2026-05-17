@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
-use crate::model::{BlockState, ClosureState, ProposalState, SuggestionState, TargetState};
+use crate::model::{
+    BlockState, ClosureState, ProposalState, RuleState, SuggestionState, TargetState,
+};
 use crate::wake;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -304,15 +306,19 @@ fn tools_list_result() -> Value {
             {
                 "name": "block_resolve",
                 "description":
-                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (apply the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`), 'propose_rule' (not yet implemented). retry / try_mutation return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
+                    "Resolve an open block. `instruction` is one of 'retry' (operator edited code, just retry), 'try_mutation' (apply the JSON/TOML in `mutation`, then retry), 'abandon' (mark target abandoned with `reason`), 'propose_rule' (record a fresh candidate knowledge rule AND apply its mutation to this target -- requires rule_slug, rule_description, rule_condition, rule_mutation). retry / try_mutation / propose_rule return the target to building; abandon moves it to abandoned. After writing the resolution, designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "id":          { "type": "string" },
-                        "instruction": { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
-                        "resolved_by": { "type": "string" },
-                        "mutation":    { "type": "string" },
-                        "reason":      { "type": "string" }
+                        "id":               { "type": "string" },
+                        "instruction":      { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
+                        "resolved_by":      { "type": "string" },
+                        "mutation":         { "type": "string" },
+                        "reason":           { "type": "string" },
+                        "rule_slug":        { "type": "string" },
+                        "rule_description": { "type": "string" },
+                        "rule_condition":   { "type": "string" },
+                        "rule_mutation":    { "type": "string" }
                     },
                     "required": ["id", "instruction", "resolved_by"],
                     "additionalProperties": false
@@ -417,6 +423,56 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "rule_list",
+                "description":
+                    "List knowledge rules filtered by state ('candidate', 'curated', 'retired', or 'all'). Defaults to 'candidate'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rule_inspect",
+                "description":
+                    "Inspect a knowledge rule by ULID; returns the row plus its success / failure counters and audit fields.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rule_promote",
+                "description":
+                    "Promote a candidate rule to curated. Records promoted_by + promoted_at. Refuses any other origin state so re-promotion is a clean error.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":           { "type": "string" },
+                        "promoted_by":  { "type": "string" }
+                    },
+                    "required": ["id", "promoted_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rule_retire",
+                "description":
+                    "Retire a candidate or curated rule. Records retired_by, retired_at, retire_reason for audit. Idempotent-as-error: re-retiring a retired rule is a tool error.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "retired_by":  { "type": "string" },
+                        "reason":      { "type": "string" }
+                    },
+                    "required": ["id", "retired_by", "reason"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "journal_query",
                 "description":
                     "Read-only SQL escape hatch over the journal. Statements that mutate (INSERT / UPDATE / DELETE / DDL / etc.) are rejected by sqlite's readonly guard. Result is { columns, rows, row_count, truncated }; rows is capped at `limit` (default 100, max 1000).",
@@ -461,6 +517,10 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "target_retry" => tool_target_retry(ctx, &args),
         "suggestion_accept" => tool_suggestion_accept(ctx, &args),
         "suggestion_reject" => tool_suggestion_reject(ctx, &args),
+        "rule_list" => tool_rule_list(journal, &args),
+        "rule_inspect" => tool_rule_inspect(journal, &args),
+        "rule_promote" => tool_rule_promote(ctx, &args),
+        "rule_retire" => tool_rule_retire(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         other => {
             return Err((
@@ -998,6 +1058,7 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
     let mutation = opt_arg_string(args, "mutation");
     let reason = opt_arg_string(args, "reason");
     let id = BlockId::from(id_str.as_str());
+    let mut proposed_rule_id: Option<crate::id::RuleId> = None;
     let after = match instruction.as_str() {
         "retry" => ctx
             .journal
@@ -1019,10 +1080,41 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
                 .map_err(|e| format!("{e}"))?
         }
         "propose_rule" => {
-            return Err(
-                "instruction 'propose_rule' is not implemented yet (knowledge_rules CRUD pending)"
-                    .to_string(),
+            // Operator says: this pattern looks general -- record a
+            // candidate rule for future review, AND apply its
+            // mutation to this target so we don't lose the
+            // immediate benefit. Same target side effect as
+            // try_mutation: resolve the block, return target to
+            // Building, with the rule's mutation captured in the
+            // resolution text.
+            let rule_slug = arg_string(args, "rule_slug")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_slug`".to_string())?;
+            let rule_description = arg_string(args, "rule_description")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_description`".to_string())?;
+            let rule_condition = arg_string(args, "rule_condition")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_condition`".to_string())?;
+            let rule_mutation = arg_string(args, "rule_mutation")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_mutation`".to_string())?;
+            let new_rule_id = ctx
+                .journal
+                .insert_rule(&crate::rows::NewKnowledgeRule {
+                    slug: rule_slug.clone(),
+                    description: rule_description,
+                    condition: rule_condition,
+                    mutation: rule_mutation.clone(),
+                    derived_from_block_id: Some(id.clone()),
+                })
+                .map_err(|e| format!("insert candidate rule: {e}"))?;
+            proposed_rule_id = Some(new_rule_id.clone());
+            let resolution = format!(
+                "propose_rule: candidate {} ({slug:?}) -- mutation {mutation}",
+                new_rule_id.as_str(),
+                slug = rule_slug,
+                mutation = rule_mutation,
             );
+            ctx.journal
+                .resolve_block(&id, &resolved_by, &resolution)
+                .map_err(|e| format!("{e}"))?
         }
         other => {
             return Err(format!(
@@ -1059,6 +1151,7 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
         "resolved_by": after.resolved_by,
         "resolution": after.resolution,
         "target_snapshot": target_after,
+        "proposed_rule_id": proposed_rule_id,
         "designer_woken": woken,
     }))
 }
@@ -1177,6 +1270,90 @@ fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "target": target_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
+    json!({
+        "id": r.id,
+        "slug": r.slug,
+        "state": r.state.as_str(),
+        "description": r.description,
+        "condition": r.condition,
+        "mutation": r.mutation,
+        "successes": r.successes,
+        "failures": r.failures,
+        "derived_from_block_id": r.derived_from_block_id,
+        "created_at": r.created_at,
+        "promoted_at": r.promoted_at,
+        "promoted_by": r.promoted_by,
+        "retired_at": r.retired_at,
+        "retired_by": r.retired_by,
+        "retire_reason": r.retire_reason,
+    })
+}
+
+fn tool_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let filter = resolve_state_filter::<RuleState>(args, RuleState::Candidate)?;
+    let rows = match filter {
+        Some(s) => journal
+            .list_rules_by_state(s)
+            .map_err(|e| format!("sqlite: {e}"))?,
+        None => {
+            let mut all = Vec::new();
+            for s in [RuleState::Candidate, RuleState::Curated, RuleState::Retired] {
+                all.extend(
+                    journal
+                        .list_rules_by_state(s)
+                        .map_err(|e| format!("sqlite: {e}"))?,
+                );
+            }
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            all
+        }
+    };
+    let rules: Vec<Value> = rows.iter().map(rule_json).collect();
+    Ok(json!({ "rules": rules }))
+}
+
+fn tool_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let id = crate::id::RuleId::from(id_str.as_str());
+    let rule = journal
+        .get_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("rule {id_str:?} not found"))?;
+    Ok(rule_json(&rule))
+}
+
+fn tool_rule_promote(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let promoted_by = arg_string(args, "promoted_by")?;
+    let id = crate::id::RuleId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .promote_rule(&id, &promoted_by)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "rule": rule_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let retired_by = arg_string(args, "retired_by")?;
+    let reason = arg_string(args, "reason")?;
+    let id = crate::id::RuleId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .retire_rule(&id, &retired_by, &reason)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "rule": rule_json(&after),
         "designer_woken": woken,
     }))
 }
@@ -1854,6 +2031,10 @@ mod tests {
                 "target_retry",
                 "suggestion_accept",
                 "suggestion_reject",
+                "rule_list",
+                "rule_inspect",
+                "rule_promote",
+                "rule_retire",
                 "journal_query",
             ]
         );
@@ -2301,16 +2482,48 @@ mod tests {
     }
 
     #[test]
-    fn block_resolve_propose_rule_is_tool_error_for_now() {
+    fn block_resolve_propose_rule_creates_candidate_and_resolves() {
         let j = fresh();
-        let (b, _) = seed_open_block(&j);
+        let (b, t) = seed_open_block(&j);
         let v = call(&j, "block_resolve", json!({
             "id": b.as_str(),
             "instruction": "propose_rule",
             "resolved_by": "auke",
+            "rule_slug": "add-readline-to-build-deps",
+            "rule_description": "autotools libreadline detection requires the header",
+            "rule_condition": r#"{"verdict":"fail_compile","log_match":"readline/readline.h"}"#,
+            "rule_mutation": r#"{"set":{"build_deps":["readline"]}}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "resolved");
+        let rule_id_str = body["proposed_rule_id"].as_str().expect("rule id");
+        assert!(body["resolution"].as_str().unwrap().contains("propose_rule"));
+        assert!(body["resolution"].as_str().unwrap().contains(rule_id_str));
+        // Target back to building.
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Building);
+        // Rule was inserted as a candidate, linked to the block.
+        let rule = j.get_rule(&crate::id::RuleId::from(rule_id_str)).unwrap().unwrap();
+        assert_eq!(rule.slug, "add-readline-to-build-deps");
+        assert_eq!(rule.state, crate::model::RuleState::Candidate);
+        assert_eq!(rule.derived_from_block_id.as_ref(), Some(&b));
+    }
+
+    #[test]
+    fn block_resolve_propose_rule_requires_all_rule_fields() {
+        let j = fresh();
+        let (b, _) = seed_open_block(&j);
+        // Missing rule_mutation.
+        let v = call(&j, "block_resolve", json!({
+            "id": b.as_str(),
+            "instruction": "propose_rule",
+            "resolved_by": "auke",
+            "rule_slug": "x",
+            "rule_description": "y",
+            "rule_condition": "z",
         }));
         assert_eq!(v["result"]["isError"], true);
-        assert!(tool_text(&v).contains("not implemented"));
+        assert!(tool_text(&v).contains("rule_mutation"));
     }
 
     #[test]
@@ -2944,6 +3157,140 @@ host_only = []
         // Target untouched -- still blocked from the seed setup.
         let target = j.get_target(&t).unwrap().unwrap();
         assert_eq!(target.state, TargetState::Blocked);
+    }
+
+    // ---- knowledge_rules ----
+
+    fn seed_candidate_rule(j: &Journal, slug: &str) -> crate::id::RuleId {
+        j.insert_rule(&crate::rows::NewKnowledgeRule {
+            slug: slug.into(),
+            description: format!("{slug} description"),
+            condition: r#"{"verdict":"fail_compile"}"#.into(),
+            mutation: r#"{"set":{"build_deps":["readline"]}}"#.into(),
+            derived_from_block_id: None,
+        }).unwrap()
+    }
+
+    #[test]
+    fn rule_list_defaults_to_candidate_and_supports_all() {
+        let j = fresh();
+        let a = seed_candidate_rule(&j, "rule-a");
+        let _b = seed_candidate_rule(&j, "rule-b");
+        // Promote one to curated.
+        let _ = j.promote_rule(&a, "auke").unwrap();
+
+        let v = call(&j, "rule_list", json!({}));
+        let body = payload(&v);
+        let states: Vec<&str> = body["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, vec!["candidate"]);
+
+        let v = call(&j, "rule_list", json!({"state":"curated"}));
+        let body = payload(&v);
+        assert_eq!(body["rules"].as_array().unwrap().len(), 1);
+
+        let v = call(&j, "rule_list", json!({"state":"all"}));
+        let body = payload(&v);
+        assert_eq!(body["rules"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rule_list_invalid_state_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "rule_list", json!({"state":"draft"}));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_inspect_returns_full_row() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let v = call(&j, "rule_inspect", json!({"id": id.as_str()}));
+        let body = payload(&v);
+        assert_eq!(body["slug"], "rule-a");
+        assert_eq!(body["state"], "candidate");
+        assert_eq!(body["successes"], 0);
+        assert_eq!(body["failures"], 0);
+    }
+
+    #[test]
+    fn rule_inspect_unknown_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "rule_inspect", json!({"id": "01ZZ000000000000000000000Z"}));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_promote_candidate_to_curated() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let v = call(&j, "rule_promote", json!({
+            "id": id.as_str(),
+            "promoted_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "curated");
+        assert_eq!(body["rule"]["promoted_by"], "auke");
+    }
+
+    #[test]
+    fn rule_promote_already_curated_is_tool_error() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let _ = call(&j, "rule_promote", json!({
+            "id": id.as_str(), "promoted_by": "auke",
+        }));
+        let v = call(&j, "rule_promote", json!({
+            "id": id.as_str(), "promoted_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_retire_records_audit() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let v = call(&j, "rule_retire", json!({
+            "id": id.as_str(),
+            "retired_by": "auke",
+            "reason": "overlaps with rule-b",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "retired");
+        assert_eq!(body["rule"]["retired_by"], "auke");
+        assert_eq!(body["rule"]["retire_reason"], "overlaps with rule-b");
+    }
+
+    #[test]
+    fn rule_retire_already_retired_is_tool_error() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let _ = call(&j, "rule_retire", json!({
+            "id": id.as_str(), "retired_by": "auke", "reason": "first",
+        }));
+        let v = call(&j, "rule_retire", json!({
+            "id": id.as_str(), "retired_by": "auke", "reason": "second",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_promote_then_retire_carries_audit() {
+        let j = fresh();
+        let id = seed_candidate_rule(&j, "rule-a");
+        let _ = call(&j, "rule_promote", json!({"id": id.as_str(), "promoted_by": "auke"}));
+        let v = call(&j, "rule_retire", json!({
+            "id": id.as_str(), "retired_by": "auke", "reason": "regression",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "retired");
+        // Both promoted_at AND retired_at populated.
+        assert!(body["rule"]["promoted_at"].as_str().is_some());
+        assert!(body["rule"]["retired_at"].as_str().is_some());
     }
 
     // ---- journal_query ----

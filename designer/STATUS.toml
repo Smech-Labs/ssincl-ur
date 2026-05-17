@@ -1,86 +1,100 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 91
+progress_pct = 94
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: wait-graph automation on accept. suggestion_accept
-is now a three-way action: it mutates X's recipe, auto-seeds Y
-in X's closure, AND opens a WaitingOnTarget block from X -> Y so
-X doesn't re-dispatch before Y has been built.
+2026-05-17: knowledge_rules CRUD + rule family of MCP tools +
+block_resolve(propose_rule) wired end-to-end. The MCP surface
+is now feature-complete minus attempt_replay (deferred).
 
-The state machine on the happy 'X needs Y' path is now:
+Migration 0005 adds retired_at / retired_by / retire_reason to
+knowledge_rules so retire keeps audit text symmetric with
+promote's promoted_at / promoted_by. Schema version 4 -> 5.
 
-    suggestion_accept   X.state: blocked -> building (retry)
-                                          -> blocked (wait Y)
-                        Y created in Pending
+Row + journal:
+  KnowledgeRule + NewKnowledgeRule (rows.rs, re-exported)
+  insert_rule(slug, description, condition, mutation,
+              derived_from_block_id?) -> RuleId
+  get_rule / rule_by_slug
+  list_rules_by_state
+  promote_rule(id, promoted_by)     candidate -> curated
+  retire_rule(id, retired_by, reason)
+                                    any non-retired -> retired
+  Slug uniqueness enforced by the 0001 schema's UNIQUE
+  constraint -- inserting a duplicate slug surfaces as the
+  tool-error from sqlite (idempotent by design).
 
-    designer iterates   Y dispatches; eventually Y.state -> Proposed.
+MCP tools:
+  rule_list(state?)      default 'candidate'; supports 'all'
+                         sentinel like the other *_list tools.
+  rule_inspect(id)       full row + counters + audit fields.
+  rule_promote(id, promoted_by)
+                         candidate -> curated; refuses any other
+                         origin so re-promotion is a clean error.
+  rule_retire(id, retired_by, reason)
+                         any non-retired -> retired; idempotent-
+                         as-error to surface stale retries.
 
-    journal auto-resolve_waiters_for(Y)
-                        the WaitingOnTarget block resolves;
-                        X.state -> Building.
+block_resolve(propose_rule, rule_slug, rule_description,
+              rule_condition, rule_mutation):
+  - Inserts a candidate KnowledgeRule with
+    derived_from_block_id = the block being resolved.
+  - Resolves the block with a structured resolution string
+    'propose_rule: candidate <rule_id> (<slug>) -- mutation <m>'
+    so journal_query / target_inspect carry the audit trail.
+  - Returns the target to Building (same shape as
+    try_mutation).
+  - Surfaces proposed_rule_id in the response so the caller
+    can immediately chain rule_inspect / rule_promote.
 
-    designer iterates   X dispatches with the mutated recipe
-                        (build_deps.needed includes Y, so the
-                        artifact is available).
+All four rule_* fields (slug / description / condition /
+mutation) are required arguments when instruction='propose_rule';
+missing ones surface as tool errors that name the specific
+missing argument. retry / try_mutation / abandon paths are
+unchanged.
 
-Skip paths -- the new wait-block step is best-effort and never
-unwinds the prior commits:
+201 designer tests; 2135 workspace-wide. (+10: 7 rule MCP
+happy/edge cases including promote-then-retire audit; 2
+propose_rule happy + missing-args; 1 cross-update for the
+removed 'not implemented' stub.)
 
-  - 'no auto-seeded target; nothing to wait on'
-      seed itself was skipped (dedup, terminal closure, etc.)
-  - 'parent target is in terminal state ... ; no point waiting'
-      X is Promoted / Abandoned.
-  - 'dep target already in state ... ; no point waiting'
-      dedup landed on a Y that's already Proposed / Promoted /
-      Abandoned -- waiting would never resolve.
-  - 'parent target already has an open block; resolve it before
-    re-accepting'
-      mutation didn't fire (no recipe_path), X is still blocked
-      on its earlier inference block. Operator handles that
-      first.
-  - 'open WaitingOnTarget: <error>'
-      cycle detection, etc. Surfacing the open_block error
-      preserves the accept + mutate + seed commits and reports
-      the wait-block failure for human attention.
+Smoke (end-to-end via real stdio): hand-seeded a closure + m4
+target (blocked on a novel_failure block).
+block_resolve(propose_rule, slug=add-readline, ...) returned
+proposed_rule_id + resolution text mentioning that id + target
+back to building. rule_list shows the candidate row with
+derived_from_block_id pointing at the original block, slug,
+description, condition, mutation, successes=0, failures=0.
+target_inspect on m4 confirms state=building, blocked_on=null.
 
-Response payload now also carries:
-    waiting_block_id    Some(...) when the block was opened
-    wait_skipped_reason Some(...) when it wasn't
-
-191 designer tests; 2125 workspace-wide. (+2: 1 happy-path
-wait-block test that also asserts the auto-resolve fires when
-Y reaches Proposed, plus 1 skip-path test for the no-seed
-case.)
-
-Smoke (end-to-end via real stdio): same m4/readline setup.
-After suggestion_accept:
-  - data/candidates/m4/<ulid>/recipe.toml carries
-    needed = ["readline", "zlib"]
-  - target_mutated_id = m4, new_target_state = blocked
-  - seeded_target_id = a new pending readline target
-  - waiting_block_id = a fresh WaitingOnTarget block
-  - block_list state=open shows the wait block with
-    waiting_for_target_id pointing at readline
-  - target_inspect on m4 shows blocked_on = the wait block
-
-The closure-expansion loop is now correctness-complete: X's
-recipe acquires the dep declaration AND X blocks on Y, so the
-runner can't race ahead and re-fail X for the same reason that
-produced the suggestion.
+MCP tool catalog now (22 tools):
+  read (10):    closure_list, closure_status, target_inspect,
+                attempt_inspect, attempt_log_tail,
+                proposal_list, proposal_inspect, block_list,
+                block_inspect, suggestion_list,
+                rule_list, rule_inspect      <- new
+  decide (4):   proposal_decide, block_resolve,
+                suggestion_accept, suggestion_reject
+  control (7):  closure_pause, closure_resume,
+                closure_abandon, target_abandon, target_retry,
+                rule_promote, rule_retire    <- new
+  audit (1):    journal_query
 
 What's NOT in this slice:
-  - Recursive wait-graph: if the seeded Y itself needs Z later,
-    the same flow on Z's suggestion handles it; the journal's
-    cycle detector keeps the graph well-formed.
-  - propose_rule / rule_promote / rule_retire (knowledge_rules
-    CRUD).
-  - attempt_replay (needs DispatcherClient in designer-mcp).
+  - rule_applications CRUD: when designer applies a curated
+    rule to an attempt, we want to bump successes/failures on
+    the rule. That's runner integration, not MCP surface;
+    lands when designer's first knowledge-rule consumption
+    path arrives.
+  - attempt_replay (would require designer-mcp to hold a
+    DispatcherClient).
 
 Next slices:
-  - knowledge_rules CRUD + the rule family of MCP tools.
-  - attempt_replay.
+  - Runner integration: pick curated rules whose condition
+    matches a fresh attempt's verdict + log_excerpt; apply
+    the mutation; record a rule_application row.
+  - attempt_replay (last doc-listed tool).
 """
 
 [blockers]

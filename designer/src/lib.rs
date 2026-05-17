@@ -49,6 +49,6 @@ pub use model::{
     TargetState,
 };
 pub use rows::{
-    Attempt, Block, Closure, NewAttempt, NewBlock, NewClosure, NewProposal, NewTarget,
-    Proposal, Target,
+    Attempt, Block, Closure, KnowledgeRule, NewAttempt, NewBlock, NewClosure,
+    NewKnowledgeRule, NewProposal, NewTarget, Proposal, Target,
 };
