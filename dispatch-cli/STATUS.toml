@@ -1,11 +1,10 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 20
+progress_pct = 40
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: scaffold landed; joined the workspace in the
-follow-up isolated commit per workspace convention.
+2026-05-17 (later): `log` and `events` subcommands landed.
 
 Thin client over the dispatch daemon's HTTP API. Uses
 autobuilder-api as the sole wire-type source; no domain-crate
@@ -17,40 +16,65 @@ v0 subcommands:
                daemon has no /runs collection in v0)
   - jobs [--run RUN_ID] [--state STATE]
   - job ID
+  - log JOB_ID [--follow]            (SSE stream; default
+                                     snapshot, --follow adds
+                                     ?live=true for live tail)
+  - events JOB_ID [--follow]         (SSE stream of JobEvents;
+        [--after CURSOR] [--limit N]  always replay + live tail
+                                     server-side, idle timeout
+                                     exits non-follow runs)
   - registries
   - version
 
-Deferred: `log` and `events`. The daemon serves /api/v1/jobs/{id}/log
-and /events as text/event-stream over `transfer-encoding: chunked`.
-The http module here is one-shot Content-Length only; chunked +
-SSE-line parsing lands together when these subcommands do. The
-log subcommand was prototyped and removed when a live smoke test
-showed it returned a chunked body the client can't parse -- better
-to ship no `log` than a broken one.
-
 Transport: a minimal HTTP/1.1-over-UDS implementation in src/http.rs.
-Single request per connection, Content-Length-framed, Connection:
-close. The dispatcher serves HTTP/1.1 over tokio::net::UnixListener,
-so the wire is plain bytes -- no framing wrapper.
+Single request per connection, Connection: close. Two body framings:
+Content-Length and `Transfer-Encoding: chunked` (the daemon uses
+chunked for SSE endpoints). Chunked decoder honours optional chunk
+extensions and trailer headers.
+
+Idle read timeout: the events endpoint always live-tails, so
+non-follow consumers (`events` and `log` without --follow) set a
+2s SO_RCVTIMEO. When the daemon stops emitting events for 2s, the
+read times out, which the chunked decoder treats as graceful EOF.
+This is how snapshot-only behaviour falls out of the always-live
+server design without a server-side opt-out.
+
+SSE parsing (src/sse.rs): WHATWG eventsource minus features we
+don't need. Pulls `data:` field content (joining multi-line data
+within an event with `\n`), drops `event:`/`id:`/`retry:`/comments.
+Handles CRLF or LF line endings; emits the trailing event even if
+the connection closes mid-frame without a final blank line.
 
 Socket resolution: --socket flag > $DISPATCH_SOCKET env var > error.
 Token resolution: --token flag > $DISPATCH_TOKEN env var > error
 (for endpoints that need auth).
 
-Test surface (tests/smoke.rs, 5 cases): version output shape,
-no-subcommand and unknown-subcommand exit codes + stderr, submit
-without --registry surfaces usage, submit without DISPATCH_SOCKET
-surfaces a typed NoSocket error. Live wire smoke (submit -> jobs
--> runs against the dispatcher daemon on the dev data tree)
-verified manually; codified in an integration test alongside the
-phase-exit work.
+Test surface:
+  - src/main.rs unit (5): argv parsing for --flag/--flag=value
+    forms, absence, prefix-of-subcommand boundary, plus a
+    JobSubmitRequest serde round-trip.
+  - src/http.rs unit (4): chunked decoder single-chunk,
+    multi-chunk, chunk extensions, trailer headers (all via
+    UnixStream::pair mock).
+  - src/sse.rs unit (9): single event, multi-event, multi-data
+    line join, comment drop, event/id field ignore, optional
+    leading space, CRLF, empty input, trailing event without
+    blank line.
+  - tests/smoke.rs (5): version output, no-subcommand and
+    unknown-subcommand exits, submit usage, NoSocket surface.
+  - Total: 23 tests pass under `cargo test -p dispatch-cli`.
+
+Live wire smoke against the dispatch daemon on data/:
+  $ dispatch-cli submit --registry dev --mode release
+  $ dispatch-cli log <job>      -- 3 worker lines printed
+  $ dispatch-cli events <job>   -- 2 state-change JSON events
+                                   pretty-printed (pending->running,
+                                   running->succeeded)
 
 Phase exit (scaffolded -> implementing) requires:
   - Live wire test against the dispatcher's UDS in an integration
     fixture (submit -> watch job state -> verify pkg-meta in the
     stage repo).
-  - Chunked transfer encoding + SSE line parsing in src/http.rs.
-  - `log` and `events` subcommands built on the above.
   - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
   - --help output per subcommand (currently just the usage string).
   - Coverage >=90%.
