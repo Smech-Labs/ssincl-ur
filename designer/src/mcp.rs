@@ -371,6 +371,20 @@ fn tools_list_result() -> Value {
                     "required": ["id", "resolved_by"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "journal_query",
+                "description":
+                    "Read-only SQL escape hatch over the journal. Statements that mutate (INSERT / UPDATE / DELETE / DDL / etc.) are rejected by sqlite's readonly guard. Result is { columns, rows, row_count, truncated }; rows is capped at `limit` (default 100, max 1000).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sql":   { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                    },
+                    "required": ["sql"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -401,6 +415,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "closure_abandon" => tool_closure_abandon(ctx, &args),
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
+        "journal_query" => tool_journal_query(journal, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -1120,6 +1135,88 @@ fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
+fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Value, String> {
+    const DEFAULT_LIMIT: usize = 100;
+    const MAX_LIMIT: usize = 1000;
+
+    let sql = arg_string(args, "sql")?;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(1, MAX_LIMIT))
+        .unwrap_or(DEFAULT_LIMIT);
+
+    let mut stmt = journal
+        .conn()
+        .prepare(&sql)
+        .map_err(|e| format!("prepare: {e}"))?;
+
+    // Reject any statement that would write. sqlite's
+    // sqlite3_stmt_readonly() returns false for DDL / DML and for
+    // PRAGMAs that mutate; we surface this as a tool error so
+    // callers see a clear "read-only" message rather than a
+    // sqlite-side authorization or runtime failure.
+    if !stmt.readonly() {
+        return Err(
+            "journal_query is read-only; statement would write to the journal"
+                .to_string(),
+        );
+    }
+
+    let column_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    let col_count = column_names.len();
+
+    let mut rows_out: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    let mut rows = stmt.query([]).map_err(|e| format!("query: {e}"))?;
+    while let Some(row) = rows.next().map_err(|e| format!("step: {e}"))? {
+        if rows_out.len() >= limit {
+            // Probe one more to see if there's at least one more
+            // row beyond the limit; if so, set truncated and stop.
+            truncated = true;
+            break;
+        }
+        let mut cells: Vec<Value> = Vec::with_capacity(col_count);
+        for i in 0..col_count {
+            cells.push(value_ref_to_json(row.get_ref(i).map_err(|e| {
+                format!("get column {i}: {e}")
+            })?));
+        }
+        rows_out.push(Value::Array(cells));
+    }
+
+    let row_count = rows_out.len();
+    Ok(json!({
+        "columns": column_names,
+        "rows": rows_out,
+        "row_count": row_count,
+        "truncated": truncated,
+        "limit": limit,
+    }))
+}
+
+fn value_ref_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
+    use rusqlite::types::ValueRef::*;
+    match v {
+        Null => Value::Null,
+        Integer(i) => json!(i),
+        Real(f) => json!(f),
+        Text(b) => match std::str::from_utf8(b) {
+            Ok(s) => Value::String(s.to_string()),
+            // Fall back to a lossy debug form for non-UTF-8 text;
+            // designer's journal never writes such, but the
+            // escape hatch shouldn't crash if a future column
+            // ever does.
+            Err(_) => Value::String(format!("<non-utf8 {} bytes>", b.len())),
+        },
+        Blob(b) => json!({ "blob_bytes": b.len() }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1393,6 +1490,7 @@ mod tests {
                 "closure_abandon",
                 "target_abandon",
                 "target_retry",
+                "journal_query",
             ]
         );
     }
@@ -2063,6 +2161,116 @@ mod tests {
             "resolved_by": "auke",
         }));
         assert_eq!(v["result"]["isError"], true);
+    }
+
+    // ---- journal_query ----
+
+    #[test]
+    fn journal_query_select_returns_rows() {
+        let j = fresh();
+        let _c = seed_closure(&j, "stage1");
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT name, state FROM closures",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["columns"], json!(["name", "state"]));
+        assert_eq!(body["row_count"], 1);
+        assert_eq!(body["rows"][0], json!(["stage1", "active"]));
+        assert_eq!(body["truncated"], false);
+    }
+
+    #[test]
+    fn journal_query_rejects_writes() {
+        let j = fresh();
+        let _c = seed_closure(&j, "stage1");
+        let v = call(&j, "journal_query", json!({
+            "sql": "UPDATE closures SET state='paused'",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("read-only"));
+        let after = j.closure_by_name("stage1").unwrap().unwrap();
+        assert_eq!(after.state, ClosureState::Active); // unchanged
+    }
+
+    #[test]
+    fn journal_query_rejects_delete() {
+        let j = fresh();
+        let _c = seed_closure(&j, "stage1");
+        let v = call(&j, "journal_query", json!({
+            "sql": "DELETE FROM closures",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(j.closure_by_name("stage1").unwrap().is_some());
+    }
+
+    #[test]
+    fn journal_query_malformed_sql_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT FROM WHERE",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("prepare"));
+    }
+
+    #[test]
+    fn journal_query_respects_limit_and_sets_truncated() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        for n in 0..5 {
+            let _ = seed_target(&j, &c, &format!("t{n}"));
+        }
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT name FROM targets ORDER BY name ASC",
+            "limit": 3,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["row_count"], 3);
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["limit"], 3);
+        let names: Vec<&str> = body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[0].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["t0", "t1", "t2"]);
+    }
+
+    #[test]
+    fn journal_query_clamps_limit_above_max() {
+        let j = fresh();
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT 1 AS one",
+            "limit": 999999,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["limit"], 1000);
+    }
+
+    #[test]
+    fn journal_query_pragma_table_info_is_readonly() {
+        // PRAGMA table_info returns rows; verify it works as a
+        // schema-introspection escape hatch.
+        let j = fresh();
+        let _ = seed_closure(&j, "x");
+        let v = call(&j, "journal_query", json!({
+            "sql": "PRAGMA table_info('closures')",
+        }));
+        let body = payload(&v);
+        assert!(body["row_count"].as_u64().unwrap() >= 6,
+            "expected >=6 columns on closures, got {}", body["row_count"]);
+    }
+
+    #[test]
+    fn journal_query_handles_null_cells() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1"); // note is NULL by default
+        let v = call(&j, "journal_query", json!({
+            "sql": "SELECT note FROM closures WHERE name='stage1'",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rows"][0][0], Value::Null);
     }
 
     #[test]

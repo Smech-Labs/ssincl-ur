@@ -1,85 +1,74 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 82
+progress_pct = 85
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: closure control surface. designer-mcp now exposes
-five control-class tools that wrap the closure/target state
-machine:
+2026-05-17: journal_query lands -- the read-only SQL escape
+hatch. designer-mcp now advertises 18 tools (read + decide +
+control + audit).
 
-  closure_pause(name, note?)        active   -> paused
-  closure_resume(name)              paused   -> active
-  closure_abandon(name, reason)     active|paused -> abandoned
-                                    Reason written to
-                                    closures.note (new column).
-  target_abandon(id, reason, by)    any non-terminal -> abandoned
-                                    Also resolves any open block
-                                    on the target with the reason.
-  target_retry(id, by)              blocked|building|pending|proposed
-                                    -> building. Resolves any open
-                                    block with 'retry'.
+  journal_query(sql, limit?)        SELECT / PRAGMA only.
+                                    limit default 100, max 1000.
+                                    truncated=true when sqlite
+                                    has more rows than the cap.
 
-Each tool returns the after-state row plus designer_woken (the
-familiar best-effort SIGUSR1 telemetry).
+Result shape: { columns: [...], rows: [[..]], row_count, truncated, limit }.
+Cells convert to JSON: NULL -> null, INTEGER/REAL -> JSON number,
+TEXT -> JSON string (with a lossy fallback for non-UTF-8), BLOB
+-> { blob_bytes: N } digest (designer's journal never stores
+blobs, but the path stays robust).
 
-Migration 0004 adds closures.note TEXT. The Closure row struct
-gains note: Option<String>; closure_list / closure_status round-
-trip it. Schema version bumped 3 -> 4.
+Read-only enforcement: rusqlite's Statement::readonly() (which
+wraps sqlite3_stmt_readonly) gates the query before execution.
+UPDATE / INSERT / DELETE / DDL / mutating-PRAGMA all surface as
+the tool error 'journal_query is read-only; statement would
+write to the journal'. The underlying connection is the same
+one designer-mcp serves reads from; opening a separate read-
+only handle was considered but the statement-level guard is
+sufficient and avoids a second sqlite connection.
 
-Journal helpers:
-  set_closure_state(name, next, allowed_from, note?)
-                                    state-machine guard; tool
-                                    error if closure not in
-                                    allowed_from.
-  abandon_target(id, by, reason)    composes resolve-block-if-any
-                                    + target -> Abandoned.
-                                    Idempotent-as-error (already
-                                    terminal -> tool error).
-  retry_target(id, by)              composes resolve-block-if-any
-                                    + target -> Building.
-                                    Terminal-state target -> tool
-                                    error.
+PRAGMA table_info / index_list etc. round-trip through the same
+path, so the escape hatch doubles as a schema-introspection
+tool (covered by a test that asserts >=6 columns on closures).
 
-State-machine invariants (single source of truth, the journal):
+174 designer tests; 2108 workspace-wide. (+8 journal_query
+cases: SELECT round-trip, write-rejection happy-path, DELETE
+rejection, malformed SQL, limit-and-truncated, limit clamping,
+PRAGMA introspection, NULL cell handling.)
 
-  closure: active <-> paused; abandoned terminal
-  target:  pending -> building -> {proposed | blocked}
-           blocked -> building (retry / try_mutation / resolve)
-           any non-terminal -> abandoned
+Smoke (end-to-end via real stdio): journal_query 'SELECT name,
+state FROM targets ORDER BY name' returned the m4/pending row;
+journal_query 'UPDATE targets SET state=...' surfaced isError=
+true with the read-only message; the target row was unchanged.
 
-State transitions outside this matrix surface as tool errors so
-the operator sees "closure not in expected state" rather than a
-silent no-op.
+The MCP surface is now feature-complete for the read /
+decide / control / audit categories minus three deferred
+items:
+  - attempt_replay (would need designer-mcp to hold a
+    DispatcherClient; target_retry covers the common case)
+  - propose_rule / rule_promote / rule_retire (need
+    knowledge_rules CRUD which doesn't exist yet)
 
-166 designer tests; 2100 workspace-wide. (+12: 6 closure_pause /
-resume / abandon happy-and-edge + 4 target_abandon / retry +
-2 schema-version updates.)
-
-Smoke (end-to-end via real stdio): hand-seeded a stage1 closure +
-m4 target; ran pause(note="awaiting review") -> resume -> abandon
-("superseded by stage1.5") through designer-mcp. Each returned
-the after-state row; abandon parked the reason in closures.note;
-subsequent reads via closure_list (already wired) reflect the
-state through the existing read tools.
-
-What's NOT in this slice:
-  - attempt_replay -- requires designer-mcp to hold a
-    DispatcherClient (the only tool that talks to the
-    dispatcher); deferred so designer-mcp stays journal-only
-    for now. A target_retry pointed at the same recipe_path
-    is the manual workaround today.
-  - propose_rule -- still pending knowledge_rules CRUD.
-  - journal_query read-only SQL escape hatch.
+Tool catalog today:
+  read (10):    closure_list, closure_status, target_inspect,
+                attempt_inspect, attempt_log_tail,
+                proposal_list, proposal_inspect, block_list,
+                block_inspect, suggestion_list
+  decide (2):   proposal_decide, block_resolve
+  control (5):  closure_pause, closure_resume,
+                closure_abandon, target_abandon, target_retry
+  audit (1):    journal_query
 
 Next slices:
-  - journal_query (read-only SELECT) escape hatch -- minutes,
-    not hours.
-  - knowledge_rules CRUD + rule_promote / rule_retire +
-    propose_rule.
+  - knowledge_rules CRUD + rule_list / rule_inspect /
+    rule_promote / rule_retire / block_resolve(propose_rule).
   - Designer recipe mutation when accepting a 'X needs Y'
     suggestion -- amend X's recipe.toml to declare Y as a
     build_dep so the next attempt on X has the dep available.
+  - attempt_replay (once designer-mcp's design accepts a
+    DispatcherClient dep, which is also what
+    recipe-mutation-on-accept would need).
 """
 
 [blockers]
