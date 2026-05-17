@@ -795,6 +795,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatch-web"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "serde",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "dispatcher"
 version = "0.0.0"
 dependencies = [
