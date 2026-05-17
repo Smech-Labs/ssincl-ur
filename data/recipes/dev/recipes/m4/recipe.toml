@@ -13,4 +13,29 @@ description = "GNU m4 macro processor"
 license_hint = "GPL-3.0-or-later"
 
 [build_deps]
-needed = []
+# Minimum toolchain + POSIX userland to build m4 from a stage0
+# sysroot. When this list is non-empty the dispatcher assembles
+# <job_work>/sysroot from the stage0 repo and pkg-sandbox bind-
+# mounts <sysroot>/usr and <sysroot>/etc into the build, so the
+# host's /usr is invisible.
+needed = [
+    "gcc",
+    "cpp",
+    "binutils",
+    "glibc",
+    "glibc-devel",
+    "libgcc",
+    "libxcrypt",
+    "libxcrypt-devel",
+    "kernel-headers",
+    "bash",
+    "coreutils",
+    "diffutils",
+    "findutils",
+    "grep",
+    "sed",
+    "make",
+    "tar",
+    "xz",
+    "patch",
+]
