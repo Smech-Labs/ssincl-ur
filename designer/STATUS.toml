@@ -1,57 +1,44 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 12
+progress_pct = 18
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: Journal CRUD landed.
+2026-05-17: Closure loader landed.
 
-Typed CRUD surface for the design-loop hot path:
+closure.rs:
+  - ClosureSpec / ClosureHeader / ClosureSeed (serde TOML types).
+  - parse() / parse_str() with shape validation: non-empty name,
+    name matches [a-z0-9][a-z0-9._-]*, >=1 seeds, no empty seed
+    names/upstreams, no duplicate seeds.
+  - load_to_journal(journal, spec, spec_path) -> ClosureId:
+    inserts the closure row + one target row per seed at
+    topo_rank=0; refuses if a closure with the same name already
+    exists (operator abandons + recreates explicitly).
 
-  insert_closure / get_closure / closure_by_name
-  insert_target / get_target / list_targets_by_state /
-    next_pending_target / advance_target_state / bump_attempts_used
-  insert_attempt / get_attempt / list_attempts_for_target /
-    attempt_set_run_id / attempt_finish
-  propose_promotion / get_proposal / list_proposals_by_state /
-    decide_proposal
-  open_block / get_block / list_blocks_by_state / resolve_block /
-    abandon_target_for_block
+CLI:
+  designer load-closure <data-dir> <closure.toml>
+  Parses the spec, opens/creates the journal, applies the load.
 
-Each row table got a strongly-typed struct (Closure / Target /
-Attempt / Proposal / Block) + a slimmer New* variant for inserts.
-Typed ULID newtypes (ClosureId / TargetId / AttemptId / BlockId /
-ProposalId / RuleId / RuleApplicationId) make it a type error to
-mix table ids; ToSql/FromSql impls keep them transparent at the
-DB boundary.
+Today every seed becomes a flat target at topo_rank=0. The real
+topological planner (walk build_deps.needed to expand the
+transitive closure) is a follow-up; the journal schema already
+supports it -- the planner only has to fill topo_rank.
 
-open_block(target_id=Some(t)) atomically marks the target blocked
-and sets targets.blocked_on. resolve_block atomically clears that
-and transitions the target back to 'building'. abandon_target_for_block
-is the Abandon-flavored variant -- same block-side update, but
-target moves to 'abandoned' instead.
-
-decide_proposal refuses state=Pending and refuses to re-decide an
-already-decided proposal. resolve_block similarly refuses to
-re-resolve.
-
-23 new tests across the CRUD surface (38 total). All paths
-in-memory; no filesystem touch except the open-or-init persistence
-smoke test.
-
-What's still NOT in the scaffold:
-  - The design loop (`designer run`).
-  - The MCP server (`designer-mcp serve`).
-  - Closure expansion / dep inference.
-  - Knowledge rule application + rule_applications CRUD.
-  - Dispatcher HTTP client.
+12 new tests covering parse paths + validation rejections +
+journal application + duplicate-closure refusal. End-to-end CLI
+smoke verified: 'designer load-closure DATA SPEC' creates one
+closures row + N targets rows; 'designer status' reflects the
+counts. 50 total designer tests passing.
 
 Next phase (implementing):
-  - Closure loader: read closures/<n>/closure.toml into a planner
-    state machine; emit one targets row per seed at topo_rank=0.
-  - Dispatcher HTTP client: PASETO-authed POST /jobs, SSE events.
+  - Dispatcher HTTP client (PASETO-authed POST /jobs, GET /jobs/{id},
+    SSE /jobs/{id}/events).
   - First MCP read tools (closure_list, target_inspect,
     block_inspect) over a UDS at data/designer/mcp.sock.
+  - The design loop itself: pull next_pending_target, transition
+    pending -> building, dispatch (via the new client), wait
+    via SSE, classify, advance state, repeat.
 """
 
 [blockers]

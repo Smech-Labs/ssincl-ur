@@ -1,0 +1,342 @@
+//! Closure-spec parsing + journal application.
+//!
+//! A **closure spec** is `data/designer/closures/<name>/closure.toml`:
+//! the named goal designer commits to ("build everything in gnome").
+//! The on-disk TOML carries the intent; this module parses it and
+//! turns it into a `closures` row plus N `targets` rows in the
+//! journal.
+//!
+//! Today seeds become flat `targets` rows at `topo_rank = 0`. A real
+//! topological planner that walks `build_deps.needed` to expand the
+//! transitive closure lands in a follow-up; the journal schema
+//! supports it now (the planner only needs to fill `topo_rank`).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::id::ClosureId;
+use crate::journal::Journal;
+use crate::rows::{NewClosure, NewTarget};
+
+/// The on-disk TOML shape. Free-form `description` and `base_stage`
+/// are advisory metadata for the operator + future planner; designer
+/// doesn't act on them yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClosureSpec {
+    pub closure: ClosureHeader,
+    #[serde(default, rename = "seeds")]
+    pub seeds: Vec<ClosureSeed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClosureHeader {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub base_stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClosureSeed {
+    pub name: String,
+    pub upstream: String,
+}
+
+impl ClosureSpec {
+    /// Parse `closure.toml` from disk.
+    pub fn parse(path: &Path) -> Result<Self, Error> {
+        let bytes = std::fs::read(path)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+            field: "closure.toml",
+            reason: format!("{} is not UTF-8", path.display()),
+        })?;
+        Self::parse_str(text).map_err(|e| match e {
+            Error::TomlParse { source, .. } => Error::TomlParse {
+                path: path.to_path_buf(),
+                source,
+            },
+            other => other,
+        })
+    }
+
+    /// Parse from an in-memory string. Used by both `parse()` and
+    /// tests so the validation path is the same.
+    pub fn parse_str(text: &str) -> Result<Self, Error> {
+        let spec: ClosureSpec = toml::from_str(text).map_err(|source| Error::TomlParse {
+            // parse_str doesn't have a path; the caller wrapping us
+            // overrides this in `parse()`.
+            path: std::path::PathBuf::new(),
+            source,
+        })?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    /// Shape checks beyond what TOML deserialisation guarantees.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.closure.name.is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "closure.name",
+                reason: "must not be empty".into(),
+            });
+        }
+        if !is_valid_closure_name(&self.closure.name) {
+            return Err(Error::ConfigInvalid {
+                field: "closure.name",
+                reason: format!(
+                    "{:?} must match [a-z0-9][a-z0-9._-]*",
+                    self.closure.name
+                ),
+            });
+        }
+        if self.seeds.is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "seeds",
+                reason: "at least one seed is required".into(),
+            });
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        for seed in &self.seeds {
+            if seed.name.is_empty() {
+                return Err(Error::ConfigInvalid {
+                    field: "seed.name",
+                    reason: "must not be empty".into(),
+                });
+            }
+            if seed.upstream.is_empty() {
+                return Err(Error::ConfigInvalid {
+                    field: "seed.upstream",
+                    reason: format!("seed {:?} has empty upstream", seed.name),
+                });
+            }
+            if !seen.insert(seed.name.as_str()) {
+                return Err(Error::ConfigInvalid {
+                    field: "seed.name",
+                    reason: format!("duplicate seed {:?}", seed.name),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reject names that would be awkward in a path or in a CLI argument.
+fn is_valid_closure_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    let first = match chars.next() {
+        Some(c) => c,
+        None => return false,
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Apply a parsed spec to the journal: insert one `closures` row +
+/// one `targets` row per seed (at `topo_rank = 0`). Refuses if a
+/// closure with this name already exists; the operator should
+/// abandon-and-recreate explicitly to avoid silent overwrites.
+pub fn load_to_journal(
+    journal: &Journal,
+    spec: &ClosureSpec,
+    spec_path: &Path,
+) -> Result<ClosureId, Error> {
+    spec.validate()?;
+    if journal.closure_by_name(&spec.closure.name)?.is_some() {
+        return Err(Error::ConfigInvalid {
+            field: "closure.name",
+            reason: format!(
+                "closure {:?} already exists; abandon it first to recreate",
+                spec.closure.name
+            ),
+        });
+    }
+    let closure_id = journal.insert_closure(&NewClosure {
+        name: spec.closure.name.clone(),
+        spec_path: spec_path.to_string_lossy().into_owned(),
+    })?;
+    for seed in &spec.seeds {
+        journal.insert_target(&NewTarget {
+            closure_id: closure_id.clone(),
+            name: seed.name.clone(),
+            upstream: seed.upstream.clone(),
+            topo_rank: 0,
+        })?;
+    }
+    Ok(closure_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TargetState;
+    use tempfile::tempdir;
+
+    const GNOME_TOML: &str = r#"
+[closure]
+name        = "gnome"
+description = "Full GNOME desktop"
+base_stage  = "stage1"
+
+[[seeds]]
+name     = "gnome-shell"
+upstream = "https://download.gnome.org/gnome-shell.tar.xz"
+
+[[seeds]]
+name     = "mutter"
+upstream = "https://download.gnome.org/mutter.tar.xz"
+"#;
+
+    #[test]
+    fn parse_str_round_trip() {
+        let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
+        assert_eq!(spec.closure.name, "gnome");
+        assert_eq!(spec.closure.base_stage, "stage1");
+        assert_eq!(spec.seeds.len(), 2);
+        assert_eq!(spec.seeds[0].name, "gnome-shell");
+    }
+
+    #[test]
+    fn parse_file_carries_path_into_error() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("closure.toml");
+        std::fs::write(&path, "this = [ broken").unwrap();
+        let err = ClosureSpec::parse(&path).unwrap_err();
+        match err {
+            Error::TomlParse { path: got, .. } => assert_eq!(got, path),
+            other => panic!("expected TomlParse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_name_rejected() {
+        let toml = r#"
+[closure]
+name = ""
+[[seeds]]
+name     = "s"
+upstream = "u"
+"#;
+        assert!(ClosureSpec::parse_str(toml).is_err());
+    }
+
+    #[test]
+    fn invalid_name_chars_rejected() {
+        for bad in &["Gnome", "_gn", "/gn", "gn!", "-gn"] {
+            let toml = format!(
+                "[closure]\nname=\"{bad}\"\n[[seeds]]\nname=\"s\"\nupstream=\"u\"\n"
+            );
+            let err = ClosureSpec::parse_str(&toml).unwrap_err();
+            assert!(matches!(err, Error::ConfigInvalid { .. }), "{bad}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn missing_seeds_rejected() {
+        let toml = r#"
+[closure]
+name = "gnome"
+"#;
+        let err = ClosureSpec::parse_str(toml).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("seeds"), "{msg}");
+    }
+
+    #[test]
+    fn empty_seed_name_rejected() {
+        let toml = r#"
+[closure]
+name = "x"
+[[seeds]]
+name     = ""
+upstream = "u"
+"#;
+        assert!(ClosureSpec::parse_str(toml).is_err());
+    }
+
+    #[test]
+    fn empty_seed_upstream_rejected() {
+        let toml = r#"
+[closure]
+name = "x"
+[[seeds]]
+name     = "s"
+upstream = ""
+"#;
+        assert!(ClosureSpec::parse_str(toml).is_err());
+    }
+
+    #[test]
+    fn duplicate_seed_names_rejected() {
+        let toml = r#"
+[closure]
+name = "x"
+[[seeds]]
+name     = "dup"
+upstream = "u1"
+[[seeds]]
+name     = "dup"
+upstream = "u2"
+"#;
+        let err = ClosureSpec::parse_str(toml).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("duplicate"), "{msg}");
+    }
+
+    #[test]
+    fn load_to_journal_creates_closure_and_targets() {
+        let j = Journal::open_in_memory().unwrap();
+        let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
+        let cid =
+            load_to_journal(&j, &spec, Path::new("data/designer/closures/gnome/closure.toml"))
+                .unwrap();
+
+        let closure = j.get_closure(&cid).unwrap().unwrap();
+        assert_eq!(closure.name, "gnome");
+
+        let pending = j.list_targets_by_state(&cid, TargetState::Pending).unwrap();
+        assert_eq!(pending.len(), 2);
+        let names: Vec<_> = pending.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"gnome-shell"));
+        assert!(names.contains(&"mutter"));
+        for t in &pending {
+            assert_eq!(t.topo_rank, 0);
+            assert_eq!(t.state, TargetState::Pending);
+            assert!(t.upstream.starts_with("https://"));
+        }
+    }
+
+    #[test]
+    fn load_to_journal_refuses_duplicate_closure_name() {
+        let j = Journal::open_in_memory().unwrap();
+        let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
+        let path = Path::new("p");
+        load_to_journal(&j, &spec, path).unwrap();
+        let err = load_to_journal(&j, &spec, path).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("already exists"), "{msg}");
+    }
+
+    #[test]
+    fn next_pending_target_works_against_loaded_closure() {
+        let j = Journal::open_in_memory().unwrap();
+        let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p")).unwrap();
+        let next = j.next_pending_target(&cid).unwrap().unwrap();
+        // Order is topo_rank ASC, name ASC -- "gnome-shell" < "mutter"
+        assert_eq!(next.name, "gnome-shell");
+    }
+
+    #[test]
+    fn validate_on_already_parsed_spec_independent_of_io() {
+        let mut spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
+        spec.closure.name = String::new();
+        assert!(spec.validate().is_err());
+    }
+}

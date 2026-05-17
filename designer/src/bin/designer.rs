@@ -8,7 +8,9 @@
 
 use std::process::ExitCode;
 
-use designer::{Config, DataDirs, Journal, SCHEMA_VERSION, init_data_dir};
+use std::path::Path;
+
+use designer::{Config, DataDirs, Journal, SCHEMA_VERSION, closure, init_data_dir};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -16,6 +18,7 @@ fn main() -> ExitCode {
     match sub.as_deref() {
         Some("init") => init(args),
         Some("status") => status(args),
+        Some("load-closure") => load_closure(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -36,9 +39,10 @@ const USAGE: &str = "\
 designer -- autonomous recipe-crafting agent for urlinux
 
 usage:
-    designer init    <data-dir>     lay out <data-dir>/, create journal + config.toml
-    designer status  <data-dir>     report schema version + row counts
-    designer run     <data-dir>     run the design loop (NOT IMPLEMENTED in scaffold)
+    designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
+    designer status       <data-dir>                  report schema version + row counts
+    designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
+    designer run          <data-dir>                  run the design loop (NOT IMPLEMENTED in scaffold)
     designer version
 
 See docs/components/designer.md for the full architecture.
@@ -115,6 +119,54 @@ fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer load-closure: missing <data-dir> argument");
+            return ExitCode::from(2);
+        }
+    };
+    let spec_arg = match args.next() {
+        Some(p) => p,
+        None => {
+            eprintln!("designer load-closure: missing <closure.toml> argument");
+            return ExitCode::from(2);
+        }
+    };
+    let spec_path = Path::new(&spec_arg);
+    let spec = match closure::ClosureSpec::parse(spec_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("designer load-closure: parse: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dirs = DataDirs::at(&data_dir);
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer load-closure: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match closure::load_to_journal(&j, &spec, spec_path) {
+        Ok(id) => {
+            println!(
+                "designer load-closure: ok\n  closure:      {} (id {id})\n  seeds:        {}\n  data dir:     {}",
+                spec.closure.name,
+                spec.seeds.len(),
+                dirs.root.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer load-closure: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run<I: Iterator<Item = String>>(_args: I) -> ExitCode {
