@@ -1,0 +1,250 @@
+# dispatch-web
+
+> **Crate name:** `dispatch-web`. **Binary name:** `dispatch-web`.
+
+**Layer:** Ops infrastructure
+**Sizing:** M (~4 weeks for v0 scaffold + read-only dashboard)
+**Status:** Design.
+
+## Purpose
+
+The browser-facing surface of the dispatch daemon. Two responsibilities,
+one binary:
+
+- **Reverse proxy.** Browsers cannot speak to Unix domain sockets, but
+  the daemon (`dispatcher`) binds UDS only in v0. `dispatch-web`
+  listens on a loopback TCP port, serves the SPA bundle from `/`, and
+  proxies `/api/v1/*` and the SSE endpoints (`/jobs/{id}/events`,
+  `/jobs/{id}/log?live=true`) to the daemon's UDS. The daemon stays
+  UDS-only; the v0 invariant in [`dispatcher.md`](dispatcher.md) is
+  preserved.
+- **Static SPA host.** Ships a pre-built single-page app (vanilla
+  TypeScript, no framework) that renders the read-only dashboard:
+  runs list, run detail with per-layer status grid, job detail with
+  live event stream + live log tail. No login, no privileged actions.
+
+The web UI does not consume the `autobuilder-api` Rust crate from the
+browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
+`EventSource`. This is the design-doc constraint from
+[`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md):
+"keeps the WASM toolchain out of the critical path."
+
+## Position in architecture
+
+Tier 5 (consumer of dispatcher's wire API; depends on no other urlinux
+crates for runtime behavior).
+
+- **Depends on:**
+  - Runtime: `tokio` (single-thread runtime is sufficient), `axum`
+    (HTTP server + UDS client via `hyper` underneath), `hyper-util`
+    for the UDS connector. Same dependency choices as `dispatcher`'s
+    server side; matches the established pattern.
+  - Build-time only: a Node.js + `esbuild` toolchain to compile the
+    SPA's TypeScript into a single `.js` bundle. The compiled bundle
+    is checked in (under `dispatch-web/static/`) so `cargo build` on
+    a fresh checkout does not require Node. A `make-spa.sh` (or
+    `xtask`-style) helper regenerates the bundle when sources under
+    `dispatch-web/spa/` change.
+- **Depended on by:** browsers. No other urlinux crate.
+
+The relationship to `dispatcher` is one-way and runtime-only: at
+startup `dispatch-web` connects to the daemon's UDS. It does not link
+against `dispatcher`'s lib crate and does not need to be co-deployed
+in any tighter sense than "the daemon is running and its socket is
+reachable."
+
+## Subcomponents
+
+| Module       | Responsibility                                              |
+| ------------ | ----------------------------------------------------------- |
+| `config`     | TOML config: listen address (default `127.0.0.1:8080`),     |
+|              | dispatcher UDS path, optional CORS origin, optional         |
+|              | request log destination.                                    |
+| `proxy`      | Forward `/api/v1/*` and SSE endpoints to the dispatcher's   |
+|              | UDS. Streams response bodies end-to-end (no buffering),     |
+|              | so SSE frames reach the browser as they arrive.             |
+| `assets`     | Serves the static SPA bundle from `static/`. In v0 the      |
+|              | bundle is compiled into the binary via `include_bytes!`     |
+|              | so the deployed binary is self-contained.                   |
+| `daemon`     | Top-level wiring: build the runtime, start the HTTP server, |
+|              | install signal handlers.                                    |
+
+The SPA itself lives under `dispatch-web/spa/`:
+
+| Path                     | Responsibility                                |
+| ------------------------ | --------------------------------------------- |
+| `spa/src/index.ts`       | Entry point; hash-based router.               |
+| `spa/src/api.ts`         | Thin wrapper over `fetch` / `EventSource`     |
+|                          | with typed responses mirroring                |
+|                          | `autobuilder-api`'s JSON shapes.              |
+| `spa/src/views/runs.ts`  | Runs list view.                               |
+| `spa/src/views/run.ts`   | Run detail (per-layer grid).                  |
+| `spa/src/views/job.ts`   | Job detail with live event + log tail.        |
+| `spa/src/views/registries.ts` | Registries list view.                    |
+| `spa/index.html`         | Shell HTML; loads bundle.                     |
+| `spa/style.css`          | One stylesheet, no preprocessor.              |
+
+The SPA's TypeScript types are kept hand-written and reviewed against
+`autobuilder-api`'s Rust DTOs. Per
+[`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md):
+the goal is to keep the WASM toolchain out, and that includes any
+codegen-from-Rust pipeline. If drift becomes a problem, an
+OpenAPI-driven TS type generator is the natural escape hatch
+(post-MVP); for v0 the surface is small and review-able by hand.
+
+## CLI surface (binary subcommands)
+
+The single binary `dispatch-web` dispatches by subcommand:
+
+```
+dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
+    Run the proxy + static server. Foreground. Reads TOML config
+    from --config; falls back to /etc/dispatch/web.toml. Binds an
+    HTTP server on --listen (or config.listen; default
+    127.0.0.1:8080). Forwards API requests to the dispatcher's UDS
+    at --socket (or config.socket_path; default
+    /run/dispatch/api.sock).
+
+dispatch-web check-config PATH
+    Parse and validate a TOML config without starting the server.
+    Exits 0 on success, prints a diagnostic on failure.
+
+dispatch-web version
+    Print the crate version. Includes the wire API version
+    (autobuilder-api's API_VERSION) for compatibility checks.
+```
+
+## Public API surface
+
+Library crate is intentionally tiny: a `Config` and a `Server`
+builder. Most users only run the binary.
+
+```rust
+pub struct Config {
+    pub listen:      SocketAddr,
+    pub socket_path: PathBuf,
+    pub cors_origin: Option<String>,
+}
+
+pub fn load_config(path: &Path) -> Result<Config, Error>;
+
+pub struct Server { /* opaque */ }
+
+impl Server {
+    pub fn from_config(config: Config) -> Result<Server, Error>;
+    pub async fn run(self) -> Result<(), Error>;
+}
+```
+
+No wire-type DTOs are re-exported; the browser speaks the wire
+protocol directly, and the proxy treats request/response bodies as
+opaque byte streams.
+
+## Key invariants
+
+- **Daemon untouched.** `dispatch-web` does not require any change to
+  `dispatcher`; it consumes the existing HTTP+SSE surface. If
+  proxying needs the daemon to do something differently, that is a
+  signal to revisit the design, not to grow daemon-side compatibility
+  shims.
+- **No privileged actions in v0.** The dashboard is read-only. PASETO
+  bearer tokens are not held in the browser. Operator actions (submit,
+  cancel, registry refresh) wait for the browser-session story called
+  out as post-MVP in `dispatcher.md`.
+- **Streaming end-to-end.** SSE responses are forwarded byte-stream to
+  byte-stream. The proxy must not buffer a full SSE response (it never
+  ends).
+- **Loopback only in v0.** Default `--listen` is `127.0.0.1:8080`. The
+  off-host story belongs to a future hardening pass, not the scaffold.
+- **Self-contained binary.** The compiled SPA bundle is embedded via
+  `include_bytes!`. The deployed binary needs no static-files
+  directory next to it.
+- **No JS framework runtime.** Vanilla TypeScript + browser-builtin
+  `fetch` / `EventSource`. `esbuild` is the only Node-side tool; it
+  emits one `.js` file. The compiled bundle and source map are
+  committed under `dispatch-web/static/`.
+- **Reproducible SPA build.** `make-spa.sh` (or equivalent) runs
+  `esbuild` with pinned options that produce byte-identical output
+  given the same inputs. Reproducibility-as-CI-gate applies here too
+  once `pkg-build` lands the workspace gate.
+
+## Test requirements
+
+- **Unit:** Config parsing happy path + every documented error shape.
+- **Smoke:** binary builds; `version` prints expected lines;
+  `check-config` accepts a valid config and rejects a malformed one.
+- **Integration:** End-to-end against a stub dispatcher that listens
+  on a tempdir UDS. Exercise: GET / returns the SPA HTML; GET
+  /api/v1/runs returns the stub's response unchanged; GET
+  /api/v1/jobs/{id}/events streams the stub's SSE frames as they
+  arrive (test asserts frames are received incrementally, not in one
+  buffered chunk).
+- **Property:** Header round-trip -- arbitrary header sets on the
+  daemon response reach the browser unchanged.
+- **Concurrency:** Two browser tabs subscribe to the same job's event
+  stream; both receive every frame in order.
+- **Failure isolation:** Dispatcher UDS missing or refusing -> proxy
+  returns 502 with a useful message; the proxy stays alive.
+
+## Acceptance criteria for MVP
+
+- [ ] `serve` brings up the server, binds the TCP listener, proxies
+      to a live dispatcher's UDS.
+- [ ] Static SPA bundle is embedded and served at `/`.
+- [ ] All four dashboard views (runs / run / job / registries) render
+      against a live dispatcher and update on SSE events.
+- [ ] `check-config` covers every documented config error shape.
+- [ ] Integration test against a stub dispatcher in CI.
+- [ ] Reproducible SPA build (byte-identical bundle for the same
+      sources).
+- [ ] Workspace coverage >=90% (per `docs/design/testing.md`).
+
+## Out of scope (v0)
+
+- **Privileged actions.** No submit / cancel / registry-refresh
+  buttons. Requires browser auth, which is post-MVP in `dispatcher.md`.
+- **Browser auth.** No login screen, no cookie session, no token
+  paste box. Read-only dashboard only.
+- **Multi-dispatcher.** Single dispatcher UDS per `dispatch-web`
+  process. Federating views across multiple daemons is a separate
+  design problem.
+- **TLS termination.** Loopback only in v0; if exposed off-host, do
+  it behind a real reverse proxy that handles TLS.
+- **Authenticated views, admin views.** Per the design doc these are
+  third-to-land within `dispatch-web` itself; v0 ships the public
+  dashboard slice only.
+- **JS framework.** Svelte / React / Vue / etc. are explicitly not
+  used. Vanilla TS keeps the dependency surface minimal.
+- **WASM frontend.** Ruled out by the pipeline design doc.
+
+## Phase exits
+
+- **Design -> Scaffolded:** Cargo manifest builds, `version`
+  subcommand prints, a smoke test links the surface, an SPA stub
+  (one HTML file, no TS yet) is served at `/`.
+- **Scaffolded -> Implementing:** `proxy` module forwards
+  `/api/v1/*` to a live dispatcher's UDS and returns the body
+  unchanged. SSE forwarding works end-to-end. SPA grows beyond
+  the stub.
+- **Implementing -> MVP:** All four dashboard views render against
+  a live dispatcher, with live SSE updates. Reproducible SPA build
+  in CI. Integration tests against a stub dispatcher.
+
+## BDFL note
+
+The vanilla-TS + reverse-proxy + read-only-dashboard shape is a
+deliberate choice over Svelte, htmx, WASM frontends, or teaching
+the dispatcher itself to bind TCP. The reasoning, in short:
+
+- Vanilla TS keeps the npm dependency surface to one binary
+  (`esbuild`); compares favorably to any framework on supply-chain
+  grounds and matches the project's "few well-audited deps" posture.
+- Reverse-proxy via a separate binary keeps `dispatcher`'s v0
+  invariant ("Unix socket only") intact and gives browser auth a
+  natural home when it lands later.
+- Read-only first is what the pipeline design doc calls "the single
+  highest leverage UI" and avoids forcing the browser-auth question
+  ahead of the dispatcher spec.
+
+Each choice can be revisited; this section records why the current
+shape is what it is.
