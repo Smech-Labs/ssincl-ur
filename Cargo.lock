@@ -802,6 +802,7 @@ dependencies = [
  "http-body-util",
  "pkg-format",
  "pkg-sign",
+ "pkg-sysroot",
  "pkg-tuf",
  "rusqlite",
  "rusty_paseto",

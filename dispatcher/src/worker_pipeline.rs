@@ -398,6 +398,8 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
+    let sysroot = assemble_sysroot_if_needed(&job_work, recipe, stage_repos)?;
+
     let first_work = job_work.join("build-1");
     std::fs::create_dir_all(&first_work).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", first_work.display()),
@@ -408,7 +410,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: first_work,
             cache_root: cache_root.clone(),
-            sysroot: None,
+            sysroot: sysroot.clone(),
         },
         Some(&privkey),
     )?;
@@ -441,7 +443,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: second_work,
             cache_root,
-            sysroot: None,
+            sysroot: sysroot.clone(),
         },
         Some(&privkey),
     )?;
@@ -498,6 +500,66 @@ fn run_real_pipeline(
 ///   the work_root are expected to differ by their parent dir (the
 ///   pipeline writes into per-run staging trees) and are not part of
 ///   the gate.
+/// Decide whether this build needs a pre-assembled sysroot and, if
+/// so, populate one under `<job_work>/sysroot` from the configured
+/// parent stage repo.
+///
+/// v0 policy: if the recipe declares `build_deps.needed` and a stage
+/// repo named `"stage0"` is configured, assemble the requested
+/// packages from `stage0` into `<job_work>/sysroot` and hand the path
+/// to `autobuilder-core` as `RunConfig.sysroot`. Otherwise return
+/// `None` and the build runs against the host's toolchain (the only
+/// route available pre-stage0, and the route stage0 recipes
+/// themselves take).
+///
+/// Both reproducibility runs share the same sysroot directory --
+/// content extracted from a stage repo's signed manifests is itself
+/// reproducible, and re-extracting per-run would only add noise.
+///
+/// More principled stage-aware selection (look up the recipe's
+/// `stage_min`, pick the stage repo for the previous stage,
+/// etc.) lands when stage2+ does.
+fn assemble_sysroot_if_needed(
+    job_work: &Path,
+    recipe: &autobuilder_deps::RecipeRef,
+    stage_repos: &[StageRepoConfig],
+) -> Result<Option<PathBuf>, Error> {
+    if recipe.build_deps_needed.is_empty() {
+        return Ok(None);
+    }
+    let Some(parent) = stage_repos.iter().find(|s| s.name == "stage0") else {
+        return Ok(None);
+    };
+
+    let sysroot_dir = job_work.join("sysroot");
+    std::fs::create_dir_all(&sysroot_dir).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", sysroot_dir.display()),
+    })?;
+    let install: Vec<String> = recipe
+        .build_deps_needed
+        .iter()
+        .map(|n| n.as_str().to_string())
+        .collect();
+    let req = pkg_sysroot::AssembleRequest {
+        stage_repo: &parent.root,
+        install: &install,
+        sysroot: &sysroot_dir,
+    };
+    let summary = pkg_sysroot::assemble(&req).map_err(|e| Error::Publish {
+        message: format!(
+            "sysroot assembly from stage repo '{}' failed: {e}",
+            parent.name
+        ),
+    })?;
+    eprintln!(
+        "worker: assembled sysroot {} packages, {} bytes -> {}",
+        summary.installed.len(),
+        summary.bytes_extracted,
+        sysroot_dir.display()
+    );
+    Ok(Some(sysroot_dir))
+}
+
 /// - Warning lists are not compared. Warnings are advisory.
 fn assert_reproducible(
     first: &autobuilder_core::BuildResult,
