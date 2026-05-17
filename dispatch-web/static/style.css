@@ -1,0 +1,157 @@
+/* dispatch-web SPA stylesheet. One file. */
+
+:root {
+  --fg: #1a1a1a;
+  --fg-mute: #666;
+  --bg: #fafafa;
+  --bg-panel: #fff;
+  --border: #e1e1e1;
+  --link: #0b5fff;
+  --ok: #0a7d2c;
+  --fail: #b00020;
+  --running: #b8860b;
+  --pending: #888;
+  --cancelled: #888;
+  --skipped: #888;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+header {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  padding: 0.6em 1em;
+}
+header .brand { margin: 0; font-size: 1.1em; font-family: var(--mono); }
+
+nav {
+  padding: 0.5em 1em;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-family: var(--mono);
+}
+nav a { color: var(--link); text-decoration: none; margin-right: 0.4em; }
+nav a:hover { text-decoration: underline; }
+
+main { padding: 1em; max-width: 90em; margin: 0 auto; }
+
+h1 { font-size: 1.2em; margin: 0 0 0.6em; font-family: var(--mono); }
+h2 { font-size: 1.0em; margin: 0.8em 0 0.4em; font-family: var(--mono); }
+
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.loading { color: var(--fg-mute); font-style: italic; }
+.empty { color: var(--fg-mute); font-style: italic; }
+.err {
+  color: var(--fail);
+  border: 1px solid var(--fail);
+  background: #fff5f5;
+  padding: 0.6em 0.8em;
+  border-radius: 4px;
+  font-family: var(--mono);
+}
+
+/* Tables */
+table { border-collapse: collapse; width: 100%; background: var(--bg-panel); }
+th, td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.4em 0.6em;
+  text-align: left;
+  vertical-align: top;
+  font-family: var(--mono);
+}
+th { background: #f1f1f1; font-weight: 600; }
+tr:hover td { background: #f8f8f8; }
+
+table.runs td:first-child, table.runs th:first-child {
+  font-family: var(--mono);
+}
+
+table.meta { width: auto; }
+table.meta th {
+  background: transparent;
+  text-align: right;
+  color: var(--fg-mute);
+  padding-right: 1em;
+  border-bottom: none;
+}
+table.meta td { border-bottom: none; }
+
+/* Run-detail layer grid */
+.layers { display: flex; flex-direction: column; gap: 0.8em; }
+.layer {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.6em 0.8em;
+}
+.layer h2 { margin-top: 0; }
+ul.jobs { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.4em; }
+ul.jobs li.job {
+  padding: 0.2em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #fff;
+  font-family: var(--mono);
+  font-size: 0.95em;
+}
+.job .state { color: var(--fg-mute); margin-left: 0.3em; }
+.job .dur { color: var(--fg-mute); }
+
+/* State colouring */
+.s-succeeded { color: var(--ok); }
+.s-failed    { color: var(--fail); }
+.s-running   { color: var(--running); }
+.s-pending   { color: var(--pending); }
+.s-cancelled { color: var(--cancelled); }
+.s-skipped   { color: var(--skipped); }
+
+li.job.s-failed    { border-color: var(--fail); }
+li.job.s-running   { border-color: var(--running); }
+li.job.s-succeeded { border-color: var(--ok); }
+
+/* Job-detail panes */
+.job-meta { margin-bottom: 0.8em; }
+.events-pane, .log-pane {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.6em 0.8em;
+  margin-bottom: 0.8em;
+}
+ul.events { list-style: none; padding: 0; margin: 0; font-family: var(--mono); font-size: 0.95em; }
+ul.events li.ev {
+  padding: 0.15em 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+ul.events li.ev .ts { color: var(--fg-mute); margin-right: 0.5em; }
+ul.events li.ev-reproduce-fail { color: var(--fail); font-weight: 600; }
+ul.events li.ev-state-change { color: var(--running); }
+ul.events li.ev-err { color: var(--fail); font-style: italic; }
+
+pre.log {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: #fcfcfc;
+  border: 1px solid var(--border);
+  margin: 0;
+  padding: 0.5em;
+  max-height: 28em;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.log-stderr { color: var(--fail); }
+.log-stdout { color: var(--fg); }
+
+.sha { color: var(--fg-mute); }

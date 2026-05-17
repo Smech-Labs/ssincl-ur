@@ -57,19 +57,30 @@ fn router(config: Arc<Config>) -> Router {
     };
     Router::new()
         .route("/", get(serve_index))
+        .route("/bundle.js", get(serve_bundle_js))
+        .route("/style.css", get(serve_style_css))
         .route("/api/v1/{*rest}", any(proxy::handler))
         .with_state(target)
         .fallback(get(not_found))
 }
 
 async fn serve_index() -> Response {
+    static_asset(assets::INDEX_HTML, assets::INDEX_HTML_CONTENT_TYPE)
+}
+
+async fn serve_bundle_js() -> Response {
+    static_asset(assets::BUNDLE_JS, assets::BUNDLE_JS_CONTENT_TYPE)
+}
+
+async fn serve_style_css() -> Response {
+    static_asset(assets::STYLE_CSS, assets::STYLE_CSS_CONTENT_TYPE)
+}
+
+fn static_asset(bytes: &'static [u8], content_type: &'static str) -> Response {
     (
         StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(assets::INDEX_HTML_CONTENT_TYPE),
-        )],
-        assets::INDEX_HTML,
+        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+        bytes,
     )
         .into_response()
 }

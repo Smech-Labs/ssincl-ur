@@ -1,0 +1,524 @@
+// dispatch-web SPA -- hand-rolled, no toolchain.
+//
+// One file. Four views: runs / run / job / registries. Hash-based
+// router so the proxy never sees client routes. All HTTP goes
+// through fetch + EventSource against same-origin /api/v1/*; the
+// reverse-proxy in src/proxy.rs forwards to the dispatcher's UDS.
+//
+// Wire shapes mirror urlinux's autobuilder-api crate (types.rs).
+// Hand-reviewed; if drift gets painful, generate from the
+// dispatcher's OpenAPI later -- see docs/components/dispatch-web.md.
+
+(() => {
+  "use strict";
+
+  // -- Tiny DOM helpers ----------------------------------------------
+
+  // h("tag", {attr:val, onclick:fn}, child, child, ...)
+  // children may be Node, string, number, false/null/undefined (skipped),
+  // or an array (flattened).
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === "class") el.className = v;
+        else if (k.startsWith("on") && typeof v === "function") {
+          el.addEventListener(k.slice(2), v);
+        } else if (k === "html") {
+          el.innerHTML = v;
+        } else {
+          el.setAttribute(k, v);
+        }
+      }
+    }
+    appendChildren(el, children);
+    return el;
+  }
+  function appendChildren(el, list) {
+    for (const c of list) {
+      if (c == null || c === false) continue;
+      if (Array.isArray(c)) appendChildren(el, c);
+      else if (c instanceof Node) el.appendChild(c);
+      else el.appendChild(document.createTextNode(String(c)));
+    }
+  }
+  function clear(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  // -- API helpers ---------------------------------------------------
+
+  async function api(path) {
+    const r = await fetch(path, { headers: { Accept: "application/json" } });
+    if (!r.ok) {
+      const body = await r.text().catch(() => "");
+      throw new Error(`${r.status} ${r.statusText}: ${body || path}`);
+    }
+    return r.json();
+  }
+
+  // Open an SSE stream. Returns the EventSource so the caller can close it.
+  function sse(path, onJson, onError) {
+    const es = new EventSource(path);
+    es.onmessage = (ev) => {
+      try {
+        onJson(JSON.parse(ev.data));
+      } catch (e) {
+        // Non-JSON data frame -- pass through raw.
+        onJson(ev.data);
+      }
+    };
+    if (onError) es.onerror = onError;
+    return es;
+  }
+
+  // -- Formatting ----------------------------------------------------
+
+  function fmtDuration(s) {
+    if (s == null) return "--";
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m${s % 60}s`;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `${h}h${m}m`;
+  }
+  function fmtAgo(iso) {
+    if (!iso) return "--";
+    const then = Date.parse(iso);
+    if (isNaN(then)) return iso;
+    const ds = Math.floor((Date.now() - then) / 1000);
+    if (ds < 60) return `${ds}s ago`;
+    if (ds < 3600) return `${Math.floor(ds / 60)}m ago`;
+    if (ds < 86400) return `${Math.floor(ds / 3600)}h ago`;
+    return `${Math.floor(ds / 86400)}d ago`;
+  }
+  function stateClass(s) {
+    return `s-${s}`;
+  }
+
+  // -- View: error / loading -----------------------------------------
+
+  function renderError(e) {
+    return h("div", { class: "err" }, `error: ${e.message || e}`);
+  }
+  function renderLoading() {
+    return h("div", { class: "loading" }, "loading...");
+  }
+
+  // -- View: runs list -----------------------------------------------
+
+  async function viewRunsList() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Runs"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const jobs = await api("/api/v1/jobs");
+      const runs = groupRuns(jobs);
+      clear(slot);
+      slot.appendChild(renderRunsTable(runs));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function groupRuns(jobs) {
+    const byRun = new Map();
+    for (const j of jobs) {
+      const r = byRun.get(j.run_id) || {
+        run_id: j.run_id,
+        jobs: [],
+        states: { pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0 },
+        started_at: null,
+        registry: null,
+      };
+      r.jobs.push(j);
+      if (r.states[j.state] != null) r.states[j.state]++;
+      if (j.started_at && (!r.started_at || j.started_at < r.started_at)) {
+        r.started_at = j.started_at;
+      }
+      byRun.set(j.run_id, r);
+    }
+    const runs = Array.from(byRun.values());
+    runs.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    return runs;
+  }
+
+  function renderRunsTable(runs) {
+    if (runs.length === 0) {
+      return h("p", { class: "empty" }, "no runs yet");
+    }
+    return h(
+      "table",
+      { class: "runs" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "run"),
+          h("th", null, "started"),
+          h("th", null, "jobs"),
+          h("th", null, "ok"),
+          h("th", null, "fail"),
+          h("th", null, "running"),
+          h("th", null, "pending"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        runs.map((r) =>
+          h(
+            "tr",
+            null,
+            h(
+              "td",
+              null,
+              h("a", { href: `#/runs/${r.run_id}` }, r.run_id),
+            ),
+            h("td", null, fmtAgo(r.started_at)),
+            h("td", null, String(r.jobs.length)),
+            h("td", { class: stateClass("succeeded") }, String(r.states.succeeded)),
+            h("td", { class: stateClass("failed") }, String(r.states.failed)),
+            h("td", { class: stateClass("running") }, String(r.states.running)),
+            h("td", null, String(r.states.pending)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // -- View: run detail (per-layer grid of jobs) ---------------------
+
+  async function viewRunDetail(runId) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/" }, "runs"),
+        " / ",
+        runId,
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const jobs = await api(`/api/v1/jobs?run_id=${encodeURIComponent(runId)}`);
+      clear(slot);
+      slot.appendChild(renderLayerGrid(jobs));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderLayerGrid(jobs) {
+    if (jobs.length === 0) {
+      return h("p", { class: "empty" }, "no jobs in this run");
+    }
+    const layers = new Map();
+    for (const j of jobs) {
+      const k = j.layer;
+      if (!layers.has(k)) layers.set(k, []);
+      layers.get(k).push(j);
+    }
+    const keys = Array.from(layers.keys()).sort((a, b) => a - b);
+    return h(
+      "div",
+      { class: "layers" },
+      keys.map((k) => {
+        const items = layers.get(k);
+        items.sort((a, b) => a.recipe.localeCompare(b.recipe));
+        return h(
+          "div",
+          { class: "layer" },
+          h("h2", null, `layer ${k}`),
+          h(
+            "ul",
+            { class: "jobs" },
+            items.map((j) =>
+              h(
+                "li",
+                { class: `job ${stateClass(j.state)}` },
+                h("a", { href: `#/jobs/${j.id}` }, j.recipe),
+                " ",
+                h("span", { class: "state" }, j.state),
+                j.duration_s != null && [" ", h("span", { class: "dur" }, fmtDuration(j.duration_s))],
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  // -- View: job detail (live events + log) --------------------------
+
+  // Track open SSE handles so navigation closes them.
+  let openStreams = [];
+  function closeStreams() {
+    for (const es of openStreams) {
+      try {
+        es.close();
+      } catch (_) {
+        // ignore
+      }
+    }
+    openStreams = [];
+  }
+
+  async function viewJobDetail(jobId) {
+    closeStreams();
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/" }, "runs"),
+        " / job ",
+        jobId,
+      ),
+    );
+    const metaSlot = h("div", { class: "job-meta" });
+    const eventsSlot = h("div", { class: "events-pane" }, h("h2", null, "events"));
+    const eventsList = h("ul", { class: "events" });
+    eventsSlot.appendChild(eventsList);
+    const logSlot = h("div", { class: "log-pane" }, h("h2", null, "log"));
+    const logBox = h("pre", { class: "log" });
+    logSlot.appendChild(logBox);
+    root.appendChild(metaSlot);
+    root.appendChild(eventsSlot);
+    root.appendChild(logSlot);
+
+    try {
+      const job = await api(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      metaSlot.appendChild(renderJobMeta(job));
+    } catch (e) {
+      metaSlot.appendChild(renderError(e));
+      return root;
+    }
+
+    // Subscribe to events SSE (replay + live tail).
+    const evES = sse(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/events`,
+      (ev) => eventsList.appendChild(renderEvent(ev)),
+      (_e) => {
+        eventsList.appendChild(
+          h("li", { class: "ev-err" }, "[events stream closed]"),
+        );
+      },
+    );
+    openStreams.push(evES);
+
+    // Subscribe to log SSE; explicitly opt in to live tail.
+    const logES = sse(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/log?live=true`,
+      (line) => {
+        // LogEvent shape: { ts, stream, line }
+        if (line && typeof line === "object") {
+          logBox.appendChild(renderLogLine(line));
+        } else {
+          logBox.appendChild(document.createTextNode(String(line) + "\n"));
+        }
+        // Pin scroll to bottom if we're already near it.
+        if (logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 60) {
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+      },
+      (_e) => {
+        logBox.appendChild(
+          document.createTextNode("\n[log stream closed]\n"),
+        );
+      },
+    );
+    openStreams.push(logES);
+
+    return root;
+  }
+
+  function renderJobMeta(j) {
+    return h(
+      "table",
+      { class: "meta" },
+      h("tbody", null,
+        metaRow("recipe", j.recipe),
+        metaRow("run", h("a", { href: `#/runs/${j.run_id}` }, j.run_id)),
+        metaRow("layer", String(j.layer)),
+        metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
+        metaRow("started", j.started_at || "--"),
+        metaRow("finished", j.finished_at || "--"),
+        metaRow("duration", fmtDuration(j.duration_s)),
+      ),
+    );
+  }
+  function metaRow(k, v) {
+    return h("tr", null, h("th", null, k), h("td", null, v));
+  }
+
+  function renderEvent(ev) {
+    const ts = ev.ts || "";
+    let body;
+    switch (ev.kind) {
+      case "state-change":
+        body = `${ev.from} -> ${ev.to}`;
+        break;
+      case "phase-start":
+        body = `phase start: ${ev.phase}`;
+        break;
+      case "phase-end":
+        body = `phase end: ${ev.phase} (${fmtDuration(ev.duration_s)})`;
+        break;
+      case "artifact-published":
+        body = `published ${ev.artifact?.name || "?"} ${ev.artifact?.version || ""}-${ev.artifact?.release || ""}.${ev.artifact?.arch || ""}`;
+        break;
+      case "reproduce-fail":
+        body = `reproducibility FAIL: ${ev.file} (${ev.sha_a} vs ${ev.sha_b})`;
+        break;
+      case "diagnostic":
+        body = `diagnostic: ${ev.message}`;
+        break;
+      default:
+        body = JSON.stringify(ev);
+    }
+    return h(
+      "li",
+      { class: `ev ev-${ev.kind || "unknown"}` },
+      h("span", { class: "ts" }, ts),
+      " ",
+      h("span", { class: "body" }, body),
+    );
+  }
+
+  function renderLogLine(l) {
+    const span = h(
+      "span",
+      { class: `log-${l.stream || "stdout"}` },
+      `${l.ts || ""} ${l.line || ""}\n`,
+    );
+    return span;
+  }
+
+  // -- View: registries ----------------------------------------------
+
+  async function viewRegistries() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Registries"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const regs = await api("/api/v1/registries");
+      clear(slot);
+      slot.appendChild(renderRegistries(regs));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderRegistries(regs) {
+    if (!regs || regs.length === 0) {
+      return h("p", { class: "empty" }, "no registries configured");
+    }
+    return h(
+      "table",
+      { class: "registries" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "name"),
+          h("th", null, "stage repo"),
+          h("th", null, "recipes"),
+          h("th", null, "git sha"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        regs.map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", null, r.name),
+            h("td", null, r.stage_repo),
+            h("td", null, String(r.recipes_total)),
+            h("td", { class: "sha" }, (r.git_sha || "--").slice(0, 12)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // -- Router --------------------------------------------------------
+
+  async function route() {
+    closeStreams();
+    const main = document.getElementById("main");
+    if (!main) return;
+    clear(main);
+    main.appendChild(renderLoading());
+
+    const hash = window.location.hash.replace(/^#\/?/, "");
+    const parts = hash.split("/").filter(Boolean);
+    let view;
+    try {
+      if (parts.length === 0 || parts[0] === "runs") {
+        if (parts.length <= 1) view = await viewRunsList();
+        else view = await viewRunDetail(parts[1]);
+      } else if (parts[0] === "jobs" && parts[1]) {
+        view = await viewJobDetail(parts[1]);
+      } else if (parts[0] === "registries") {
+        view = await viewRegistries();
+      } else {
+        view = h(
+          "section",
+          null,
+          h("h1", null, "Not found"),
+          h("p", null, `no view for #/${hash}`),
+        );
+      }
+    } catch (e) {
+      view = renderError(e);
+    }
+    clear(main);
+    main.appendChild(view);
+  }
+
+  function buildNav() {
+    return h(
+      "nav",
+      null,
+      h("a", { href: "#/" }, "runs"),
+      " | ",
+      h("a", { href: "#/registries" }, "registries"),
+    );
+  }
+
+  function init() {
+    const main = document.getElementById("main");
+    if (main && main.parentNode) {
+      main.parentNode.insertBefore(buildNav(), main);
+    }
+    window.addEventListener("hashchange", route);
+    route();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

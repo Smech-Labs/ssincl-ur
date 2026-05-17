@@ -92,8 +92,7 @@ fn check_config_rejects_missing_file() {
 }
 
 #[test]
-fn serve_returns_stub_index_html_at_root() {
-    // Bind to an ephemeral port so we don't collide with anything.
+fn serve_returns_index_html_at_root_with_bundle_and_style_links() {
     let port = ephemeral_port();
     let listen = format!("127.0.0.1:{port}");
     let mut child = Command::new(bin())
@@ -103,7 +102,6 @@ fn serve_returns_stub_index_html_at_root() {
         .spawn()
         .expect("spawn dispatch-web serve");
 
-    // Poll briefly for the listener.
     let body = match wait_for_get(&listen, "/", Duration::from_secs(5)) {
         Ok(b) => b,
         Err(e) => {
@@ -115,13 +113,55 @@ fn serve_returns_stub_index_html_at_root() {
     let _ = child.kill();
     let _ = child.wait();
 
+    // Shell links the SPA + stylesheet by path; the actual SPA is
+    // served as a separate request.
+    assert!(body.contains("dispatch-web"), "body = {body:?}");
+    assert!(body.contains("/bundle.js"), "body = {body:?}");
+    assert!(body.contains("/style.css"), "body = {body:?}");
+}
+
+#[test]
+fn serve_returns_bundle_js() {
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn dispatch-web serve");
+
+    let result = wait_for_get_full(&listen, "/bundle.js", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let (head, body) = result.expect("GET /bundle.js");
     assert!(
-        body.contains("dispatch-web"),
-        "body did not contain marker: {body:?}"
+        head.to_ascii_lowercase().contains("content-type: application/javascript"),
+        "headers = {head}"
     );
+    assert!(body.contains("dispatch-web SPA"), "bundle body marker missing");
+}
+
+#[test]
+fn serve_returns_style_css() {
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn dispatch-web serve");
+
+    let result = wait_for_get_full(&listen, "/style.css", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let (head, _body) = result.expect("GET /style.css");
     assert!(
-        body.contains("scaffold"),
-        "body did not contain marker: {body:?}"
+        head.to_ascii_lowercase().contains("content-type: text/css"),
+        "headers = {head}"
     );
 }
 
@@ -162,11 +202,19 @@ fn ephemeral_port() -> u16 {
 }
 
 fn wait_for_get(addr: &str, path: &str, deadline: Duration) -> Result<String, String> {
+    wait_for_get_full(addr, path, deadline).map(|(_, body)| body)
+}
+
+fn wait_for_get_full(
+    addr: &str,
+    path: &str,
+    deadline: Duration,
+) -> Result<(String, String), String> {
     let start = std::time::Instant::now();
     let mut last_err = String::new();
     while start.elapsed() < deadline {
-        match try_get(addr, path) {
-            Ok((_, body)) => return Ok(body),
+        match try_get_full(addr, path) {
+            Ok((_status, head, body)) => return Ok((head, body)),
             Err(e) => last_err = e,
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -188,6 +236,11 @@ fn wait_for_status(addr: &str, path: &str, deadline: Duration) -> Result<u16, St
 }
 
 fn try_get(addr: &str, path: &str) -> Result<(u16, String), String> {
+    let (status, _head, body) = try_get_full(addr, path)?;
+    Ok((status, body))
+}
+
+fn try_get_full(addr: &str, path: &str) -> Result<(u16, String, String), String> {
     let mut s = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
     let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -198,11 +251,10 @@ fn try_get(addr: &str, path: &str) -> Result<(u16, String), String> {
     let text = String::from_utf8_lossy(&buf).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").ok_or("no header/body split")?;
     let first_line = head.lines().next().ok_or("empty response")?;
-    // HTTP/1.1 <CODE> <REASON>
     let status: u16 = first_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| format!("bad status line: {first_line:?}"))?;
-    Ok((status, body.to_string()))
+    Ok((status, head.to_string(), body.to_string()))
 }

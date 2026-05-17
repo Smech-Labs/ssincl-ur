@@ -1,50 +1,57 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 40
+progress_pct = 70
 last_invocation_works = true
 last_updated = "2026-05-17"
 notes = """
-2026-05-17 (second turn): UDS reverse proxy wired up.
+2026-05-17 (third turn): dashboard SPA landed.
 
-`/api/v1/{*rest}` no longer returns 501. The new `proxy` module
-opens a fresh hyper http1 client connection over a tokio
-UnixStream for each request, forwards method + path + query +
-headers + body to the dispatcher, and streams the response
-end-to-end. The response body is wrapped as `Body::new(incoming)`
-so axum hands raw `hyper::body::Incoming` chunks straight back to
-the TCP socket without an intermediate buffer -- SSE frames reach
-the browser as they arrive.
+Hand-rolled plain JS (no toolchain, no npm, no TypeScript) under
+static/bundle.js (~500 lines), plus static/style.css and a real
+static/index.html shell. All three embedded via include_bytes!.
+Server routes:
 
-Failure isolation: dispatcher UDS missing or refusing returns
-502 with a plain-text body naming the failed step (connect /
-handshake / send). The proxy itself stays alive.
+  GET /            -> index.html
+  GET /bundle.js   -> bundle.js (application/javascript)
+  GET /style.css   -> style.css (text/css)
+  ANY /api/v1/*    -> proxy to dispatcher UDS (unchanged)
 
-Integration coverage in `tests/proxy.rs` (4 tests, all green):
-  - GET request line + path + query + headers round-trip
-    against a stub UDS dispatcher.
-  - POST with body round-trips.
-  - 502 when the dispatcher socket is missing; proxy still
-    serves / afterwards.
-  - SSE-style chunked drip: stub emits 3 frames 300ms apart,
-    client observes them arrive incrementally (asserts at least
-    150ms between successive arrivals, well above network
-    jitter, well below the wait-for-full-body alternative).
+Hash-based router. Four views:
 
-Smoke test that previously asserted 501 now asserts 502 -- the
-behaviour change reflects the wire-up.
+  #/             runs list (groups /api/v1/jobs by run_id)
+  #/runs/:id     run detail with per-layer status grid
+  #/jobs/:id     job detail with live event SSE + live log tail
+  #/registries   registries list
 
-Hop-by-hop header handling and Host: rewrite are intentionally
-unhandled in v0. Both relevant only off-loopback; the v0 invariant
-is loopback-only. Revisit when the off-host story starts.
+The SPA uses fetch + EventSource against same-origin /api/v1/*; the
+existing reverse proxy carries them to the dispatcher's UDS.
 
-Next steps:
-  - SPA build: the read-only dashboard views (runs / run / job /
-    registries) under spa/, plus the esbuild step that writes
-    static/bundle.js. Today static/index.html is still the
-    scaffold-phase stub.
-  - Per-request connection is unpooled. Cheap over loopback UDS,
-    but pool the next time it matters.
+Wire shapes hand-mirrored from autobuilder-api::types and
+::events. If drift becomes painful, generate from OpenAPI later
+(post-MVP, per spec).
+
+Three new smoke tests assert /, /bundle.js, /style.css are served
+with the right content-types (10 smoke tests + 4 proxy + 5 unit =
+19 total, all green).
+
+KNOWN ISSUE: the dispatcher's read endpoints require a Viewer-
+role PASETO token (require_role in dispatcher/src/api.rs). The
+SPA therefore cannot talk to a real dispatcher today; against a
+real daemon every fetch returns 401. The SPA renders correctly
+against the stub dispatcher in tests/proxy.rs (no auth there).
+Two reasonable next steps, neither in scope this turn:
+  - dispatch-web injects a Viewer token from its own config
+    (out-bound `Authorization: Bearer ...` on proxied requests).
+  - dispatcher grows an unauthenticated-read mode.
+First is in-lane; second crosses into dispatcher and needs
+maintainer approval.
+
+Next steps (other than auth-bridge):
+  - Reproducibility CI for the SPA (byte-identical includes of
+    bundle.js / style.css across rebuilds -- trivially true since
+    files are committed).
+  - Per-request UDS connection is still unpooled.
 """
 
 [blockers]
