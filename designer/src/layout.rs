@@ -1,0 +1,115 @@
+//! `data/designer/` directory layout.
+//!
+//! Tracked subtrees are intent (closures, proposals, curated rules);
+//! untracked subtrees are iteration (candidates, journal, logs).
+//! See `docs/components/designer.md` for the full table.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::Error;
+
+/// All paths designer reads/writes, anchored at `data/designer/`.
+#[derive(Debug, Clone)]
+pub struct DataDirs {
+    /// `data/designer/`
+    pub root: PathBuf,
+    /// `data/designer/config.toml`
+    pub config_path: PathBuf,
+    /// `data/designer/closures/`
+    pub closures: PathBuf,
+    /// `data/designer/proposals/`
+    pub proposals: PathBuf,
+    /// `data/designer/knowledge/curated/`
+    pub knowledge_curated: PathBuf,
+    /// `data/designer/knowledge/candidate/`
+    pub knowledge_candidate: PathBuf,
+    /// `data/designer/candidates/`
+    pub candidates: PathBuf,
+    /// `data/designer/work/`
+    pub work: PathBuf,
+    /// `data/designer/logs/`
+    pub logs: PathBuf,
+    /// `data/designer/journal.sqlite`
+    pub journal_path: PathBuf,
+}
+
+impl DataDirs {
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        Self {
+            config_path: root.join("config.toml"),
+            closures: root.join("closures"),
+            proposals: root.join("proposals"),
+            knowledge_curated: root.join("knowledge/curated"),
+            knowledge_candidate: root.join("knowledge/candidate"),
+            candidates: root.join("candidates"),
+            work: root.join("work"),
+            logs: root.join("logs"),
+            journal_path: root.join("journal.sqlite"),
+            root,
+        }
+    }
+
+    /// All subdirectories that must exist after `init`. The journal
+    /// file is created separately by `Journal::open_or_init`.
+    pub fn required_dirs(&self) -> [&Path; 7] {
+        [
+            &self.closures,
+            &self.proposals,
+            &self.knowledge_curated,
+            &self.knowledge_candidate,
+            &self.candidates,
+            &self.work,
+            &self.logs,
+        ]
+    }
+}
+
+/// Create every subdirectory in [`DataDirs::required_dirs`].
+///
+/// Idempotent: rerunning over a populated tree is a no-op. Does
+/// not touch the journal or config file -- callers handle those
+/// explicitly so the init flow can be split into "is this dir
+/// already initialized?" + "go ahead and lay it out".
+pub fn init_data_dir(dirs: &DataDirs) -> Result<(), Error> {
+    for d in dirs.required_dirs() {
+        std::fs::create_dir_all(d)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn paths_anchor_at_root() {
+        let dirs = DataDirs::at("/tmp/designer-x");
+        assert_eq!(dirs.root, Path::new("/tmp/designer-x"));
+        assert_eq!(dirs.closures, Path::new("/tmp/designer-x/closures"));
+        assert_eq!(dirs.knowledge_curated, Path::new("/tmp/designer-x/knowledge/curated"));
+        assert_eq!(dirs.journal_path, Path::new("/tmp/designer-x/journal.sqlite"));
+    }
+
+    #[test]
+    fn init_creates_every_subdir() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        init_data_dir(&dirs).unwrap();
+        for d in dirs.required_dirs() {
+            assert!(d.is_dir(), "missing {:?}", d);
+        }
+    }
+
+    #[test]
+    fn init_is_idempotent() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        init_data_dir(&dirs).unwrap();
+        init_data_dir(&dirs).unwrap();
+        for d in dirs.required_dirs() {
+            assert!(d.is_dir(), "missing {:?}", d);
+        }
+    }
+}

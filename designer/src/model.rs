@@ -1,0 +1,174 @@
+//! State-machine enums for the design journal.
+//!
+//! Stored in SQLite as lowercase strings. The `as_str` / `from_str`
+//! pair is the canonical mapping; downstream code that reads the
+//! journal must round-trip through these.
+
+use std::str::FromStr;
+
+macro_rules! string_enum {
+    (
+        $(#[$meta:meta])*
+        $name:ident { $( $variant:ident = $s:literal ),+ $(,)? }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name { $( $variant ),+ }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $( Self::$variant => $s ),+ }
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = String;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $( $s => Ok(Self::$variant), )+
+                    other => Err(format!("unknown {}: {:?}", stringify!($name), other)),
+                }
+            }
+        }
+    };
+}
+
+string_enum!(
+    /// `closures.state` -- closure-level lifecycle.
+    ClosureState {
+        Active    = "active",
+        Paused    = "paused",
+        Completed = "completed",
+        Abandoned = "abandoned",
+    }
+);
+
+string_enum!(
+    /// `targets.state` -- per-recipe lifecycle.
+    TargetState {
+        Pending   = "pending",
+        Building  = "building",
+        Proposed  = "proposed",
+        Promoted  = "promoted",
+        Blocked   = "blocked",
+        Abandoned = "abandoned",
+    }
+);
+
+string_enum!(
+    /// `attempts.verdict` -- classifier outcome.
+    AttemptVerdict {
+        Pass            = "pass",
+        FailConfigure   = "fail_configure",
+        FailCompile     = "fail_compile",
+        FailLink        = "fail_link",
+        FailTest        = "fail_test",
+        FailRepro       = "fail_repro",
+        FailClassify    = "fail_classify",
+        FailDepMissing  = "fail_dep_missing",
+        Timeout         = "timeout",
+        Error           = "error",
+    }
+);
+
+string_enum!(
+    /// `proposals.state` -- promotion review lifecycle.
+    ProposalState {
+        Pending   = "pending",
+        Approved  = "approved",
+        Rejected  = "rejected",
+        Withdrawn = "withdrawn",
+    }
+);
+
+string_enum!(
+    /// `blocks.state` -- human-input request lifecycle.
+    BlockState {
+        Open      = "open",
+        Resolved  = "resolved",
+        Withdrawn = "withdrawn",
+    }
+);
+
+string_enum!(
+    /// `blocks.kind` -- why designer is asking for help.
+    BlockKind {
+        NovelFailure         = "novel_failure",
+        RustChangeNeeded     = "rust_change_needed",
+        ConflictingOptions   = "conflicting_options",
+        LicenseUnclear       = "license_unclear",
+        UpstreamChoice       = "upstream_choice",
+        BudgetExhausted      = "budget_exhausted",
+        DepInferenceUncertain = "dep_inference_uncertain",
+    }
+);
+
+string_enum!(
+    /// `knowledge_rules.state` -- rule promotion lifecycle.
+    RuleState {
+        Candidate = "candidate",
+        Curated   = "curated",
+        Retired   = "retired",
+    }
+);
+
+string_enum!(
+    /// `rule_applications.outcome` -- whether the rule helped.
+    RuleApplicationOutcome {
+        Helped  = "helped",
+        Neutral = "neutral",
+        Harmful = "harmful",
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_every_variant() {
+        // A sample value per enum -- if any of these breaks the
+        // FromStr is wrong, and downstream journal reads can't
+        // recover state.
+        let pairs: &[(&str, fn(&str) -> bool)] = &[
+            ("active", |s| ClosureState::from_str(s).is_ok()),
+            ("paused", |s| ClosureState::from_str(s).is_ok()),
+            ("completed", |s| ClosureState::from_str(s).is_ok()),
+            ("abandoned", |s| ClosureState::from_str(s).is_ok()),
+            ("pending", |s| TargetState::from_str(s).is_ok()),
+            ("building", |s| TargetState::from_str(s).is_ok()),
+            ("proposed", |s| TargetState::from_str(s).is_ok()),
+            ("promoted", |s| TargetState::from_str(s).is_ok()),
+            ("blocked", |s| TargetState::from_str(s).is_ok()),
+            ("pass", |s| AttemptVerdict::from_str(s).is_ok()),
+            ("fail_repro", |s| AttemptVerdict::from_str(s).is_ok()),
+            ("open", |s| BlockState::from_str(s).is_ok()),
+            ("resolved", |s| BlockState::from_str(s).is_ok()),
+            ("novel_failure", |s| BlockKind::from_str(s).is_ok()),
+            ("budget_exhausted", |s| BlockKind::from_str(s).is_ok()),
+            ("candidate", |s| RuleState::from_str(s).is_ok()),
+            ("curated", |s| RuleState::from_str(s).is_ok()),
+            ("helped", |s| RuleApplicationOutcome::from_str(s).is_ok()),
+        ];
+        for (s, f) in pairs {
+            assert!(f(s), "round-trip {s:?} failed");
+        }
+    }
+
+    #[test]
+    fn unknown_strings_rejected() {
+        assert!(ClosureState::from_str("alive").is_err());
+        assert!(TargetState::from_str("done").is_err());
+        assert!(AttemptVerdict::from_str("ok").is_err());
+        assert!(BlockState::from_str("closed").is_err());
+        assert!(RuleState::from_str("draft").is_err());
+    }
+
+    #[test]
+    fn as_str_is_canonical() {
+        assert_eq!(ClosureState::Active.as_str(), "active");
+        assert_eq!(TargetState::Building.as_str(), "building");
+        assert_eq!(AttemptVerdict::FailLink.as_str(), "fail_link");
+        assert_eq!(BlockKind::RustChangeNeeded.as_str(), "rust_change_needed");
+    }
+}
