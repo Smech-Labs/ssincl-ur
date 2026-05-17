@@ -145,6 +145,40 @@ Phase exit (scaffolded -> implementing) requires:
   - Coverage >=90%.
 Phase exit (implementing -> mvp): full coverage of the v1 API
 endpoints + property tests over argv parsing.
+
+Future subcommands (post-MVP, not yet scoped to a phase):
+
+  - `shell JOB_ID` (workspace mode). Open a plain shell at the
+    build's preserved workspace under
+    $STATE/work/<job-id>/build-1/ so an operator can ls, cat
+    config.log, grep for errors. No sandbox re-entry; just
+    cd + exec $SHELL. Requires:
+      * dispatcher to persist a per-job manifest with the
+        workspace path (job_id alone is enough today, but
+        the layout should be a documented contract, not a
+        derived path);
+      * daemon endpoint GET /api/v1/jobs/{id}/workspace;
+      * workspace GC policy decision (today $STATE/work/
+        grows unbounded -- fine for dev, needs a retention
+        knob before MVP).
+
+  - `shell JOB_ID --sandboxed` (sandbox re-entry mode). Spawn
+    /bin/sh inside the same userns + landlock + seccomp
+    envelope the build ran under, with the workspace as cwd.
+    Useful for "rerun ./configure with different flags under
+    the real restrictions". Substantially more work; requires:
+      * pkg-sandbox to grow an interactive TTY mode (today
+        stdin is /dev/null and stdout/stderr go through pipe
+        drainers; no terminal control, no signals);
+      * SandboxSpec serialized at build time, replayed at
+        shell time;
+      * seccomp profile possibly relaxed for an interactive
+        shell (exec, fork, signal handling);
+      * local-host only -- TTY proxy over HTTP is its own
+        ordeal.
+
+  Order: workspace mode first; sandbox-mode after it's clear
+  that workspace mode is insufficient for real debugging.
 """
 
 [blockers]
