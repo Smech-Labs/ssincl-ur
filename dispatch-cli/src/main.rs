@@ -11,9 +11,13 @@
 //! - `runs`
 //! - `jobs [--run RUN_ID] [--state STATE]`
 //! - `job ID`
-//! - `log JOB_ID` (snapshot from $STATE_DIR/logs/; not the SSE feed)
 //! - `registries`
 //! - `version`
+//!
+//! Deferred: `log` and `events` (the daemon serves these as SSE
+//! streams over chunked encoding; the http module here is one-shot
+//! Content-Length only). Lands together with the chunked / SSE
+//! parser needed for both.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,7 +44,6 @@ fn main() -> ExitCode {
         "runs" => runs(&args),
         "jobs" => jobs(&args),
         "job" => job(&args),
-        "log" => log(&args),
         "registries" => registries(&args),
         "" => Err(Error::Usage(usage(&exe))),
         other => Err(Error::Usage(format!(
@@ -64,7 +67,7 @@ fn main() -> ExitCode {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|runs|jobs|job|log|registries|version> [args]\n\
+        "usage: {exe} <submit|runs|jobs|job|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -174,14 +177,6 @@ fn job(args: &[String]) -> Result<(), Error> {
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
-    Ok(())
-}
-
-fn log(args: &[String]) -> Result<(), Error> {
-    let id = args.get(2).ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?;
-    let (status, resp) = call("GET", &format!("/api/v1/jobs/{id}/log"), None, true)?;
-    check_status(status, &resp)?;
-    std::io::Write::write_all(&mut std::io::stdout().lock(), &resp).map_err(Error::Io)?;
     Ok(())
 }
 

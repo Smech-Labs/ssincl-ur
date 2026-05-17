@@ -4,7 +4,8 @@ spec = "docs/components/dispatch-cli.md"
 progress_pct = 20
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: scaffold landed.
+2026-05-17: scaffold landed; joined the workspace in the
+follow-up isolated commit per workspace convention.
 
 Thin client over the dispatch daemon's HTTP API. Uses
 autobuilder-api as the sole wire-type source; no domain-crate
@@ -16,10 +17,16 @@ v0 subcommands:
                daemon has no /runs collection in v0)
   - jobs [--run RUN_ID] [--state STATE]
   - job ID
-  - log JOB_ID  (snapshot of $STATE_DIR/logs/<id>.log via the
-                 daemon; not the live SSE feed)
   - registries
   - version
+
+Deferred: `log` and `events`. The daemon serves /api/v1/jobs/{id}/log
+and /events as text/event-stream over `transfer-encoding: chunked`.
+The http module here is one-shot Content-Length only; chunked +
+SSE-line parsing lands together when these subcommands do. The
+log subcommand was prototyped and removed when a live smoke test
+showed it returned a chunked body the client can't parse -- better
+to ship no `log` than a broken one.
 
 Transport: a minimal HTTP/1.1-over-UDS implementation in src/http.rs.
 Single request per connection, Content-Length-framed, Connection:
@@ -33,23 +40,23 @@ Token resolution: --token flag > $DISPATCH_TOKEN env var > error
 Test surface (tests/smoke.rs, 5 cases): version output shape,
 no-subcommand and unknown-subcommand exit codes + stderr, submit
 without --registry surfaces usage, submit without DISPATCH_SOCKET
-surfaces a typed NoSocket error.
+surfaces a typed NoSocket error. Live wire smoke (submit -> jobs
+-> runs against the dispatcher daemon on the dev data tree)
+verified manually; codified in an integration test alongside the
+phase-exit work.
 
 Phase exit (scaffolded -> implementing) requires:
   - Live wire test against the dispatcher's UDS in an integration
     fixture (submit -> watch job state -> verify pkg-meta in the
     stage repo).
-  - SSE-tail support for `log` (`--follow`) and `events` subcommand.
+  - Chunked transfer encoding + SSE line parsing in src/http.rs.
+  - `log` and `events` subcommands built on the above.
   - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
   - --help output per subcommand (currently just the usage string).
   - Coverage >=90%.
 
 Phase exit (implementing -> mvp): full coverage of the v1 API
 endpoints + property tests over argv parsing.
-
-Not yet wired into the workspace `members` array; that lands in a
-separate isolated commit per workspace convention (CLAUDE.md
-"Scaffold workspace edit in its own commit").
 """
 
 [blockers]
