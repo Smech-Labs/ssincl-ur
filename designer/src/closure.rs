@@ -44,9 +44,24 @@ pub struct ClosureHeader {
 pub struct ClosureSeed {
     pub name: String,
     pub upstream: String,
+    /// Optional absolute path to a pre-existing recipe directory.
+    /// When present, designer dispatches that recipe as-is; when
+    /// absent, designer opens a `dep_inference_uncertain` block
+    /// asking the operator for a recipe. Eventually designer
+    /// generates recipes itself and this field becomes
+    /// "operator override".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_path: Option<String>,
 }
 
 impl ClosureSpec {
+    /// Find the seed with this name. Used by the runner to map a
+    /// `targets` row back to its seed (which carries the optional
+    /// `recipe_path`).
+    pub fn find_seed(&self, name: &str) -> Option<&ClosureSeed> {
+        self.seeds.iter().find(|s| s.name == name)
+    }
+
     /// Parse `closure.toml` from disk.
     pub fn parse(path: &Path) -> Result<Self, Error> {
         let bytes = std::fs::read(path)?;

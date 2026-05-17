@@ -1,62 +1,67 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 25
+progress_pct = 35
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: Dispatcher HTTP client landed.
+2026-05-17: Phase exit: scaffolded -> implementing.
 
-transport.rs (internal):
-  Minimal HTTP/1.1 over Unix socket. Buffered request/response only
-  (SSE streaming is a follow-up). Supports Content-Length and
-  Transfer-Encoding: chunked response framings. No keep-alive, no
-  compression. read_timeout maps to SO_RCVTIMEO.
+The design loop runs end-to-end now. designer run <data-dir>
+walks every active closure, picks pending targets in
+topo_rank/name order, dispatches scratch builds via the
+DispatcherClient that landed last commit, waits for terminal
+state, classifies coarsely (succeeded->Pass, failed->FailCompile,
+cancelled->Error, skipped->FailClassify), and writes the journal
+side-effects:
 
-dispatcher.rs (public client):
-  DispatcherClient { socket, token, request_timeout }
-  - new(socket, token)
-  - from_token_source(socket, &TokenSource)   resolves Inline/File
-  - submit_scratch(recipe_path, stage_repo, BuildMode) -> Run
-    rejects relative paths up front
-  - submit_registry(registry, recipe?, stage_repo?, mode) -> Run
-  - list_jobs_for_run(&RunId) -> Vec<Job>
-  - get_job(&JobId) -> Job (404 -> typed DispatcherHttp{status:404,..})
-  - wait_for_job_done(&JobId, interval, total_budget) -> Job
-    polls get_job until terminal (Succeeded/Failed/Skipped/Cancelled);
-    times out via DispatcherWaitTimeout
+  on Pass     -> propose_promotion + target.state=proposed
+  on others   -> open_block(NovelFailure) + target.state=blocked
+  no path     -> open_block(DepInferenceUncertain), no dispatch
+  dispatcher
+   unreachable -> attempt.verdict=Error + NovelFailure block
+                  (loop never crashes on transport errors)
 
-The client talks to the existing dispatcher at /api/v1/* and uses
-Bearer-token auth. JobSubmitRequest / Run / Job / JobState come
-from autobuilder-api so designer is coupled only to the wire
-contract, not to dispatcher internals.
+runner.rs:
+  Runner { journal, dispatcher, dirs, config, params }
+  - open(data_dir) reads config.toml, opens journal, resolves
+    dispatcher token, builds DispatcherClient
+  - run_once() processes one pending target; returns Step::{Idle,
+    Proposed, Failed, NeedRecipePath}
+  - run_until_idle() loops until Idle; returns counter summary
+  - LoopParams: poll_interval + per_build_budget (defaults 2s/30m)
 
-17 new tests:
-  - transport: round-trip Content-Length, chunked, POST body
-    + content-length, closed-before-status protocol-error path.
-  - dispatcher: submit-scratch happy path with request-header
-    assertions, relative-path rejection, HTTP error surfacing,
-    list-jobs query-string shaping, 404 typed error, wait-poll
-    happy and timeout paths, is_terminal classifier, every
-    TokenSource branch (inline / file / file-missing /
-    empty-inline), url_encode pass/escape.
+closure.rs:
+  ClosureSeed gained an optional recipe_path. When present,
+  designer dispatches that path; when absent, surfaces a
+  DepInferenceUncertain block until the recipe generator lands.
 
-Stub UDS servers under tempfile::tempdir, bound-then-signal
-synchronization keeps the tests race-free.
+CLI: 'designer run <data-dir> [--once]' is now real. --once
+processes one target and prints the step; default loops until idle.
 
-What's still NOT in the scaffold:
-  - The design loop (`designer run`).
-  - The MCP server (`designer-mcp serve`).
-  - SSE streaming over /jobs/{id}/events (polling is the v0).
-  - Log retrieval (/jobs/{id}/log).
+8 new tests: idle, success, failure, missing-recipe-path,
+dispatcher-unreachable, run-until-idle-summary, paused-closure
+skip, JobState->AttemptVerdict mapping. 75 designer tests in total.
+
+End-to-end smoke (no daemon, inline token, two seeds, one with
+and one without recipe_path) prints 'idle after 2 iterations
+-- proposed=0 failed=1 need-recipe-path=1' and the journal
+shows 1 attempt row and 2 block rows.
+
+What's NOT in the implementing phase yet:
+  - The MCP server (designer-mcp serve).
+  - SSE streaming over /jobs/{id}/events.
+  - Log retrieval + autobuilder-classify-driven fine-grained verdicts.
+  - Recipe generation (today every seed needs operator-provided
+    recipe_path).
   - Knowledge rule application + rule_applications CRUD.
-  - Closure topology expansion (today every seed is topo_rank=0).
+  - Closure topology expansion (every seed is still topo_rank=0).
+  - Budgeted retry with mutations.
 
-Next phase (implementing):
-  - The design loop: pull next_pending_target, advance to
-    'building', dispatch via DispatcherClient.submit_scratch,
-    wait_for_job_done, record an attempts row with the outcome,
-    transition state or open_block on failure.
-  - First MCP read tools.
+Next slices:
+  - First MCP read tools (closure_list, target_inspect,
+    block_inspect) so a Claude Code session can browse blocks.
+  - Real autobuilder-classify integration on attempt_finish so
+    verdicts get more useful than 'fail_compile'.
 """
 
 [blockers]
