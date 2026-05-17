@@ -48,6 +48,17 @@ fn unknown_subcommand_prints_usage_to_stderr_exit_2() {
 }
 
 #[test]
+fn cancel_without_job_id_errors_with_usage() {
+    let out = Command::new(cli_bin())
+        .arg("cancel")
+        .output()
+        .expect("run dispatch-cli cancel");
+    assert_eq!(out.status.code(), Some(2));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("cancel requires JOB_ID"), "stderr = {s:?}");
+}
+
+#[test]
 fn submit_without_registry_errors_with_usage() {
     let out = Command::new(cli_bin())
         .arg("submit")

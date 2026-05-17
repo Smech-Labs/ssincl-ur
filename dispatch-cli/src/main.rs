@@ -8,6 +8,7 @@
 //! v0 subcommands:
 //!
 //! - `submit --registry NAME [--recipe NAME] [--mode release|bootstrap]`
+//! - `cancel JOB_ID`
 //! - `runs`
 //! - `jobs [--run RUN_ID] [--state STATE]`
 //! - `job ID`
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
         "submit" => submit(&args),
+        "cancel" => cancel(&args),
         "runs" => runs(&args),
         "jobs" => jobs(&args),
         "job" => job(&args),
@@ -98,7 +100,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -142,6 +144,26 @@ fn submit(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Cancel a run by way of one of its jobs.
+///
+/// Wraps DELETE /api/v1/jobs/{id}, which the daemon interprets as
+/// "cancel the run that contains this job". Returns 204 on success;
+/// 404 if the job is unknown; 409 if the run is already finished
+/// (state machine refuses cancel from `succeeded`/`failed`/
+/// `cancelled`/`skipped`). 501 is also possible while the
+/// scheduler's cancel path is still stubbed in the daemon -- the
+/// CLI surfaces the daemon's `code` + `message` verbatim either way.
+fn cancel(args: &[String]) -> Result<(), Error> {
+    let id = first_positional(args)
+        .ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
+    let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{id}"), None, true)?;
+    check_status(status, &resp)?;
+    // 204 NO_CONTENT carries no body; print a confirmation line so
+    // the user sees something on success.
+    println!("cancelled: {id}");
+    Ok(())
+}
+
 fn runs(_args: &[String]) -> Result<(), Error> {
     // The daemon doesn't expose a top-level /runs collection in v0;
     // it surfaces runs via the stage-repo passthrough and via jobs'
@@ -171,7 +193,9 @@ fn runs(_args: &[String]) -> Result<(), Error> {
 fn jobs(args: &[String]) -> Result<(), Error> {
     let mut query = Vec::new();
     if let Some(run) = parse_flag(args, "--run") {
-        query.push(format!("run={run}"));
+        // The daemon's JobFilter exposes this field as `run_id`;
+        // we keep the user-facing flag as the shorter `--run`.
+        query.push(format!("run_id={run}"));
     }
     if let Some(state) = parse_flag(args, "--state") {
         query.push(format!("state={state}"));

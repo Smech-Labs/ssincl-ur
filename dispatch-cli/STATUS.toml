@@ -1,10 +1,34 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 50
+progress_pct = 55
 last_invocation_works = true
 last_updated = "2026-05-17"
 notes = """
+2026-05-17 (fifth turn): `cancel` subcommand + `--run` filter fix.
+
+`dispatch-cli cancel JOB_ID` wraps DELETE /api/v1/jobs/{id}, which
+the daemon interprets as "cancel the run that contains this job".
+204 -> prints `cancelled: <id>`. 404 / 409 / 501 surface verbatim
+through Error::Api with the daemon's code and message.
+
+Live wire smoke:
+  - cancel <unknown>:   404 not-found -- job <id>
+  - cancel <succeeded>: 409 conflict -- run <id> already finished
+  - submit + cancel:    204 NO_CONTENT, but the hello recipe
+                        builds in ~500ms so the worker frequently
+                        wins the race and finishes succeeded
+                        anyway. Cancel's terminal-state semantics
+                        are a daemon-side concern; the CLI
+                        faithfully reports what the API returns.
+
+Also fixed: `jobs --run RUN_ID` was sending `run=<id>` as the
+query parameter, but the daemon's JobFilter exposes the field
+as `run_id`. The mismatch silently returned every job. The CLI
+keeps the user-facing flag as the shorter `--run` and maps to
+`run_id` on the wire.
+
+----------------------------------------------------------------
 2026-05-17 (fourth turn): SIGPIPE handling. `dispatch-cli ... |
 head -1` no longer panics; the binary now resets SIGPIPE from
 Rust's default SIG_IGN back to SIG_DFL on startup, so a write
@@ -73,8 +97,9 @@ first_positional helper skips bare flags, --flag=value, and the
 --flag VALUE pair; known boolean flags (`--follow`) are pinned
 so the next token isn't mistaken for their value.
 
-v0 subcommands (unchanged surface):
+v0 subcommands:
   - submit --registry NAME [--recipe NAME] [--mode release|bootstrap]
+  - cancel JOB_ID
   - runs       (derived from listing jobs + deduping run_id; the
                daemon has no /runs collection in v0)
   - jobs [--run RUN_ID] [--state STATE]
@@ -99,10 +124,10 @@ Test surface:
   - src/sse.rs unit (11): one-shot single/multi/multi-data/comment/
     other-fields/no-space/CRLF/empty/trailing + incremental
     feed-completion + byte-by-byte feed.
-  - tests/smoke.rs (6): version output, no-subcommand /
-    unknown-subcommand exits, submit usage, NoSocket surface,
-    closed-stdout-pipe-does-not-panic.
-  - Total: 30 tests pass under `cargo test -p dispatch-cli`.
+  - tests/smoke.rs (7): version output, no-subcommand /
+    unknown-subcommand exits, submit usage, cancel usage,
+    NoSocket surface, closed-stdout-pipe-does-not-panic.
+  - Total: 31 tests pass under `cargo test -p dispatch-cli`.
 
 Live wire smoke against the dispatch daemon on the dev data tree:
   - log <job>:   3 worker lines (snapshot, exits in ~2s)
@@ -116,7 +141,6 @@ Phase exit (scaffolded -> implementing) requires:
   - Live wire test against the dispatcher's UDS in an integration
     fixture (submit -> watch job state -> verify pkg-meta in the
     stage repo).
-  - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
   - --help output per subcommand (currently just the usage string).
   - Coverage >=90%.
 Phase exit (implementing -> mvp): full coverage of the v1 API
