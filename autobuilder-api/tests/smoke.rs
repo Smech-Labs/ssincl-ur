@@ -248,22 +248,37 @@ fn dtos_round_trip() {
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     };
     roundtrip(&run);
 
     let req = JobSubmitRequest {
-        registry: "native".into(),
+        registry: Some("native".into()),
         recipe: Some("m4".into()),
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     roundtrip(&req);
 
     let req_all = JobSubmitRequest {
-        registry: "native".into(),
+        registry: Some("native".into()),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     roundtrip(&req_all);
+
+    // Scratch dispatch shape: no registry, explicit recipe_path + stage_repo.
+    let req_scratch = JobSubmitRequest {
+        registry: None,
+        recipe: None,
+        recipe_path: Some("/home/dev/wherever/my-recipe".into()),
+        stage_repo: Some("scratch".into()),
+        mode: BuildMode::Release,
+    };
+    roundtrip(&req_scratch);
 
     let reg = RegistrySummary {
         name: "native".into(),

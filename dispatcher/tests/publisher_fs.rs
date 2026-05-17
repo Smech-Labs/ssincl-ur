@@ -316,6 +316,7 @@ fn write_run_record_persists_toml_under_runs() {
                 recipes_fail: 0,
                 recipes_skip: 0,
             },
+            recipe_path: None,
         },
         jobs: vec![Job {
             id: dispatcher::JobId::from("J1"),
@@ -363,6 +364,7 @@ fn write_run_record_unknown_stage_repo_errors() {
                 recipes_fail: 0,
                 recipes_skip: 0,
             },
+            recipe_path: None,
         },
         jobs: vec![],
     };

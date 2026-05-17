@@ -192,6 +192,13 @@ pub struct RunSummary {
 }
 
 /// Top-level orchestrator run.
+///
+/// For registry dispatch (the production path), `registry` names
+/// the registry walked to produce the build set. For scratch
+/// dispatch (the dev iteration path; see docs/design/recipes.md
+/// "Scratch builds"), `recipe_path` is the directory the daemon
+/// reads `recipe.toml` from, and `registry` carries a synthetic
+/// sentinel name (`_scratch`) to preserve the schema.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: RunId,
@@ -204,16 +211,42 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
     pub summary: RunSummary,
+    /// Scratch-build recipe directory. `None` for registry dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_path: Option<String>,
 }
 
 /// Manual-dispatch request body.
+///
+/// Two modes, distinguished by which fields are populated:
+///
+/// - **Registry dispatch:** `registry` is set; `recipe` optionally
+///   narrows to one recipe (otherwise the registry's full closure).
+///   `stage_repo` is optional (derived from the registry's
+///   default_stage_repo).
+/// - **Scratch dispatch:** `recipe_path` is set to a directory the
+///   daemon can read; `stage_repo` is required (no registry to
+///   derive it from). `registry` and `recipe` must both be absent.
+///
+/// The daemon rejects requests that mix the two modes or omit
+/// required fields with HTTP 400.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct JobSubmitRequest {
-    pub registry: RegistryName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<RegistryName>,
     /// If `None`, dispatch the registry's full closure. If `Some`,
     /// dispatch the closure rooted at this single recipe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<RecipeName>,
+    /// Scratch-build recipe directory (absolute path on the daemon
+    /// host). When set, `registry` and `recipe` must be `None` and
+    /// `stage_repo` must be `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_path: Option<String>,
+    /// Required for scratch dispatch; optional for registry dispatch
+    /// (defaulted from the registry's `default_stage_repo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_repo: Option<StageRepoName>,
     pub mode: BuildMode,
 }
 

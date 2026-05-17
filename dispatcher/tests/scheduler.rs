@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dispatcher::{
-    BuildMode, DispatchRequest, Error, JobFilter, JobState, LocalScheduler, RecipeName,
+    BuildMode, DispatchKind, DispatchRequest, Error, JobFilter, JobState, LocalScheduler, RecipeName,
     RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoName, StateStore, Trigger,
 };
 
@@ -34,43 +34,29 @@ fn write(path: &Path, body: &str) {
 fn write_fixture_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
-version = "4.4.1"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "perl"
 path = "recipes/perl"
-version = "5.38.0"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "bash"
 path = "recipes/bash"
-version = "5.2"
-sha256 = "{SHA}"
-"#
-        ),
+"#,
     );
 
-    for (name, deps) in [
-        ("m4", vec![]),
-        ("make", vec!["m4"]),
-        ("perl", vec!["m4"]),
-        ("bash", vec!["m4", "perl"]),
+    for (name, version, deps) in [
+        ("m4", "1.4.21", vec![]),
+        ("make", "4.4.1", vec!["m4"]),
+        ("perl", "5.38.0", vec!["m4"]),
+        ("bash", "5.2", vec!["m4", "perl"]),
     ] {
         let dir = root.join("recipes").join(name);
         write(
@@ -90,9 +76,14 @@ unpack_to = "."
             .collect::<Vec<_>>()
             .join(", ");
         write(
-            &dir.join("overrides.toml"),
+            &dir.join("recipe.toml"),
             &format!(
-                r#"[build_deps]
+                r#"[recipe]
+name = "{name}"
+version = "{version}"
+release = 1
+
+[build_deps]
 needed = [{needed_list}]
 
 [stage]
@@ -140,8 +131,10 @@ fn build_fixture() -> Fixture {
 fn dispatch_full_registry_persists_run_and_jobs() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
             operator: "sofar".into(),
@@ -190,8 +183,10 @@ fn dispatch_full_registry_persists_run_and_jobs() {
 fn dispatch_unknown_registry_errors() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("not-there"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("not-there"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -206,8 +201,10 @@ fn dispatch_unknown_registry_errors() {
 fn dispatch_single_recipe_is_not_implemented() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: Some(RecipeName::from("m4")),
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: Some(RecipeName::from("m4")),
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -219,8 +216,10 @@ fn dispatch_single_recipe_is_not_implemented() {
 fn cancel_run_marks_pending_jobs_cancelled() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -263,8 +262,10 @@ fn cancel_run_unknown_run_errors() {
 fn cancel_run_already_finished_is_conflict() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -282,8 +283,10 @@ fn cancel_run_already_finished_is_conflict() {
 fn cancel_run_emits_state_change_events() {
     let fx = build_fixture();
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -332,8 +335,10 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
     }];
     let scheduler = LocalScheduler::new(registries, state as Arc<dyn StateStore>);
     let req = DispatchRequest {
-        registry: RegistryName::from("ghost"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("ghost"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -354,8 +359,10 @@ fn dispatch_round_trips_each_trigger_variant() {
     ] {
         let fx = build_fixture();
         let req = DispatchRequest {
-            registry: RegistryName::from("test"),
-            recipe: None,
+            kind: DispatchKind::Registry {
+                registry: RegistryName::from("test"),
+                recipe: None,
+            },
             mode: BuildMode::Release,
             trigger: trigger.clone(),
         };
@@ -370,8 +377,10 @@ fn dispatch_round_trips_both_modes() {
     for mode in [BuildMode::Bootstrap, BuildMode::Release] {
         let fx = build_fixture();
         let req = DispatchRequest {
-            registry: RegistryName::from("test"),
-            recipe: None,
+            kind: DispatchKind::Registry {
+                registry: RegistryName::from("test"),
+                recipe: None,
+            },
             mode,
             trigger: Trigger::Scheduled,
         };
@@ -385,8 +394,10 @@ fn dispatch_round_trips_both_modes() {
 fn two_dispatches_get_distinct_run_ids() {
     let fx = build_fixture();
     let req = || DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };

@@ -51,7 +51,7 @@ pub use error::Error;
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
 pub use publisher_fs::{FilesystemPublisher, signer_from_seed_hex};
-pub use scheduler::{DispatchRequest, Scheduler};
+pub use scheduler::{DispatchKind, DispatchRequest, Scheduler};
 pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use signing_hot::HotSigningService;

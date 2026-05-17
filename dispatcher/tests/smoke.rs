@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use dispatcher::{
-    AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchRequest, Error,
+    AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchKind, DispatchRequest, Error,
     JobFilter, JobId, PublishItem, PublishOutcome, RegistryConfig, Role, RunId, RunSummary,
     Scheduler,
     Signature, SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
@@ -51,8 +51,10 @@ fn config_round_trips_via_toml() {
 #[test]
 fn dispatch_request_round_trips_via_json() {
     let req = DispatchRequest {
-        registry: "native".into(),
-        recipe: Some("m4".into()),
+        kind: DispatchKind::Registry {
+            registry: "native".into(),
+            recipe: Some("m4".into()),
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
             operator: "sofar".into(),
@@ -297,8 +299,10 @@ fn stubs_satisfy_traits() {
     assert!(state.list_jobs(&JobFilter::default()).is_ok());
     assert!(matches!(
         sched.dispatch_run(DispatchRequest {
-            registry: "x".into(),
-            recipe: None,
+            kind: DispatchKind::Registry {
+                registry: "x".into(),
+                recipe: None,
+            },
             mode: BuildMode::Release,
             trigger: Trigger::Scheduled,
         }),

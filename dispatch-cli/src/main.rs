@@ -27,7 +27,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use autobuilder_api::{API_VERSION, ApiError, BuildMode, JobSubmitRequest, RecipeName, RegistryName};
+use autobuilder_api::{
+    API_VERSION, ApiError, BuildMode, JobSubmitRequest, RecipeName, RegistryName, StageRepoName,
+};
 
 mod error;
 mod http;
@@ -113,10 +115,10 @@ fn print_version() -> Result<(), Error> {
 // --- subcommand bodies ---------------------------------------------
 
 fn submit(args: &[String]) -> Result<(), Error> {
-    let registry = parse_flag(args, "--registry").ok_or_else(|| {
-        Error::Usage("submit requires --registry NAME".into())
-    })?;
+    let registry = parse_flag(args, "--registry");
     let recipe = parse_flag(args, "--recipe");
+    let recipe_path = parse_flag(args, "--recipe-path");
+    let stage_repo = parse_flag(args, "--stage-repo");
     let mode_str = parse_flag(args, "--mode").unwrap_or_else(|| "release".into());
     let mode = match mode_str.as_str() {
         "release" => BuildMode::Release,
@@ -128,15 +130,64 @@ fn submit(args: &[String]) -> Result<(), Error> {
         }
     };
 
-    let req = JobSubmitRequest {
-        registry: RegistryName::from(registry.as_str()),
-        recipe: recipe.map(|r| RecipeName::from(r.as_str())),
-        mode,
+    // Two valid shapes; the server enforces both, but a CLI-side
+    // check gives a clearer error before the round trip.
+    let req = match (registry.as_deref(), recipe_path.as_deref()) {
+        (Some(reg), None) => JobSubmitRequest {
+            registry: Some(RegistryName::from(reg)),
+            recipe: recipe.map(|r| RecipeName::from(r.as_str())),
+            recipe_path: None,
+            stage_repo: stage_repo.map(|s| StageRepoName::from(s.as_str())),
+            mode,
+        },
+        (None, Some(path)) => {
+            let stage_repo = stage_repo.ok_or_else(|| {
+                Error::Usage(
+                    "submit --recipe-path requires --stage-repo NAME (scratch builds have no \
+                     registry to derive a default from)"
+                        .into(),
+                )
+            })?;
+            if recipe.is_some() {
+                return Err(Error::Usage(
+                    "submit --recipe-path must not set --recipe (the recipe identity comes \
+                     from recipe.toml at the path)"
+                        .into(),
+                ));
+            }
+            // Resolve to an absolute path so the daemon doesn't have
+            // to interpret the CLI's cwd.
+            let abs = std::path::PathBuf::from(&path);
+            let abs = if abs.is_absolute() {
+                abs
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&abs))
+                    .unwrap_or(abs)
+            };
+            JobSubmitRequest {
+                registry: None,
+                recipe: None,
+                recipe_path: Some(abs.display().to_string()),
+                stage_repo: Some(StageRepoName::from(stage_repo.as_str())),
+                mode,
+            }
+        }
+        (Some(_), Some(_)) => {
+            return Err(Error::Usage(
+                "submit takes exactly one of --registry or --recipe-path, not both".into(),
+            ));
+        }
+        (None, None) => {
+            return Err(Error::Usage(
+                "submit requires --registry NAME or --recipe-path PATH".into(),
+            ));
+        }
     };
+
     let body = serde_json::to_vec(&req)?;
     let (status, resp) = call("POST", "/api/v1/jobs", Some(&body), true)?;
     check_status(status, &resp)?;
-    // Response is a Run JSON. Pretty-print id + state for humans.
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("?");
     println!("dispatched: run_id={id}");
@@ -547,10 +598,26 @@ mod tests {
     /// Mirrors how the daemon wire types look; just a parse check so
     /// regressions in autobuilder-api surface here at compile time.
     #[test]
-    fn job_submit_request_roundtrips() {
+    fn job_submit_request_registry_shape_roundtrips() {
         let req = JobSubmitRequest {
-            registry: RegistryName::from("dev"),
+            registry: Some(RegistryName::from("dev")),
             recipe: Some(RecipeName::from("hello")),
+            recipe_path: None,
+            stage_repo: None,
+            mode: BuildMode::Release,
+        };
+        let bytes = serde_json::to_vec(&req).unwrap();
+        let back: JobSubmitRequest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(req, back);
+    }
+
+    #[test]
+    fn job_submit_request_scratch_shape_roundtrips() {
+        let req = JobSubmitRequest {
+            registry: None,
+            recipe: None,
+            recipe_path: Some("/home/me/wherever".into()),
+            stage_repo: Some(StageRepoName::from("scratch")),
             mode: BuildMode::Release,
         };
         let bytes = serde_json::to_vec(&req).unwrap();

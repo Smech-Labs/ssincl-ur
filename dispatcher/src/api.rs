@@ -333,12 +333,66 @@ async fn submit_job(
     Json(req): Json<JobSubmitRequest>,
 ) -> Result<(StatusCode, Json<Run>), ApiErr> {
     let claims = require_role(&app, &headers, Role::Operator)?;
-    require_scope(&app, &claims, Some(req.registry.as_str()), None)?;
 
-    let registry_name = req.registry.as_str().to_string();
+    // Two valid shapes: registry dispatch or scratch dispatch.
+    // Mixing fields or omitting required ones is a 400.
+    let (audit_target, kind) = match (&req.registry, &req.recipe_path) {
+        (Some(reg), None) => {
+            require_scope(&app, &claims, Some(reg.as_str()), None)?;
+            let target = format!("registry/{}", reg.as_str());
+            (
+                target,
+                crate::scheduler::DispatchKind::Registry {
+                    registry: reg.clone(),
+                    recipe: req.recipe.clone(),
+                },
+            )
+        }
+        (None, Some(path)) => {
+            let stage_repo = req.stage_repo.as_ref().ok_or_else(|| {
+                ApiErr::new(
+                    StatusCode::BAD_REQUEST,
+                    ERR_BAD_REQUEST,
+                    "scratch dispatch requires `stage_repo`",
+                )
+            })?;
+            if req.recipe.is_some() {
+                return Err(ApiErr::new(
+                    StatusCode::BAD_REQUEST,
+                    ERR_BAD_REQUEST,
+                    "scratch dispatch must not set `recipe` (the recipe \
+                     identity comes from `recipe.toml` at `recipe_path`)",
+                ));
+            }
+            require_scope(&app, &claims, None, Some(stage_repo.as_str()))?;
+            let target = format!("scratch/{}", path);
+            (
+                target,
+                crate::scheduler::DispatchKind::Scratch {
+                    recipe_path: std::path::PathBuf::from(path),
+                    stage_repo: stage_repo.clone(),
+                },
+            )
+        }
+        (Some(_), Some(_)) => {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                ERR_BAD_REQUEST,
+                "dispatch request must set exactly one of `registry` or \
+                 `recipe_path`, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                ERR_BAD_REQUEST,
+                "dispatch request must set either `registry` or `recipe_path`",
+            ));
+        }
+    };
+
     let dispatch = DispatchRequest {
-        registry: req.registry,
-        recipe: req.recipe,
+        kind,
         mode: req.mode,
         trigger: Trigger::Manual {
             operator: claims.sub.clone(),
@@ -349,12 +403,7 @@ async fn submit_job(
         .dispatch_run(dispatch)
         .map_err(ApiErr::from)?;
 
-    audit_action(
-        &app,
-        &claims,
-        "dispatch",
-        &format!("registry/{registry_name}"),
-    );
+    audit_action(&app, &claims, "dispatch", &audit_target);
 
     // Fire-and-forget execution on a blocking task. Test setups using
     // NoopWorkerHarness see the run complete almost immediately; real

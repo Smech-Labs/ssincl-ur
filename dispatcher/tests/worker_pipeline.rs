@@ -27,20 +27,29 @@ fn write(path: &Path, body: &str) {
 fn write_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA}"
-"#
-        ),
+"#,
     );
     let dir = root.join("recipes").join("m4");
+    write(
+        &dir.join("recipe.toml"),
+        r#"[recipe]
+name = "m4"
+version = "1.4.21"
+release = 1
+
+[build_deps]
+needed = []
+
+[stage]
+min = "stage0"
+"#,
+    );
     write(
         &dir.join("sources.toml"),
         &format!(
@@ -51,15 +60,6 @@ sha256 = "{SHA}"
 unpack_to = "."
 "#
         ),
-    );
-    write(
-        &dir.join("overrides.toml"),
-        r#"[build_deps]
-needed = []
-
-[stage]
-min = "stage0"
-"#,
     );
 }
 
@@ -139,6 +139,7 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     };
     state.create_run(&run).unwrap();
     let job = Job {
@@ -302,6 +303,7 @@ fn demo_worker_unknown_stage_repo_errors() {
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     };
     fx.state.create_run(&run).unwrap();
     let job = Job {
@@ -605,18 +607,24 @@ fn demo_worker_real_pipeline_falls_through_when_no_probe_applies() {
     fs::create_dir_all(&registry_path).unwrap();
     write(
         &registry_path.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "nothing"
 path = "recipes/nothing"
+"#,
+    );
+    write(
+        &registry_path.join("recipes/nothing/recipe.toml"),
+        r#"[recipe]
+name = "nothing"
 version = "1.0"
-sha256 = "{archive_sha}"
-"#
-        ),
+release = 1
+
+[build_deps]
+needed = []
+"#,
     );
     write(
         &registry_path.join("recipes/nothing/sources.toml"),
@@ -628,12 +636,6 @@ sha256 = "{archive_sha}"
 unpack_to = "."
 "#
         ),
-    );
-    write(
-        &registry_path.join("recipes/nothing/overrides.toml"),
-        r#"[build_deps]
-needed = []
-"#,
     );
 
     let state_dir = tmp.path().join("state");
@@ -735,6 +737,7 @@ fn demo_worker_unknown_registry_errors() {
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     };
     fx.state.create_run(&run).unwrap();
     let job = Job {
@@ -890,18 +893,24 @@ fn real_pipeline_builds_hello_autotools_end_to_end() {
     fs::create_dir_all(&registry_path).unwrap();
     write(
         &registry_path.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "hello"
 path = "recipes/hello"
+"#,
+    );
+    write(
+        &registry_path.join("recipes/hello/recipe.toml"),
+        r#"[recipe]
+name = "hello"
 version = "1.0.0"
-sha256 = "{archive_sha}"
-"#
-        ),
+release = 1
+
+[build_deps]
+needed = []
+"#,
     );
     write(
         &registry_path.join("recipes/hello/sources.toml"),
@@ -913,12 +922,6 @@ sha256 = "{archive_sha}"
 unpack_to = "."
 "#
         ),
-    );
-    write(
-        &registry_path.join("recipes/hello/overrides.toml"),
-        r#"[build_deps]
-needed = []
-"#,
     );
 
     let state_dir = tmp.path().join("state");

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    BuildMode, DispatchRequest, Error, EventBus, JobFilter, JobId, JobState, LayerExecutor,
+    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, JobFilter, JobId, JobState, LayerExecutor,
     LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler, SqliteStateStore,
     StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
@@ -38,42 +38,28 @@ fn write(path: &Path, body: &str) {
 fn write_fixture_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
-version = "4.4.1"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "perl"
 path = "recipes/perl"
-version = "5.38.0"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "bash"
 path = "recipes/bash"
-version = "5.2"
-sha256 = "{SHA}"
-"#
-        ),
+"#,
     );
-    for (name, deps) in [
-        ("m4", vec![]),
-        ("make", vec!["m4"]),
-        ("perl", vec!["m4"]),
-        ("bash", vec!["m4", "perl"]),
+    for (name, version, deps) in [
+        ("m4", "1.4.21", vec![]),
+        ("make", "4.4.1", vec!["m4"]),
+        ("perl", "5.38.0", vec!["m4"]),
+        ("bash", "5.2", vec!["m4", "perl"]),
     ] {
         let dir = root.join("recipes").join(name);
         write(
@@ -93,9 +79,14 @@ unpack_to = "."
             .collect::<Vec<_>>()
             .join(", ");
         write(
-            &dir.join("overrides.toml"),
+            &dir.join("recipe.toml"),
             &format!(
-                r#"[build_deps]
+                r#"[recipe]
+name = "{name}"
+version = "{version}"
+release = 1
+
+[build_deps]
 needed = [{needed}]
 
 [stage]
@@ -197,8 +188,10 @@ impl WorkerHarness for ScriptedWorker {
 
 fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode,
         trigger: Trigger::Scheduled,
     };

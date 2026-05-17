@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dispatcher::{
-    BuildMode, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
+    BuildMode, DispatchKind, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
     LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler,
     SqliteStateStore, StateStore, Trigger,
 };
@@ -28,27 +28,36 @@ fn write(path: &Path, body: &str) {
 fn write_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
-version = "4.4.1"
-sha256 = "{SHA}"
-"#
-        ),
+"#,
     );
-    for (name, deps) in [("m4", vec![]), ("make", vec!["m4"])] {
+    for (name, version, deps) in [("m4", "1.4.21", vec![]), ("make", "4.4.1", vec!["m4"])] {
         let dir = root.join("recipes").join(name);
+        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
+        write(
+            &dir.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "{name}"
+version = "{version}"
+release = 1
+
+[build_deps]
+needed = [{needed}]
+
+[stage]
+min = "stage0"
+"#
+            ),
+        );
         write(
             &dir.join("sources.toml"),
             &format!(
@@ -57,18 +66,6 @@ name = "main"
 url = "https://example.invalid/{name}.tar.gz"
 sha256 = "{SHA}"
 unpack_to = "."
-"#
-            ),
-        );
-        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
-        write(
-            &dir.join("overrides.toml"),
-            &format!(
-                r#"[build_deps]
-needed = [{needed}]
-
-[stage]
-min = "stage0"
 "#
             ),
         );
@@ -215,8 +212,10 @@ async fn executor_publishes_state_change_events_to_bus() {
     let mut rx = bus.subscribe();
 
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
@@ -275,8 +274,10 @@ async fn refused_transition_does_not_publish() {
     let bus = Arc::new(EventBus::new(64));
 
     let req = DispatchRequest {
-        registry: RegistryName::from("test"),
-        recipe: None,
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };

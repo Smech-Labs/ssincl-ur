@@ -101,6 +101,10 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX idx_audit_ts ON audit(ts);
     ",
+    // v2: scratch-dispatch support. Runs gain an optional
+    // recipe_path column; populated for scratch dispatches, NULL for
+    // registry dispatches.
+    "ALTER TABLE runs ADD COLUMN recipe_path TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -251,6 +255,7 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let recipes_ok: u32 = row.get("recipes_ok")?;
     let recipes_fail: u32 = row.get("recipes_fail")?;
     let recipes_skip: u32 = row.get("recipes_skip")?;
+    let recipe_path: Option<String> = row.get("recipe_path")?;
 
     Ok((|| -> Result<Run, Error> {
         let trigger: Trigger = serde_json::from_str(&trigger_payload)?;
@@ -272,6 +277,7 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 recipes_fail,
                 recipes_skip,
             },
+            recipe_path,
         })
     })())
 }
@@ -323,8 +329,8 @@ impl StateStore for SqliteStateStore {
         conn.execute(
             "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
                 stage_repo, started_at, finished_at, layers_total, layers_done, recipes_total,
-                recipes_ok, recipes_fail, recipes_skip)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                recipes_ok, recipes_fail, recipes_skip, recipe_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 run.id.as_str(),
                 trigger_kind_str(&run.trigger),
@@ -341,6 +347,7 @@ impl StateStore for SqliteStateStore {
                 run.summary.recipes_ok,
                 run.summary.recipes_fail,
                 run.summary.recipes_skip,
+                run.recipe_path,
             ],
         )?;
         Ok(())

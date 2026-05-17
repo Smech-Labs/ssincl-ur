@@ -72,27 +72,36 @@ fn write(path: &Path, body: &str) {
 fn write_registry(root: &Path) {
     write(
         &root.join("registry.toml"),
-        &format!(
-            r#"[registry]
+        r#"[registry]
 name = "test"
 seed = "bootstrap-assets@stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
-version = "4.4.1"
-sha256 = "{SHA}"
-"#
-        ),
+"#,
     );
-    for (name, deps) in [("m4", vec![]), ("make", vec!["m4"])] {
+    for (name, version, deps) in [("m4", "1.4.21", vec![]), ("make", "4.4.1", vec!["m4"])] {
         let dir = root.join("recipes").join(name);
+        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
+        write(
+            &dir.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "{name}"
+version = "{version}"
+release = 1
+
+[build_deps]
+needed = [{needed}]
+
+[stage]
+min = "stage0"
+"#
+            ),
+        );
         write(
             &dir.join("sources.toml"),
             &format!(
@@ -101,18 +110,6 @@ name = "main"
 url = "https://example.invalid/{name}.tar.gz"
 sha256 = "{SHA}"
 unpack_to = "."
-"#
-            ),
-        );
-        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
-        write(
-            &dir.join("overrides.toml"),
-            &format!(
-                r#"[build_deps]
-needed = [{needed}]
-
-[stage]
-min = "stage0"
 "#
             ),
         );
@@ -215,8 +212,10 @@ async fn submit_job_with_viewer_returns_403() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Viewer);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -235,8 +234,10 @@ async fn submit_job_with_operator_creates_run_and_returns_202() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -263,8 +264,10 @@ async fn submit_job_with_unknown_registry_returns_404() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("ghost"),
+        registry: Some(RegistryName::from("ghost")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -283,8 +286,10 @@ async fn submit_job_with_single_recipe_returns_501() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: Some("m4".into()),
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -385,8 +390,10 @@ async fn list_jobs_with_state_filter_works() {
     // in Succeeded almost immediately, but we don't depend on timing.
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -451,6 +458,7 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     };
     state.create_run(&run).unwrap();
     let job = Job {
@@ -969,8 +977,10 @@ async fn submit_job_appends_audit_entry() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1044,8 +1054,10 @@ async fn failed_dispatch_does_not_audit() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("ghost"),
+        registry: Some(RegistryName::from("ghost")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1071,8 +1083,10 @@ async fn audit_token_claims_hash_is_stable_per_token() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
-        registry: RegistryName::from("test"),
+        registry: Some(RegistryName::from("test")),
         recipe: None,
+        recipe_path: None,
+        stage_repo: None,
         mode: BuildMode::Release,
     };
     for _ in 0..2 {

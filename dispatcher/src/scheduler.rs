@@ -1,18 +1,45 @@
-use autobuilder_api::{BuildMode, RecipeName, RegistryName, RunId, Trigger};
+use std::path::PathBuf;
+
+use autobuilder_api::{BuildMode, RecipeName, RegistryName, RunId, StageRepoName, Trigger};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
 /// Request submitted to the scheduler to start a new run.
+///
+/// Two shapes; see the `DispatchKind` variants for invariants on
+/// which fields must be `Some` together.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DispatchRequest {
-    pub registry: RegistryName,
-    /// If `None`, dispatch the registry's full closure. If `Some`,
-    /// dispatch the build-time closure rooted at this recipe.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipe: Option<RecipeName>,
+    pub kind: DispatchKind,
     pub mode: BuildMode,
     pub trigger: Trigger,
+}
+
+/// Distinguishes registry-driven dispatch (the production path) from
+/// scratch dispatch (the dev iteration path: build a recipe by its
+/// directory path, no registry, publish to an operator-chosen stage
+/// repo).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DispatchKind {
+    /// Walk a registry's recipes (whole-registry or rooted at one
+    /// recipe via `recipe = Some(...)`). The stage repo comes from
+    /// the registry's `default_stage_repo`.
+    Registry {
+        registry: RegistryName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipe: Option<RecipeName>,
+    },
+    /// Build one recipe rooted at `recipe_path` on the daemon host,
+    /// publishing to `stage_repo`. No registry walk, no closure
+    /// expansion. The recipe's `[build_deps]` must already be
+    /// available in the stage repo (the scratch flow does not resolve
+    /// them).
+    Scratch {
+        recipe_path: PathBuf,
+        stage_repo: StageRepoName,
+    },
 }
 
 /// Scheduler trait. The concrete implementation consumes

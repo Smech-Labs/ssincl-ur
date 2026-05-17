@@ -40,6 +40,7 @@ fn sample_run(id: &str) -> Run {
             recipes_fail: 0,
             recipes_skip: 0,
         },
+        recipe_path: None,
     }
 }
 

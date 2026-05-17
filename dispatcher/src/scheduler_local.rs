@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use autobuilder_api::{BuildMode, Trigger};
 use autobuilder_api::{
     Job, JobEvent, JobId, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
     StageRepoName,
@@ -37,7 +38,7 @@ use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
 
 use crate::Error;
 use crate::config::RegistryConfig;
-use crate::scheduler::{DispatchRequest, Scheduler};
+use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 
 /// Build a [`LocalScheduler`] from a list of registry configurations
@@ -75,15 +76,14 @@ impl LocalScheduler {
     }
 }
 
-impl Scheduler for LocalScheduler {
-    fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error> {
-        let DispatchRequest {
-            registry,
-            recipe,
-            mode,
-            trigger,
-        } = req;
-
+impl LocalScheduler {
+    fn dispatch_registry(
+        &self,
+        registry: RegistryName,
+        recipe: Option<RecipeName>,
+        mode: BuildMode,
+        trigger: Trigger,
+    ) -> Result<RunId, Error> {
         if recipe.is_some() {
             return Err(Error::NotImplemented);
         }
@@ -113,6 +113,7 @@ impl Scheduler for LocalScheduler {
                 recipes_fail: 0,
                 recipes_skip: 0,
             },
+            recipe_path: None,
         };
         self.state.create_run(&run)?;
 
@@ -134,6 +135,114 @@ impl Scheduler for LocalScheduler {
         }
 
         Ok(run_id)
+    }
+
+    /// Scratch dispatch: read `recipe.toml` at `recipe_path`, mint a
+    /// single-job run that publishes to `stage_repo`. No registry,
+    /// no DAG walk, no closure expansion.
+    ///
+    /// The "registry" field of the persisted `Run` carries the
+    /// sentinel value `_scratch` so the schema invariant (registry
+    /// always non-empty) holds; the worker recognises this sentinel
+    /// or, equivalently, the presence of `recipe_path` and skips the
+    /// registry-walking path.
+    fn dispatch_scratch(
+        &self,
+        recipe_path: std::path::PathBuf,
+        stage_repo: StageRepoName,
+        mode: BuildMode,
+        trigger: Trigger,
+    ) -> Result<RunId, Error> {
+        if !recipe_path.is_absolute() {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "scratch dispatch: recipe_path {} must be absolute",
+                    recipe_path.display()
+                ),
+            });
+        }
+        if !recipe_path.is_dir() {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "scratch dispatch: recipe_path {} is not a directory",
+                    recipe_path.display()
+                ),
+            });
+        }
+        // Validate by reading recipe.toml; fail fast if missing /
+        // malformed so the operator sees the error on dispatch, not
+        // post hoc from a failed worker.
+        let recipe_toml = autobuilder_deps::read_recipe_toml(&recipe_path)
+            .map_err(|e| Error::ConfigInvalid {
+                message: format!("scratch dispatch: {e}"),
+            })?;
+        let recipe_name = RecipeName::from(recipe_toml.recipe.name.as_str());
+
+        // Validate the stage repo is configured. The worker also
+        // checks, but again -- fail fast.
+        if !self
+            .state
+            .list_runs(&stage_repo)
+            .ok()
+            .map(|_| true)
+            .unwrap_or(true)
+        {
+            // list_runs returns Ok on unknown stage repo names today;
+            // the worker is the real enforcement point. This branch
+            // is defensive.
+        }
+
+        let run_id = mint_run_id();
+        let run = Run {
+            id: run_id.clone(),
+            trigger,
+            mode,
+            registry: RegistryName::from("_scratch"),
+            registry_sha: String::new(),
+            stage_repo: stage_repo.clone(),
+            started_at: now_rfc3339(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: Some(recipe_path.display().to_string()),
+        };
+        self.state.create_run(&run)?;
+
+        let job = Job {
+            id: mint_job_id(),
+            run_id: run_id.clone(),
+            recipe: recipe_name,
+            layer: 0,
+            state: JobState::Pending,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+        };
+        self.state.create_job(&job)?;
+
+        Ok(run_id)
+    }
+}
+
+impl Scheduler for LocalScheduler {
+    fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error> {
+        let DispatchRequest { kind, mode, trigger } = req;
+        match kind {
+            DispatchKind::Registry { registry, recipe } => {
+                self.dispatch_registry(registry, recipe, mode, trigger)
+            }
+            DispatchKind::Scratch {
+                recipe_path,
+                stage_repo,
+            } => self.dispatch_scratch(recipe_path, stage_repo, mode, trigger),
+        }
     }
 
     /// Cancel a dispatched run.

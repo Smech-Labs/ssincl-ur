@@ -83,23 +83,40 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         .get_run(&job.run_id)?
         .ok_or_else(|| Error::RunNotFound(job.run_id.as_str().to_string()))?;
 
-    let registry_cfg = cfg
-        .registries
-        .iter()
-        .find(|r| r.name == run.registry.as_str())
-        .ok_or_else(|| Error::RegistryUnknown(run.registry.as_str().to_string()))?;
-
-    let registry = autobuilder_deps::load(&registry_cfg.local_path)?;
-    let recipe_name = autobuilder_deps::RecipeName::from(job.recipe.as_str());
-    let recipe_ref = registry.recipes.get(&recipe_name).ok_or_else(|| {
-        Error::Publish {
-            message: format!(
-                "recipe '{}' not in registry '{}'",
-                job.recipe.as_str(),
-                run.registry.as_str()
-            ),
+    // Two paths into the worker -- both yield an owned RecipeRef:
+    //
+    //   (A) Registry dispatch: run.recipe_path is None. Load the
+    //       configured registry, take ownership of the named recipe.
+    //
+    //   (B) Scratch dispatch: run.recipe_path is Some. Build a
+    //       RecipeRef directly from the recipe directory
+    //       (recipe.toml + sources.toml + overrides.toml). No
+    //       registry walk, no closure expansion. The run's
+    //       `registry` field carries the sentinel value `_scratch`.
+    let recipe_owned: autobuilder_deps::RecipeRef = match &run.recipe_path {
+        None => {
+            let registry_cfg = cfg
+                .registries
+                .iter()
+                .find(|r| r.name == run.registry.as_str())
+                .ok_or_else(|| Error::RegistryUnknown(run.registry.as_str().to_string()))?;
+            let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
+            let recipe_name = autobuilder_deps::RecipeName::from(job.recipe.as_str());
+            registry.recipes.remove(&recipe_name).ok_or_else(|| {
+                Error::Publish {
+                    message: format!(
+                        "recipe '{}' not in registry '{}'",
+                        job.recipe.as_str(),
+                        run.registry.as_str()
+                    ),
+                }
+            })?
         }
-    })?;
+        Some(recipe_path) => {
+            build_scratch_recipe_ref(&std::path::PathBuf::from(recipe_path))?
+        }
+    };
+    let recipe_ref = &recipe_owned;
 
     eprintln!(
         "worker: building {}/{} for job {} -> stage-repo {}",
@@ -260,6 +277,82 @@ fn build_manifest_and_payload(
     };
 
     Ok((artifact, manifest_bytes, payload_bytes))
+}
+
+/// Build an owned `RecipeRef` for scratch dispatch from a recipe
+/// directory on disk. Reads `recipe.toml` for identity + build_deps
+/// + stage, and `autobuilder_core::UpstreamTree::load` for the
+/// source tree the pipeline consumes.
+///
+/// No cross-checks against a registry pin (there is no registry
+/// in the scratch path). The recipe must declare its own n-v-r in
+/// `recipe.toml`; everything else flows from there.
+fn build_scratch_recipe_ref(
+    recipe_dir: &Path,
+) -> Result<autobuilder_deps::RecipeRef, Error> {
+    use autobuilder_deps::{RecipeName, RecipeRef, Stage, read_recipe_toml};
+
+    let recipe_toml = read_recipe_toml(recipe_dir).map_err(|e| Error::Publish {
+        message: format!("scratch: {e}"),
+    })?;
+
+    let tree = autobuilder_core::UpstreamTree::load(recipe_dir).map_err(|e| {
+        Error::Publish {
+            message: format!("scratch: load UpstreamTree at {}: {e}", recipe_dir.display()),
+        }
+    })?;
+    if tree.sources.sources.is_empty() {
+        return Err(Error::Publish {
+            message: format!(
+                "scratch: recipe at {} declares no sources",
+                recipe_dir.display()
+            ),
+        });
+    }
+    let primary_sha = tree.sources.sources[0].sha256.clone();
+
+    let stage_min = recipe_toml
+        .stage
+        .min
+        .as_deref()
+        .map(|s| s.parse::<Stage>())
+        .transpose()
+        .map_err(|e| Error::Publish {
+            message: format!("scratch: stage.min parse: {e}"),
+        })?
+        .unwrap_or(Stage::MIN_DEFAULT);
+    let stage_max = recipe_toml
+        .stage
+        .max
+        .as_deref()
+        .map(|s| s.parse::<Stage>())
+        .transpose()
+        .map_err(|e| Error::Publish {
+            message: format!("scratch: stage.max parse: {e}"),
+        })?
+        .unwrap_or(Stage::MAX_DEFAULT);
+
+    Ok(RecipeRef {
+        name: RecipeName::from(recipe_toml.recipe.name.as_str()),
+        version: recipe_toml.recipe.version,
+        release: recipe_toml.recipe.release,
+        sha256: primary_sha,
+        tree,
+        build_deps_needed: recipe_toml
+            .build_deps
+            .needed
+            .iter()
+            .map(|s| RecipeName::from(s.as_str()))
+            .collect(),
+        build_deps_host_only: recipe_toml
+            .build_deps
+            .host_only
+            .iter()
+            .map(|s| RecipeName::from(s.as_str()))
+            .collect(),
+        stage_min,
+        stage_max,
+    })
 }
 
 /// Invoke `autobuilder_core::pipeline::run` end-to-end against the
