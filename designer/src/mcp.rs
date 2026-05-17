@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
-use crate::model::{BlockState, ProposalState, SuggestionState, TargetState};
+use crate::model::{BlockState, ClosureState, ProposalState, SuggestionState, TargetState};
 use crate::wake;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -303,6 +303,74 @@ fn tools_list_result() -> Value {
                     "required": ["id", "instruction", "resolved_by"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "closure_pause",
+                "description":
+                    "Pause an active closure. The runner skips paused closures when picking the next target.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "note": { "type": "string" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_resume",
+                "description":
+                    "Resume a paused closure. The runner picks up its targets on the next iteration.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_abandon",
+                "description":
+                    "Mark a closure abandoned. The `reason` is recorded on the closure row. Targets inside the closure are not touched -- abandon them individually with `target_abandon` if needed.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":   { "type": "string" },
+                        "reason": { "type": "string" }
+                    },
+                    "required": ["name", "reason"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_abandon",
+                "description":
+                    "Mark one target abandoned. Resolves any open block on the target with the given `reason`; refuses to act on targets already in terminal state (abandoned / promoted).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":     { "type": "string" },
+                        "reason": { "type": "string" },
+                        "resolved_by": { "type": "string" }
+                    },
+                    "required": ["id", "reason", "resolved_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "target_retry",
+                "description":
+                    "Operator-initiated retry: any open block is resolved with 'retry'; the target returns to building so designer's loop picks it up. Refuses to act on targets in a terminal state (promoted / abandoned).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "resolved_by": { "type": "string" }
+                    },
+                    "required": ["id", "resolved_by"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -328,6 +396,11 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
         "block_resolve" => tool_block_resolve(ctx, &args),
+        "closure_pause" => tool_closure_pause(ctx, &args),
+        "closure_resume" => tool_closure_resume(ctx, &args),
+        "closure_abandon" => tool_closure_abandon(ctx, &args),
+        "target_abandon" => tool_target_abandon(ctx, &args),
+        "target_retry" => tool_target_retry(ctx, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -929,6 +1002,124 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
     }))
 }
 
+fn wake_designer_if_configured(ctx: &Context<'_>) -> bool {
+    match &ctx.pid_path {
+        Some(p) => wake::wake_designer(p.as_path()),
+        None => false,
+    }
+}
+
+fn closure_json(c: &crate::rows::Closure) -> Value {
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "spec_path": c.spec_path,
+        "state": c.state.as_str(),
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+        "note": c.note,
+    })
+}
+
+fn target_json(t: &crate::rows::Target) -> Value {
+    json!({
+        "id": t.id,
+        "closure_id": t.closure_id,
+        "name": t.name,
+        "state": t.state.as_str(),
+        "attempts_used": t.attempts_used,
+        "blocked_on": t.blocked_on,
+        "updated_at": t.updated_at,
+    })
+}
+
+fn tool_closure_pause(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let note = opt_arg_string(args, "note");
+    let after = ctx
+        .journal
+        .set_closure_state(
+            &name,
+            ClosureState::Paused,
+            &[ClosureState::Active],
+            note.as_deref(),
+        )
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "closure": closure_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_closure_resume(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let after = ctx
+        .journal
+        .set_closure_state(
+            &name,
+            ClosureState::Active,
+            &[ClosureState::Paused],
+            None,
+        )
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "closure": closure_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_closure_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let reason = arg_string(args, "reason")?;
+    let after = ctx
+        .journal
+        .set_closure_state(
+            &name,
+            ClosureState::Abandoned,
+            &[ClosureState::Active, ClosureState::Paused],
+            Some(&reason),
+        )
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "closure": closure_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let reason = arg_string(args, "reason")?;
+    let resolved_by = arg_string(args, "resolved_by")?;
+    let id = TargetId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .abandon_target(&id, &resolved_by, &reason)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "target": target_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let resolved_by = arg_string(args, "resolved_by")?;
+    let id = TargetId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .retry_target(&id, &resolved_by)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "target": target_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,6 +1388,11 @@ mod tests {
                 "suggestion_list",
                 "proposal_decide",
                 "block_resolve",
+                "closure_pause",
+                "closure_resume",
+                "closure_abandon",
+                "target_abandon",
+                "target_retry",
             ]
         );
     }
@@ -1703,6 +1899,170 @@ mod tests {
         let body = payload(&v);
         assert_eq!(body["state"], "resolved");
         assert_eq!(body["designer_woken"], true);
+    }
+
+    // ---- closure control ----
+
+    #[test]
+    fn closure_pause_active_to_paused() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let v = call(&j, "closure_pause", json!({ "name": "stage1", "note": "lunch" }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "paused");
+        assert_eq!(body["closure"]["note"], "lunch");
+    }
+
+    #[test]
+    fn closure_pause_when_already_paused_is_tool_error() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "closure_pause", json!({ "name": "stage1" }));
+        let v = call(&j, "closure_pause", json!({ "name": "stage1" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn closure_resume_paused_to_active() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "closure_pause", json!({ "name": "stage1" }));
+        let v = call(&j, "closure_resume", json!({ "name": "stage1" }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "active");
+    }
+
+    #[test]
+    fn closure_resume_active_is_tool_error() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let v = call(&j, "closure_resume", json!({ "name": "stage1" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn closure_abandon_records_reason_in_note() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let v = call(&j, "closure_abandon", json!({
+            "name": "stage1",
+            "reason": "deprecated by stage1.5",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "abandoned");
+        assert_eq!(body["closure"]["note"], "deprecated by stage1.5");
+    }
+
+    #[test]
+    fn closure_abandon_works_on_paused() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "closure_pause", json!({ "name": "stage1" }));
+        let v = call(&j, "closure_abandon", json!({
+            "name": "stage1",
+            "reason": "no longer needed",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "abandoned");
+    }
+
+    #[test]
+    fn closure_abandon_already_abandoned_is_tool_error() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "closure_abandon", json!({ "name": "stage1", "reason": "x" }));
+        let v = call(&j, "closure_abandon", json!({ "name": "stage1", "reason": "again" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn target_abandon_without_open_block_just_transitions() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        j.advance_target_state(&t, TargetState::Building).unwrap();
+        let v = call(&j, "target_abandon", json!({
+            "id": t.as_str(),
+            "reason": "upstream dead",
+            "resolved_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["target"]["state"], "abandoned");
+    }
+
+    #[test]
+    fn target_abandon_with_open_block_resolves_block_too() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        let _ = call(&j, "target_abandon", json!({
+            "id": t.as_str(),
+            "reason": "upstream dead",
+            "resolved_by": "auke",
+        }));
+        let block = j.get_block(&b).unwrap().unwrap();
+        assert_eq!(block.state, BlockState::Resolved);
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Abandoned);
+    }
+
+    #[test]
+    fn target_abandon_already_terminal_is_tool_error() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        j.advance_target_state(&t, TargetState::Promoted).unwrap();
+        let v = call(&j, "target_abandon", json!({
+            "id": t.as_str(),
+            "reason": "x",
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn target_retry_from_blocked_returns_to_building() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        let _b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        let v = call(&j, "target_retry", json!({
+            "id": t.as_str(),
+            "resolved_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["target"]["state"], "building");
+        assert!(body["target"]["blocked_on"].is_null());
+    }
+
+    #[test]
+    fn target_retry_terminal_state_is_tool_error() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "m4");
+        j.advance_target_state(&t, TargetState::Abandoned).unwrap();
+        let v = call(&j, "target_retry", json!({
+            "id": t.as_str(),
+            "resolved_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
     }
 
     #[test]

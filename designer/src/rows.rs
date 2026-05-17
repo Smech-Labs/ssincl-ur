@@ -16,6 +16,10 @@ pub struct Closure {
     pub state: ClosureState,
     pub created_at: String,
     pub updated_at: String,
+    /// Free-form operator note. Populated by `closure_abandon`'s
+    /// `reason` argument today; future closure_pause / resume may
+    /// also write here. `None` for closures never decided on.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

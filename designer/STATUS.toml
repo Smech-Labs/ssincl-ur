@@ -1,79 +1,85 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 78
+progress_pct = 82
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: designer run --watch lands. Long-running loop with
-real signal handlers, so the wake channel built earlier in the
-session finally has a customer.
+2026-05-17: closure control surface. designer-mcp now exposes
+five control-class tools that wrap the closure/target state
+machine:
 
-  designer run <data-dir> --watch [--poll SECONDS]
-      stay resident; iterate run_until_idle, then sleep until
-      either a SIGUSR1 wake arrives (designer-mcp wrote a
-      decision), an exit signal (SIGTERM / SIGINT) arrives, or
-      --poll seconds elapse (defaults 30s).
-  designer run <data-dir> --once     unchanged
-  designer run <data-dir>            unchanged (run-to-idle)
+  closure_pause(name, note?)        active   -> paused
+  closure_resume(name)              paused   -> active
+  closure_abandon(name, reason)     active|paused -> abandoned
+                                    Reason written to
+                                    closures.note (new column).
+  target_abandon(id, reason, by)    any non-terminal -> abandoned
+                                    Also resolves any open block
+                                    on the target with the reason.
+  target_retry(id, by)              blocked|building|pending|proposed
+                                    -> building. Resolves any open
+                                    block with 'retry'.
 
-`--once` and `--watch` are mutually exclusive.
+Each tool returns the after-state row plus designer_woken (the
+familiar best-effort SIGUSR1 telemetry).
 
-wake.rs gained real signal handlers:
-  install_watch_handlers   SIGUSR1 -> set WAKE_PENDING
-                           SIGTERM/SIGINT -> set EXIT_PENDING
-  take_wake()              swap-clear WAKE_PENDING
-  should_exit()            load EXIT_PENDING (latches)
-  reset_flags_for_test     pristine state for unit tests
-  set_exit_for_test        simulate exit without raising
-  test_flag_lock           process-global Mutex for tests that
-                           touch the static flags; without it
-                           parallel test execution can hang.
+Migration 0004 adds closures.note TEXT. The Closure row struct
+gains note: Option<String>; closure_list / closure_status round-
+trip it. Schema version bumped 3 -> 4.
 
-The non-watch path keeps install_sigusr1_handler (SIG_IGN);
-installing real handlers there would just add atomic writes
-nothing reads.
+Journal helpers:
+  set_closure_state(name, next, allowed_from, note?)
+                                    state-machine guard; tool
+                                    error if closure not in
+                                    allowed_from.
+  abandon_target(id, by, reason)    composes resolve-block-if-any
+                                    + target -> Abandoned.
+                                    Idempotent-as-error (already
+                                    terminal -> tool error).
+  retry_target(id, by)              composes resolve-block-if-any
+                                    + target -> Building.
+                                    Terminal-state target -> tool
+                                    error.
 
-runner gained run_watch(poll_interval, tick):
-  - drain pending wake at the top of every iteration
-  - run_until_idle
-  - tick-quantized sleep so SIGTERM is observed within `tick`
-    (200ms in production) regardless of poll interval
-  - returns aggregate RunSummary across every iteration when
-    the exit flag latches
+State-machine invariants (single source of truth, the journal):
 
-CLI in designer/src/bin/designer.rs threads --poll through to
-run_watch and prints a startup line + shutdown summary on
-stderr so an operator monitoring the log file sees lifecycle
-events.
+  closure: active <-> paused; abandoned terminal
+  target:  pending -> building -> {proposed | blocked}
+           blocked -> building (retry / try_mutation / resolve)
+           any non-terminal -> abandoned
 
-Smoke (real signals, file://, no network): started watch with
---poll 5; pidfile written with the running PID; SIGUSR1 left
-the process alive in state S (handler ran); SIGTERM exited
-cleanly with the summary; drop-guard removed the pidfile.
+State transitions outside this matrix surface as tool errors so
+the operator sees "closure not in expected state" rather than a
+silent no-op.
 
-154 designer tests; 2088 workspace-wide. (+4: 2 wake handlers
-+ 2 runner watch-loop.)
+166 designer tests; 2100 workspace-wide. (+12: 6 closure_pause /
+resume / abandon happy-and-edge + 4 target_abandon / retry +
+2 schema-version updates.)
+
+Smoke (end-to-end via real stdio): hand-seeded a stage1 closure +
+m4 target; ran pause(note="awaiting review") -> resume -> abandon
+("superseded by stage1.5") through designer-mcp. Each returned
+the after-state row; abandon parked the reason in closures.note;
+subsequent reads via closure_list (already wired) reflect the
+state through the existing read tools.
 
 What's NOT in this slice:
-  - SIGHUP for config reload. Lands when designer's config has
-    something runtime-tunable beyond the constants we use today.
-  - Async / sigsuspend-based sleep (the current tick-poll
-    approach trades 200ms of latency for protocol simplicity).
-  - Multi-process safety on the pidfile (today designer trusts
-    that only one instance per data-dir is in flight; a stale
-    pidfile from a crashed previous run would be overwritten on
-    next start).
-  - Long-running observability (heartbeat row, etc.). The
-    journal records iteration outcomes, but there's no \"i'm
-    alive\" row yet.
+  - attempt_replay -- requires designer-mcp to hold a
+    DispatcherClient (the only tool that talks to the
+    dispatcher); deferred so designer-mcp stays journal-only
+    for now. A target_retry pointed at the same recipe_path
+    is the manual workaround today.
+  - propose_rule -- still pending knowledge_rules CRUD.
+  - journal_query read-only SQL escape hatch.
 
 Next slices:
-  - Closure control surface (closure_pause / closure_resume /
-    closure_abandon, target_abandon / target_retry).
+  - journal_query (read-only SELECT) escape hatch -- minutes,
+    not hours.
+  - knowledge_rules CRUD + rule_promote / rule_retire +
+    propose_rule.
   - Designer recipe mutation when accepting a 'X needs Y'
     suggestion -- amend X's recipe.toml to declare Y as a
     build_dep so the next attempt on X has the dep available.
-  - journal_query read-only SQL escape hatch.
 """
 
 [blockers]

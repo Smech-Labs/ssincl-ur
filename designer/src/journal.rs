@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -34,6 +34,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_seed_suggestions_and_waits.sql")),
     (3, include_str!("../migrations/0003_suggestion_version.sql")),
+    (4, include_str!("../migrations/0004_closure_note.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -102,7 +103,8 @@ impl Journal {
     pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at FROM closures WHERE id = ?1",
+                "SELECT id, name, spec_path, state, created_at, updated_at, note \
+                 FROM closures WHERE id = ?1",
                 params![id],
                 row_to_closure,
             )
@@ -113,12 +115,145 @@ impl Journal {
     pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at FROM closures WHERE name = ?1",
+                "SELECT id, name, spec_path, state, created_at, updated_at, note \
+                 FROM closures WHERE name = ?1",
                 params![name],
                 row_to_closure,
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    /// Transition a closure's state by name. Returns the updated
+    /// row. Caller picks valid (from, to) per the closure state
+    /// machine; this helper rejects no-op transitions so callers
+    /// see "closure not in expected state" rather than a silent
+    /// success. `note` is written even when the new state is the
+    /// same as one of the allowed origins, since `closure_abandon`
+    /// always carries one.
+    pub fn set_closure_state(
+        &self,
+        name: &str,
+        next: ClosureState,
+        allowed_from: &[ClosureState],
+        note: Option<&str>,
+    ) -> Result<Closure, Error> {
+        let now = now_rfc3339();
+        // sqlite doesn't parameterize IN clauses; the enum
+        // strings come from a closed Rust enum so concatenating
+        // them with single quotes is safe (no operator input).
+        let from_list = allowed_from
+            .iter()
+            .map(|s| format!("'{}'", s.as_str()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "UPDATE closures SET state = ?1, note = COALESCE(?2, note), updated_at = ?3 \
+             WHERE name = ?4 AND state IN ({from_list})"
+        );
+        let updated = self.conn.execute(
+            &sql,
+            params![next.as_str(), note, &now, name],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "closure",
+                reason: format!(
+                    "closure {name:?} not found or not in {:?}",
+                    allowed_from.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                ),
+            });
+        }
+        self.closure_by_name(name)?.ok_or_else(|| {
+            Error::NotImplemented("closure disappeared between update and read")
+        })
+    }
+
+    /// Operator-initiated target abandonment. If the target has an
+    /// open block (via `blocked_on`), it gets resolved with the
+    /// reason; otherwise we just transition the target's state
+    /// directly. Idempotent: re-abandoning a target already in
+    /// `abandoned` is a tool error so callers can distinguish
+    /// "happened just now" from "was already abandoned."
+    pub fn abandon_target(
+        &self,
+        id: &TargetId,
+        resolved_by: &str,
+        reason: &str,
+    ) -> Result<Target, Error> {
+        let target = self.get_target(id)?.ok_or_else(|| Error::ConfigInvalid {
+            field: "target.id",
+            reason: format!("target {} not found", id.as_str()),
+        })?;
+        if matches!(
+            target.state,
+            TargetState::Abandoned | TargetState::Promoted
+        ) {
+            return Err(Error::ConfigInvalid {
+                field: "target.state",
+                reason: format!(
+                    "target {} is already in {:?}; refusing to abandon",
+                    id.as_str(),
+                    target.state.as_str(),
+                ),
+            });
+        }
+        if let Some(block_id) = target.blocked_on.clone() {
+            // abandon_target_for_block already handles the
+            // block-state and target-state updates atomically.
+            self.abandon_target_for_block(&block_id, resolved_by, reason)?;
+        } else {
+            let now = now_rfc3339();
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+                params![TargetState::Abandoned.as_str(), &now, id],
+            )?;
+        }
+        self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })
+    }
+
+    /// Operator-initiated retry. If the target has an open block,
+    /// resolve it with "retry"; otherwise transition state to
+    /// Building directly. Refuses to re-trigger a target in a
+    /// terminal state (Promoted / Abandoned) so the caller gets a
+    /// clear error rather than a silent no-op.
+    pub fn retry_target(
+        &self,
+        id: &TargetId,
+        resolved_by: &str,
+    ) -> Result<Target, Error> {
+        let target = self.get_target(id)?.ok_or_else(|| Error::ConfigInvalid {
+            field: "target.id",
+            reason: format!("target {} not found", id.as_str()),
+        })?;
+        if matches!(
+            target.state,
+            TargetState::Promoted | TargetState::Abandoned
+        ) {
+            return Err(Error::ConfigInvalid {
+                field: "target.state",
+                reason: format!(
+                    "target {} is in terminal state {:?}; refusing to retry",
+                    id.as_str(),
+                    target.state.as_str(),
+                ),
+            });
+        }
+        if let Some(block_id) = target.blocked_on.clone() {
+            self.resolve_block(&block_id, resolved_by, "retry")?;
+        } else {
+            let now = now_rfc3339();
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
+                 WHERE id = ?3",
+                params![TargetState::Building.as_str(), &now, id],
+            )?;
+        }
+        self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })
     }
 
     // ---- targets ----
@@ -806,6 +941,7 @@ fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
         state: parse_state_column(row.get::<_, String>(3)?, "closures.state")?,
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
+        note: row.get(6)?,
     })
 }
 
@@ -1513,12 +1649,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_three() {
-        // Distinct from schema_version_is_two: that test will be
-        // deleted in the migration above v3; this one guards the
-        // 0003 migration applied.
+    fn schema_version_is_four() {
+        // Pins the literal current schema number so an
+        // accidentally-dropped migration would surface as a test
+        // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(3));
+        assert_eq!(j.schema_version().unwrap(), Some(4));
     }
 
     #[test]
