@@ -122,6 +122,7 @@ sha256 = "{sha}"
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
     FixtureRun {
@@ -505,6 +506,7 @@ sha256 = "{M4_SHA256}"
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
 

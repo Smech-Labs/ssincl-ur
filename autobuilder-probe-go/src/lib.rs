@@ -60,7 +60,7 @@ impl Probe for GoProbe {
             phases: vec![Phase::Install(install)],
             env: plan_env,
             net: NetMode::None,
-            sysroot: None,
+            sysroot: env.sysroot.clone(),
         }
     }
 }

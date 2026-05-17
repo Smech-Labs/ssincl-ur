@@ -181,6 +181,7 @@ fn run_end_to_end_with_no_probes_yields_empty_build_result() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -223,7 +224,7 @@ sha256 = "{sha}"
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> =
         vec![Box::new(NoopProbe), Box::new(NoopProbe)];
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
 
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeDuplicateName { name }) => assert_eq!(name, "noop"),
@@ -289,6 +290,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -350,6 +352,7 @@ unused-probe = ["--should-not-reach-anyone"]
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -443,7 +446,7 @@ fn run_accepts_disjoint_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
 
@@ -464,7 +467,7 @@ fn run_rejects_overlapping_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeOverlap {
             probe_a,
@@ -543,6 +546,7 @@ fn run_reaches_classify_after_install() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -576,6 +580,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -599,6 +604,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        sysroot: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -654,7 +660,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -691,7 +697,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -730,7 +736,7 @@ sha256 = "{sha}"
     // No overrides.toml -- no [package].name available.
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
 
     match run(&tree, &probes, &config, None) {
         Err(Error::MissingPackageMetadata { field }) => {
@@ -769,7 +775,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let result = run(&tree, &probes, &config, None).expect("URL fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -806,7 +812,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let result = run(&tree, &probes, &config, None).expect("tree-basename fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -850,7 +856,7 @@ version = "1.2.3"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "picked");
@@ -877,7 +883,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    let config = RunConfig { work_root, cache_root };
+    let config = RunConfig { work_root, cache_root, sysroot: None };
 
     match run(&tree, &probes, &config, None) {
         Err(Error::FetchHttp { url, .. }) => {
@@ -938,6 +944,7 @@ fn probe_trait_object_safe_and_usable() {
         source_date_epoch: 1700000000,
         arch: "x86_64".into(),
         staging: tmp.path().join("staging"),
+        sysroot: None,
         probe_args: Vec::new(),
     };
     let plan = p.build_plan(tmp.path(), &env);

@@ -44,6 +44,11 @@ pub use pkg_sign::PrivateKey;
 pub struct RunConfig {
     pub work_root: PathBuf,
     pub cache_root: PathBuf,
+    /// Optional pre-assembled sysroot for this build. Threaded
+    /// through to every probe's `BuildEnv` and ultimately to the
+    /// sandbox's bind-mount setup. `None` keeps the host-toolchain
+    /// behaviour.
+    pub sysroot: Option<PathBuf>,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -148,7 +153,7 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
-    let plans = collect_build_plans(&applying, tree, &config.work_root);
+    let plans = collect_build_plans(&applying, tree, &config.work_root, config.sysroot.as_deref());
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
@@ -657,6 +662,7 @@ fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
     work_root: &PathBuf,
+    sysroot: Option<&Path>,
 ) -> Vec<ProbePlan> {
     let staging_root = work_root.join("staging");
     applying
@@ -667,6 +673,7 @@ fn collect_build_plans(
                 source_date_epoch: 0,
                 arch: "x86_64".to_string(),
                 staging: staging_root.join(p.name()),
+                sysroot: sysroot.map(Path::to_path_buf),
                 probe_args: tree
                     .overrides
                     .probe_args

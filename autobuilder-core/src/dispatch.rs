@@ -97,6 +97,7 @@ mod tests {
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
+            sysroot: None,
             probe_args: Vec::new(),
         }
     }

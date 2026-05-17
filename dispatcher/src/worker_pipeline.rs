@@ -408,6 +408,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: first_work,
             cache_root: cache_root.clone(),
+            sysroot: None,
         },
         Some(&privkey),
     )?;
@@ -440,6 +441,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: second_work,
             cache_root,
+            sysroot: None,
         },
         Some(&privkey),
     )?;

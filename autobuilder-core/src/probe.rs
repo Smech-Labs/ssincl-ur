@@ -47,6 +47,13 @@ pub struct BuildEnv {
     /// install-phase commands.
     pub staging: PathBuf,
 
+    /// Optional pre-assembled sysroot. When `Some(path)`, probes
+    /// thread it into the `BuildPlan::sysroot` field they emit so
+    /// `pkg-sandbox` bind-mounts `<sysroot>/usr` and `<sysroot>/etc`
+    /// into the sandbox. `None` means "use the host's toolchain"
+    /// (only valid in stage0 / dev / scratch contexts).
+    pub sysroot: Option<PathBuf>,
+
     /// Probe-specific extra arguments from `overrides.toml`
     /// `[probe_args].<this-probe>`. Already filtered to this
     /// probe's name by the pipeline. Probes append these verbatim
