@@ -2,8 +2,8 @@
 //!
 //! See `docs/components/designer.md` for the architecture. This
 //! crate is in the **scaffolded** phase: the public types and the
-//! journal schema are pinned; the design loop, MCP server, and
-//! dispatcher integration are stubs.
+//! journal CRUD surface are pinned; the design loop, MCP server, and
+//! dispatcher integration are still stubs.
 //!
 //! Two binaries:
 //!
@@ -14,15 +14,22 @@
 
 pub mod config;
 pub mod error;
+pub mod id;
 pub mod journal;
 pub mod layout;
 pub mod model;
+pub mod rows;
 
-pub use config::{Config, ExploreBudget};
+pub use config::{Config, ExploreBudget, TokenSource};
 pub use error::Error;
+pub use id::{AttemptId, BlockId, ClosureId, ProposalId, RuleApplicationId, RuleId, TargetId};
 pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
     AttemptVerdict, BlockKind, BlockState, ClosureState, ProposalState,
     RuleApplicationOutcome, RuleState, TargetState,
+};
+pub use rows::{
+    Attempt, Block, Closure, NewAttempt, NewBlock, NewClosure, NewProposal, NewTarget,
+    Proposal, Target,
 };

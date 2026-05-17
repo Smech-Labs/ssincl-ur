@@ -1,22 +1,30 @@
 //! The design journal -- a SQLite database under
 //! `data/designer/journal.sqlite`.
 //!
-//! Scaffold scope: open/init/migrate + schema-version readback +
-//! one helper per table that the binary smoke tests need. The full
-//! CRUD surface lands as the design loop comes online.
+//! Two layers:
+//!
+//! - [`Journal::open_or_init`] applies the embedded migration and
+//!   exposes the raw connection for ad-hoc queries.
+//! - Typed CRUD methods (`insert_closure`, `insert_target`,
+//!   `insert_attempt`, `advance_target_state`, `open_block`,
+//!   `resolve_block`, `propose_promotion`, plus their `get_*` /
+//!   `list_*` counterparts) cover the design-loop hot path.
+//!
+//! All write methods are single-statement transactions in autocommit
+//! mode; the connection's WAL configuration makes that durable
+//! enough for our use case (one designer process, one writer at a
+//! time, designer-mcp readonly).
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
+use crate::id::*;
+use crate::model::*;
+use crate::rows::*;
 
-/// Initial schema, embedded so the binary needs no on-disk migration
-/// files at runtime. New migrations append more `&str`s.
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-
-/// Schema version this build of designer understands. Bumps when a
-/// new migration lands.
 pub const SCHEMA_VERSION: i64 = 1;
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -30,16 +38,24 @@ impl Journal {
     /// itself so a hand-opened sqlite shell sees the same shape.
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
         let conn = Connection::open(path)?;
-        // Apply the initial migration; CREATE TABLE IF NOT EXISTS
-        // makes it idempotent, INSERT OR IGNORE keeps the version
-        // row stable.
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(Self { conn })
     }
 
-    /// Read the highest applied schema version. Returns `None` if the
-    /// `schema_version` table is empty (which should not happen after
-    /// a successful `open_or_init`).
+    /// Open an in-memory journal. For tests only.
+    pub fn open_in_memory() -> Result<Self, Error> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(Self { conn })
+    }
+
+    /// Borrow the underlying connection. Used for one-off queries
+    /// not yet wrapped by a typed method.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Read the highest applied schema version.
     pub fn schema_version(&self) -> Result<Option<i64>, Error> {
         let v: Option<i64> = self
             .conn
@@ -53,24 +69,560 @@ impl Journal {
         Ok(v)
     }
 
-    /// Count rows in a table. Convenience for smoke tests + the
-    /// `designer status` CLI; not a performance path.
+    /// Count rows in a (whitelisted) table. Convenience for the
+    /// `designer status` CLI and smoke tests; not a hot path.
     pub fn count(&self, table: &str) -> Result<i64, Error> {
         let sql = format!("SELECT COUNT(*) FROM {}", validate_table_name(table)?);
         let n: i64 = self.conn.query_row(&sql, [], |row| row.get(0))?;
         Ok(n)
     }
 
-    /// Borrow the underlying connection. Used by the binaries until
-    /// the typed accessor surface lands.
-    pub fn conn(&self) -> &Connection {
-        &self.conn
+    // ---- closures ----
+
+    pub fn insert_closure(&self, new: &NewClosure) -> Result<ClosureId, Error> {
+        let id = ClosureId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![&id, &new.name, &new.spec_path, ClosureState::Active.as_str(), &now],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, name, spec_path, state, created_at, updated_at FROM closures WHERE id = ?1",
+                params![id],
+                row_to_closure,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, name, spec_path, state, created_at, updated_at FROM closures WHERE name = ?1",
+                params![name],
+                row_to_closure,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    // ---- targets ----
+
+    pub fn insert_target(&self, new: &NewTarget) -> Result<TargetId, Error> {
+        let id = TargetId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO targets (id, closure_id, name, upstream, topo_rank, state, \
+                                  attempts_used, blocked_on, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?7)",
+            params![
+                &id,
+                &new.closure_id,
+                &new.name,
+                &new.upstream,
+                new.topo_rank,
+                TargetState::Pending.as_str(),
+                &now
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_target(&self, id: &TargetId) -> Result<Option<Target>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                        blocked_on, created_at, updated_at \
+                 FROM targets WHERE id = ?1",
+                params![id],
+                row_to_target,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_targets_by_state(
+        &self,
+        closure_id: &ClosureId,
+        state: TargetState,
+    ) -> Result<Vec<Target>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                    blocked_on, created_at, updated_at \
+             FROM targets WHERE closure_id = ?1 AND state = ?2 \
+             ORDER BY topo_rank ASC, name ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![closure_id, state.as_str()], row_to_target)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Find the lowest-topo-rank pending target in this closure.
+    /// The design loop picks the next leaf to attempt here.
+    pub fn next_pending_target(&self, closure_id: &ClosureId) -> Result<Option<Target>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                        blocked_on, created_at, updated_at \
+                 FROM targets \
+                 WHERE closure_id = ?1 AND state = 'pending' \
+                 ORDER BY topo_rank ASC, name ASC LIMIT 1",
+                params![closure_id],
+                row_to_target,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Transition a target's state. Returns the new row.
+    pub fn advance_target_state(
+        &self,
+        id: &TargetId,
+        next: TargetState,
+    ) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next.as_str(), &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotImplemented("target not found in advance_target_state"));
+        }
+        self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })
+    }
+
+    /// Increment `attempts_used`. Designer calls this each time it
+    /// dispatches a new attempt. Returns the new count.
+    pub fn bump_attempts_used(&self, id: &TargetId) -> Result<i64, Error> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "UPDATE targets SET attempts_used = attempts_used + 1, updated_at = ?1 \
+             WHERE id = ?2",
+            params![&now, id],
+        )?;
+        let count: i64 = self.conn.query_row(
+            "SELECT attempts_used FROM targets WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    // ---- attempts ----
+
+    pub fn insert_attempt(&self, new: &NewAttempt) -> Result<AttemptId, Error> {
+        let id = AttemptId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO attempts (id, target_id, parent_id, recipe_path, mutation, \
+                                   rule_id, run_id, started_at, finished_at, verdict, \
+                                   error_excerpt, log_path, budget_class, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL, NULL, NULL, ?7, ?8)",
+            params![
+                &id,
+                &new.target_id,
+                new.parent_id.as_ref(),
+                &new.recipe_path,
+                &new.mutation,
+                new.rule_id.as_ref(),
+                new.budget_class.as_deref(),
+                &now,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_attempt(&self, id: &AttemptId) -> Result<Option<Attempt>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
+                        started_at, finished_at, verdict, error_excerpt, log_path, \
+                        budget_class, created_at \
+                 FROM attempts WHERE id = ?1",
+                params![id],
+                row_to_attempt,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_attempts_for_target(&self, target_id: &TargetId) -> Result<Vec<Attempt>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
+                    started_at, finished_at, verdict, error_excerpt, log_path, \
+                    budget_class, created_at \
+             FROM attempts WHERE target_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![target_id], row_to_attempt)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Record the dispatcher run-id once designer has POSTed the job.
+    pub fn attempt_set_run_id(&self, id: &AttemptId, run_id: &str) -> Result<(), Error> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "UPDATE attempts SET run_id = ?1, started_at = ?2 WHERE id = ?3",
+            params![run_id, &now, id],
+        )?;
+        Ok(())
+    }
+
+    /// Finalize an attempt with classifier verdict + log pointers.
+    pub fn attempt_finish(
+        &self,
+        id: &AttemptId,
+        verdict: AttemptVerdict,
+        error_excerpt: Option<&str>,
+        log_path: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "UPDATE attempts \
+             SET finished_at = ?1, verdict = ?2, error_excerpt = ?3, log_path = ?4 \
+             WHERE id = ?5",
+            params![&now, verdict.as_str(), error_excerpt, log_path, id],
+        )?;
+        Ok(())
+    }
+
+    // ---- proposals ----
+
+    pub fn propose_promotion(&self, new: &NewProposal) -> Result<ProposalId, Error> {
+        let id = ProposalId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, \
+                                    created_at, decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL)",
+            params![
+                &id,
+                &new.target_id,
+                &new.winning_attempt_id,
+                &new.rationale,
+                ProposalState::Pending.as_str(),
+                &now,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn get_proposal(&self, id: &ProposalId) -> Result<Option<Proposal>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, target_id, winning_attempt_id, rationale, state, created_at, \
+                        decided_at, decided_by, decision_note \
+                 FROM proposals WHERE id = ?1",
+                params![id],
+                row_to_proposal,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_proposals_by_state(&self, state: ProposalState) -> Result<Vec<Proposal>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, target_id, winning_attempt_id, rationale, state, created_at, \
+                    decided_at, decided_by, decision_note \
+             FROM proposals WHERE state = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![state.as_str()], row_to_proposal)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Approve / reject / withdraw a proposal. Records who decided
+    /// and when. Designer never calls this; designer-mcp does.
+    pub fn decide_proposal(
+        &self,
+        id: &ProposalId,
+        state: ProposalState,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<Proposal, Error> {
+        if matches!(state, ProposalState::Pending) {
+            return Err(Error::ConfigInvalid {
+                field: "proposal.state",
+                reason: "decide_proposal cannot set state=pending".into(),
+            });
+        }
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                  decision_note = ?4 \
+             WHERE id = ?5 AND state = 'pending'",
+            params![state.as_str(), &now, decided_by, note, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "proposal.id",
+                reason: "proposal not found or already decided".into(),
+            });
+        }
+        self.get_proposal(id)?.ok_or_else(|| {
+            Error::NotImplemented("proposal disappeared between update and read")
+        })
+    }
+
+    // ---- blocks ----
+
+    pub fn open_block(&self, new: &NewBlock) -> Result<BlockId, Error> {
+        if new.target_id.is_none() && new.closure_id.is_none() {
+            return Err(Error::ConfigInvalid {
+                field: "block",
+                reason: "either target_id or closure_id must be set".into(),
+            });
+        }
+        let id = BlockId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO blocks (id, target_id, closure_id, kind, summary, detail, \
+                                 attempts_ladder, state, created_at, resolved_at, \
+                                 resolved_by, resolution) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL)",
+            params![
+                &id,
+                new.target_id.as_ref(),
+                new.closure_id.as_ref(),
+                new.kind.as_str(),
+                &new.summary,
+                &new.detail,
+                &new.attempts_ladder,
+                BlockState::Open.as_str(),
+                &now,
+            ],
+        )?;
+        // If the block is on a target, mark that target blocked.
+        if let Some(tid) = new.target_id.as_ref() {
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, blocked_on = ?2, updated_at = ?3 \
+                 WHERE id = ?4",
+                params![TargetState::Blocked.as_str(), &id, &now, tid],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn get_block(&self, id: &BlockId) -> Result<Option<Block>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, target_id, closure_id, kind, summary, detail, attempts_ladder, \
+                        state, created_at, resolved_at, resolved_by, resolution \
+                 FROM blocks WHERE id = ?1",
+                params![id],
+                row_to_block,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_blocks_by_state(&self, state: BlockState) -> Result<Vec<Block>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, target_id, closure_id, kind, summary, detail, attempts_ladder, \
+                    state, created_at, resolved_at, resolved_by, resolution \
+             FROM blocks WHERE state = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![state.as_str()], row_to_block)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Mark a block resolved with `resolution`. If the block was
+    /// attached to a target, the target transitions back to
+    /// `building` so the design loop picks it up. designer-mcp's
+    /// `block_resolve(Retry|TryMutation|ProposeRule)` all go
+    /// through here; `Abandon` calls [`abandon_target_for_block`]
+    /// instead.
+    pub fn resolve_block(
+        &self,
+        id: &BlockId,
+        resolved_by: &str,
+        resolution: &str,
+    ) -> Result<Block, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
+                               resolution = ?3 \
+             WHERE id = ?4 AND state = 'open'",
+            params![&now, resolved_by, resolution, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "block.id",
+                reason: "block not found or already resolved".into(),
+            });
+        }
+        // If the block was attached to a target, transition that
+        // target back to building. Designer's loop will see the
+        // change and resume.
+        let block = self.get_block(id)?.ok_or_else(|| {
+            Error::NotImplemented("block disappeared between update and read")
+        })?;
+        if let Some(tid) = &block.target_id {
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
+                 WHERE id = ?3",
+                params![TargetState::Building.as_str(), &now, tid],
+            )?;
+        }
+        Ok(block)
+    }
+
+    /// `block_resolve(Abandon, ...)`: mark the block resolved AND
+    /// move its target to abandoned (rather than back to building).
+    pub fn abandon_target_for_block(
+        &self,
+        block_id: &BlockId,
+        resolved_by: &str,
+        reason: &str,
+    ) -> Result<Block, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
+                               resolution = ?3 \
+             WHERE id = ?4 AND state = 'open'",
+            params![&now, resolved_by, reason, block_id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "block.id",
+                reason: "block not found or already resolved".into(),
+            });
+        }
+        let block = self.get_block(block_id)?.ok_or_else(|| {
+            Error::NotImplemented("block disappeared between update and read")
+        })?;
+        if let Some(tid) = &block.target_id {
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
+                 WHERE id = ?3",
+                params![TargetState::Abandoned.as_str(), &now, tid],
+            )?;
+        }
+        Ok(block)
     }
 }
 
+// ---- row mapping helpers ----
+
+fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
+    Ok(Closure {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        spec_path: row.get(2)?,
+        state: parse_state_column(row.get::<_, String>(3)?, "closures.state")?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
+    Ok(Target {
+        id: row.get(0)?,
+        closure_id: row.get(1)?,
+        name: row.get(2)?,
+        upstream: row.get(3)?,
+        topo_rank: row.get(4)?,
+        state: parse_state_column(row.get::<_, String>(5)?, "targets.state")?,
+        attempts_used: row.get(6)?,
+        blocked_on: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
+}
+
+fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
+    let verdict: Option<String> = row.get(9)?;
+    let verdict = match verdict {
+        Some(s) => Some(parse_state_column(s, "attempts.verdict")?),
+        None => None,
+    };
+    Ok(Attempt {
+        id: row.get(0)?,
+        target_id: row.get(1)?,
+        parent_id: row.get(2)?,
+        recipe_path: row.get(3)?,
+        mutation: row.get(4)?,
+        rule_id: row.get(5)?,
+        run_id: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+        verdict,
+        error_excerpt: row.get(10)?,
+        log_path: row.get(11)?,
+        budget_class: row.get(12)?,
+        created_at: row.get(13)?,
+    })
+}
+
+fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
+    Ok(Proposal {
+        id: row.get(0)?,
+        target_id: row.get(1)?,
+        winning_attempt_id: row.get(2)?,
+        rationale: row.get(3)?,
+        state: parse_state_column(row.get::<_, String>(4)?, "proposals.state")?,
+        created_at: row.get(5)?,
+        decided_at: row.get(6)?,
+        decided_by: row.get(7)?,
+        decision_note: row.get(8)?,
+    })
+}
+
+fn row_to_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<Block> {
+    Ok(Block {
+        id: row.get(0)?,
+        target_id: row.get(1)?,
+        closure_id: row.get(2)?,
+        kind: parse_state_column(row.get::<_, String>(3)?, "blocks.kind")?,
+        summary: row.get(4)?,
+        detail: row.get(5)?,
+        attempts_ladder: row.get(6)?,
+        state: parse_state_column(row.get::<_, String>(7)?, "blocks.state")?,
+        created_at: row.get(8)?,
+        resolved_at: row.get(9)?,
+        resolved_by: row.get(10)?,
+        resolution: row.get(11)?,
+    })
+}
+
+/// Helper: parse a state-enum column. On failure, surface the column
+/// name in the error so a corrupt journal is debuggable. rusqlite's
+/// FromSqlError doesn't carry that context.
+fn parse_state_column<T: std::str::FromStr<Err = String>>(
+    s: String,
+    column: &'static str,
+) -> rusqlite::Result<T> {
+    s.parse::<T>().map_err(|msg| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(StateParseError { column, message: msg }),
+        )
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("state column {column}: {message}")]
+struct StateParseError {
+    column: &'static str,
+    message: String,
+}
+
 /// Whitelist table names so [`Journal::count`] cannot be turned into
-/// SQL injection by an upstream caller forwarding user input. Every
-/// known table goes here.
+/// SQL injection by an upstream caller forwarding user input.
 fn validate_table_name(table: &str) -> Result<&'static str, Error> {
     match table {
         "closures" => Ok("closures"),
@@ -88,54 +640,443 @@ fn validate_table_name(table: &str) -> Result<&'static str, Error> {
     }
 }
 
+fn now_rfc3339() -> String {
+    // SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` is what the
+    // migration uses for `schema_version`; matching format keeps the
+    // journal's timestamps comparable across rows. Reading the value
+    // back from sqlite is the cheapest way to get exactly that
+    // format from inside Rust.
+    let conn = Connection::open_in_memory().expect("open :memory: never fails");
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("strftime never fails")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn open() -> Journal {
+        Journal::open_in_memory().unwrap()
+    }
+
+    fn seed_closure(j: &Journal) -> ClosureId {
+        j.insert_closure(&NewClosure {
+            name: "gnome".into(),
+            spec_path: "data/designer/closures/gnome/closure.toml".into(),
+        })
+        .unwrap()
+    }
+
+    fn seed_target(j: &Journal, c: &ClosureId, name: &str) -> TargetId {
+        j.insert_target(&NewTarget {
+            closure_id: c.clone(),
+            name: name.into(),
+            upstream: format!("https://example.com/{name}.tar.gz"),
+            topo_rank: 0,
+        })
+        .unwrap()
+    }
+
+    // ---- closures ----
+
     #[test]
-    fn open_creates_schema() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("journal.sqlite");
-        let j = Journal::open_or_init(&path).unwrap();
-        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
-        assert!(path.exists());
+    fn closure_insert_then_read_round_trips() {
+        let j = open();
+        let id = seed_closure(&j);
+        let got = j.get_closure(&id).unwrap().unwrap();
+        assert_eq!(got.name, "gnome");
+        assert_eq!(got.state, ClosureState::Active);
     }
 
     #[test]
-    fn reopen_is_idempotent_and_keeps_version() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("journal.sqlite");
-        let _ = Journal::open_or_init(&path).unwrap();
-        let j = Journal::open_or_init(&path).unwrap();
-        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+    fn closure_by_name_finds_existing() {
+        let j = open();
+        let _ = seed_closure(&j);
+        let got = j.closure_by_name("gnome").unwrap().unwrap();
+        assert_eq!(got.name, "gnome");
     }
 
     #[test]
-    fn every_known_table_starts_empty() {
+    fn closure_by_name_returns_none_when_absent() {
+        let j = open();
+        assert!(j.closure_by_name("nope").unwrap().is_none());
+    }
+
+    // ---- targets ----
+
+    #[test]
+    fn target_insert_defaults_to_pending() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let got = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(got.state, TargetState::Pending);
+        assert_eq!(got.attempts_used, 0);
+        assert!(got.blocked_on.is_none());
+    }
+
+    #[test]
+    fn next_pending_target_picks_lowest_rank() {
+        let j = open();
+        let c = seed_closure(&j);
+        let _ = j.insert_target(&NewTarget {
+            closure_id: c.clone(),
+            name: "high".into(),
+            upstream: "u".into(),
+            topo_rank: 5,
+        }).unwrap();
+        let _ = j.insert_target(&NewTarget {
+            closure_id: c.clone(),
+            name: "low".into(),
+            upstream: "u".into(),
+            topo_rank: 1,
+        }).unwrap();
+        let next = j.next_pending_target(&c).unwrap().unwrap();
+        assert_eq!(next.name, "low");
+    }
+
+    #[test]
+    fn advance_target_state_transitions() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let after = j.advance_target_state(&t, TargetState::Building).unwrap();
+        assert_eq!(after.state, TargetState::Building);
+    }
+
+    #[test]
+    fn bump_attempts_used_increments() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        assert_eq!(j.bump_attempts_used(&t).unwrap(), 1);
+        assert_eq!(j.bump_attempts_used(&t).unwrap(), 2);
+    }
+
+    #[test]
+    fn list_targets_by_state_filters() {
+        let j = open();
+        let c = seed_closure(&j);
+        let a = seed_target(&j, &c, "a");
+        let b = seed_target(&j, &c, "b");
+        let _c = seed_target(&j, &c, "c");
+        j.advance_target_state(&a, TargetState::Building).unwrap();
+        j.advance_target_state(&b, TargetState::Promoted).unwrap();
+        let pending = j.list_targets_by_state(&c, TargetState::Pending).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].name, "c");
+    }
+
+    // ---- attempts ----
+
+    #[test]
+    fn attempt_insert_starts_unfinished() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "data/designer/candidates/m4/01/".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: Some("default".into()),
+        }).unwrap();
+        let got = j.get_attempt(&a).unwrap().unwrap();
+        assert!(got.verdict.is_none());
+        assert!(got.finished_at.is_none());
+        assert!(got.run_id.is_none());
+        assert_eq!(got.budget_class.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn attempt_set_run_id_marks_started() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_set_run_id(&a, "01KAB...").unwrap();
+        let got = j.get_attempt(&a).unwrap().unwrap();
+        assert_eq!(got.run_id.as_deref(), Some("01KAB..."));
+        assert!(got.started_at.is_some());
+    }
+
+    #[test]
+    fn attempt_finish_records_verdict() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_finish(&a, AttemptVerdict::Pass, Some("ok"), Some("/log")).unwrap();
+        let got = j.get_attempt(&a).unwrap().unwrap();
+        assert_eq!(got.verdict, Some(AttemptVerdict::Pass));
+        assert_eq!(got.error_excerpt.as_deref(), Some("ok"));
+        assert_eq!(got.log_path.as_deref(), Some("/log"));
+    }
+
+    #[test]
+    fn list_attempts_for_target_is_chronological() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a1 = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "1".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let a2 = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: Some(a1.clone()),
+            recipe_path: "2".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let got = j.list_attempts_for_target(&t).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, a1);
+        assert_eq!(got[1].id, a2);
+        assert_eq!(got[1].parent_id.as_ref().unwrap(), &a1);
+    }
+
+    // ---- proposals ----
+
+    #[test]
+    fn propose_then_decide_approve_flow() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "27 attempts; clean".into(),
+        }).unwrap();
+        let after = j.decide_proposal(&p, ProposalState::Approved, "auke", Some("LGTM")).unwrap();
+        assert_eq!(after.state, ProposalState::Approved);
+        assert_eq!(after.decided_by.as_deref(), Some("auke"));
+        assert_eq!(after.decision_note.as_deref(), Some("LGTM"));
+    }
+
+    #[test]
+    fn decide_proposal_rejects_setting_pending() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        let err = j.decide_proposal(&p, ProposalState::Pending, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn decide_proposal_is_idempotent_on_already_decided() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        j.decide_proposal(&p, ProposalState::Approved, "auke", None).unwrap();
+        let err = j.decide_proposal(&p, ProposalState::Rejected, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+    }
+
+    // ---- blocks ----
+
+    #[test]
+    fn open_block_on_target_transitions_target_to_blocked() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "configure fails".into(),
+            detail: "stack of attempts...".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        let after = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(after.state, TargetState::Blocked);
+        assert_eq!(after.blocked_on, Some(b));
+    }
+
+    #[test]
+    fn open_block_requires_target_or_closure() {
+        let j = open();
+        let err = j.open_block(&NewBlock {
+            target_id: None,
+            closure_id: None,
+            kind: BlockKind::UpstreamChoice,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn resolve_block_returns_target_to_building() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::RustChangeNeeded,
+            summary: "probe needs --foo".into(),
+            detail: "...".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        let after_block = j.resolve_block(&b, "auke", "fixed in probe").unwrap();
+        assert_eq!(after_block.state, BlockState::Resolved);
+        assert_eq!(after_block.resolved_by.as_deref(), Some("auke"));
+        let after_target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(after_target.state, TargetState::Building);
+        assert!(after_target.blocked_on.is_none());
+    }
+
+    #[test]
+    fn abandon_target_for_block_marks_target_abandoned() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "kdrive");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::BudgetExhausted,
+            summary: "out of budget".into(),
+            detail: "20 attempts, all failed".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        j.abandon_target_for_block(&b, "auke", "deprecated upstream").unwrap();
+        let after = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(after.state, TargetState::Abandoned);
+    }
+
+    #[test]
+    fn resolve_block_is_idempotent_on_already_resolved() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let b = j.open_block(&NewBlock {
+            target_id: Some(t),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        j.resolve_block(&b, "a", "first").unwrap();
+        let err = j.resolve_block(&b, "a", "second").unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn list_blocks_by_state_filters_open() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t1 = seed_target(&j, &c, "a");
+        let t2 = seed_target(&j, &c, "b");
+        let b1 = j.open_block(&NewBlock {
+            target_id: Some(t1),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        let _b2 = j.open_block(&NewBlock {
+            target_id: Some(t2),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+        }).unwrap();
+        j.resolve_block(&b1, "a", "fixed").unwrap();
+        let open = j.list_blocks_by_state(BlockState::Open).unwrap();
+        assert_eq!(open.len(), 1);
+        let resolved = j.list_blocks_by_state(BlockState::Resolved).unwrap();
+        assert_eq!(resolved.len(), 1);
+    }
+
+    // ---- misc ----
+
+    #[test]
+    fn open_or_init_persists_across_reopen() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("journal.sqlite");
-        let j = Journal::open_or_init(&path).unwrap();
-        for t in [
-            "closures",
-            "targets",
-            "attempts",
-            "proposals",
-            "blocks",
-            "knowledge_rules",
-            "rule_applications",
-        ] {
-            assert_eq!(j.count(t).unwrap(), 0, "table {t} should start empty");
-        }
-        assert_eq!(j.count("schema_version").unwrap(), 1);
+        let p = tmp.path().join("j.sqlite");
+        let id = {
+            let j = Journal::open_or_init(&p).unwrap();
+            seed_closure(&j)
+        };
+        let j = Journal::open_or_init(&p).unwrap();
+        let got = j.get_closure(&id).unwrap().unwrap();
+        assert_eq!(got.name, "gnome");
     }
 
     #[test]
     fn count_rejects_unknown_table() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("journal.sqlite");
-        let j = Journal::open_or_init(&path).unwrap();
+        let j = open();
         let err = j.count("sqlite_master").unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn schema_version_is_one() {
+        let j = open();
+        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
     }
 }

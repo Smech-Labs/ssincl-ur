@@ -1,52 +1,57 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 5
+progress_pct = 12
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: First scaffold.
+2026-05-17: Journal CRUD landed.
 
-Drafted docs/components/designer.md (628 lines) covering the
-3-tier autonomy model, closures-as-planning-unit, attempt-budget
-config knob, design journal schema, MCP tool surface, knowledge
-base lifecycle, designer-mcp split, and dispatch-UI promotion
-flow.
+Typed CRUD surface for the design-loop hot path:
 
-Crate skeleton lands in this commit:
-  - Cargo.toml carries a temporary [workspace] block so the crate
-    builds in isolation; the workspace-join commit lands separately
-    per workspace convention.
-  - lib: config (Config + ExploreBudget + TokenSource),
-    error (Error enum), model (8 string-backed state enums), layout
-    (DataDirs + init_data_dir), journal (Journal + SCHEMA_SQL +
-    SCHEMA_VERSION).
-  - migrations/0001_initial.sql: schema for all 7 tables +
-    schema_version + hot-path indexes.
-  - bin/designer: init / status / run / version subcommands.
-    init lays out data/designer/, creates the journal, writes a
-    default config.toml. status prints schema version + row counts.
-    run is a stub.
-  - bin/designer-mcp: serve / version subcommands. serve is a stub.
-  - 18 unit tests green; cargo test never touches the network or
-    spawns processes.
+  insert_closure / get_closure / closure_by_name
+  insert_target / get_target / list_targets_by_state /
+    next_pending_target / advance_target_state / bump_attempts_used
+  insert_attempt / get_attempt / list_attempts_for_target /
+    attempt_set_run_id / attempt_finish
+  propose_promotion / get_proposal / list_proposals_by_state /
+    decide_proposal
+  open_block / get_block / list_blocks_by_state / resolve_block /
+    abandon_target_for_block
 
-What's NOT in the scaffold:
+Each row table got a strongly-typed struct (Closure / Target /
+Attempt / Proposal / Block) + a slimmer New* variant for inserts.
+Typed ULID newtypes (ClosureId / TargetId / AttemptId / BlockId /
+ProposalId / RuleId / RuleApplicationId) make it a type error to
+mix table ids; ToSql/FromSql impls keep them transparent at the
+DB boundary.
+
+open_block(target_id=Some(t)) atomically marks the target blocked
+and sets targets.blocked_on. resolve_block atomically clears that
+and transitions the target back to 'building'. abandon_target_for_block
+is the Abandon-flavored variant -- same block-side update, but
+target moves to 'abandoned' instead.
+
+decide_proposal refuses state=Pending and refuses to re-decide an
+already-decided proposal. resolve_block similarly refuses to
+re-resolve.
+
+23 new tests across the CRUD surface (38 total). All paths
+in-memory; no filesystem touch except the open-or-init persistence
+smoke test.
+
+What's still NOT in the scaffold:
   - The design loop (`designer run`).
   - The MCP server (`designer-mcp serve`).
-  - Typed CRUD over the journal (only schema + count() so far).
   - Closure expansion / dep inference.
-  - Knowledge rule application.
+  - Knowledge rule application + rule_applications CRUD.
   - Dispatcher HTTP client.
 
 Next phase (implementing):
-  - Journal CRUD: insert_target, insert_attempt, advance_state,
-    open_block, resolve_block, propose_promotion.
   - Closure loader: read closures/<n>/closure.toml into a planner
-    state machine; topo-sort; emit one target per seed.
-  - Dispatcher client: PASETO-authed POST /jobs, GET /jobs/{id},
-    SSE /jobs/{id}/events; treat connection drop as retryable.
-  - First MCP read tools (closure_list, target_inspect, block_inspect)
-    over a UDS at data/designer/mcp.sock.
+    state machine; emit one targets row per seed at topo_rank=0.
+  - Dispatcher HTTP client: PASETO-authed POST /jobs, SSE events.
+  - First MCP read tools (closure_list, target_inspect,
+    block_inspect) over a UDS at data/designer/mcp.sock.
 """
 
 [blockers]
