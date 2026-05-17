@@ -164,6 +164,10 @@ string_enum!(
         InterceptPkgconfig   = "intercept_pkgconfig",
         /// HREFs/links chased from upstream metadata. LOW.
         UpstreamLink         = "upstream_link",
+        /// upstream-watcher noticed a new release of an already-known
+        /// package; the suggestion's `version` column carries the new
+        /// version string. HIGH.
+        UpstreamBump         = "upstream_bump",
     }
 );
 

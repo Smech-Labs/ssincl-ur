@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -33,6 +33,7 @@ pub const SCHEMA_VERSION: i64 = 2;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_seed_suggestions_and_waits.sql")),
+    (3, include_str!("../migrations/0003_suggestion_version.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -318,8 +319,9 @@ impl Journal {
         self.conn.execute(
             "INSERT INTO seed_suggestions \
                 (id, name, detail, source_kind, source_attempt_id, \
-                 confidence, state, created_at, decided_at, decided_by, decision_note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL)",
+                 confidence, state, version, created_at, \
+                 decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL)",
             params![
                 &id,
                 &new.name,
@@ -328,6 +330,7 @@ impl Journal {
                 new.source_attempt_id.as_ref(),
                 new.confidence.as_str(),
                 SuggestionState::Pending.as_str(),
+                new.version.as_deref(),
                 &now,
             ],
         )?;
@@ -338,7 +341,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                        state, created_at, decided_at, decided_by, decision_note \
+                        state, version, created_at, decided_at, decided_by, decision_note \
                  FROM seed_suggestions WHERE id = ?1",
                 params![id],
                 row_to_suggestion,
@@ -353,7 +356,7 @@ impl Journal {
     ) -> Result<Vec<SeedSuggestion>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, created_at, decided_at, decided_by, decision_note \
+                    state, version, created_at, decided_at, decided_by, decision_note \
              FROM seed_suggestions WHERE state = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -833,10 +836,11 @@ fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion
             "seed_suggestions.confidence",
         )?,
         state: parse_state_column(row.get::<_, String>(6)?, "seed_suggestions.state")?,
-        created_at: row.get(7)?,
-        decided_at: row.get(8)?,
-        decided_by: row.get(9)?,
-        decision_note: row.get(10)?,
+        version: row.get(7)?,
+        created_at: row.get(8)?,
+        decided_at: row.get(9)?,
+        decided_by: row.get(10)?,
+        decision_note: row.get(11)?,
     })
 }
 
@@ -1372,7 +1376,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_two() {
+    fn schema_version_matches_constant() {
         let j = open();
         assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
     }
@@ -1386,6 +1390,7 @@ mod tests {
             source_kind: SuggestionSource::ClosureExpand,
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
+            version: None,
         })
         .unwrap()
     }
@@ -1435,6 +1440,43 @@ mod tests {
         j.accept_suggestion(&id, "auke", None).unwrap();
         let err = j.reject_suggestion(&id, "auke", None).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn suggestion_version_round_trips() {
+        let j = open();
+        let id = j.insert_suggestion(&NewSeedSuggestion {
+            name: "m4".into(),
+            detail: "upstream-watcher noticed m4 1.4.20".into(),
+            source_kind: SuggestionSource::UpstreamBump,
+            source_attempt_id: None,
+            confidence: SuggestionConfidence::High,
+            version: Some("1.4.20".into()),
+        }).unwrap();
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert_eq!(got.source_kind, SuggestionSource::UpstreamBump);
+        assert_eq!(got.version.as_deref(), Some("1.4.20"));
+        // Listing surfaces the column too.
+        let pending = j.list_suggestions_by_state(SuggestionState::Pending).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].version.as_deref(), Some("1.4.20"));
+    }
+
+    #[test]
+    fn suggestion_without_version_is_none() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert!(got.version.is_none());
+    }
+
+    #[test]
+    fn schema_version_is_three() {
+        // Distinct from schema_version_is_two: that test will be
+        // deleted in the migration above v3; this one guards the
+        // 0003 migration applied.
+        let j = open();
+        assert_eq!(j.schema_version().unwrap(), Some(3));
     }
 
     #[test]

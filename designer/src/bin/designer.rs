@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         Some("load-closure") => load_closure(args),
         Some("add-seed") => add_seed(args),
         Some("suggest") => suggest(args),
+        Some("notify-version") => notify_version(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -65,6 +66,10 @@ usage:
                                                       record a seed suggestion for review;
                                                       `designer-mcp suggestion_accept` later
                                                       turns it into a target
+    designer notify-version
+                          <data-dir> <name> <version> [--detail TEXT]
+                                                      record an UpstreamBump seed suggestion
+                                                      (upstream-watcher's contribution channel)
     designer run          <data-dir> [--once]         run the design loop until idle (or one step)
     designer version
 
@@ -441,7 +446,8 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         SuggestionSource::Operator
         | SuggestionSource::AttemptDep
         | SuggestionSource::ClosureExpand
-        | SuggestionSource::InterceptPkgconfig => SuggestionConfidence::High,
+        | SuggestionSource::InterceptPkgconfig
+        | SuggestionSource::UpstreamBump => SuggestionConfidence::High,
         SuggestionSource::AttemptOptional | SuggestionSource::UpstreamLink => {
             SuggestionConfidence::Low
         }
@@ -464,6 +470,7 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         source_kind,
         source_attempt_id: None,
         confidence,
+        version: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {
@@ -476,6 +483,64 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer suggest: insert: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    if args.len() < 3 {
+        eprintln!("designer notify-version: needs <data-dir> <name> <version>");
+        return ExitCode::from(2);
+    }
+    let data_dir = &args[0];
+    let name = &args[1];
+    let version = &args[2];
+    let mut detail: Option<String> = None;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--detail" => {
+                i += 1;
+                detail = args.get(i).cloned();
+            }
+            other => {
+                eprintln!("designer notify-version: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let dirs = DataDirs::at(data_dir);
+    if let Err(e) = init_data_dir(&dirs) {
+        eprintln!("designer notify-version: layout: {e}");
+        return ExitCode::FAILURE;
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer notify-version: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let new = NewSeedSuggestion {
+        name: name.clone(),
+        detail: detail.unwrap_or_else(|| format!("upstream-watcher noticed {name} {version}")),
+        source_kind: SuggestionSource::UpstreamBump,
+        source_attempt_id: None,
+        confidence: SuggestionConfidence::High,
+        version: Some(version.clone()),
+    };
+    match journal.insert_suggestion(&new) {
+        Ok(id) => {
+            println!(
+                "designer notify-version: ok\n  suggestion:   {name} {version} (id {id})\n  source:       upstream_bump\n  confidence:   high"
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer notify-version: insert: {e}");
             ExitCode::FAILURE
         }
     }

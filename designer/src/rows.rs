@@ -148,6 +148,10 @@ pub struct SeedSuggestion {
     pub source_attempt_id: Option<AttemptId>,
     pub confidence: SuggestionConfidence,
     pub state: SuggestionState,
+    /// New release version proposed by an `UpstreamBump` suggestion.
+    /// `None` for sources that don't carry one (operator, name-only
+    /// closure expansion, etc.).
+    pub version: Option<String>,
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
@@ -161,4 +165,5 @@ pub struct NewSeedSuggestion {
     pub source_kind: SuggestionSource,
     pub source_attempt_id: Option<AttemptId>,
     pub confidence: SuggestionConfidence,
+    pub version: Option<String>,
 }
