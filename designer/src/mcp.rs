@@ -1372,6 +1372,108 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         seeded_target_id = Some(new_id);
     }
 
+    // ---- open a WaitingOnTarget block from X to Y ----
+    // X depends on the freshly-seeded Y; without this block, the
+    // runner would re-dispatch X (now in Building thanks to
+    // retry_target above) before Y has been built, and the
+    // attempt would fail for the same missing-dep reason that
+    // produced the suggestion in the first place.
+    let mut waiting_block_id: Option<BlockId> = None;
+    let mut wait_skipped_reason: Option<String> = None;
+    'wait: {
+        let Some(seeded_id) = seeded_target_id.as_ref() else {
+            wait_skipped_reason =
+                Some("no auto-seeded target; nothing to wait on".to_string());
+            break 'wait;
+        };
+        let Some(parent) = parent_target.as_ref() else {
+            wait_skipped_reason = Some("no parent target".to_string());
+            break 'wait;
+        };
+        // Re-fetch X -- the mutation path may have moved it.
+        let x_now = match ctx
+            .journal
+            .get_target(&parent.id)
+            .map_err(|e| format!("{e}"))?
+        {
+            Some(x) => x,
+            None => {
+                wait_skipped_reason = Some("parent target disappeared".to_string());
+                break 'wait;
+            }
+        };
+        if matches!(
+            x_now.state,
+            TargetState::Promoted | TargetState::Abandoned
+        ) {
+            wait_skipped_reason = Some(format!(
+                "parent target is in terminal state {:?}; no point waiting",
+                x_now.state.as_str()
+            ));
+            break 'wait;
+        }
+        // Re-fetch Y too: if dedup landed on a pre-existing
+        // already-built Y, there's nothing to wait on.
+        if let Some(y_row) = ctx
+            .journal
+            .get_target(seeded_id)
+            .map_err(|e| format!("{e}"))?
+        {
+            if matches!(
+                y_row.state,
+                TargetState::Proposed | TargetState::Promoted | TargetState::Abandoned
+            ) {
+                wait_skipped_reason = Some(format!(
+                    "dep target already in state {:?}; no point waiting",
+                    y_row.state.as_str()
+                ));
+                break 'wait;
+            }
+        }
+        // If X is already blocked on something else, don't pile
+        // on a second block -- the operator must resolve the
+        // existing one first. (The common path after recipe
+        // mutation puts X in Building, so this guard mostly
+        // protects the mutation-skipped case.)
+        if x_now.state == TargetState::Blocked {
+            wait_skipped_reason = Some(
+                "parent target already has an open block; resolve it before re-accepting"
+                    .to_string(),
+            );
+            break 'wait;
+        }
+        // open_block already does cycle detection. Surfacing the
+        // error here as a non-fatal skip preserves the accept +
+        // mutate + seed work that already committed.
+        match ctx.journal.open_block(&crate::rows::NewBlock {
+            target_id: Some(x_now.id.clone()),
+            closure_id: None,
+            kind: crate::model::BlockKind::WaitingOnTarget,
+            summary: format!(
+                "auto-waiting on freshly-seeded target {:?}",
+                after.name
+            ),
+            detail: format!(
+                "suggestion {} accepted by {}; recipe was mutated to add {} to build_deps.needed",
+                after.id.as_str(),
+                decided_by,
+                after.name,
+            ),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(seeded_id.clone()),
+        }) {
+            Ok(bid) => {
+                waiting_block_id = Some(bid);
+                // After open_block X is in Blocked; correct the
+                // value we reported earlier from retry_target.
+                new_target_state = Some("blocked");
+            }
+            Err(e) => {
+                wait_skipped_reason = Some(format!("open WaitingOnTarget: {e}"));
+            }
+        }
+    }
+
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "id": after.id,
@@ -1386,6 +1488,8 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         "mutation_skipped_reason": mutation_skipped_reason,
         "seeded_target_id": seeded_target_id,
         "seed_skipped_reason": seed_skipped_reason,
+        "waiting_block_id": waiting_block_id,
+        "wait_skipped_reason": wait_skipped_reason,
         // Back-compat alias: prior to the auto-seed slice, the
         // only skip reason was the mutation one.
         "skipped_reason": mutation_skipped_reason,
@@ -2505,7 +2609,7 @@ host_only = []
     }
 
     #[test]
-    fn suggestion_accept_mutates_recipe_and_returns_target_to_building() {
+    fn suggestion_accept_mutates_recipe_then_blocks_on_seeded_y() {
         let tmp = tempfile::tempdir().unwrap();
         let src_recipe = tmp.path().join("m4-recipe");
         make_test_recipe_on_disk(&src_recipe);
@@ -2524,19 +2628,27 @@ host_only = []
         let body = payload(&v);
         assert_eq!(body["state"], "accepted");
         assert_eq!(body["target_mutated_id"], serde_json::to_value(&t).unwrap());
-        assert_eq!(body["new_target_state"], "building");
+        // Mutation puts X in Building, then the wait-block step
+        // re-blocks it on Y.
+        assert_eq!(body["new_target_state"], "blocked");
+        assert!(body["waiting_block_id"].as_str().is_some(),
+            "expected a wait block, got {body:?}");
         let new_path = body["new_recipe_path"].as_str().unwrap();
-        // The mutated recipe.toml must contain readline + zlib.
         let body_str = std::fs::read_to_string(
             std::path::Path::new(new_path).join("recipe.toml"),
         ).unwrap();
-        assert!(body_str.contains("readline"), "missing readline:\n{body_str}");
-        assert!(body_str.contains("zlib"), "missing zlib:\n{body_str}");
-        // Target now points at the new candidate dir + state is
-        // building (via retry_target).
+        assert!(body_str.contains("readline"));
+        assert!(body_str.contains("zlib"));
         let target_after = j.get_target(&t).unwrap().unwrap();
         assert_eq!(target_after.recipe_path.as_deref(), Some(new_path));
-        assert_eq!(target_after.state, TargetState::Building);
+        assert_eq!(target_after.state, TargetState::Blocked);
+        // Resolving Y to Proposed should auto-resume X.
+        let seeded_id = crate::id::TargetId::from(
+            body["seeded_target_id"].as_str().unwrap(),
+        );
+        j.advance_target_state(&seeded_id, TargetState::Proposed).unwrap();
+        let target_after_y_proposed = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target_after_y_proposed.state, TargetState::Building);
     }
 
     #[test]
@@ -2746,6 +2858,75 @@ host_only = []
         );
         assert!(body["seeded_target_id"].as_str().is_some(),
             "expected an auto-seeded target even without recipe mutation");
+    }
+
+    #[test]
+    fn suggestion_accept_skips_wait_block_when_seed_skipped() {
+        // No source_attempt -> no auto-seed -> no wait block.
+        let j = fresh();
+        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "operator-typed".into(),
+            detail: "".into(),
+            source_kind: crate::model::SuggestionSource::Operator,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+        }).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert!(body["waiting_block_id"].is_null());
+        assert_eq!(
+            body["wait_skipped_reason"],
+            "no auto-seeded target; nothing to wait on"
+        );
+    }
+
+    #[test]
+    fn suggestion_accept_skips_wait_block_when_y_already_proposed() {
+        // Pre-existing "readline" target already in Proposed -- the
+        // dedup short-circuits the seed; the wait block also skips
+        // because there's nothing to wait on. (seeded_target_id is
+        // None because we didn't insert a fresh Y; the wait block
+        // step sees no seeded_target_id and reports that reason.)
+        let tmp = tempfile::tempdir().unwrap();
+        let src_recipe = tmp.path().join("m4-recipe");
+        make_test_recipe_on_disk(&src_recipe);
+        let j = fresh();
+        let (sid, x, _a) = seed_suggestion_with_attempt(
+            &j,
+            Some(src_recipe.display().to_string()),
+            "readline",
+        );
+        let x_row = j.get_target(&x).unwrap().unwrap();
+        let pre = j.insert_target(&crate::rows::NewTarget {
+            closure_id: x_row.closure_id.clone(),
+            name: "readline".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some("/abs/readline".into()),
+        }).unwrap();
+        j.advance_target_state(&pre, TargetState::Proposed).unwrap();
+
+        let (ctx, _dirs) = ctx_with_dirs(&j, &tmp);
+        let v = call_with_ctx(&ctx, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        // seed itself was skipped (name collision) -> wait block
+        // sees no seeded_target_id and reports the corresponding
+        // skip reason.
+        assert!(body["seeded_target_id"].is_null());
+        assert!(body["waiting_block_id"].is_null());
+        assert_eq!(
+            body["wait_skipped_reason"],
+            "no auto-seeded target; nothing to wait on"
+        );
     }
 
     #[test]
