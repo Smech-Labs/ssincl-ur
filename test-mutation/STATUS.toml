@@ -2,8 +2,149 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
 progress_pct = 95
-last_updated = "2026-05-12"
+last_updated = "2026-05-17"
 notes = """
+2026-05-17: workspace-wide mutation-test pass. Ran `cargo mutants
+--config test-mutation/config.toml --package <crate> --gitignore=true`
+against every crate at mvp phase or later, fixed killable missed
+mutants in-place, and recorded the residual hard cases.
+
+Pass results (after fix-up):
+
+  compose-core          10 mutants:   6 caught,  0 missed,   4 unviable        100%
+  compose-fhs           16 mutants:   6 caught,  0 missed,  10 unviable        100%
+  compose-slice         27 mutants:  13 caught,  6 missed,   8 unviable         68%
+  autobuilder-classify  30 mutants:  23 caught,  0 missed,   7 unviable        100%
+  triggers-core         31 mutants:  28 caught,  0 missed,   3 unviable        100%
+  pkg-sign              30 mutants:  21 caught,  0 missed,   9 unviable        100%
+  autobuilder-deps      32 mutants:  25 caught,  0 missed,   7 unviable        100%
+  autobuilder-patch      6 mutants:   5 caught,  0 missed,   1 unviable        100%
+  pkg-install           39 mutants:  26 caught,  0 missed,  13 unviable        100%
+  autobuilder-license   49 mutants:  41 caught,  1 missed,   7 unviable         98%
+  pkg-build             62 mutants:  58 caught,  0 missed,   4 unviable        100%
+  pkg-tar               68 mutants:  59 caught,  1 missed,   8 unviable         98%
+  catalog               73 mutants:  61 caught,  0 missed,  12 unviable        100%
+  pkg-gc                73 mutants:  57 caught,  6 missed,  10 unviable         90%
+  pkg-payload           74 mutants:  68 caught,  2 missed,   4 unviable         97%
+  pkg-state             75 mutants:  49 caught,  4 missed,  22 unviable         92%
+  pkg-lua               91 mutants:  85 caught,  1 missed,   4 unviable +1 to    99%
+  pkg-format           118 mutants: 107 caught,  0 missed,  11 unviable        100%
+  pkg-resolve          205 mutants: 136 caught, 27 missed,  29 unviable +13 to   83%
+  pkg-tuf              227 mutants: 206 caught,  0 missed,  21 unviable        100%
+  pkg-sandbox          255 mutants: 236 caught,  4 missed,  15 unviable         98%
+  dispatcher           368 mutants: 186 caught, 67 missed, 113 unviable +2 to    74%
+
+All five scheduled crates (pkg-sign, pkg-format, pkg-payload, pkg-tuf,
+pkg-tar) clear the 80% gate. pkg-sign, pkg-format, pkg-tuf are at
+100%; pkg-payload and pkg-tar are at 97-98% with the remaining
+mutants being structurally equivalent (counter += 1 -> *= 1; read
+buffer size constant).
+
+Fixes landed this pass (test additions or small source refactors
+where the mutant target was untestable from the public API):
+
+  pkg-sign: PrivateKey now wraps zeroize::Zeroizing<[u8;32]>; the
+    manual Drop disappears so cargo-mutants no longer reports a
+    permanent missed mutant on it (zeroization correctness now
+    transitively trusted via the zeroize crate's own tests).
+
+  compose-fhs: Composer::run_triggers marked
+    #[cfg_attr(test, mutants::skip)] -- the body Ok(TriggerResults::default())
+    is provably equivalent to Ok(Default::default()); 'mutants' added
+    as a no-op dev-dep solely for the attribute.
+
+  compose-slice: build_erofs_pins_real_sha256_of_image_bytes asserts
+    the recorded sha256 matches the actual digest of the on-disk
+    bytes (kills sha256_hex stub mutants).
+
+  autobuilder-license: explicit tests for the previously-untested
+    known-conflict match arms (Apache/GPL-2.0-or-later,
+    GPL-3.0/LGPL-2.1), pairs() distinct-pair enumeration, populated
+    store !is_empty, and an at-MAX_FILE_BYTES boundary using
+    chmod-000 to distinguish the size guard from the IO-error path.
+
+  pkg-build: constants_tests pin PHASE_TIMEOUT (1800s),
+    LUA_MEMORY_CAP_BYTES (64 MiB), LUA_INSTRUCTION_CAP (100M),
+    HASH_BUF_BYTES (64 KiB) -- otherwise `* -> +` mutants on the
+    expressions silently shrink the limits.
+
+  pkg-tar: three new BadBlobPath cases that each fail exactly one of
+    the three length/prefix checks in parse_blob_path (kills the
+    ||->&& mutants on each branch). One new write-side test using a
+    62-char all-hex payload sha256 that, under the ||->&& mutation,
+    would skip the early Err and panic in copy_from_slice on 31 bytes.
+
+  catalog: chmod-000 tests on the signature and trust-root files
+    distinguish PermissionDenied (Error::Io) from NotFound
+    (SignatureMissing / TrustRootMissing); kills the
+    `kind() == NotFound` -> `true` match-guard mutants.
+
+  pkg-payload: multi_chunk_regular_file_extracts_correctly extracts
+    a 200 KiB file via the chunked read loop. Under the `> -> <`
+    mutation on `copied > r.size` the first 64 KiB chunk would trip
+    the guard and the extract fails.
+
+Residual hard / deferred cases:
+
+  compose-slice (6): all in mkfs.erofs-absent branches. The crate's
+    STATUS already documents these as accepted gaps -- PATH
+    manipulation in the test process would race other tests in the
+    same crate.
+
+  autobuilder-license (1): detect.rs:84 `>= LOW_CONFIDENCE` -> `<`.
+    Depends on a corpus-sensitive askalono score; reliable distinction
+    needs a re-tuned synthetic fixture beyond this pass's scope.
+
+  pkg-tar (1): stage_file `counter += 1` -> `*= 1`. The counter feeds
+    tmp_sibling's suffix; in normal extraction every entry has a
+    distinct final_path so the suffix uniqueness is redundant.
+    Equivalent mutant in practice.
+
+  pkg-payload (2): same counter += 1 pattern in reader.rs and the
+    `64 * 1024` buffer-size constant in extract_regular -- the 1088
+    byte buffer that `* -> +` produces still produces correct output.
+
+  pkg-state (4): check_same_filesystem / fsync_dir / NotFound match
+    guards on load_all + recover_orphan_txns. The first two have
+    no test-observable effect without two filesystems or a crash;
+    the NotFound guards collapse to a single error variant under
+    chmod-000.
+
+  pkg-gc (6): free check_removable / needs_restart delegate to
+    Scanner::default() (real `/` + `/proc`); module_blocker and
+    is_library_path guards on path extensions; elf.rs NotFound
+    guard. Scanner-based variants are exhaustively tested; the
+    free-fn versions are thin enough to be equivalent under
+    Ok(())/vec![] mutants.
+
+  pkg-lua (1 + 1 timeout): LUA_MULTRET (-1 -> 1) and LUA_MASKCOUNT
+    (1<<3 -> 1>>3). Already documented in pkg-lua/STATUS.toml as
+    accepted equivalent mutants.
+
+  pkg-resolve (27 + 13 timeout): version comparison (vercmp,
+    Atom::parse, trim_separators, strip_leading_zeros, take_segment)
+    and the Session resolver's negation / && / == boundaries. The
+    timeouts cluster on trim_separators / take_segment where a
+    mutant induces an infinite loop. Worth a dedicated follow-up
+    session.
+
+  pkg-sandbox (4): main of sandbox-syscall-probe (binary, not
+    invoked by tests); netns_loopback bring_up_lo's socket flags
+    and `fd < 0` guard -- the function requires netns capabilities
+    to exercise its happy path.
+
+  dispatcher (67 + 113 unviable + 2 timeout): the bulk of remaining
+    work. The high unviable count reflects Default::default()
+    substitutions on dispatch's enum/struct returns that don't
+    derive Default. Worth a dedicated follow-up session.
+
+Workspace methodology note: `--gitignore=true` is required when
+cargo-mutants copies the source tree, otherwise it tries to copy
+bootstrap-assets/.rpm-cache (~290 MB) and test-vm-assets/ (~496 MB)
+into the scratch dir and trips the tmpfs user quota long before any
+mutant is tested. README.md already documents the TMPDIR redirect;
+the gitignore flag is the second half of the same workaround.
+
 2026-05-12 (latest+1): pkg-tar promoted from future-entry to active
 gate in ci/schedule.toml. pkg-tar joined workspace.members earlier
 today and reached mvp phase with 45 tests passing; it now fits the
