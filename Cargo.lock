@@ -1703,6 +1703,7 @@ dependencies = [
  "hex",
  "pkg-format",
  "rand_core 0.6.4",
+ "sha2",
  "thiserror 1.0.69",
  "zeroize",
 ]
