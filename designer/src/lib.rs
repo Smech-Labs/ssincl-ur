@@ -20,6 +20,7 @@ pub mod id;
 pub mod journal;
 pub mod layout;
 pub mod model;
+pub mod recipe_gen;
 pub mod rows;
 pub mod runner;
 pub(crate) mod transport;
@@ -28,6 +29,7 @@ pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
 pub use config::{Config, ExploreBudget, TokenSource};
 pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
+pub use recipe_gen::{StubRecipe, parse_name_version_from_url, write_stub};
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
 pub use id::{

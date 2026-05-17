@@ -1,83 +1,81 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 42
+progress_pct = 50
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: seed_suggestions + wait-graph slice landed.
+2026-05-17: pkg-fetch integration + stub recipe writer.
 
-Migration 0002 -- seed suggestions, wait-graph link, target recipe_path:
-  CREATE TABLE seed_suggestions
-  ALTER TABLE blocks ADD COLUMN waiting_for_target_id
-  ALTER TABLE targets ADD COLUMN recipe_path
-  + indexes
-The migration runner now applies migrations in version order with a
-schema_version gate so future migrations layer in cleanly.
+designer now turns a bare URL into a ready-to-dispatch target in
+one command:
 
-Journal CRUD:
-  insert_suggestion / get_suggestion / list_suggestions_by_state
-  accept_suggestion / reject_suggestion (refuse pending + refuse re-decide)
-  wait_graph_has_cycle(from, to)
-  advance_target_state(Proposed) auto-resolves WaitingOnTarget blocks
-    pointing at this target -- waiter parents return to Building.
-  open_block runs the cycle guard for WaitingOnTarget kinds; refuses
-    self-wait / direct cycle / indirect cycle.
+  designer add-seed _scratchpad flex \\
+      --from-url https://example.com/flex-2.6.4.tar.gz \\
+      --sha256 <hex>   # or --verify auto (sibling SHA256SUMS lookup)
 
-Model: two new BlockKinds (WaitingOnTarget, DepCycle), three new
-enums (SuggestionState, SuggestionSource, SuggestionConfidence) +
-SuggestionId.
+Flow:
+  1. pkg-fetch streams the URL into a tmp file under
+     data/designer/work/<ulid>.bin, hashing as it goes.
+  2. Verification (KnownSha256 / Auto / None) runs before commit.
+  3. tmp tarball is deleted -- designer only keeps the sha256+size
+     and lets the autobuilder re-fetch + re-verify at build time.
+  4. recipe_gen::write_stub creates
+       data/designer/candidates/<name>/<ulid>/
+         recipe.toml         minimal [recipe] + empty [build_deps]
+         sources.toml        URL + sha256 + size, unpack_to='.'
+         patches/series      empty
+  5. target row inserted with recipe_path = candidate dir.
 
-Rows: SeedSuggestion / NewSeedSuggestion; Block grew
-waiting_for_target_id; Target grew recipe_path; NewTarget grew
-recipe_path.
+The runner's next iteration on this target dispatches the recipe
+through the autobuilder; the probes detect the build system
+(autotools/cmake/meson/cargo/...) on unpack.
 
-Runner: process_target now reads target.recipe_path directly (the
-old spec-file lookup is gone). Closure loader populates
-target.recipe_path from seed.recipe_path at load time.
+recipe_gen.rs:
+  StubRecipe { name, version, release, url, sha256, size, description }
+  write_stub(dirs, recipe) -> PathBuf  (candidate dir; ULID per call)
+  parse_name_version_from_url(url) -> Option<(name, version)>
+    -- recognizes foo-1.0.tar.{gz,xz,bz2,zst}, .tgz, .txz, .zip;
+       splits on the last '-' followed by a digit, so compound
+       names (libxml2, foo-bar) parse correctly.
 
-CLI:
-  designer add-seed <data-dir> <closure> <name>
-                    [--upstream URL] [--recipe-path PATH]
-    Adds a target row directly; creates the closure if absent
-    (no closure.toml required for ad-hoc seeds). Operator-driven.
+CLI changes (add-seed):
+  --from-url URL          fetch + verify + write stub
+  --sha256 HEX            explicit operator-paste hash (HIGH trust)
+  --verify auto|none      verification mode when no --sha256
+  --version V             override (default: parse from URL filename)
+  --description TEXT      one-line description in recipe.toml
+  --from-url and --recipe-path are mutually exclusive.
 
-  designer suggest  <data-dir> <name>
-                    [--detail TEXT] [--source operator|...]
-    Records a seed suggestion for review. Confidence is inferred
-    from source_kind today (HIGH for operator/attempt_dep/
-    closure_expand/intercept_pkgconfig; LOW for attempt_optional/
-    upstream_link).
-
-End-to-end smoke verified:
+End-to-end smoke (file://, fake tarball):
   designer init DATA
-  designer add-seed DATA _scratchpad flex --upstream https://...
-  designer suggest DATA readline --source attempt_dep
-  designer status DATA  -> 1 closure, 1 target, 1 suggestion
+  designer add-seed DATA _scratchpad flex \\
+      --from-url file:///tmp/flex.tar.gz --sha256 $SHA --version 2.6.4
+    -> fetched + verified
+    -> recipe stub:  DATA/candidates/flex/<ulid>/{recipe.toml,sources.toml,patches/series}
+    -> target row recipe_path = candidate dir
 
-14 new tests: every suggestion CRUD path, WaitingOnTarget link
-round-trip, auto-resolve on Proposed (and *not* on other states),
-self-wait/direct/indirect cycle rejection, non-cycle chain
-allowed, target.recipe_path round-trip. 89 designer tests in
-total; 2005 workspace-wide.
+8 new tests in recipe_gen (stub layout, description-quote escaping,
+fresh-dir-per-call, name-version parsing across extension variants
++ compound names + query strings + unparseable URLs). 97 designer
+tests in total; 2031 workspace-wide.
 
-What's still NOT done in this slice (intentional defer):
-  - The dep-discovery channels themselves (no manifest scanner
-    feeding seed_suggestions yet; designer just exposes the
-    table + the wait-graph mechanics).
-  - Recipe mutation when designer accepts a 'X needs Y' suggestion
-    (today: accepting just adds Y; X's recipe isn't amended to
-    declare Y as a build_dep).
-  - The seed-to-tarball resolver (upstream registry +
-    approved_hosts policy).
-  - Mocked build-tool intercepts (cross-cutting; pkg-shims doc
-    needed first).
-  - MCP server.
+What's NOT in this slice:
+  - Real http(s) fetching tested only via file:// in unit tests
+    (pkg-fetch's http path works; integration test against a stub
+    HTTP server lands later).
+  - Upstream-watcher integration (version field in seed_suggestions
+    + notify-version subcommand; tracked for a follow-up slice).
+  - GitHub release-asset checksum probing in pkg-fetch's Auto mode.
+  - Verified-outcome recorded on target row (today the fact that
+    pkg-fetch verified is implicit in the stub recipe being
+    written; an explicit audit column lands when the autonomy
+    slider needs it).
 
 Next slices:
-  - Seed resolver + approved-hosts allowlist (GNU + GitHub backends).
+  - Upstream-watcher version-bump integration (small).
   - Manifest-driven suggestions (after a successful attempt, parse
-    the published pkg-meta's [deps.requires] and emit suggestions).
-  - MCP read tools.
+    published pkg-meta deps.requires into seed_suggestions).
+  - First MCP read tools.
 """
 
 [blockers]

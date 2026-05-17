@@ -10,11 +10,15 @@ use std::process::ExitCode;
 
 use std::path::Path;
 
+use ulid::Ulid;
+
 use designer::{
-    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step, SuggestionConfidence,
-    SuggestionSource, closure, init_data_dir,
+    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step, StubRecipe,
+    SuggestionConfidence, SuggestionSource, closure, init_data_dir, parse_name_version_from_url,
+    write_stub,
 };
 use designer::rows::{NewClosure, NewTarget};
+use pkg_fetch::{FetchRequest, Verification};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -48,9 +52,15 @@ usage:
     designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
     designer status       <data-dir>                  report schema version + row counts
     designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
-    designer add-seed     <data-dir> <closure> <name> [--upstream URL] [--recipe-path PATH]
+    designer add-seed     <data-dir> <closure> <name>
+                          [--upstream URL] [--recipe-path PATH]
+                          [--from-url URL [--sha256 HEX] [--verify auto|none]
+                                          [--version V] [--description TEXT]]
                                                       add a target row directly; creates the
-                                                      closure if absent (scratchpad mode)
+                                                      closure if absent (scratchpad mode).
+                                                      --from-url fetches + verifies the source
+                                                      via pkg-fetch and writes a stub recipe
+                                                      under data/designer/candidates/<name>/<id>/.
     designer suggest      <data-dir> <name> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       `designer-mcp suggestion_accept` later
@@ -194,38 +204,80 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let seed_name = &args[2];
     let mut upstream: Option<String> = None;
     let mut recipe_path: Option<String> = None;
+    let mut from_url: Option<String> = None;
+    let mut sha256: Option<String> = None;
+    let mut verify_mode: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut description: Option<String> = None;
     let mut i = 3;
     while i < args.len() {
-        match args[i].as_str() {
-            "--upstream" => {
-                i += 1;
-                upstream = args.get(i).cloned();
-                if upstream.is_none() {
-                    eprintln!("designer add-seed: --upstream needs a value");
-                    return ExitCode::from(2);
-                }
-            }
-            "--recipe-path" => {
-                i += 1;
-                recipe_path = args.get(i).cloned();
-                if recipe_path.is_none() {
-                    eprintln!("designer add-seed: --recipe-path needs a value");
-                    return ExitCode::from(2);
-                }
-            }
+        let flag = args[i].as_str();
+        let needs_value = |slot: &mut Option<String>, args: &[String], i: usize| -> Result<usize, ExitCode> {
+            let v = args.get(i + 1).cloned().ok_or_else(|| {
+                eprintln!("designer add-seed: {flag:?} needs a value");
+                ExitCode::from(2)
+            })?;
+            *slot = Some(v);
+            Ok(i + 1)
+        };
+        let result = match flag {
+            "--upstream" => needs_value(&mut upstream, &args, i),
+            "--recipe-path" => needs_value(&mut recipe_path, &args, i),
+            "--from-url" => needs_value(&mut from_url, &args, i),
+            "--sha256" => needs_value(&mut sha256, &args, i),
+            "--verify" => needs_value(&mut verify_mode, &args, i),
+            "--version" => needs_value(&mut version, &args, i),
+            "--description" => needs_value(&mut description, &args, i),
             other => {
                 eprintln!("designer add-seed: unknown flag {other:?}");
                 return ExitCode::from(2);
             }
-        }
-        i += 1;
+        };
+        i = match result {
+            Ok(n) => n + 1,
+            Err(code) => return code,
+        };
     }
-    let upstream = upstream.unwrap_or_else(|| format!("(operator-added; no upstream URL yet)"));
+
     let dirs = DataDirs::at(data_dir);
     if let Err(e) = init_data_dir(&dirs) {
         eprintln!("designer add-seed: layout: {e}");
         return ExitCode::FAILURE;
     }
+
+    // --from-url path: fetch + verify + write stub recipe + set
+    // recipe_path to the candidate dir. --recipe-path is mutually
+    // exclusive with --from-url.
+    if let Some(url) = from_url.as_deref() {
+        if recipe_path.is_some() {
+            eprintln!("designer add-seed: --from-url and --recipe-path are mutually exclusive");
+            return ExitCode::from(2);
+        }
+        match fetch_and_write_stub(
+            &dirs,
+            seed_name,
+            url,
+            sha256.as_deref(),
+            verify_mode.as_deref().unwrap_or("auto"),
+            version.as_deref(),
+            description.as_deref().unwrap_or(""),
+        ) {
+            Ok((candidate_dir, sha, size)) => {
+                recipe_path = Some(candidate_dir.display().to_string());
+                if upstream.is_none() {
+                    upstream = Some(url.to_string());
+                }
+                println!(
+                    "designer add-seed: fetched + verified\n  sha256:       {sha}\n  size:         {size} bytes\n  recipe stub:  {}",
+                    candidate_dir.display(),
+                );
+            }
+            Err(code) => return code,
+        }
+    }
+
+    let upstream = upstream.unwrap_or_else(|| "(operator-added; no upstream URL yet)".into());
+
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
         Err(e) => {
@@ -233,9 +285,6 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Find or create the closure. Operator-driven seeding doesn't
-    // require a closure.toml on disk; spec_path is left empty for
-    // ad-hoc closures.
     let closure_id = match journal.closure_by_name(closure_name) {
         Ok(Some(c)) => c.id,
         Ok(None) => match journal.insert_closure(&NewClosure {
@@ -272,6 +321,85 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Fetch the URL via pkg-fetch, verify, and write a stub recipe
+/// under `<data-dir>/candidates/<name>/<ulid>/`. Returns the
+/// candidate dir path + the verified sha256 + size for printing.
+fn fetch_and_write_stub(
+    dirs: &DataDirs,
+    name: &str,
+    url: &str,
+    sha256: Option<&str>,
+    verify_mode: &str,
+    version_cli: Option<&str>,
+    description: &str,
+) -> Result<(std::path::PathBuf, String, u64), ExitCode> {
+    let verification = match (sha256, verify_mode) {
+        (Some(sha), _) => Verification::KnownSha256 { sha256: sha },
+        (None, "auto") => Verification::Auto,
+        (None, "none") => Verification::None,
+        (None, other) => {
+            eprintln!(
+                "designer add-seed: --verify {other:?} not recognized (expected auto|none) and no --sha256 given"
+            );
+            return Err(ExitCode::from(2));
+        }
+    };
+
+    // We don't actually need the tarball bytes -- only the sha256 +
+    // size -- so we fetch into a tmp file under
+    // data/designer/work/<ulid>.bin and delete after.
+    if let Err(e) = std::fs::create_dir_all(&dirs.work) {
+        eprintln!("designer add-seed: mkdir work: {e}");
+        return Err(ExitCode::FAILURE);
+    }
+    let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
+    let result = pkg_fetch::fetch(&FetchRequest {
+        url,
+        verification,
+        destination: &work_path,
+        max_bytes: None,
+    });
+    // Always clean up the tmp tarball; designer doesn't need it
+    // on disk after recording sha256+size.
+    let _ = std::fs::remove_file(&work_path);
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("designer add-seed: fetch+verify: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+
+    let (parsed_name, parsed_version) =
+        parse_name_version_from_url(url).unwrap_or_else(|| (name.to_string(), "0.0.0".into()));
+    let version = version_cli.unwrap_or(&parsed_version);
+    // Useful courtesy: warn when the operator's --name doesn't match
+    // what parse_name_version saw in the URL -- usually a typo.
+    if parsed_name != name && version_cli.is_none() {
+        eprintln!(
+            "designer add-seed: note -- URL filename suggests name={parsed_name:?}, version={parsed_version:?}; using operator's name={name:?} and version={version:?}"
+        );
+    }
+
+    let stub = StubRecipe {
+        name,
+        version,
+        release: 1,
+        url,
+        sha256: &result.sha256,
+        size: result.size,
+        description,
+    };
+    let candidate_dir = match write_stub(dirs, &stub) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("designer add-seed: write stub: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    Ok((candidate_dir, result.sha256, result.size))
 }
 
 fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {

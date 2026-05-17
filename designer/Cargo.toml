@@ -19,6 +19,7 @@ path = "src/bin/designer-mcp.rs"
 
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
+pkg-fetch = { path = "../pkg-fetch" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
