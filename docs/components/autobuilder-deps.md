@@ -61,8 +61,10 @@ pub enum Stage {
 }
 
 /// Load a registry from disk: read registry.toml, parse each
-/// recipe's sources.toml / overrides.toml, cross-check versions and
-/// sha256 against the registry manifest.
+/// recipe's recipe.toml / sources.toml / overrides.toml, and (when
+/// `registry.require_pins` is true) cross-check the registry's
+/// `[[recipe]]` version + sha256 pins against the recipe's own
+/// `recipe.toml` and primary source. Mismatch is a hard error.
 pub fn load(root: &Path) -> Result<Registry, Error>;
 
 /// A topologically ordered partition of the registry's recipes.

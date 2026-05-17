@@ -1,34 +1,67 @@
 # Recipes
 
-A **recipe** is a per-upstream git tree that tells the autobuilder how to
-build one source. A **recipe registry** is a named, ordered collection of
-recipes that an automated runner walks to produce a coherent build set
-(e.g., the bootstrap closure, a stage1 rebuild, a stable channel).
+A **recipe** is a self-describing build description for one source.
+A **recipe registry** is a named, ordered collection of recipes that
+an automated runner walks to produce a coherent build set (e.g., the
+bootstrap closure, a stage1 rebuild, a stable channel).
 
-This document covers two things `autobuilder.md` does not:
+Two design rules drive the shape of this doc:
 
-1. Build-time dependency declarations on a recipe (`overrides.toml
-   [build_deps]`) -- the input that lets a runner order builds.
-2. Recipe-registry shape -- how the runner enumerates N recipes and which
-   stage of the distro each is pinned to.
+1. **A recipe answers "what am I" on its own.** Its name, version,
+   release, build-time dependencies, and stage pin live inside the
+   recipe directory. A recipe can be built without any registry
+   context -- a designer drops a recipe tree anywhere on disk and the
+   dispatcher can build it directly.
+2. **A registry is curation policy, not definition.** The registry
+   says "I include these recipes," optionally pinning each one at a
+   specific version + content sha. Pinning is *required* for signed
+   registries (so the signature attests to the exact build set);
+   *optional* for dev/scratch registries (so iteration is cheap).
 
-Anything about the per-recipe directory shape itself
-(`sources.toml`, `overrides.toml`, `patches/series`, `overrides.lua`)
-lives in [`autobuilder.md`](autobuilder.md). That doc is authoritative
-for the per-tree schema; this doc extends it.
+Anything about source-fetch + patches + Lua scripting lives in
+[`autobuilder.md`](autobuilder.md). That doc is authoritative for
+`sources.toml`, `patches/series`, and `overrides.lua`; this doc owns
+`recipe.toml` (recipe-level identity + deps + stage) and the
+registry shape.
 
-## Per-recipe additions to overrides.toml
+## Recipe layout
 
-### `[build_deps]`
+```
+<recipe-dir>/
++-- recipe.toml          # identity + build_deps + stage
++-- sources.toml         # how to fetch sources (autobuilder.md)
++-- overrides.toml       # probe_args, classify, license overrides
++-- patches/series       # patch ordering (autobuilder.md)
++-- overrides.lua        # optional Lua hook (autobuilder.md)
++-- STATUS.toml          # recipe lifecycle status (optional in dev)
+```
 
-Declares what must be installed in the sandbox rootfs before this
-recipe's probes run.
+A directory matching this layout is a recipe. No registry membership
+is required to build it -- see [Scratch builds](#scratch-builds)
+below. Registries (next section) reference recipes by path and
+optionally pin them.
+
+## `recipe.toml`
+
+The recipe's identity card.
 
 ```toml
+[recipe]
+name    = "hello"
+version = "1.0.0"
+release = 1
+
+# Optional: short human description. Not used by the build system.
+description = "GNU hello, the world's most overengineered greeter"
+
+# Optional: SPDX license hint for autobuilder-license to use when
+# its discovery finds nothing in the source tree.
+license_hint = "GPL-3.0-or-later"
+
 [build_deps]
 # Names match the `name` field of the manifests this depends on.
-# Versions are not pinned at the recipe level -- the runner resolves
-# against the registry's pin set (see "Resolution" below).
+# Versions are NOT pinned at the recipe level -- the runner resolves
+# against the registry's pin set (or the scratch closure).
 needed = [
     "gcc",
     "binutils",
@@ -49,66 +82,72 @@ host_only = [
     "automake",
     "libtool",
 ]
-```
 
-Semantics:
-
-- `needed` is a flat list of urlinux package names. Subpackage selection
-  is implicit -- the runner pulls `main` plus any subpackage required
-  to satisfy DT_NEEDED / probe-input expectations (see `pkg-resolve`
-  for the resolution algorithm; recipes do not specify subpackages).
-- `host_only` is also a flat list of urlinux package names. Identical
-  staging behavior to `needed`; the difference is purely manifest-side.
-  The autobuilder must NOT emit Requires entries for `host_only` deps.
-- An empty or missing `[build_deps]` table means "no urlinux build-time
-  deps." This is rare in practice (even `make` needs `cc` somewhere)
-  but valid for leaf bootstrap targets that the seed sysroot provides.
-- The recipe declares the *minimal* set. The runner expands it by
-  walking pkg-resolve closures of the listed packages.
-- DAG edges are drawn from both `needed` and `host_only`. The
-  distinction is only about *runtime* deps on the produced output, not
-  about build ordering.
-
-### `[stage]`
-
-Optional. Pins the recipe to a stage in the bootstrap chain.
-
-```toml
+# Optional. Pins the recipe to a stage in the bootstrap chain.
+# Most recipes leave this unset.
 [stage]
 min = "stage0"   # built only against seed (or later) sysroot
 max = "stage2"   # rebuild stops here; stage3 doesn't re-run unless changed
 ```
 
-Defaults: `min = "stage0"`, `max = "native"`. Most recipes leave this
-unset. Only the toolchain core (binutils, gcc, glibc, libstdc++) needs
-explicit stage pinning, because those are the recipes that close the
-fixed-point proof (stage1 == stage2). See
-[`bootstrap.md`](bootstrap.md) if/when written -- for now the stage
-model is documented inline here.
+### `[recipe]` semantics
 
-Allowed values, increasing: `stage0` (seed-sysroot only), `stage1`
-(seed-built native), `stage2` (stage1-built native, used for fixed-point
-comparison), `native` (steady-state; everything past stage2).
+- `name`, `version`, `release` are the recipe's identity. They appear
+  verbatim on the produced pkg-meta manifests' `[package]` block.
+- `release` is an integer that increments when the recipe changes
+  without an upstream version bump (the same convention as RPM's
+  Release tag).
+- `description` and `license_hint` are advisory.
+
+### `[build_deps]` semantics
+
+- `needed` is a flat list of urlinux package names. Subpackage
+  selection is implicit -- the runner pulls `main` plus any subpackage
+  required to satisfy DT_NEEDED / probe-input expectations (see
+  `pkg-resolve` for the resolution algorithm; recipes do not specify
+  subpackages).
+- `host_only` is identical in *staging* behaviour to `needed`; the
+  difference is purely manifest-side. The autobuilder must NOT emit
+  `Requires` entries for `host_only` deps.
+- An empty or missing `[build_deps]` table means "no urlinux
+  build-time deps." This is rare in practice (even `make` needs `cc`
+  somewhere) but valid for leaf bootstrap targets that the seed
+  sysroot provides.
+- The recipe declares the *minimal* set. The runner expands it by
+  walking pkg-resolve closures of the listed packages.
+- DAG edges are drawn from both `needed` and `host_only`. The
+  distinction is only about *runtime* deps on the produced output,
+  not about build ordering.
+
+### `[stage]` semantics
+
+- Defaults: `min = "stage0"`, `max = "native"`. Most recipes leave
+  this unset.
+- Only the toolchain core (binutils, gcc, glibc, libstdc++) needs
+  explicit stage pinning, because those are the recipes that close
+  the fixed-point proof (stage1 == stage2). See
+  [`bootstrap.md`](bootstrap.md) if/when written.
+- Allowed values, increasing: `stage0` (seed-sysroot only), `stage1`
+  (seed-built native), `stage2` (stage1-built native, used for
+  fixed-point comparison), `native` (steady-state; everything past
+  stage2).
 
 ## Recipe registry
 
-A registry is a directory of recipes plus a single manifest file
-declaring which recipes participate, in what versions, against what
-stage.
+A registry is a curated list of recipes plus a manifest declaring
+which recipes participate, optionally pinned at specific versions
+and content shas.
 
 ```
 <registry-root>/
 +-- registry.toml          # the manifest
 +-- recipes/
-|   +-- m4/                # one recipe per directory
+|   +-- m4/                # one recipe per directory (or remote ref)
+|   |   +-- recipe.toml
 |   |   +-- sources.toml
 |   |   +-- overrides.toml
 |   |   +-- patches/
-|   |   +-- STATUS.toml
 |   +-- make/
-|   +-- binutils/
-|   +-- gcc/
-|   +-- glibc/
 |   +-- ...
 +-- seed/                  # optional: pinned seed sysroot reference
     +-- bootstrap-assets.toml
@@ -123,31 +162,52 @@ description = "Self-rebuilding bootstrap closure, fc43-seed -> stage1"
 seed        = "bootstrap-assets@2026-05-15"  # or a sha
 stage_max   = "stage2"
 
-[[recipe]]
-name    = "m4"
-path    = "recipes/m4"
-version = "1.4.21"          # pinned upstream version (cross-checked vs sources.toml)
-sha256  = "..."             # cross-checked vs sources.toml's primary source
+# Whether `[[recipe]]` entries must carry `version + sha256` pins.
+# Signed registries require it; dev/scratch registries don't.
+require_pins = true
 
 [[recipe]]
-name    = "make"
+path    = "recipes/m4"
+# Required when `require_pins = true`; optional otherwise.
+# When present, the runner cross-checks against the recipe's
+# `recipe.toml` (version) and `sources.toml`'s primary `sha256`.
+# Mismatch is a hard error.
+version = "1.4.21"
+sha256  = "..."
+
+[[recipe]]
 path    = "recipes/make"
 version = "4.4.1"
 sha256  = "..."
-
-# ... one entry per recipe in this registry
 ```
 
-Why a registry manifest (vs. just "every dir under `recipes/`"):
+The `[[recipe]]` entries name only `path` (the location of the
+recipe within or referenced by this registry). All other identity
+fields come from the recipe's own `recipe.toml`. The optional
+`version` / `sha256` fields are **pins**: the registry attests
+"I expect this recipe at exactly this version and these source
+bytes." If `require_pins = true`, the registry refuses to validate
+without them.
 
-- Inclusion is explicit. A half-finished recipe sitting in `recipes/`
-  doesn't get pulled into a build just because someone forgot to gitignore
-  it.
-- Versions and hashes are cross-checked across two sources of truth
-  (recipe `sources.toml` vs registry `registry.toml`). Drift surfaces as
-  a registry-validation error.
-- The registry can pin against a specific seed sysroot, so the build
-  set is reproducible end-to-end.
+### Pinning discipline
+
+| Context | `require_pins` | Why |
+|---|---|---|
+| **Signed production registry** | `true` | The signature attests to the exact build set. Pinning makes "tampered recipe" surface as a hash mismatch rather than a silent rebuild. |
+| **Dev / scratch registry** | `false` | The designer iterates on `recipe.toml`'s version mid-flight; forcing pin updates per save is friction. |
+| **Federated registry** (polyrepo) | `true` (typically) | A federated registry resolves each recipe to a git ref; the pin doubles up the ref to harden against tag rewrites. |
+
+Why a registry manifest at all (vs. just "every dir under
+`recipes/`"):
+
+- **Inclusion is explicit.** A half-finished recipe sitting in
+  `recipes/` doesn't get pulled into a build just because someone
+  forgot to gitignore it.
+- **Pinning** (when enabled). The registry cross-checks recipe
+  identity and source bytes against its `[[recipe]]` block, so a
+  mismatch surfaces at validation time, before the build runs.
+- **Seed pinning.** The registry pins the seed sysroot, so the
+  whole build set is reproducible end-to-end.
 
 Two registry shapes:
 
@@ -163,41 +223,91 @@ local subdirectory. The runner (the `dispatch` daemon /
 
 A single registry must not mix `path = "..."` (local) and
 `git_url = "..."` (federated) entries -- one shape per registry.
-Mixing makes validation harder for no real benefit, and the runner's
-registry-shape detection is per-registry, not per-entry.
+
+## Scratch builds
+
+A recipe directory is buildable on its own. The dispatcher accepts
+a "build this path" request that requires no registry context:
+
+```
+dispatch-cli submit --recipe-path /home/me/wherever/my-recipe
+```
+
+The daemon reads `recipe.toml` in that directory, resolves
+`[build_deps]` against an operator-configured scratch stage repo
+(or refuses to resolve, depending on policy), and dispatches a
+single-recipe build. Outputs go to the scratch stage repo --
+clearly labelled as scratch so they don't get promoted into a
+release stream by accident.
+
+Scratch builds:
+
+- **Skip pin validation.** There is no registry to pin against.
+- **Skip closure resolution.** Only this one recipe is built. Its
+  `[build_deps]` must already be available in the scratch stage
+  repo's prior contents; if they aren't, the build fails fast with
+  a clear "missing build dep" error.
+- **Are unsigned by default**, or signed with a scratch-only key
+  whose trust root is local. They do not get a signature from a
+  production stage repo's signer.
+
+The lifecycle is "designer iterates on the recipe -> drops it into
+a real registry once it's good." Scratch outputs are not promoted.
 
 ## Resolution
 
 Given a registry, the runner produces a build set by:
 
-1. **Parse** every recipe's `sources.toml` and `overrides.toml`.
-   Cross-check against `registry.toml`.
-2. **Build the DAG.** Edges come from `overrides.toml [build_deps].needed`.
-   Cycles are an error.
-3. **Topo-sort** into parallel layers. Recipes in the same layer have no
-   inter-recipe build dependency and can build in parallel.
-4. **Per-layer:** invoke `autobuilder-core` once per recipe. Inputs:
-   the recipe tree, the seed sysroot (for stage0) or the layer-prior
-   manifests + payloads. Output: signed `.pkg-meta` + `.pkg-data`
-   files.
-5. **Publish** layer outputs to the stage repo before starting the
-   next layer.
+1. **Parse** every recipe's `recipe.toml` and `sources.toml`.
+   When `require_pins = true`, cross-check the pinned `version` /
+   `sha256` in each registry `[[recipe]]` entry against the
+   recipe's own files. Mismatch is a hard error.
+2. **Build the DAG.** Edges come from `recipe.toml [build_deps]`
+   (both `needed` and `host_only`). Cycles are an error.
+3. **Topo-sort** into parallel layers. Recipes in the same layer
+   have no inter-recipe build dependency and can build in parallel.
+4. **Per-layer:** invoke `autobuilder-core` once per recipe.
+   Inputs: the recipe tree, the seed sysroot (for stage0) or the
+   layer-prior manifests + payloads. Output: signed `.pkg-meta` +
+   `.pkg-data` files.
+5. **Publish** layer outputs to the stage repo before starting
+   the next layer.
 
-Step 2-3 is the responsibility of a new component:
-[`autobuilder-deps`](../components/autobuilder-deps.md).
+For a scratch build, steps 2-3 collapse: the build set is one
+recipe. Step 1's pin cross-check is skipped (no registry). Step 4
+resolves `[build_deps]` against the scratch stage repo's existing
+contents; missing deps fail fast.
+
+Step 2-3 is the responsibility of [`autobuilder-deps`](../components/autobuilder-deps.md).
 Step 4-5 is the responsibility of the runner (the existing
-`dispatcher` crate, extended).
+`dispatcher` crate).
 
 ## Skeleton recipe
 
-Empty recipes are not interesting; near-empty ones are. The skeleton:
+Empty recipes are not interesting; near-empty ones are. The
+skeleton:
 
 ```
 recipes/<name>/
++-- recipe.toml          # name + version + release + (empty) build_deps
 +-- sources.toml         # one [[source]] block with TODO url + sha256
-+-- overrides.toml       # empty tables: [build_deps], [package], [classify]
++-- overrides.toml       # empty tables: [probe_args], [classify]
 +-- patches/series       # empty file
-+-- STATUS.toml          # phase = "scaffolded"
++-- STATUS.toml          # phase = "scaffolded" (optional in dev)
+```
+
+`recipe.toml` skeleton:
+
+```toml
+[recipe]
+name    = "<name>"
+version = "<upstream-version>"
+release = 1
+
+# Built-time package deps. Leave empty for leaf targets satisfied
+# by the seed sysroot alone.
+[build_deps]
+needed = []
 ```
 
 `sources.toml` skeleton:
@@ -213,17 +323,6 @@ unpack_to = "."
 `overrides.toml` skeleton:
 
 ```toml
-# Built-time package deps. Leave empty for leaf targets satisfied by
-# the seed sysroot alone.
-[build_deps]
-needed = []
-
-# Override package identity if URL parsing or tree-basename inference
-# misses. Leave commented out unless needed.
-# [package]
-# name    = "<name>"
-# version = "<version>"
-
 # Per-probe argument injection.
 [probe_args]
 # autotools = ["--disable-static"]
@@ -231,32 +330,44 @@ needed = []
 
 # Classify overrides -- rarely needed.
 # [classify]
+
+# Per-source SPDX hints -- rarely needed.
+# [license]
 ```
 
-A generator tool (out of scope for this doc; nicely fits into `pkg-cli`)
-populates this skeleton from an upstream URL + sha256 pair, optionally
-seeded from an existing fc43 `.spec` file's `BuildRequires:` lines.
+A generator tool (out of scope for this doc; nicely fits into
+`pkg-cli`) populates this skeleton from an upstream URL + sha256
+pair, optionally seeded from an existing fc43 `.spec` file's
+`BuildRequires:` lines.
 
 ## Anti-patterns
 
-- **Versions in `[build_deps]`.** Resolution against the registry's pin
-  set is the answer. Pinning at the recipe level fragments the build
-  graph and prevents coherent rebuilds.
-- **Recipes referencing other recipes by path.** Recipes name urlinux
-  package names; the runner translates names -> manifests -> sandbox
-  rootfs. A recipe must not need to know where another recipe's tree
-  lives on disk.
-- **Stage pins on non-toolchain recipes.** The stage system exists to
-  close the toolchain fixed point. Pinning a leaf application to a
-  stage is almost always wrong; if you think you need it, the answer is
-  probably a build-deps fix.
-- **A registry that lists recipes by glob.** Explicit `[[recipe]]`
-  entries with name + version + sha256 keep the build set
-  deterministic.
+- **Putting `name` / `version` / `release` in the registry
+  manifest instead of `recipe.toml`.** The recipe owns its
+  identity. The registry only references and (optionally) pins.
+- **Versions in `[build_deps]`.** Resolution against the
+  registry's pin set is the answer. Pinning at the recipe level
+  fragments the build graph and prevents coherent rebuilds.
+- **Recipes referencing other recipes by path.** Recipes name
+  urlinux package names; the runner translates names -> manifests
+  -> sandbox rootfs. A recipe must not need to know where another
+  recipe's tree lives on disk.
+- **Stage pins on non-toolchain recipes.** The stage system
+  exists to close the toolchain fixed point. Pinning a leaf
+  application to a stage is almost always wrong; if you think you
+  need it, the answer is probably a build-deps fix.
+- **A registry that lists recipes by glob.** Explicit
+  `[[recipe]]` entries keep inclusion explicit and surface
+  half-finished recipes at registry-validation time.
+- **Promoting scratch outputs into a production stage repo.**
+  Scratch builds are local-trust artefacts; their signing key (if
+  any) is not on the production trust root. Surface the
+  separation in the stage repo naming and tooling, not in
+  operator discipline.
 - **Mixing local and federated entries in one registry.** Each
   `[[recipe]]` must be one shape; mixing breaks the runner's
-  shape detection and makes registry validation harder for no real
-  benefit. Mirrored by the same rule for image registries.
+  shape detection and makes registry validation harder for no
+  real benefit. Mirrored by the same rule for image registries.
 
 ## Relationship to bootstrap-assets
 

@@ -91,8 +91,9 @@ Reproducibility verified as a CI gate -- every test build runs N times, byte-com
 
 Per-upstream git tree:
 
+- `recipe.toml` -- recipe identity (name, version, release) and `[build_deps]`. See [`design/recipes.md`](design/recipes.md).
 - `sources.toml` -- list of N sources, each `{name, url, sha256, unpack_to?}`.
-- `overrides.toml` -- deltas: extra deps, extra build flags, env vars, manual phase overrides.
+- `overrides.toml` -- deltas: per-probe args, classify hints, license hints.
 - `patches/` -- unified diffs with declared stage (`pre-probe` / `build` / `post-build`).
 
 Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover, non-overlapping)** -> build -> classify outputs into subpackages -> emit signed manifests.
@@ -113,7 +114,7 @@ default                           -> <name>/main
 
 License discovery via askalono. Upstream tracking via release-monitoring.org -> opens PRs against the per-upstream git tree.
 
-A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Recipes declare their build-time deps in `overrides.toml [build_deps]`. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
+A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Each recipe is self-describing (its `recipe.toml` carries its name, version, release, and `[build_deps]`); the registry just references and optionally pins. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
 
 The **autobuilder pipeline** (see [`design/autobuilder-pipeline.md`](design/autobuilder-pipeline.md)) is the orchestration around the per-package autobuilder: trigger model, DAG dispatch, worker supervision, reproducibility gate, signing, HTTP+SSE API, PASETO-based auth, and the CLI/TUI/web UI surfaces. The `dispatcher` crate (binary: `dispatch`) is the daemon; UIs are thin clients over one wire protocol.
 

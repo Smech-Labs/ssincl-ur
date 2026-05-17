@@ -10,8 +10,9 @@ Each upstream package lives in its own git repo with this layout:
 
 ```
 <upstream>/
++-- recipe.toml          # identity (name/version/release) + build_deps + stage
 +-- sources.toml         # list of N sources (URLs + sha256 + unpack_to)
-+-- overrides.toml       # deltas: extra deps, env vars, manual phase overrides
++-- overrides.toml       # deltas: probe args, classify, license hints
 +-- patches/
 |   +-- series           # ordered list of patches with stage annotations
 |   +-- 0001-fix-cfg.patch
@@ -19,6 +20,12 @@ Each upstream package lives in its own git repo with this layout:
 |   +-- ...
 +-- overrides.lua        # optional Lua escape hatch (see below)
 ```
+
+This doc is authoritative for `sources.toml`, `patches/series`, and
+`overrides.lua`. `recipe.toml` (recipe identity + build deps + stage)
+and the registry shape live in [`recipes.md`](recipes.md). The split
+keeps "how do I fetch and patch sources" (here) separate from "what
+am I" (recipes.md).
 
 `sources.toml`:
 

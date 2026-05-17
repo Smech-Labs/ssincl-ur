@@ -44,7 +44,7 @@ Deliverable: builder produces byte-identical artifacts across rebuilds.
 
 Goal: per-upstream git trees, autodiscovery, no hand-written build configs for common cases.
 
-- Per-upstream layout finalized: `sources.toml`, `overrides.toml`, `patches/`.
+- Per-upstream layout finalized: `recipe.toml`, `sources.toml`, `overrides.toml`, `patches/`.
 - Build-system probes: autotools / cmake / meson / cargo (~70% of common upstreams).
 - Functional-split via path-glob classify rules.
 - License discovery via askalono.

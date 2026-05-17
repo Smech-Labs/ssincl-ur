@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-probe) -> probe -> patch (build) -> build -> patch (post-build) -> classify -> emit signed manifests. Reads the per-upstream git tree (`sources.toml`, `overrides.toml`, `patches/`, optional `overrides.lua`).
+Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-probe) -> probe -> patch (build) -> build -> patch (post-build) -> classify -> emit signed manifests. Reads the per-upstream git tree (`recipe.toml`, `sources.toml`, `overrides.toml`, `patches/`, optional `overrides.lua`).
 
 ## Position in architecture
 
