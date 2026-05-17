@@ -1,80 +1,70 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 97
+progress_pct = 98
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: attempt_replay MCP tool. The MCP surface is now
-feature-complete vs the doc-listed read / decide / control /
-audit tools.
+2026-05-17: outcome refinement + dispatcher-watch for replays.
 
-  attempt_replay(id)
-      Look up the original attempt, insert a fresh child
-      attempt (parent_id = original; mutation =
-      {"source":"attempt_replay","of":<original_id>};
-      recipe_path = original.recipe_path; budget_class +
-      rule_id inherited), submit_scratch to the dispatcher,
-      set the new attempt's run_id, return
-      { original_attempt_id, replay_attempt_id, run_id,
-        designer_woken }.
+Outcome refinement (slice 16):
+  After each attempt_finish, the runner looks back for the
+  target's most-recent rule_application with outcome='neutral'
+  and refines it based on this attempt's verdict:
+    Pass            -> outcome='helped';  rule.successes += 1
+    any failure     -> outcome='harmful'; rule.failures  += 1
+  The journal helper refine_rule_application updates the row
+  and bumps the rule counter atomically; re-refining an already-
+  refined row is a no-op so duplicate calls are safe.
 
-Replay is fire-and-forget: designer-mcp doesn't wait for the
-new build to finish. The runner's main loop isn't aware of the
-replay's eventual verdict; operators use attempt_log_tail or
-the dispatcher's own audit surface to see what happened. This
-keeps attempt_replay cheap to chain across many attempts
-without serializing the operator's session.
+  Knowledge rule counters are now non-zero in production:
+  curated rules accumulate evidence over time, which is the
+  ground truth a future "retire underperforming rules" pass
+  needs.
 
-Context grew an optional DispatcherCtx (client + stage_repo
-name). designer-mcp serve tries to open the dispatcher from
-the same config.toml that designer run uses; failure is logged
-to stderr and the rest of the MCP surface stays usable, with
-attempt_replay surfacing a clean tool error ("designer-mcp was
-started without a dispatcher; attempt_replay disabled").
+Dispatcher-watch (slice 17):
+  Runner::poll_replay_verdicts walks every attempt with run_id
+  set + finished_at null, asks the dispatcher for the current
+  job state, and -- on a terminal state -- writes the verdict
+  via attempt_finish and re-runs the same refinement hook.
+  Called at the top of every run_once before pick_next_target
+  so a replay completed between two runner iterations gets
+  observed promptly.
 
-Robustness: the child attempt row is inserted BEFORE the
-dispatcher submit so a dispatcher failure leaves a traceable
-journal record. On submit failure the child attempt is
-attempt_finished with verdict=error + the error message; on
-success its run_id is set.
+  Failures during the poll (dispatcher unreachable, missing
+  jobs, malformed run_ids) are silently skipped per-row so a
+  single bad attempt can't poison the entire pass.
 
-215 designer tests; 2166 workspace-wide. (+3: dispatcher-
-disabled tool error, unknown-attempt tool error, end-to-end
-happy path using an in-test UDS dispatcher stub.)
+  attempt_replay's fire-and-forget contract is unchanged
+  externally -- the MCP tool still doesn't wait for the build.
+  Internally, designer now eventually observes the replay's
+  verdict in the journal, which means:
+    - operator queries via target_inspect / attempt_inspect
+      see the replay's verdict + error_excerpt
+    - rule counters refine across replays too (a replay that
+      fixes a Failed attempt will mark the previous rule's
+      outcome=helped on the next poll)
 
-MCP tool catalog (23 tools, doc-listed surface complete):
-  read (12):    closure_list, closure_status, target_inspect,
-                attempt_inspect, attempt_log_tail,
-                proposal_list, proposal_inspect,
-                block_list, block_inspect, suggestion_list,
-                rule_list, rule_inspect
-  decide (4):   proposal_decide, block_resolve,
-                suggestion_accept, suggestion_reject
-  control (8):  closure_pause, closure_resume,
-                closure_abandon, target_abandon, target_retry,
-                rule_promote, rule_retire,
-                attempt_replay          <- new
-  audit (1):    journal_query
+221 designer tests; 2174 workspace-wide. (+6: 3 refinement
+end-to-end tests across helped/harmful/no-rule paths, 3 poll
+tests across terminal/non-terminal/empty pending sets.)
 
 What's NOT in this slice:
-  - Outcome refinement for rule_applications (helped/harmful
-    detection on next attempt's verdict + rule.successes /
-    rule.failures bumps).
   - Per-rule budget classes per the doc's explore_budget
-    matrix.
-  - Async dispatcher verdict polling: today the runner's main
-    loop polls its own dispatches synchronously; the replay
-    fire-and-forget path doesn't observe the replay verdict.
-    A future slice could thread replay attempts into the same
-    polling cadence so the journal eventually records the
-    replay's outcome too.
+    matrix (known_pattern=3 etc). Today the runner uses a
+    single explore_budget.default for all classes.
+  - Rule-application audit fields: today we don't record WHICH
+    attempt's verdict was the refinement signal. A target's
+    history is recoverable via the attempt ladder, but adding
+    an explicit refined_by_attempt_id column would simplify
+    the future "retire underperforming rules" analytics.
+  - Bound on the poll's per-iteration cost. If many replays
+    pile up, the poll iterates all of them every run_once.
+    Re-evaluate if/when this becomes a problem in practice.
 
-Next slices:
-  - Outcome refinement: bump rule successes/failures on next
-    attempt verdict.
-  - Per-rule budget classes (known_pattern=3 etc).
-  - dispatcher-watch for replay verdicts so the journal
-    eventually records their outcomes.
+Designer's MCP + runner surfaces are now feature-complete vs
+the doc's V1 acceptance criteria. The next slices are
+optimization (budget classes, poll throttle) or pivoting to
+another component.
 """
 
 [blockers]

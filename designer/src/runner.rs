@@ -130,7 +130,14 @@ impl Runner {
     /// Process one pending target, if there is one. Returns
     /// [`Step::Idle`] when there's nothing pending in any active
     /// closure.
+    ///
+    /// Before picking a target, drains any outstanding replay
+    /// verdicts (attempts injected by designer-mcp's
+    /// `attempt_replay`) so the runner's view of the journal is
+    /// up-to-date. Dispatcher failures during the drain are
+    /// swallowed -- they don't block the main loop.
     pub fn run_once(&self) -> Result<Step, Error> {
+        let _ = self.poll_replay_verdicts();
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -278,6 +285,10 @@ impl Runner {
                     error_excerpt.as_deref(),
                     None,
                 )?;
+                // If a curated rule fired on the previous attempt
+                // for this target, refine its outcome now that we
+                // have the next-attempt verdict.
+                self.refine_pending_rule_application(&target.id, verdict)?;
                 if verdict == AttemptVerdict::Pass {
                     let proposal_id = self.journal.propose_promotion(&NewProposal {
                         target_id: target.id.clone(),
@@ -580,6 +591,91 @@ impl Runner {
             rule_id: rule.id,
             new_recipe_path: current,
         }))
+    }
+
+    /// Poll the dispatcher for any attempts whose `run_id` is
+    /// set but `finished_at` is null -- typically replay attempts
+    /// injected by designer-mcp's `attempt_replay` tool (fire-and-
+    /// forget; the runner's own dispatch path is synchronous and
+    /// always finalizes its attempts before returning). For each
+    /// terminal job, write the verdict via `attempt_finish` and
+    /// refine any pending rule_application on the same target.
+    ///
+    /// Per-pending failures (dispatcher unreachable, malformed
+    /// run_id, missing jobs) are silently skipped so a single bad
+    /// row doesn't poison the entire poll. Returns the number of
+    /// attempts finalized this pass.
+    pub fn poll_replay_verdicts(&self) -> Result<u32, Error> {
+        let pending: Vec<(crate::id::AttemptId, String, crate::id::TargetId)> = {
+            let mut stmt = self.journal.conn().prepare(
+                "SELECT id, run_id, target_id FROM attempts \
+                 WHERE run_id IS NOT NULL AND finished_at IS NULL",
+            )?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, crate::id::AttemptId>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, crate::id::TargetId>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut finalized: u32 = 0;
+        for (attempt_id, run_id_str, target_id) in pending {
+            let run_id = autobuilder_api::RunId::from(run_id_str.as_str());
+            let Ok(jobs) = self.dispatcher.list_jobs_for_run(&run_id) else {
+                continue;
+            };
+            let Some(job) = jobs.into_iter().next() else {
+                continue;
+            };
+            if !crate::dispatcher::is_terminal(job.state) {
+                continue;
+            }
+            let verdict = job_state_to_verdict(job.state);
+            let excerpt = if verdict == AttemptVerdict::Pass {
+                None
+            } else {
+                Some(format!(
+                    "job {} ended in state {:?}",
+                    job.id.as_str(),
+                    job.state
+                ))
+            };
+            self.journal
+                .attempt_finish(&attempt_id, verdict, excerpt.as_deref(), None)?;
+            // Same refinement hook the synchronous dispatch path
+            // uses -- replay verdicts feed rule counters too.
+            self.refine_pending_rule_application(&target_id, verdict)?;
+            finalized += 1;
+        }
+        Ok(finalized)
+    }
+
+    /// If the previous attempt on `target_id` triggered a rule
+    /// (a neutral rule_application row exists), refine that row
+    /// based on this attempt's verdict: Pass -> helped, anything
+    /// else -> harmful. The journal helper also bumps the rule's
+    /// successes / failures counter atomically; double-refinement
+    /// is a no-op.
+    fn refine_pending_rule_application(
+        &self,
+        target_id: &TargetId,
+        new_verdict: AttemptVerdict,
+    ) -> Result<(), Error> {
+        let Some((app_id, rule_id)) = self
+            .journal
+            .find_unsettled_rule_application_for_target(target_id)?
+        else {
+            return Ok(());
+        };
+        let outcome = if new_verdict == AttemptVerdict::Pass {
+            RuleApplicationOutcome::Helped
+        } else {
+            RuleApplicationOutcome::Harmful
+        };
+        self.journal
+            .refine_rule_application(&app_id, &rule_id, outcome)
     }
 
     fn surface_missing_recipe_path(&self, target: &Target) -> Result<Step, Error> {
@@ -1385,6 +1481,288 @@ recipe_path = "{}"
             }
             other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
         }
+    }
+
+    // ---- outcome refinement ----
+
+    #[test]
+    fn fail_with_matching_rule_then_pass_marks_rule_helped() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // First iteration fails (rule applies); second succeeds.
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000001")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let rule_id = seed_curated_rule(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        // Iteration 1: fail -> rule applies.
+        match runner.run_once().unwrap() {
+            Step::RuleApplied { .. } => {}
+            other => panic!("expected RuleApplied, got {other:?}"),
+        }
+        // Iteration 2: pass -> rule_application refined to helped.
+        match runner.run_once().unwrap() {
+            Step::Proposed { .. } => {}
+            other => panic!("expected Proposed, got {other:?}"),
+        }
+        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
+        assert_eq!(rule.successes, 1, "rule should have one success");
+        assert_eq!(rule.failures, 0);
+        // The rule_application row was also refined.
+        let app_outcome: String = runner.journal.conn().query_row(
+            "SELECT outcome FROM rule_applications WHERE rule_id = ?1",
+            rusqlite::params![&rule_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(app_outcome, "helped");
+    }
+
+    #[test]
+    fn fail_then_fail_again_marks_rule_harmful() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // Two fails in a row.
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000001")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let rule_id = seed_curated_rule(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        let _ = runner.run_once().unwrap(); // applies the rule
+        let _ = runner.run_once().unwrap(); // attempt N+1 fails too
+        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
+        assert_eq!(rule.successes, 0);
+        assert_eq!(rule.failures, 1, "rule should have one failure");
+    }
+
+    #[test]
+    fn pass_with_no_rule_application_does_not_touch_counters() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let rule_id = seed_curated_rule(
+            &runner.journal,
+            "irrelevant",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+        );
+        let _ = runner.run_once().unwrap();
+        let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
+        assert_eq!(rule.successes, 0);
+        assert_eq!(rule.failures, 0);
+    }
+
+    // ---- replay verdict polling ----
+
+    #[test]
+    fn poll_replay_verdicts_finalizes_terminal_attempts() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // Two responses for the same run-id: list_jobs_for_run
+        // (returns one terminal job).
+        let _ = stub(
+            socket.clone(),
+            vec![ok_with(&sample_job("succeeded"))],
+        );
+        // Seed a closure + target + replay-style attempt (run_id
+        // set, finished_at null).
+        let c = journal.insert_closure(&crate::rows::NewClosure {
+            name: "stage1".into(),
+            spec_path: "".into(),
+        }).unwrap();
+        let t = journal.insert_target(&crate::rows::NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some("/abs".into()),
+        }).unwrap();
+        let a = journal.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        journal.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+            },
+            params: LoopParams::default(),
+        };
+
+        let finalized = runner.poll_replay_verdicts().unwrap();
+        assert_eq!(finalized, 1);
+        let after = runner.journal.get_attempt(&a).unwrap().unwrap();
+        assert_eq!(after.verdict, Some(AttemptVerdict::Pass));
+        assert!(after.finished_at.is_some());
+    }
+
+    #[test]
+    fn poll_replay_verdicts_skips_non_terminal_jobs() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![ok_with(&sample_job("running"))],
+        );
+        let c = journal.insert_closure(&crate::rows::NewClosure {
+            name: "stage1".into(),
+            spec_path: "".into(),
+        }).unwrap();
+        let t = journal.insert_target(&crate::rows::NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some("/abs".into()),
+        }).unwrap();
+        let a = journal.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        journal.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+            },
+            params: LoopParams::default(),
+        };
+        let finalized = runner.poll_replay_verdicts().unwrap();
+        assert_eq!(finalized, 0);
+        let after = runner.journal.get_attempt(&a).unwrap().unwrap();
+        assert!(after.verdict.is_none());
+        assert!(after.finished_at.is_none());
+    }
+
+    #[test]
+    fn poll_replay_verdicts_with_no_pending_returns_zero() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+            },
+            params: LoopParams::default(),
+        };
+        assert_eq!(runner.poll_replay_verdicts().unwrap(), 0);
     }
 
     #[test]

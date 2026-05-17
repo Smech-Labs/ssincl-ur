@@ -794,9 +794,10 @@ impl Journal {
     }
 
     /// Record a single application of a rule against an attempt
-    /// with its provisional outcome. V1 inserts `outcome=neutral`
-    /// at application time; refining to `helped` / `harmful` based
-    /// on the next attempt's verdict is a future slice.
+    /// with its provisional outcome. The runner inserts
+    /// `outcome=neutral` at application time; the post-next-
+    /// attempt refinement pass (see [`refine_rule_application`])
+    /// updates the outcome to `helped` / `harmful`.
     pub fn insert_rule_application(
         &self,
         rule_id: &RuleId,
@@ -811,6 +812,70 @@ impl Journal {
             params![&id, rule_id, attempt_id, outcome.as_str(), &now],
         )?;
         Ok(id)
+    }
+
+    /// Find the most-recent rule_application row with
+    /// `outcome='neutral'` whose underlying attempt was on
+    /// `target_id`. Returns `None` if none exists. Used by the
+    /// runner to decide which application to refine when the
+    /// next attempt's verdict lands.
+    pub fn find_unsettled_rule_application_for_target(
+        &self,
+        target_id: &TargetId,
+    ) -> Result<Option<(RuleApplicationId, RuleId)>, Error> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT ra.id, ra.rule_id FROM rule_applications ra \
+                 JOIN attempts a ON a.id = ra.attempt_id \
+                 WHERE a.target_id = ?1 AND ra.outcome = 'neutral' \
+                 ORDER BY ra.created_at DESC LIMIT 1",
+                params![target_id],
+                |row| Ok((row.get::<_, RuleApplicationId>(0)?, row.get::<_, RuleId>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Update a rule_application's outcome from `neutral` to
+    /// `helped` / `harmful` and bump the corresponding counter on
+    /// the linked rule. Refuses to refine an outcome that's
+    /// already non-neutral, so the runner doesn't double-count if
+    /// two callers race on the same row.
+    pub fn refine_rule_application(
+        &self,
+        app_id: &RuleApplicationId,
+        rule_id: &RuleId,
+        outcome: RuleApplicationOutcome,
+    ) -> Result<(), Error> {
+        if matches!(outcome, RuleApplicationOutcome::Neutral) {
+            return Err(Error::ConfigInvalid {
+                field: "rule_application.outcome",
+                reason: "refine_rule_application cannot set outcome=neutral".into(),
+            });
+        }
+        let updated = self.conn.execute(
+            "UPDATE rule_applications SET outcome = ?1 \
+             WHERE id = ?2 AND outcome = 'neutral'",
+            params![outcome.as_str(), app_id],
+        )?;
+        if updated == 0 {
+            // Already refined by an earlier pass; counter was
+            // bumped then too. Treat as idempotent success.
+            return Ok(());
+        }
+        let column = match outcome {
+            RuleApplicationOutcome::Helped => "successes",
+            RuleApplicationOutcome::Harmful => "failures",
+            RuleApplicationOutcome::Neutral => unreachable!(),
+        };
+        self.conn.execute(
+            &format!(
+                "UPDATE knowledge_rules SET {column} = {column} + 1 WHERE id = ?1"
+            ),
+            params![rule_id],
+        )?;
+        Ok(())
     }
 
     // ---- proposals ----
