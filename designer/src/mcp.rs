@@ -1528,6 +1528,7 @@ mod tests {
         // End-to-end: write a pidfile for ourselves, install SIG_IGN
         // so the signal doesn't kill the test, decide a proposal,
         // and assert designer_woken=true.
+        let _lock = wake::test_flag_lock();
         wake::install_sigusr1_handler().unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let pid_path = tmp.path().join("designer.pid");
@@ -1685,6 +1686,7 @@ mod tests {
 
     #[test]
     fn block_resolve_with_pidfile_attempts_to_wake() {
+        let _lock = wake::test_flag_lock();
         wake::install_sigusr1_handler().unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let pid_path = tmp.path().join("designer.pid");

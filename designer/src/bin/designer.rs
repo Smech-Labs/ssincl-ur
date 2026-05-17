@@ -70,7 +70,12 @@ usage:
                           <data-dir> <name> <version> [--detail TEXT]
                                                       record an UpstreamBump seed suggestion
                                                       (upstream-watcher's contribution channel)
-    designer run          <data-dir> [--once]         run the design loop until idle (or one step)
+    designer run          <data-dir> [--once | --watch [--poll SECONDS]]
+                                                      run the design loop until idle (default),
+                                                      one step (--once), or stay resident and
+                                                      iterate on every SIGUSR1 wake or every
+                                                      --poll seconds (--watch; SIGTERM/SIGINT
+                                                      exit cleanly).
     designer version
 
 See docs/components/designer.md for the full architecture.
@@ -555,22 +560,53 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     };
     let mut once = false;
-    for a in args {
-        match a.as_str() {
+    let mut watch = false;
+    let mut poll_secs: u64 = 30;
+    let collected: Vec<String> = args.collect();
+    let mut i = 0;
+    while i < collected.len() {
+        match collected[i].as_str() {
             "--once" => once = true,
+            "--watch" => watch = true,
+            "--poll" => {
+                i += 1;
+                let v = match collected.get(i) {
+                    Some(s) => s,
+                    None => {
+                        eprintln!("designer run: --poll needs a value (seconds)");
+                        return ExitCode::from(2);
+                    }
+                };
+                match v.parse::<u64>() {
+                    Ok(n) if n >= 1 => poll_secs = n,
+                    _ => {
+                        eprintln!("designer run: --poll must be a positive integer (seconds); got {v:?}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             other => {
                 eprintln!("designer run: unknown flag {other:?}");
                 return ExitCode::from(2);
             }
         }
+        i += 1;
+    }
+    if once && watch {
+        eprintln!("designer run: --once and --watch are mutually exclusive");
+        return ExitCode::from(2);
     }
     // Set up the wake channel BEFORE doing anything that might
-    // take a while: install SIG_IGN for SIGUSR1 (default action
-    // terminates), then write the pidfile so designer-mcp can
-    // find us. Both are best-effort; failures are logged but don't
-    // block the run.
-    if let Err(e) = designer::wake::install_sigusr1_handler() {
-        eprintln!("designer run: install SIGUSR1 handler: {e}");
+    // take a while. --watch needs real handlers (atomic flag set);
+    // run-to-idle just needs SIG_IGN so an incoming signal doesn't
+    // terminate us.
+    let handler_result = if watch {
+        designer::wake::install_watch_handlers()
+    } else {
+        designer::wake::install_sigusr1_handler()
+    };
+    if let Err(e) = handler_result {
+        eprintln!("designer run: install signal handlers: {e}");
     }
     let dirs = DataDirs::at(&data_dir);
     if let Err(e) = designer::wake::write_pidfile(&dirs.pid_path) {
@@ -592,6 +628,31 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if watch {
+        eprintln!(
+            "designer run --watch: poll={poll_secs}s, pidfile {}",
+            dirs.pid_path.display()
+        );
+        return match runner.run_watch(
+            std::time::Duration::from_secs(poll_secs),
+            std::time::Duration::from_millis(200),
+        ) {
+            Ok(summary) => {
+                println!(
+                    "designer run --watch: shutting down -- proposed={} failed={} need-recipe-path={} iterations={}",
+                    summary.proposed,
+                    summary.failed,
+                    summary.need_recipe_path,
+                    summary.iterations,
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("designer run --watch: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if once {
         match runner.run_once() {
             Ok(step) => {

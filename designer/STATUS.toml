@@ -1,74 +1,79 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 75
+progress_pct = 78
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: block_resolve lands -- the decide surface is now
-complete enough to drive a closure end-to-end through humans.
+2026-05-17: designer run --watch lands. Long-running loop with
+real signal handlers, so the wake channel built earlier in the
+session finally has a customer.
 
-block_resolve(id, instruction, resolved_by, mutation?, reason?)
-dispatches on instruction:
+  designer run <data-dir> --watch [--poll SECONDS]
+      stay resident; iterate run_until_idle, then sleep until
+      either a SIGUSR1 wake arrives (designer-mcp wrote a
+      decision), an exit signal (SIGTERM / SIGINT) arrives, or
+      --poll seconds elapse (defaults 30s).
+  designer run <data-dir> --once     unchanged
+  designer run <data-dir>            unchanged (run-to-idle)
 
-  retry          -- "I edited code; just retry"
-                    resolve_block; target -> building.
-  try_mutation   -- "apply this mutation, then retry"
-                    requires `mutation`. Resolution text is
-                    "try_mutation: <mutation>" so the journal
-                    keeps a durable record of what was tried.
-                    target -> building.
-  abandon        -- "this target is hopeless"
-                    requires `reason`. abandon_target_for_block;
-                    target -> abandoned.
-  propose_rule   -- not implemented yet (knowledge_rules CRUD
-                    pending); returns a tool error.
+`--once` and `--watch` are mutually exclusive.
 
-Response includes a `target_snapshot` so the operator can
-confirm at a glance which side designer will take next:
-building (retry / try_mutation) or abandoned. `designer_woken`
-mirrors proposal_decide: best-effort SIGUSR1 via pidfile,
-durable journal write either way.
+wake.rs gained real signal handlers:
+  install_watch_handlers   SIGUSR1 -> set WAKE_PENDING
+                           SIGTERM/SIGINT -> set EXIT_PENDING
+  take_wake()              swap-clear WAKE_PENDING
+  should_exit()            load EXIT_PENDING (latches)
+  reset_flags_for_test     pristine state for unit tests
+  set_exit_for_test        simulate exit without raising
+  test_flag_lock           process-global Mutex for tests that
+                           touch the static flags; without it
+                           parallel test execution can hang.
 
-The journal layer already had resolve_block +
-abandon_target_for_block (added back in the journal CRUD slice);
-this slice is purely an MCP plumbing layer plus argument
-validation. Idempotency lives in the journal -- re-resolving a
-resolved block is a tool error.
+The non-watch path keeps install_sigusr1_handler (SIG_IGN);
+installing real handlers there would just add atomic writes
+nothing reads.
 
-149 designer tests; 2083 workspace-wide. (+9 since previous
-slice: 8 block_resolve happy-path/edge-case tests + 1 wake
-round-trip.)
+runner gained run_watch(poll_interval, tick):
+  - drain pending wake at the top of every iteration
+  - run_until_idle
+  - tick-quantized sleep so SIGTERM is observed within `tick`
+    (200ms in production) regardless of poll interval
+  - returns aggregate RunSummary across every iteration when
+    the exit flag latches
 
-Smoke (end-to-end via real stdio): hand-seed a closure / target
-(state=blocked) / open block; block_resolve(try_mutation,
-{set:{build_deps:[readline]}}) flips the target back to
-building, target_inspect on the target shows state=building +
-the original blocked_on=null + recipe_path preserved. Resolution
-column on the block now reads
-'try_mutation: {"set":{"build_deps":["readline"]}}'.
+CLI in designer/src/bin/designer.rs threads --poll through to
+run_watch and prints a startup line + shutdown summary on
+stderr so an operator monitoring the log file sees lifecycle
+events.
+
+Smoke (real signals, file://, no network): started watch with
+--poll 5; pidfile written with the running PID; SIGUSR1 left
+the process alive in state S (handler ran); SIGTERM exited
+cleanly with the summary; drop-guard removed the pidfile.
+
+154 designer tests; 2088 workspace-wide. (+4: 2 wake handlers
++ 2 runner watch-loop.)
 
 What's NOT in this slice:
-  - propose_rule. Lands with the first knowledge_rules CRUD
-    path. Today it surfaces a clean tool-error so it's
-    documented in the surface but not silently misleading.
-  - rule_promote / rule_retire. Same dependency.
-  - Closure control surface (closure_pause, closure_resume,
-    closure_abandon). Each is a one-line journal update plus
-    a wake; small future slice.
-  - target_abandon / target_retry / attempt_replay. Same
-    shape.
-  - journal_query (read-only SQL escape hatch).
-  - The long-running designer-run --watch mode that actually
-    benefits from the wake signal. The handler + pidfile are in
-    place; when --watch lands, the optimization takes effect.
+  - SIGHUP for config reload. Lands when designer's config has
+    something runtime-tunable beyond the constants we use today.
+  - Async / sigsuspend-based sleep (the current tick-poll
+    approach trades 200ms of latency for protocol simplicity).
+  - Multi-process safety on the pidfile (today designer trusts
+    that only one instance per data-dir is in flight; a stale
+    pidfile from a crashed previous run would be overwritten on
+    next start).
+  - Long-running observability (heartbeat row, etc.). The
+    journal records iteration outcomes, but there's no \"i'm
+    alive\" row yet.
 
 Next slices:
-  - Long-running designer-run mode (--watch + signal-driven
-    iteration).
-  - Closure control surface (pause / resume / abandon).
+  - Closure control surface (closure_pause / closure_resume /
+    closure_abandon, target_abandon / target_retry).
   - Designer recipe mutation when accepting a 'X needs Y'
     suggestion -- amend X's recipe.toml to declare Y as a
     build_dep so the next attempt on X has the dep available.
+  - journal_query read-only SQL escape hatch.
 """
 
 [blockers]

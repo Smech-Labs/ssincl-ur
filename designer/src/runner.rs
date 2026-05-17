@@ -142,6 +142,61 @@ impl Runner {
         }
     }
 
+    /// Long-running watch mode. Iterates `run_until_idle`, then
+    /// sleeps in short `tick` chunks until either:
+    /// - a wake signal arrives (designer-mcp wrote a decide and
+    ///   raised SIGUSR1), or
+    /// - the total sleep reaches `poll_interval` (periodic
+    ///   re-check in case the wake channel was unavailable), or
+    /// - an exit signal (SIGTERM / SIGINT) arrives.
+    ///
+    /// Returns the aggregate summary across every iteration the
+    /// watch loop processed.
+    ///
+    /// Callers must install [`crate::wake::install_watch_handlers`]
+    /// before entering this function; without real handlers the
+    /// default disposition for SIGUSR1 / SIGTERM / SIGINT will kill
+    /// the process the moment one arrives.
+    pub fn run_watch(
+        &self,
+        poll_interval: Duration,
+        tick: Duration,
+    ) -> Result<RunSummary, Error> {
+        let mut summary = RunSummary::default();
+        loop {
+            if crate::wake::should_exit() {
+                return Ok(summary);
+            }
+            // Drain any pending wake before iterating; otherwise
+            // we might immediately fall into the sleep below
+            // without acting on a signal that fired while we were
+            // already busy.
+            let _ = crate::wake::take_wake();
+            let local = self.run_until_idle()?;
+            summary.iterations += local.iterations;
+            summary.proposed += local.proposed;
+            summary.failed += local.failed;
+            summary.need_recipe_path += local.need_recipe_path;
+            if crate::wake::should_exit() {
+                return Ok(summary);
+            }
+            // Tick-quantized sleep so we never sleep through a
+            // wake or exit signal for more than `tick` at a time.
+            let mut waited = Duration::ZERO;
+            while waited < poll_interval {
+                if crate::wake::should_exit() {
+                    return Ok(summary);
+                }
+                if crate::wake::take_wake() {
+                    break;
+                }
+                let chunk = tick.min(poll_interval - waited);
+                std::thread::sleep(chunk);
+                waited += chunk;
+            }
+        }
+    }
+
     /// Find a pending target in any `active` closure, lowest
     /// topo_rank first. Tie-breaks by closure name then target name
     /// for determinism.
@@ -850,6 +905,83 @@ recipe_path = "/abs/b"
         assert_eq!(job_state_to_verdict(JobState::Failed), AttemptVerdict::FailCompile);
         assert_eq!(job_state_to_verdict(JobState::Cancelled), AttemptVerdict::Error);
         assert_eq!(job_state_to_verdict(JobState::Skipped), AttemptVerdict::FailClassify);
+    }
+
+    #[test]
+    fn run_watch_exits_when_exit_flag_set_before_entry() {
+        let _lock = crate::wake::test_flag_lock();
+        crate::wake::reset_flags_for_test();
+        crate::wake::set_exit_for_test();
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let socket = tmp.path().join("d.sock"); // unused
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+            },
+            params: LoopParams::default(),
+        };
+        let summary = runner
+            .run_watch(
+                std::time::Duration::from_millis(100),
+                std::time::Duration::from_millis(5),
+            )
+            .unwrap();
+        // Exit before anything iterates.
+        assert_eq!(summary, RunSummary::default());
+        crate::wake::reset_flags_for_test();
+    }
+
+    #[test]
+    fn run_watch_returns_when_exit_flag_set_during_sleep() {
+        let _lock = crate::wake::test_flag_lock();
+        crate::wake::reset_flags_for_test();
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+            },
+            params: LoopParams::default(),
+        };
+        // Fire the exit flag from a side thread after a short
+        // delay so the first sleep-tick observes it.
+        let h = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            crate::wake::set_exit_for_test();
+        });
+        let start = std::time::Instant::now();
+        let _ = runner
+            .run_watch(
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_millis(10),
+            )
+            .unwrap();
+        h.join().unwrap();
+        // Must have exited well before the 60s poll interval.
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        crate::wake::reset_flags_for_test();
     }
 
     /// Write a minimal pkg-meta TOML with one require: `<dep>/main`,
