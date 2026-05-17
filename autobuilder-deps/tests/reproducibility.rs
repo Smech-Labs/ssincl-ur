@@ -18,6 +18,7 @@ fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
     RecipeRef {
         name: name.into(),
         version: "1.0".into(),
+        release: 0,
         sha256: "0".repeat(64),
         tree: UpstreamTree {
             root: PathBuf::from(format!("/tmp/{name}")),
@@ -46,6 +47,7 @@ fn registry(rs: Vec<RecipeRef>) -> Registry {
                 description: String::new(),
                 seed: "stub".into(),
                 stage_max: None,
+                require_pins: false,
             },
             recipes: Vec::new(),
         },

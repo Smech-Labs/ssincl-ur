@@ -1,5 +1,9 @@
 //! load() integration tests: fixture registries on a tempdir,
 //! happy path + cross-check failures + missing-piece errors.
+//!
+//! Recipes carry their own identity in `recipe.toml`. The registry
+//! manifest references each recipe by path and optionally pins
+//! version + sha256; pins are required when `require_pins = true`.
 
 use std::fs;
 use std::path::Path;
@@ -17,8 +21,22 @@ fn write(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-fn write_recipe(root: &Path, name: &str, sha256: &str, overrides: &str) {
+/// Write a recipe directory at `recipes/<name>/`. `name` /
+/// `version` go into `recipe.toml`; `sha256` goes into the primary
+/// source in `sources.toml`. `recipe_extra` is appended to
+/// `recipe.toml` (e.g. `[build_deps]` / `[stage]` blocks).
+fn write_recipe(root: &Path, name: &str, version: &str, sha256: &str, recipe_extra: &str) {
     let dir = root.join("recipes").join(name);
+    write(
+        &dir.join("recipe.toml"),
+        &format!(
+            r#"[recipe]
+name = "{name}"
+version = "{version}"
+release = 1
+{recipe_extra}"#
+        ),
+    );
     write(
         &dir.join("sources.toml"),
         &format!(
@@ -30,7 +48,7 @@ unpack_to = "."
 "#
         ),
     );
-    write(&dir.join("overrides.toml"), overrides);
+    // overrides.toml is optional now; omit it.
 }
 
 fn write_registry(root: &Path, manifest: &str) {
@@ -49,15 +67,14 @@ fn happy_path_with_deps_and_stage() {
 [registry]
 name = "test-reg"
 seed = "bootstrap-assets@stub"
+require_pins = true
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
 version = "1.4.21"
 sha256 = "{SHA_A}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
 version = "4.4.1"
 sha256 = "{SHA_B}"
@@ -67,6 +84,7 @@ sha256 = "{SHA_B}"
     write_recipe(
         root,
         "m4",
+        "1.4.21",
         SHA_A,
         r#"
 [build_deps]
@@ -79,6 +97,7 @@ min = "stage0"
     write_recipe(
         root,
         "make",
+        "4.4.1",
         SHA_B,
         r#"
 [build_deps]
@@ -92,12 +111,14 @@ host_only = ["autoconf"]
 
     let m4 = registry.recipes.get(&RecipeName::from("m4")).unwrap();
     assert_eq!(m4.version, "1.4.21");
+    assert_eq!(m4.release, 1);
     assert_eq!(m4.sha256, SHA_A);
     assert!(m4.build_deps_needed.is_empty());
     assert_eq!(m4.stage_min, Stage::Stage0);
     assert_eq!(m4.stage_max, Stage::MAX_DEFAULT);
 
     let make = registry.recipes.get(&RecipeName::from("make")).unwrap();
+    assert_eq!(make.version, "4.4.1");
     assert_eq!(make.build_deps_needed, vec![RecipeName::from("m4")]);
     assert_eq!(make.build_deps_host_only, vec![RecipeName::from("autoconf")]);
     assert_eq!(make.stage_min, Stage::MIN_DEFAULT);
@@ -121,28 +142,95 @@ fn recipe_directory_missing_errors() {
     let root = td.path();
     write_registry(
         root,
-        &format!(
-            r#"
+        r#"
 [registry]
 name = "x"
 seed = "stub"
 
 [[recipe]]
-name = "ghost"
 path = "recipes/ghost"
-version = "1.0"
-sha256 = "{SHA_A}"
-"#
-        ),
+"#,
     );
     match load(root) {
-        Err(Error::RecipeMissing { name, .. }) => assert_eq!(name, "ghost"),
+        Err(Error::RecipeMissing { name, .. }) => assert_eq!(name, "recipes/ghost"),
         other => panic!("expected RecipeMissing, got {other:?}"),
     }
 }
 
 #[test]
-fn sha256_mismatch_errors() {
+fn recipe_toml_missing_errors() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    // Create the directory but no recipe.toml inside.
+    fs::create_dir_all(root.join("recipes/m4")).unwrap();
+    write(
+        &root.join("recipes/m4/sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA_A}"
+unpack_to = "."
+"#
+        ),
+    );
+    match load(root) {
+        Err(Error::RecipeTomlMissing { path }) => {
+            assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
+        }
+        other => panic!("expected RecipeTomlMissing, got {other:?}"),
+    }
+}
+
+#[test]
+fn recipe_toml_malformed_errors_as_parse() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    fs::create_dir_all(root.join("recipes/m4")).unwrap();
+    write(&root.join("recipes/m4/recipe.toml"), "this = not = valid\n");
+    write(
+        &root.join("recipes/m4/sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA_A}"
+unpack_to = "."
+"#
+        ),
+    );
+    match load(root) {
+        Err(Error::Parse { path, .. }) => {
+            assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
+        }
+        other => panic!("expected Parse on recipe.toml, got {other:?}"),
+    }
+}
+
+#[test]
+fn sha256_pin_mismatch_errors() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
@@ -154,14 +242,13 @@ name = "x"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
 sha256 = "{SHA_A}"
 "#
         ),
     );
-    write_recipe(root, "m4", SHA_B, "");
+    // recipe carries SHA_B; registry pins SHA_A.
+    write_recipe(root, "m4", "1.4.21", SHA_B, "");
     match load(root) {
         Err(Error::Sha256Mismatch {
             name,
@@ -177,7 +264,7 @@ sha256 = "{SHA_A}"
 }
 
 #[test]
-fn version_mismatch_when_overrides_declares_version() {
+fn version_pin_mismatch_errors() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
@@ -189,22 +276,14 @@ name = "x"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
 version = "1.4.21"
 sha256 = "{SHA_A}"
 "#
         ),
     );
-    write_recipe(
-        root,
-        "m4",
-        SHA_A,
-        r#"
-[package]
-version = "1.4.99"
-"#,
-    );
+    // recipe.toml says 1.4.99; registry pin says 1.4.21.
+    write_recipe(root, "m4", "1.4.99", SHA_A, "");
     match load(root) {
         Err(Error::VersionMismatch {
             name,
@@ -220,33 +299,30 @@ version = "1.4.99"
 }
 
 #[test]
-fn version_unset_in_overrides_is_skipped() {
-    // No [package].version in overrides -> the cross-check is a no-op.
+fn no_pins_in_dev_registry_loads_fine() {
+    // require_pins defaults to false; registry just lists `path`.
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
         root,
-        &format!(
-            r#"
+        r#"
 [registry]
-name = "x"
+name = "dev"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA_A}"
-"#
-        ),
+"#,
     );
-    write_recipe(root, "m4", SHA_A, "");
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
     let r = load(root).unwrap();
-    assert!(r.recipes.contains_key(&RecipeName::from("m4")));
+    let m4 = r.recipes.get(&RecipeName::from("m4")).unwrap();
+    assert_eq!(m4.version, "1.4.21");
+    assert_eq!(m4.sha256, SHA_A);
 }
 
 #[test]
-fn duplicate_recipe_name_errors() {
+fn require_pins_true_demands_version() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
@@ -256,51 +332,118 @@ fn duplicate_recipe_name_errors() {
 [registry]
 name = "x"
 seed = "stub"
+require_pins = true
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA_A}"
-
-[[recipe]]
-name = "m4"
-path = "recipes/m4"
-version = "1.4.21"
 sha256 = "{SHA_A}"
 "#
         ),
     );
-    write_recipe(root, "m4", SHA_A, "");
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
     match load(root) {
-        Err(Error::RecipeDuplicate { name }) => assert_eq!(name, "m4"),
+        Err(Error::PinRequired { name, field }) => {
+            assert_eq!(name, "m4");
+            assert_eq!(field, "version");
+        }
+        other => panic!("expected PinRequired(version), got {other:?}"),
+    }
+}
+
+#[test]
+fn require_pins_true_demands_sha256() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+require_pins = true
+
+[[recipe]]
+path = "recipes/m4"
+version = "1.4.21"
+"#,
+    );
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
+    match load(root) {
+        Err(Error::PinRequired { name, field }) => {
+            assert_eq!(name, "m4");
+            assert_eq!(field, "sha256");
+        }
+        other => panic!("expected PinRequired(sha256), got {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_canonical_name_errors() {
+    // Two registry entries point at different paths but their
+    // recipe.toml files declare the same name. Catch and reject.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4a"
+
+[[recipe]]
+path = "recipes/m4b"
+"#,
+    );
+    write_recipe(root, "m4a", "1.4.21", SHA_A, "");
+    // Override the name in the second recipe's recipe.toml to match m4a.
+    let dir = root.join("recipes/m4b");
+    write(
+        &dir.join("recipe.toml"),
+        r#"[recipe]
+name = "m4a"
+version = "1.4.21"
+release = 1
+"#,
+    );
+    write(
+        &dir.join("sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA_B}"
+unpack_to = "."
+"#
+        ),
+    );
+    match load(root) {
+        Err(Error::RecipeDuplicate { name }) => assert_eq!(name, "m4a"),
         other => panic!("expected RecipeDuplicate, got {other:?}"),
     }
 }
 
 #[test]
-fn unknown_stage_value_errors_with_recipe_name() {
+fn unknown_stage_min_value_errors_with_recipe_name() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
         root,
-        &format!(
-            r#"
+        r#"
 [registry]
 name = "x"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA_A}"
-"#
-        ),
+"#,
     );
     write_recipe(
         root,
         "m4",
+        "1.4.21",
         SHA_A,
         r#"
 [stage]
@@ -317,40 +460,24 @@ min = "prod"
 }
 
 #[test]
-fn malformed_registry_toml_errors_as_parse() {
-    let td = TempDir::new().unwrap();
-    write_registry(td.path(), "this is = not = valid = toml\n");
-    match load(td.path()) {
-        Err(Error::Parse { path, .. }) => {
-            assert!(path.ends_with("registry.toml"));
-        }
-        other => panic!("expected Parse, got {other:?}"),
-    }
-}
-
-#[test]
 fn unknown_stage_max_value_errors_with_recipe_name() {
     let td = TempDir::new().unwrap();
     let root = td.path();
     write_registry(
         root,
-        &format!(
-            r#"
+        r#"
 [registry]
 name = "x"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA_A}"
-"#
-        ),
+"#,
     );
     write_recipe(
         root,
         "m4",
+        "1.4.21",
         SHA_A,
         r#"
 [stage]
@@ -363,6 +490,18 @@ max = "wishful"
             assert_eq!(value, "wishful");
         }
         other => panic!("expected StageUnknown on max, got {other:?}"),
+    }
+}
+
+#[test]
+fn malformed_registry_toml_errors_as_parse() {
+    let td = TempDir::new().unwrap();
+    write_registry(td.path(), "this is = not = valid = toml\n");
+    match load(td.path()) {
+        Err(Error::Parse { path, .. }) => {
+            assert!(path.ends_with("registry.toml"));
+        }
+        other => panic!("expected Parse, got {other:?}"),
     }
 }
 
@@ -389,30 +528,23 @@ fn loaded_registry_feeds_order() {
     let root = td.path();
     write_registry(
         root,
-        &format!(
-            r#"
+        r#"
 [registry]
 name = "tiny-bootstrap"
 seed = "stub"
 
 [[recipe]]
-name = "m4"
 path = "recipes/m4"
-version = "1.4.21"
-sha256 = "{SHA_A}"
 
 [[recipe]]
-name = "make"
 path = "recipes/make"
-version = "4.4.1"
-sha256 = "{SHA_B}"
-"#
-        ),
+"#,
     );
-    write_recipe(root, "m4", SHA_A, "");
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
     write_recipe(
         root,
         "make",
+        "4.4.1",
         SHA_B,
         r#"
 [build_deps]

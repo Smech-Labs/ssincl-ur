@@ -2,63 +2,96 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-05-16"
+last_updated = "2026-05-17"
 notes = """
-2026-05-16: implementing -> mvp; api_stable flipped to true.
+2026-05-17: recipe.toml landed; registry shape simplified to
+"path + optional pins". Per the BDFL design rollout in
+docs/design/recipes.md (commit 981c329).
 
-All four MVP gates from docs/components/autobuilder-deps.md are
-green:
+Recipes are now self-describing. Each recipe directory carries a
+`recipe.toml` with `[recipe] {name, version, release}`,
+`[build_deps] {needed, host_only}`, and optional `[stage]`. The
+registry's `[[recipe]]` entries no longer carry `name`; they
+specify `path` and (optionally) `version` + `sha256` pins.
 
-  [x] load() round-trips a registry tree without loss.
-  [x] order() produces deterministic layers, rejects cycles.
-  [x] closure() correct against a stub resolver.
-  [x] Stage compatibility checked.
-  [x] Coverage >=90% measured.
-      cargo llvm-cov -p autobuilder-deps:
-        registry.rs   96.37% regions   97.01% lines
-        stage.rs     100.00% regions  100.00% lines
-        TOTAL         96.58% regions   97.21% lines
-  [x] Reproducibility: identical input -> byte-identical output.
-      BuildOrder + RecipeName derive Serialize/Deserialize;
-      RecipeName is serde(transparent) so TOML output is a function
-      of (sorted) layer contents only. tests/reproducibility.rs
-      asserts a -> b byte equality, a TOML round-trip, and pins
-      the wire format to "layers = [[...], [...]]\\n".
+A new top-level `RegistryHeader::require_pins` (default `false`)
+gates whether the pin fields are mandatory:
+  - Signed production registries set it to `true` -- the
+    signature attests to an exact build set.
+  - Dev / scratch registries leave it `false` -- iteration is
+    cheap, no re-pinning per save.
 
-Property tests: tests/proptest_order.rs generates random DAGs by
-rank assignment (every edge i -> j has i < j) and runs 256 cases
-each of:
+Behaviour:
+  - `load()` reads each entry's `recipe.toml` for canonical
+    identity, and pulls `[build_deps]` / `[stage]` from there
+    (no longer from `overrides.toml`).
+  - Version pin (when present) cross-checks against
+    `recipe.toml`'s `[recipe].version`. Mismatch -> VersionMismatch.
+  - Sha256 pin (when present) cross-checks against
+    `sources.toml`'s primary `sha256`. Mismatch -> Sha256Mismatch.
+  - `require_pins = true` + missing pin -> PinRequired { field }.
+  - Duplicate canonical names (i.e. two registry entries whose
+    `recipe.toml`s declare the same `[recipe].name`) ->
+    RecipeDuplicate, surfaced by canonical name not entry order.
+  - Missing `recipe.toml` -> RecipeTomlMissing (new error).
+  - Malformed `recipe.toml` -> existing Parse error with the
+    `recipe.toml` path.
 
-  - layering correctness: every recipe in layer N has all its
-    build_deps in layers < N, and the sum of layer widths equals
-    the recipe count.
-  - determinism: two order() calls on the same registry yield
-    byte-identical BuildOrder values.
+Public surface additions:
+  - `RecipeToml`, `RecipeHeader`, `RecipeBuildDeps`,
+    `RecipeStage` (parsed recipe.toml).
+  - `read_recipe_toml(recipe_dir)` -- public helper for tools
+    that want a recipe's identity card without the full
+    registry walk (e.g. the dispatcher's scratch-build mode).
+  - `RecipeRef` grows a `release: u64` field.
+  - `RegistryHeader.require_pins: bool` (default false).
+  - `RegistryRecipeEntry.version` / `.sha256` are now
+    `Option<String>` (was `String`); the `name` field is
+    removed (canonical name comes from `recipe.toml`).
 
-api_stable flips to true: downstream consumers (pr-autobuilder-
-runner, signing-farm-controller) can rely on the surface.
+What this commit does NOT change (lives in autobuilder-core's
+lane and is its own follow-up commit):
+  - `UpstreamTree::load` still reads `overrides.toml`'s legacy
+    `[build_deps]` / `[stage]` / `[package].version` fields.
+    autobuilder-deps now ignores those values and uses the
+    `recipe.toml` source of truth. The autobuilder-core changes
+    to drop them from `overrides.toml`'s schema are a separate
+    commit on that crate's lane.
 
-Test suite total: 49 cases.
-  - tests/load.rs (12)         registry happy path, cross-checks,
-                               missing/duplicate, malformed TOML,
-                               stage-unknown on min and max.
-  - tests/order.rs (14)        linear / diamond / multi-source,
-                               cycle classes, stage filtering and
-                               compat, deterministic layering.
-  - tests/closure.rs (7)       resolver expansion, dedup, sort,
-                               error propagation.
-  - tests/proptest_order.rs (2x256) layering + determinism.
-  - tests/reproducibility.rs (3)   byte-identical TOML, round-trip,
-                                   pinned wire format.
-  - tests/smoke.rs (8)         surface link + value-equality
-                               contracts.
+Test suite total: 50 cases.
+  - tests/load.rs (16)         registry happy path with
+                               recipe.toml; recipe.toml missing
+                               / malformed; sha + version pin
+                               mismatches; no-pins dev path;
+                               require_pins demands version /
+                               sha256 separately; duplicate
+                               canonical names; stage-unknown
+                               on min and max; empty registry;
+                               load -> order pipeline.
+  - tests/order.rs (14)        unchanged.
+  - tests/closure.rs (7)       unchanged.
+  - tests/proptest_order.rs (2x256) unchanged.
+  - tests/reproducibility.rs (3)   unchanged.
+  - tests/smoke.rs (8)         unchanged.
+
+Earlier (2026-05-16): implementing -> mvp; api_stable flipped to
+true. Coverage >=90% measured (96.58% regions, 97.21% lines).
+Property tests over random DAGs in proptest_order.rs cover layer
+correctness and determinism over 256 cases each. Reproducibility:
+BuildOrder + RecipeName serde-roundtrip byte-identically with
+sorted layers; tests/reproducibility.rs pins the wire format.
+
+api_stable held: the shape change above is additive (new error
+variants, new fields on RecipeRef/RegistryHeader, new optional
+fields on RegistryRecipeEntry). The `name` field removal on
+`RegistryRecipeEntry` is the one breaking change; it surfaces at
+compile time via serde rejecting unknown fields in toml input.
+The only known external consumer is dispatcher's worker
+pipeline, which goes through `recipe.tree` -- unaffected.
 
 Remaining (post-MVP polish, not gating):
-
   - A 10-recipe synthetic bootstrap fixture under test-corpus
-    with a golden BuildOrder asserted byte-for-byte. Today's
-    load.rs uses ad-hoc tempdirs; a corpus fixture would also
-    serve as a shared example for other components.
+    with a golden BuildOrder asserted byte-for-byte.
   - Mutation testing pass (cargo mutants -p autobuilder-deps).
 """
 

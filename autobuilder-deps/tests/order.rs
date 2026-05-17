@@ -24,6 +24,7 @@ fn recipe_staged(
     RecipeRef {
         name: name.into(),
         version: "1.0".into(),
+        release: 0,
         sha256: "0".repeat(64),
         tree: UpstreamTree {
             root: PathBuf::from(format!("/tmp/{name}")),
@@ -52,6 +53,7 @@ fn registry(recipes: Vec<RecipeRef>) -> Registry {
                 description: String::new(),
                 seed: "bootstrap-assets@stub".into(),
                 stage_max: None,
+                require_pins: false,
             },
             recipes: Vec::new(),
         },

@@ -26,8 +26,14 @@ pub enum Error {
     #[error("registry recipe {name} declared at {path} but directory missing")]
     RecipeMissing { name: String, path: String },
 
+    #[error("recipe.toml missing at {path}")]
+    RecipeTomlMissing { path: String },
+
+    #[error("recipe {name}: registry has `require_pins = true` but the `{field}` pin is absent")]
+    PinRequired { name: String, field: &'static str },
+
     #[error(
-        "registry recipe {name}: registry.toml version {registry} != sources.toml version {sources}"
+        "registry recipe {name}: registry.toml version pin {registry} != recipe.toml version {sources}"
     )]
     VersionMismatch {
         name: String,
@@ -36,7 +42,7 @@ pub enum Error {
     },
 
     #[error(
-        "registry recipe {name}: registry.toml sha256 {registry} != sources.toml primary sha256 {sources}"
+        "registry recipe {name}: registry.toml sha256 pin {registry} != sources.toml primary sha256 {sources}"
     )]
     Sha256Mismatch {
         name: String,

@@ -32,11 +32,53 @@ impl From<&str> for RecipeName {
     }
 }
 
+/// Parsed `recipe.toml` -- a recipe's identity card.
+///
+/// Mirrors the schema in `docs/design/recipes.md`. The recipe owns
+/// its own n-v-r and build_deps; the registry that references this
+/// recipe may optionally pin against these values.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecipeToml {
+    pub recipe: RecipeHeader,
+    #[serde(default)]
+    pub build_deps: RecipeBuildDeps,
+    #[serde(default)]
+    pub stage: RecipeStage,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecipeHeader {
+    pub name: String,
+    pub version: String,
+    pub release: u64,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub license_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecipeBuildDeps {
+    #[serde(default)]
+    pub needed: Vec<String>,
+    #[serde(default)]
+    pub host_only: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecipeStage {
+    #[serde(default)]
+    pub min: Option<String>,
+    #[serde(default)]
+    pub max: Option<String>,
+}
+
 /// One recipe in a loaded registry.
 #[derive(Debug)]
 pub struct RecipeRef {
     pub name: RecipeName,
     pub version: String,
+    pub release: u64,
     pub sha256: String,
     pub tree: UpstreamTree,
     pub build_deps_needed: Vec<RecipeName>,
@@ -54,10 +96,10 @@ pub struct Registry {
     pub recipes: BTreeMap<RecipeName, RecipeRef>,
 }
 
-/// Parsed `registry.toml`.
-///
-/// Field shape mirrors `docs/design/recipes.md`. Fields are public so
-/// downstream tools can introspect without round-tripping the file.
+/// Parsed `registry.toml`. The registry is curation policy: it lists
+/// which recipes participate and optionally pins each one's version
+/// and primary source sha256. Identity (name, version, release)
+/// lives in each recipe's own `recipe.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RegistryToml {
     pub registry: RegistryHeader,
@@ -73,14 +115,26 @@ pub struct RegistryHeader {
     pub seed: String,
     #[serde(default)]
     pub stage_max: Option<String>,
+    /// When `true`, every `[[recipe]]` entry must carry both
+    /// `version` and `sha256`. Used for signed registries where the
+    /// signature attests to an exact build set. Defaults to `false`
+    /// so dev / scratch registries can iterate without re-pinning
+    /// every save.
+    #[serde(default)]
+    pub require_pins: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RegistryRecipeEntry {
-    pub name: String,
     pub path: String,
-    pub version: String,
-    pub sha256: String,
+    /// Optional pin against `recipe.toml`'s `[recipe].version`.
+    /// Required when `RegistryHeader::require_pins` is true.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Optional pin against `sources.toml`'s primary source sha256.
+    /// Required when `RegistryHeader::require_pins` is true.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// Topologically ordered partition of the registry's recipes. Recipes
@@ -118,22 +172,49 @@ pub trait ClosureResolver {
     fn resolve(&self, name: &RecipeName) -> Result<Vec<ManifestRef>, Error>;
 }
 
-/// Load a registry from disk. Reads `registry.toml`, parses each named
-/// recipe's `sources.toml` and `overrides.toml` via
-/// `autobuilder_core::UpstreamTree::load`, and cross-checks the
-/// registry-level pins against what each recipe declares:
+/// Load and parse `<recipe_dir>/recipe.toml`.
 ///
-/// - `sha256`: must equal the recipe's primary source sha256 (first
-///   entry in `sources.toml`). Mismatch -> `Error::Sha256Mismatch`.
-/// - `version`: if `overrides.toml [package].version` is set, it must
-///   equal the registry pin. If unset, the cross-check is skipped
-///   (the autobuilder resolves version through URL parsing / tree
-///   basename later in the pipeline; recipes.md does not require
-///   `[package].version` to be present).
+/// Public so external tools (a recipe linter, a scratch-build
+/// driver in the dispatcher) can read a recipe's identity card
+/// without going through the full [`load`] registry walk.
+pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error> {
+    let p = recipe_dir.join("recipe.toml");
+    let text = std::fs::read_to_string(&p).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::RecipeTomlMissing {
+                path: p.display().to_string(),
+            }
+        } else {
+            Error::Read {
+                path: p.display().to_string(),
+                source: e,
+            }
+        }
+    })?;
+    toml::from_str(&text).map_err(|source| Error::Parse {
+        path: p.display().to_string(),
+        source,
+    })
+}
+
+/// Load a registry from disk. Reads `registry.toml`, then for each
+/// `[[recipe]]` entry:
 ///
-/// Duplicate `[[recipe]]` names in `registry.toml` are rejected with
-/// `Error::RecipeDuplicate`. Recipe directories named by `registry.toml`
-/// but missing on disk surface as `Error::RecipeMissing`.
+/// 1. Loads `<entry.path>/recipe.toml` for canonical identity and
+///    `[build_deps]` / `[stage]`.
+/// 2. Loads the source tree via `autobuilder_core::UpstreamTree::load`
+///    (so the caller can pass it to autobuilder-core).
+/// 3. If the entry carries a `version` pin, cross-checks against
+///    `recipe.toml`'s `[recipe].version`; mismatch -> `VersionMismatch`.
+/// 4. If the entry carries a `sha256` pin, cross-checks against the
+///    primary source's `sha256` in `sources.toml`; mismatch ->
+///    `Sha256Mismatch`.
+/// 5. If the registry's `require_pins = true` and either pin is
+///    absent on this entry, errors with `PinRequired`.
+///
+/// Duplicate canonical recipe names (from `recipe.toml`) across
+/// `[[recipe]]` entries surface as `RecipeDuplicate`. A `path` that
+/// is missing on disk surfaces as `RecipeMissing`.
 pub fn load(root: &Path) -> Result<Registry, Error> {
     let manifest_path = root.join("registry.toml");
     let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
@@ -153,60 +234,89 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         source,
     })?;
 
+    let require_pins = manifest.registry.require_pins;
+
     let mut recipes: BTreeMap<RecipeName, RecipeRef> = BTreeMap::new();
     for entry in &manifest.recipes {
-        let name = RecipeName::from(entry.name.as_str());
-        if recipes.contains_key(&name) {
-            return Err(Error::RecipeDuplicate { name: entry.name.clone() });
-        }
         let recipe_root = root.join(&entry.path);
         if !recipe_root.is_dir() {
             return Err(Error::RecipeMissing {
-                name: entry.name.clone(),
+                name: entry.path.clone(),
                 path: recipe_root.display().to_string(),
             });
         }
-        let tree = UpstreamTree::load(&recipe_root)?;
 
-        // autobuilder-core rejects an empty sources.toml, so by the time
-        // UpstreamTree::load has returned Ok there is at least one source.
-        let primary = &tree.sources.sources[0];
-        if primary.sha256 != entry.sha256 {
-            return Err(Error::Sha256Mismatch {
-                name: entry.name.clone(),
-                registry: entry.sha256.clone(),
-                sources: primary.sha256.clone(),
+        let recipe_toml = read_recipe_toml(&recipe_root)?;
+        let canonical_name = RecipeName::from(recipe_toml.recipe.name.as_str());
+
+        if recipes.contains_key(&canonical_name) {
+            return Err(Error::RecipeDuplicate {
+                name: recipe_toml.recipe.name.clone(),
             });
         }
 
-        if let Some(v) = tree.overrides.package.version.as_deref() {
-            if v != entry.version {
-                return Err(Error::VersionMismatch {
-                    name: entry.name.clone(),
-                    registry: entry.version.clone(),
-                    sources: v.to_string(),
+        if require_pins {
+            if entry.version.is_none() {
+                return Err(Error::PinRequired {
+                    name: recipe_toml.recipe.name.clone(),
+                    field: "version",
+                });
+            }
+            if entry.sha256.is_none() {
+                return Err(Error::PinRequired {
+                    name: recipe_toml.recipe.name.clone(),
+                    field: "sha256",
                 });
             }
         }
 
-        let stage_min = match tree.overrides.stage.min.as_deref() {
-            Some(s) => Stage::from_str(s).map_err(|e| stage_with_recipe(e, &entry.name))?,
+        // Version pin cross-check: registry pins what it expects;
+        // recipe.toml is the source of truth.
+        if let Some(pinned) = &entry.version {
+            if pinned != &recipe_toml.recipe.version {
+                return Err(Error::VersionMismatch {
+                    name: recipe_toml.recipe.name.clone(),
+                    registry: pinned.clone(),
+                    sources: recipe_toml.recipe.version.clone(),
+                });
+            }
+        }
+
+        let tree = UpstreamTree::load(&recipe_root)?;
+        // autobuilder-core rejects an empty sources.toml, so by the
+        // time UpstreamTree::load has returned Ok there is at least
+        // one source.
+        let primary = &tree.sources.sources[0];
+
+        // sha256 pin cross-check.
+        if let Some(pinned) = &entry.sha256 {
+            if pinned != &primary.sha256 {
+                return Err(Error::Sha256Mismatch {
+                    name: recipe_toml.recipe.name.clone(),
+                    registry: pinned.clone(),
+                    sources: primary.sha256.clone(),
+                });
+            }
+        }
+
+        let stage_min = match recipe_toml.stage.min.as_deref() {
+            Some(s) => Stage::from_str(s)
+                .map_err(|e| stage_with_recipe(e, &recipe_toml.recipe.name))?,
             None => Stage::MIN_DEFAULT,
         };
-        let stage_max = match tree.overrides.stage.max.as_deref() {
-            Some(s) => Stage::from_str(s).map_err(|e| stage_with_recipe(e, &entry.name))?,
+        let stage_max = match recipe_toml.stage.max.as_deref() {
+            Some(s) => Stage::from_str(s)
+                .map_err(|e| stage_with_recipe(e, &recipe_toml.recipe.name))?,
             None => Stage::MAX_DEFAULT,
         };
 
-        let build_deps_needed = tree
-            .overrides
+        let build_deps_needed = recipe_toml
             .build_deps
             .needed
             .iter()
             .map(|s| RecipeName::from(s.as_str()))
             .collect();
-        let build_deps_host_only = tree
-            .overrides
+        let build_deps_host_only = recipe_toml
             .build_deps
             .host_only
             .iter()
@@ -214,11 +324,12 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             .collect();
 
         recipes.insert(
-            name.clone(),
+            canonical_name.clone(),
             RecipeRef {
-                name,
-                version: entry.version.clone(),
-                sha256: entry.sha256.clone(),
+                name: canonical_name,
+                version: recipe_toml.recipe.version,
+                release: recipe_toml.recipe.release,
+                sha256: primary.sha256.clone(),
                 tree,
                 build_deps_needed,
                 build_deps_host_only,

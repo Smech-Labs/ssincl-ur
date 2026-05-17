@@ -28,6 +28,7 @@ fn recipe(name: String, deps: Vec<String>) -> RecipeRef {
     RecipeRef {
         name: RecipeName::from(name.as_str()),
         version: "1.0".into(),
+        release: 0,
         sha256: "0".repeat(64),
         tree: UpstreamTree {
             root: PathBuf::from(format!("/tmp/{name}")),
@@ -86,6 +87,7 @@ fn build_registry(edges: &[Vec<usize>]) -> Registry {
                 description: String::new(),
                 seed: "stub".into(),
                 stage_max: None,
+                require_pins: false,
             },
             recipes: Vec::new(),
         },
