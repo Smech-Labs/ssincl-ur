@@ -10,7 +10,10 @@
 //! - `designer` -- the long-lived agent.
 //! - `designer-mcp` -- the read-mostly MCP server.
 
-#![forbid(unsafe_code)]
+// `deny(unsafe_code)` rather than `forbid`, so the `wake` module
+// can scope a narrow `#![allow(unsafe_code)]` around its libc::
+// signal/kill calls. Every other module remains unsafe-free.
+#![deny(unsafe_code)]
 
 pub mod closure;
 pub mod config;
@@ -26,6 +29,7 @@ pub mod recipe_gen;
 pub mod rows;
 pub mod runner;
 pub(crate) mod transport;
+pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
 pub use config::{Config, ExploreBudget, TokenSource};

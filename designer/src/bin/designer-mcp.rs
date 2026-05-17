@@ -50,7 +50,8 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         "designer-mcp serve: ready (protocol {})",
         mcp::PROTOCOL_VERSION
     );
-    if let Err(e) = mcp::serve_stdio(&journal) {
+    let ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone());
+    if let Err(e) = mcp::serve_stdio(&ctx) {
         eprintln!("designer-mcp serve: {e}");
         return ExitCode::FAILURE;
     }

@@ -591,6 +591,12 @@ impl Journal {
 
     /// Approve / reject / withdraw a proposal. Records who decided
     /// and when. Designer never calls this; designer-mcp does.
+    ///
+    /// Side effect: on `Rejected` the parent target transitions
+    /// back to `Building` so designer's loop picks it up and tries
+    /// another mutation. `Approved` / `Withdrawn` leave the target
+    /// untouched -- promotion is the dispatch UI's job, and a
+    /// withdrawal is a soft revoke that doesn't reopen the work.
     pub fn decide_proposal(
         &self,
         id: &ProposalId,
@@ -617,9 +623,16 @@ impl Journal {
                 reason: "proposal not found or already decided".into(),
             });
         }
-        self.get_proposal(id)?.ok_or_else(|| {
+        let proposal = self.get_proposal(id)?.ok_or_else(|| {
             Error::NotImplemented("proposal disappeared between update and read")
-        })
+        })?;
+        if matches!(state, ProposalState::Rejected) {
+            self.conn.execute(
+                "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+                params![TargetState::Building.as_str(), &now, &proposal.target_id],
+            )?;
+        }
+        Ok(proposal)
     }
 
     // ---- blocks ----

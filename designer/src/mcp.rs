@@ -11,13 +11,13 @@
 //! The wire layer is split into two halves so tests don't have to
 //! drive stdio:
 //!
-//! - [`handle_line`] is pure: it takes a journal handle + one
-//!   JSON-RPC line and returns the response line (or None for
-//!   notifications).
+//! - [`handle_line`] is pure: it takes a [`Context`] + one JSON-RPC
+//!   line and returns the response line (or `None` for notifications).
 //! - [`serve_stdio`] is the thin loop that reads stdin, dispatches
 //!   to `handle_line`, writes stdout, until stdin closes.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -25,6 +25,7 @@ use crate::error::Error;
 use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::model::{BlockState, ProposalState, SuggestionState, TargetState};
+use crate::wake;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "designer-mcp";
@@ -36,11 +37,36 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
+/// What designer-mcp's handlers see: a journal handle plus the
+/// (optional) path to designer's pidfile. Decide-class tools
+/// best-effort signal designer via the pidfile after the journal
+/// write commits.
+pub struct Context<'a> {
+    pub journal: &'a Journal,
+    pub pid_path: Option<PathBuf>,
+}
+
+impl<'a> Context<'a> {
+    /// Read-only context for tests / read-only tools.
+    pub fn read_only(journal: &'a Journal) -> Self {
+        Self { journal, pid_path: None }
+    }
+
+    /// Full context with a pidfile path; decide-class handlers use
+    /// this to wake designer.
+    pub fn with_pidfile(journal: &'a Journal, pid_path: impl Into<PathBuf>) -> Self {
+        Self {
+            journal,
+            pid_path: Some(pid_path.into()),
+        }
+    }
+}
+
 /// Read JSON-RPC messages from stdin, write responses to stdout,
 /// until stdin closes. Notifications generate no response. Anything
 /// the server cannot parse becomes a JSON-RPC parse-error envelope
 /// on stdout (no exit on malformed input).
-pub fn serve_stdio(journal: &Journal) -> Result<(), Error> {
+pub fn serve_stdio(ctx: &Context<'_>) -> Result<(), Error> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -56,7 +82,7 @@ pub fn serve_stdio(journal: &Journal) -> Result<(), Error> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_line(journal, trimmed) {
+        if let Some(resp) = handle_line(ctx, trimmed) {
             out.write_all(resp.as_bytes())?;
             out.write_all(b"\n")?;
             out.flush()?;
@@ -67,7 +93,7 @@ pub fn serve_stdio(journal: &Journal) -> Result<(), Error> {
 /// Pure entry point: parse one JSON-RPC line, dispatch, return the
 /// response line (or `None` for notifications). Unit tests drive
 /// this directly so the stdio loop stays out of the way.
-pub fn handle_line(journal: &Journal, line: &str) -> Option<String> {
+pub fn handle_line(ctx: &Context<'_>, line: &str) -> Option<String> {
     let parsed: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
@@ -92,7 +118,7 @@ pub fn handle_line(journal: &Journal, line: &str) -> Option<String> {
     let outcome = match method {
         "initialize" => Ok(initialize_result()),
         "tools/list" => Ok(tools_list_result()),
-        "tools/call" => tools_call(journal, &params),
+        "tools/call" => tools_call(ctx, &params),
         "ping" => Ok(json!({})),
         "" => Err((JSONRPC_INVALID_REQUEST, "missing method".to_string())),
         other => Err((
@@ -244,17 +270,34 @@ fn tools_list_result() -> Value {
                     "properties": { "state": { "type": "string" } },
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "proposal_decide",
+                "description":
+                    "Decide a pending proposal. `decision` is one of 'approve', 'reject', 'withdraw'. On 'reject' the parent target returns to building so designer's loop tries another mutation. After writing the decision, designer is best-effort woken via SIGUSR1.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":       { "type": "string" },
+                        "decision": { "type": "string", "enum": ["approve", "reject", "withdraw"] },
+                        "decided_by": { "type": "string" },
+                        "note":     { "type": "string" }
+                    },
+                    "required": ["id", "decision", "decided_by"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
 }
 
-fn tools_call(journal: &Journal, params: &Value) -> Result<Value, (i64, String)> {
+fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or((JSONRPC_INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+    let journal = ctx.journal;
     let payload = match name {
         "closure_list" => tool_closure_list(journal),
         "target_inspect" => tool_target_inspect(journal, &args),
@@ -266,6 +309,7 @@ fn tools_call(journal: &Journal, params: &Value) -> Result<Value, (i64, String)>
         "proposal_inspect" => tool_proposal_inspect(journal, &args),
         "block_list" => tool_block_list(journal, &args),
         "suggestion_list" => tool_suggestion_list(journal, &args),
+        "proposal_decide" => tool_proposal_decide(ctx, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -760,6 +804,41 @@ fn tool_suggestion_list(journal: &Journal, args: &Value) -> Result<Value, String
     Ok(json!({ "suggestions": suggestions }))
 }
 
+fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let decision = arg_string(args, "decision")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let note = opt_arg_string(args, "note");
+    let state = match decision.as_str() {
+        "approve" => ProposalState::Approved,
+        "reject" => ProposalState::Rejected,
+        "withdraw" => ProposalState::Withdrawn,
+        other => {
+            return Err(format!(
+                "decision must be one of 'approve' / 'reject' / 'withdraw'; got {other:?}"
+            ));
+        }
+    };
+    let id = ProposalId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .decide_proposal(&id, state, &decided_by, note.as_deref())
+        .map_err(|e| format!("{e}"))?;
+    let woken = match &ctx.pid_path {
+        Some(p) => wake::wake_designer(p.as_path()),
+        None => false,
+    };
+    Ok(json!({
+        "id": after.id,
+        "state": after.state.as_str(),
+        "target_id": after.target_id,
+        "decided_at": after.decided_at,
+        "decided_by": after.decided_by,
+        "decision_note": after.decision_note,
+        "designer_woken": woken,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,7 +883,7 @@ mod tests {
     #[test]
     fn malformed_json_yields_parse_error_envelope() {
         let j = fresh();
-        let resp = handle_line(&j, "not json").unwrap();
+        let resp = handle_line(&Context::read_only(&j), "not json").unwrap();
         let v = parse_response(&resp);
         assert_eq!(v["error"]["code"], JSONRPC_PARSE_ERROR);
     }
@@ -813,7 +892,7 @@ mod tests {
     fn notification_yields_no_response() {
         let j = fresh();
         let resp = handle_line(
-            &j,
+            &Context::read_only(&j),
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         );
         assert!(resp.is_none());
@@ -823,7 +902,7 @@ mod tests {
     fn initialize_returns_server_info_and_protocol_version() {
         let j = fresh();
         let resp = handle_line(
-            &j,
+            &Context::read_only(&j),
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
         )
         .unwrap();
@@ -837,7 +916,7 @@ mod tests {
     #[test]
     fn unknown_method_yields_method_not_found() {
         let j = fresh();
-        let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":1,"method":"wat"}"#).unwrap();
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":1,"method":"wat"}"#).unwrap();
         let v = parse_response(&resp);
         assert_eq!(v["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
     }
@@ -845,7 +924,7 @@ mod tests {
     #[test]
     fn every_advertised_tool_has_object_input_schema() {
         let j = fresh();
-        let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .unwrap();
         let v = parse_response(&resp);
         for t in v["result"]["tools"].as_array().unwrap() {
@@ -863,7 +942,7 @@ mod tests {
         j.advance_target_state(&a, TargetState::Building).unwrap();
         j.advance_target_state(&b, TargetState::Proposed).unwrap();
         let resp = handle_line(
-            &j,
+            &Context::read_only(&j),
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"closure_list"}}"#,
         )
         .unwrap();
@@ -898,7 +977,7 @@ mod tests {
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"target_inspect","arguments":{{"id":{:?}}}}}}}"#,
             t.as_str()
         );
-        let resp = handle_line(&j, &req).unwrap();
+        let resp = handle_line(&Context::read_only(&j), &req).unwrap();
         let v = parse_response(&resp);
         let payload: Value = serde_json::from_str(&tool_text(&v)).unwrap();
         assert_eq!(payload["name"], "m4");
@@ -912,7 +991,7 @@ mod tests {
     fn target_inspect_unknown_id_returns_tool_error_not_jsonrpc_error() {
         let j = fresh();
         let req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"target_inspect","arguments":{"id":"01KAB000000000000000000000"}}}"#;
-        let resp = handle_line(&j, req).unwrap();
+        let resp = handle_line(&Context::read_only(&j), req).unwrap();
         let v = parse_response(&resp);
         // tools/call always returns a successful envelope; tool
         // errors live inside isError=true.
@@ -939,7 +1018,7 @@ mod tests {
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"block_inspect","arguments":{{"id":{:?}}}}}}}"#,
             b.as_str()
         );
-        let resp = handle_line(&j, &req).unwrap();
+        let resp = handle_line(&Context::read_only(&j), &req).unwrap();
         let v = parse_response(&resp);
         let payload: Value = serde_json::from_str(&tool_text(&v)).unwrap();
         assert_eq!(payload["kind"], "novel_failure");
@@ -952,7 +1031,7 @@ mod tests {
     fn tools_call_missing_arguments_id_is_tool_error() {
         let j = fresh();
         let req = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"target_inspect"}}"#;
-        let resp = handle_line(&j, req).unwrap();
+        let resp = handle_line(&Context::read_only(&j), req).unwrap();
         let v = parse_response(&resp);
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("missing"));
@@ -962,7 +1041,7 @@ mod tests {
     fn tools_call_unknown_tool_returns_jsonrpc_error() {
         let j = fresh();
         let req = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"recipe_edit"}}"#;
-        let resp = handle_line(&j, req).unwrap();
+        let resp = handle_line(&Context::read_only(&j), req).unwrap();
         let v = parse_response(&resp);
         assert_eq!(v["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
     }
@@ -970,7 +1049,7 @@ mod tests {
     #[test]
     fn ping_returns_empty_object() {
         let j = fresh();
-        let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).unwrap();
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).unwrap();
         let v = parse_response(&resp);
         assert!(v["result"].is_object());
     }
@@ -983,7 +1062,17 @@ mod tests {
             "method": "tools/call",
             "params": { "name": name, "arguments": args },
         });
-        let resp = handle_line(j, &req.to_string()).unwrap();
+        let resp = handle_line(&Context::read_only(j), &req.to_string()).unwrap();
+        parse_response(&resp)
+    }
+
+    fn call_with_ctx(ctx: &Context<'_>, name: &str, args: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0", "id": 101,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args },
+        });
+        let resp = handle_line(ctx, &req.to_string()).unwrap();
         parse_response(&resp)
     }
 
@@ -992,9 +1081,9 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_now_advertises_ten_tools() {
+    fn tools_list_advertises_full_surface() {
         let j = fresh();
-        let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        let resp = handle_line(&Context::read_only(&j), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .unwrap();
         let v = parse_response(&resp);
         let names: Vec<&str> = v["result"]["tools"]
@@ -1016,6 +1105,7 @@ mod tests {
                 "proposal_inspect",
                 "block_list",
                 "suggestion_list",
+                "proposal_decide",
             ]
         );
     }
@@ -1248,6 +1338,121 @@ mod tests {
         let j = fresh();
         let v = call(&j, "block_list", json!({ "state": "frozen" }));
         assert_eq!(v["result"]["isError"], true);
+    }
+
+    // ---- proposal_decide ----
+
+    fn seed_proposal(j: &Journal) -> (crate::id::ProposalId, TargetId) {
+        let c = seed_closure(j, "stage1");
+        let t = seed_target(j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs/m4".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        let p = j.propose_promotion(&crate::rows::NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "1 attempt".into(),
+        }).unwrap();
+        // Mirror the runner's post-proposal target transition.
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        (p, t)
+    }
+
+    #[test]
+    fn proposal_decide_approve_records_decision() {
+        let j = fresh();
+        let (p, t) = seed_proposal(&j);
+        let v = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "approve",
+            "decided_by": "auke",
+            "note": "LGTM",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "approved");
+        assert_eq!(body["decided_by"], "auke");
+        assert_eq!(body["decision_note"], "LGTM");
+        // No pidfile in this context -> woken=false (durable write
+        // happened, signal optimization was a no-op).
+        assert_eq!(body["designer_woken"], false);
+        // Target stays Proposed after Approve.
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Proposed);
+    }
+
+    #[test]
+    fn proposal_decide_reject_returns_target_to_building() {
+        let j = fresh();
+        let (p, t) = seed_proposal(&j);
+        let v = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "reject",
+            "decided_by": "auke",
+            "note": "needs cleanup",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "rejected");
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Building);
+    }
+
+    #[test]
+    fn proposal_decide_invalid_decision_is_tool_error() {
+        let j = fresh();
+        let (p, _) = seed_proposal(&j);
+        let v = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "merge",
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("approve"));
+    }
+
+    #[test]
+    fn proposal_decide_already_decided_is_tool_error() {
+        let j = fresh();
+        let (p, _) = seed_proposal(&j);
+        let _ = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "approve",
+            "decided_by": "auke",
+        }));
+        let v = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "withdraw",
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn proposal_decide_with_pidfile_attempts_to_wake() {
+        // End-to-end: write a pidfile for ourselves, install SIG_IGN
+        // so the signal doesn't kill the test, decide a proposal,
+        // and assert designer_woken=true.
+        wake::install_sigusr1_handler().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_path = tmp.path().join("designer.pid");
+        wake::write_pidfile(&pid_path).unwrap();
+
+        let j = fresh();
+        let (p, _) = seed_proposal(&j);
+        let ctx = Context::with_pidfile(&j, &pid_path);
+        let v = call_with_ctx(&ctx, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "approve",
+            "decided_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "approved");
+        assert_eq!(body["designer_woken"], true);
     }
 
     #[test]

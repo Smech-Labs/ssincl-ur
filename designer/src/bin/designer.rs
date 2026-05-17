@@ -564,6 +564,27 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             }
         }
     }
+    // Set up the wake channel BEFORE doing anything that might
+    // take a while: install SIG_IGN for SIGUSR1 (default action
+    // terminates), then write the pidfile so designer-mcp can
+    // find us. Both are best-effort; failures are logged but don't
+    // block the run.
+    if let Err(e) = designer::wake::install_sigusr1_handler() {
+        eprintln!("designer run: install SIGUSR1 handler: {e}");
+    }
+    let dirs = DataDirs::at(&data_dir);
+    if let Err(e) = designer::wake::write_pidfile(&dirs.pid_path) {
+        eprintln!("designer run: write pidfile {}: {e}", dirs.pid_path.display());
+    }
+    // Drop guard so the pidfile is removed on every exit path.
+    struct PidfileGuard(std::path::PathBuf);
+    impl Drop for PidfileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = PidfileGuard(dirs.pid_path.clone());
+
     let runner = match Runner::open(&data_dir) {
         Ok(r) => r,
         Err(e) => {

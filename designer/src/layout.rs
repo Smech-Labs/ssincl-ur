@@ -31,6 +31,10 @@ pub struct DataDirs {
     pub logs: PathBuf,
     /// `data/designer/journal.sqlite`
     pub journal_path: PathBuf,
+    /// `data/designer/designer.pid` -- written by `designer run`
+    /// while the loop is active; read by designer-mcp to wake the
+    /// loop via SIGUSR1 after a decide-class call.
+    pub pid_path: PathBuf,
 }
 
 impl DataDirs {
@@ -46,6 +50,7 @@ impl DataDirs {
             work: root.join("work"),
             logs: root.join("logs"),
             journal_path: root.join("journal.sqlite"),
+            pid_path: root.join("designer.pid"),
             root,
         }
     }
