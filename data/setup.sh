@@ -164,6 +164,7 @@ atomic_write "$sig_hex"$'\n' "$CATALOG/catalog.toml.sig"
 # may produce different bytes); each clone is self-consistent.
 
 CACHE_ROOT="$STATE/cache"
+STAGE0_REPO="$DATA_ROOT/repo/stage0"
 mkdir -p "$CACHE_ROOT"
 
 # Read a top-level string field from a TOML file. Brittle but
@@ -277,6 +278,57 @@ stage_max = \"stage2\"
 $registry_recipes"
 atomic_write "$registry_body" "$RECIPES/registry.toml"
 
+# --- 5b. stage0: import bootstrap-assets/out/ into data/repo/stage0/ -
+#
+# bootstrap-assets is a separate component that converts upstream
+# Fedora 43 RPMs into urlinux-format pkg-meta + tar.zst pairs. The
+# component owns its own pipeline (rpm2cpio + repack + sign with a
+# stage0 ed25519 key); dispatch does not run that pipeline. setup.sh
+# just imports the result into a stage repo so the daemon can serve
+# stage0 alongside stage-dev.
+#
+# Per-file hardlinks (same filesystem -> no extra disk). The
+# pkg-format::import_to_stage_repo example does the layout
+# translation:
+#
+#   <name>-<version>-<release>.<arch>.manifest -> pkgs/<n>/<sub>/<v>/<r>/<arch>/pkg-meta
+#   <name>-<version>-<release>.<arch>.tar.zst  -> data/<sha[0:2]>/<sha[2:4]>/<sha>
+#
+# Trust root: a minimal pkg_tuf::Root JSON for now (daemon doesn't
+# consume trust_root_path yet per publisher_fs.rs:131; pkg-resolve
+# will when it lands).
+
+BA_OUT="$(cd "$DATA_ROOT/.." && pwd)/bootstrap-assets/out"
+IMPORT_BIN="$(cd "$DATA_ROOT/.." && pwd)/target/debug/examples/import_to_stage_repo"
+have_stage0=0
+if [ -d "$BA_OUT" ] && ls "$BA_OUT"/*.manifest >/dev/null 2>&1; then
+    mkdir -p "$STAGE0_REPO"
+    if [ -x "$IMPORT_BIN" ]; then
+        out="$($IMPORT_BIN "$BA_OUT" "$STAGE0_REPO" --hardlink 2>&1)"
+        n_manifests="$(printf '%s\n' "$out" | awk '/^manifests found:/ {print $3}')"
+        n_errors="$(printf '%s\n' "$out" | awk '/^errors:/ {print $2}')"
+        if [ "$n_errors" = "0" ]; then
+            echo "  stage0:  imported $n_manifests pkg-meta + payload pairs"
+            have_stage0=1
+        else
+            echo "  stage0:  import had $n_errors errors -- skipping registration"
+            printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
+        fi
+    else
+        echo "  stage0:  skip (build the importer first:"
+        echo "             cargo build -p pkg-format --example import_to_stage_repo)"
+    fi
+else
+    echo "  stage0:  skip (bootstrap-assets/out/ is empty -- run"
+    echo "             bootstrap-assets/scripts/build-all.sh first)"
+fi
+
+if [ "$have_stage0" = "1" ]; then
+    stage0_trust_body='{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}'
+    atomic_write "$stage0_trust_body" "$TRUST/stage0.root.json"
+    stage0_trust_sha="$(sha256sum "$TRUST/stage0.root.json" | cut -d' ' -f1)"
+fi
+
 # --- 6. dispatch.toml ------------------------------------------------
 #
 # Current daemon (pre-MVP) uses inline `[[registries]]` and
@@ -311,6 +363,18 @@ root = \"$REPO\"
 trust_root_path = \"$TRUST/stage-dev.root.json\"
 signing_key_seed_hex = \"$stage_seed_hex\"
 "
+
+if [ "$have_stage0" = "1" ]; then
+    dispatch_body="${dispatch_body}
+[[stage_repos]]
+name = \"stage0\"
+root = \"$STAGE0_REPO\"
+trust_root_path = \"$TRUST/stage0.root.json\"
+# read-only from the daemon's perspective (no publishes here;
+# bootstrap-assets owns the contents). signing_key_seed_hex
+# omitted -- no rolled TUF metadata.
+"
+fi
 atomic_write "$dispatch_body" "$CONFIG/dispatch.toml"
 chmod 600 "$CONFIG/dispatch.toml"
 

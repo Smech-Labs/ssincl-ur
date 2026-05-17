@@ -23,6 +23,7 @@ repo/stage-dev/data/
 repo/stage-dev/pkgs/
 repo/stage-dev/*.json
 repo/stage-dev/metadata/
+repo/stage0/
 state/*.db
 state/*.db-shm
 state/*.db-wal
