@@ -179,7 +179,7 @@ fn jobs(args: &[String]) -> Result<(), Error> {
 }
 
 fn job(args: &[String]) -> Result<(), Error> {
-    let id = args.get(2).ok_or_else(|| Error::Usage("job requires JOB_ID".into()))?;
+    let id = first_positional(args).ok_or_else(|| Error::Usage("job requires JOB_ID".into()))?;
     let (status, resp) = call("GET", &format!("/api/v1/jobs/{id}"), None, true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
@@ -193,35 +193,19 @@ fn job(args: &[String]) -> Result<(), Error> {
 const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn log(args: &[String]) -> Result<(), Error> {
-    let id = args
-        .get(2)
-        .ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?
-        .clone();
+    let id = first_positional(args)
+        .ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
     let mut path = format!("/api/v1/jobs/{id}/log");
     if follow {
         path.push_str("?live=true");
     }
-    let (status, resp) = call_streaming(
-        "GET",
-        &path,
-        None,
-        true,
-        if follow { None } else { Some(SSE_IDLE_TIMEOUT) },
-    )?;
-    check_status(status, &resp)?;
-    // Each SSE event's data is one log line (no trailing newline).
-    for ev in sse::parse(&resp) {
-        println!("{ev}");
-    }
-    Ok(())
+    stream_sse(&path, follow, |line| println!("{line}"))
 }
 
 fn events(args: &[String]) -> Result<(), Error> {
-    let id = args
-        .get(2)
-        .ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?
-        .clone();
+    let id = first_positional(args)
+        .ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
     let after = parse_flag(args, "--after");
     let limit = parse_flag(args, "--limit");
@@ -238,21 +222,56 @@ fn events(args: &[String]) -> Result<(), Error> {
         path.push('?');
         path.push_str(&query.join("&"));
     }
-    let (status, resp) = call_streaming(
-        "GET",
-        &path,
-        None,
-        true,
-        if follow { None } else { Some(SSE_IDLE_TIMEOUT) },
-    )?;
-    check_status(status, &resp)?;
-    for ev in sse::parse(&resp) {
+    stream_sse(&path, follow, |payload| {
         // Each event is a JSON-encoded JobEvent. Pretty-print so
         // operators can read state transitions at a glance.
-        match serde_json::from_str::<serde_json::Value>(&ev) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v)?),
-            Err(_) => println!("{ev}"),
+        match serde_json::from_str::<serde_json::Value>(payload) {
+            Ok(v) => match serde_json::to_string_pretty(&v) {
+                Ok(s) => println!("{s}"),
+                Err(_) => println!("{payload}"),
+            },
+            Err(_) => println!("{payload}"),
         }
+    })
+}
+
+/// Open an SSE stream against the daemon and call `emit` on each
+/// event payload as it arrives.
+///
+/// `follow = false` sets a short idle read timeout: the daemon's
+/// /events endpoint always live-tails, so without a timeout the
+/// snapshot-only case would never terminate after the replay
+/// catches up. The chunked decoder treats a timeout as graceful
+/// EOF and the function returns.
+///
+/// `follow = true` blocks until the daemon closes the connection
+/// (in practice, until SIGINT). Each chunk that arrives gets
+/// parsed and emitted live.
+fn stream_sse(path: &str, follow: bool, mut emit: impl FnMut(&str)) -> Result<(), Error> {
+    let socket = resolve_socket()?;
+    let token = resolve_token()?;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let timeout = if follow { None } else { Some(SSE_IDLE_TIMEOUT) };
+    let (status, mut stream) =
+        http::open_stream(&socket, "GET", path, &headers, None, timeout)?;
+    if !(200..300).contains(&status) {
+        // Collect the (small) error body and translate.
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.read_chunk()? {
+            body.extend_from_slice(&chunk);
+        }
+        return check_status(status, &body);
+    }
+
+    let mut parser = sse::Parser::new();
+    while let Some(chunk) = stream.read_chunk()? {
+        for ev in parser.feed(&chunk) {
+            emit(&ev);
+        }
+    }
+    for ev in parser.flush() {
+        emit(&ev);
     }
     Ok(())
 }
@@ -345,6 +364,42 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().skip(2).any(|a| a == flag)
 }
 
+/// Find the first non-flag positional argument after the subcommand.
+///
+/// Skips bare flags (`--follow`), `--flag=value` forms, and the
+/// `--flag VALUE` pair (consuming the value too). Returns the first
+/// argv entry that's neither a flag nor a flag's value.
+fn first_positional(args: &[String]) -> Option<String> {
+    let mut it = args.iter().skip(2);
+    while let Some(a) = it.next() {
+        if let Some(rest) = a.strip_prefix("--") {
+            if rest.contains('=') {
+                continue;
+            }
+            // Bare `--foo`. Peek at the next token: if it doesn't
+            // look like a flag itself, it's this flag's value and we
+            // should skip it. Otherwise just skip the flag alone.
+            //
+            // A handful of known boolean flags (`--follow`) take no
+            // value -- we don't try to know which. Heuristic:
+            // consume the next token only if it starts with a
+            // non-`-` character. Boolean flags followed by a
+            // positional happen to work because the positional
+            // doesn't start with `-`; the heuristic eats it. So we
+            // additionally special-case known booleans here.
+            const BOOLEAN_FLAGS: &[&str] = &["follow"];
+            if BOOLEAN_FLAGS.contains(&rest) {
+                continue;
+            }
+            // Skip the value token too.
+            let _ = it.next();
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
+}
+
 /// Turn a non-2xx response into a typed Error by parsing the
 /// daemon's `ApiError` body when possible. On parse failure, fall
 /// back to a generic `Error::Api` with an empty code and the raw
@@ -403,6 +458,42 @@ mod tests {
         a.push("oops".to_string());
         // --registry here is the *subcommand*, not a flag we should pick up.
         assert!(parse_flag(&a, "--registry").is_none());
+    }
+
+    fn argv_log(rest: &[&str]) -> Vec<String> {
+        let mut v = vec!["dispatch-cli".to_string(), "log".to_string()];
+        v.extend(rest.iter().map(|s| s.to_string()));
+        v
+    }
+
+    #[test]
+    fn first_positional_finds_id_before_flags() {
+        let a = argv_log(&["JOB-1", "--follow"]);
+        assert_eq!(first_positional(&a).as_deref(), Some("JOB-1"));
+    }
+
+    #[test]
+    fn first_positional_finds_id_after_boolean_flag() {
+        let a = argv_log(&["--follow", "JOB-1"]);
+        assert_eq!(first_positional(&a).as_deref(), Some("JOB-1"));
+    }
+
+    #[test]
+    fn first_positional_finds_id_after_valued_flag_pair() {
+        let a = argv_log(&["--after", "42", "JOB-1"]);
+        assert_eq!(first_positional(&a).as_deref(), Some("JOB-1"));
+    }
+
+    #[test]
+    fn first_positional_finds_id_after_equals_form() {
+        let a = argv_log(&["--after=42", "JOB-1"]);
+        assert_eq!(first_positional(&a).as_deref(), Some("JOB-1"));
+    }
+
+    #[test]
+    fn first_positional_returns_none_when_only_flags() {
+        let a = argv_log(&["--follow"]);
+        assert!(first_positional(&a).is_none());
     }
 
     /// Mirrors how the daemon wire types look; just a parse check so

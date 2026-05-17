@@ -1,75 +1,101 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 40
+progress_pct = 45
+last_invocation_works = true
 last_updated = "2026-05-17"
 notes = """
-2026-05-17 (later): `log` and `events` subcommands landed.
+2026-05-17 (third turn): SSE streaming refactor so `--follow`
+actually does what it says.
 
-Thin client over the dispatch daemon's HTTP API. Uses
-autobuilder-api as the sole wire-type source; no domain-crate
-dependencies beyond that and stdlib + serde + thiserror.
+Earlier attempt at `--follow` only printed events when the
+buffered http response finished. With the SSE endpoints keeping
+the connection open, that meant `--follow` produced no output at
+all -- the client was blocking on a read that never returned a
+full body.
 
-v0 subcommands:
+This turn the http module grows a streaming reader:
+
+  http::open_stream() -> (status, BodyStream)
+  BodyStream::read_chunk() -> Result<Option<Vec<u8>>>
+                              Some on chunk, None on EOF/timeout
+
+`BodyStream` handles Content-Length, chunked, and EOF-framed
+bodies under one read-one-chunk-at-a-time interface. The chunked
+mode yields one chunk per read_chunk() call -- which is exactly
+the SSE event-frame boundary in practice. Buffered consumers
+(`submit`, `jobs`, `job`, `runs`, `registries`) keep using
+`request_with_timeout`, which is now a thin loop over
+`open_stream` + `read_chunk`.
+
+SSE parsing (src/sse.rs) becomes incremental:
+
+  Parser::new()                -> empty
+  Parser::feed(&[u8])          -> Vec<String> of events completed
+  Parser::flush()              -> Vec<String> for partial trailing
+
+Bytes that haven't seen `\\n` yet stay in the parser's line_buf;
+`data:` lines accumulate in event_buf until a blank line
+completes the event.
+
+Wire flow under --follow:
+  open_stream -> 200 + chunked
+  loop {
+    read_chunk -> one SSE frame's bytes
+    parser.feed(bytes) -> 0..N completed events
+    for ev in completed { println!() }
+  }
+  -- runs until the daemon closes the connection (Ctrl-C in
+     practice; the daemon doesn't terminate SSE streams)
+
+Snapshot mode (--follow absent) sets a 2s SO_RCVTIMEO on the
+socket. read_chunk treats a timeout as graceful EOF and returns
+Ok(None), which lets the snapshot return cleanly even though the
+server keeps the stream open.
+
+argv parsing fixed: `dispatch-cli log --follow JOB` and
+`dispatch-cli log JOB --follow` are now equivalent. The
+first_positional helper skips bare flags, --flag=value, and the
+--flag VALUE pair; known boolean flags (`--follow`) are pinned
+so the next token isn't mistaken for their value.
+
+v0 subcommands (unchanged surface):
   - submit --registry NAME [--recipe NAME] [--mode release|bootstrap]
   - runs       (derived from listing jobs + deduping run_id; the
                daemon has no /runs collection in v0)
   - jobs [--run RUN_ID] [--state STATE]
   - job ID
-  - log JOB_ID [--follow]            (SSE stream; default
-                                     snapshot, --follow adds
-                                     ?live=true for live tail)
-  - events JOB_ID [--follow]         (SSE stream of JobEvents;
-        [--after CURSOR] [--limit N]  always replay + live tail
-                                     server-side, idle timeout
-                                     exits non-follow runs)
+  - log JOB_ID [--follow]
+  - events JOB_ID [--follow] [--after CURSOR] [--limit N]
   - registries
   - version
-
-Transport: a minimal HTTP/1.1-over-UDS implementation in src/http.rs.
-Single request per connection, Connection: close. Two body framings:
-Content-Length and `Transfer-Encoding: chunked` (the daemon uses
-chunked for SSE endpoints). Chunked decoder honours optional chunk
-extensions and trailer headers.
-
-Idle read timeout: the events endpoint always live-tails, so
-non-follow consumers (`events` and `log` without --follow) set a
-2s SO_RCVTIMEO. When the daemon stops emitting events for 2s, the
-read times out, which the chunked decoder treats as graceful EOF.
-This is how snapshot-only behaviour falls out of the always-live
-server design without a server-side opt-out.
-
-SSE parsing (src/sse.rs): WHATWG eventsource minus features we
-don't need. Pulls `data:` field content (joining multi-line data
-within an event with `\n`), drops `event:`/`id:`/`retry:`/comments.
-Handles CRLF or LF line endings; emits the trailing event even if
-the connection closes mid-frame without a final blank line.
 
 Socket resolution: --socket flag > $DISPATCH_SOCKET env var > error.
 Token resolution: --token flag > $DISPATCH_TOKEN env var > error
 (for endpoints that need auth).
 
 Test surface:
-  - src/main.rs unit (5): argv parsing for --flag/--flag=value
-    forms, absence, prefix-of-subcommand boundary, plus a
-    JobSubmitRequest serde round-trip.
-  - src/http.rs unit (4): chunked decoder single-chunk,
-    multi-chunk, chunk extensions, trailer headers (all via
-    UnixStream::pair mock).
-  - src/sse.rs unit (9): single event, multi-event, multi-data
-    line join, comment drop, event/id field ignore, optional
-    leading space, CRLF, empty input, trailing event without
-    blank line.
-  - tests/smoke.rs (5): version output, no-subcommand and
+  - src/main.rs unit (10): argv parsing (--flag, --flag=value,
+    absence, subcommand boundary) + first_positional cases (id
+    before/after boolean flag, after --flag VALUE pair, after
+    --flag=value, only-flags) + JobSubmitRequest serde round-trip.
+  - src/http.rs unit (3): BodyStream over chunked encoding --
+    in-order chunk delivery, extensions + trailers, bad-size
+    error surface.
+  - src/sse.rs unit (11): one-shot single/multi/multi-data/comment/
+    other-fields/no-space/CRLF/empty/trailing + incremental
+    feed-completion + byte-by-byte feed.
+  - tests/smoke.rs (5): version output, no-subcommand /
     unknown-subcommand exits, submit usage, NoSocket surface.
-  - Total: 23 tests pass under `cargo test -p dispatch-cli`.
+  - Total: 29 tests pass under `cargo test -p dispatch-cli`.
 
-Live wire smoke against the dispatch daemon on data/:
-  $ dispatch-cli submit --registry dev --mode release
-  $ dispatch-cli log <job>      -- 3 worker lines printed
-  $ dispatch-cli events <job>   -- 2 state-change JSON events
-                                   pretty-printed (pending->running,
-                                   running->succeeded)
+Live wire smoke against the dispatch daemon on the dev data tree:
+  - log <job>:   3 worker lines (snapshot, exits in ~2s)
+  - events <job>: 2 state-change JSON events pretty-printed
+                  (pending->running, running->succeeded)
+  - log --follow: replayed lines printed live, then blocks
+                  (3s timeout-wrap, exit 124)
+  - events --follow: replayed events printed live, then blocks
 
 Phase exit (scaffolded -> implementing) requires:
   - Live wire test against the dispatcher's UDS in an integration
@@ -78,6 +104,11 @@ Phase exit (scaffolded -> implementing) requires:
   - DELETE /api/v1/jobs/{id} surface (cancel subcommand).
   - --help output per subcommand (currently just the usage string).
   - Coverage >=90%.
+  - SIGPIPE handling: piping submit's output to `head` panics with
+    "Broken pipe" because println! propagates the IO error. Either
+    install a SIGPIPE handler that exits 141 cleanly, or use a
+    write-with-explicit-error path that distinguishes pipe-closed
+    from other failures.
 
 Phase exit (implementing -> mvp): full coverage of the v1 API
 endpoints + property tests over argv parsing.

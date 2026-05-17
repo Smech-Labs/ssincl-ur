@@ -1,23 +1,28 @@
 //! Minimal HTTP/1.1 client over a Unix domain socket.
 //!
-//! Single request per connection; `Connection: close` semantics. Two
-//! response framings supported:
+//! Two response framings supported:
 //!
-//! - `Content-Length: N` -- read N bytes, return.
+//! - `Content-Length: N` -- read N bytes.
 //! - `Transfer-Encoding: chunked` -- decode hex-length-framed chunks
 //!   until the terminating zero-length chunk.
 //!
-//! No keep-alive, no compression. Bodies are returned whole (the
-//! daemon's payloads are small JSON or SSE replays).
+//! Two access modes:
 //!
-//! `request_with_timeout` additionally takes an optional idle read
-//! timeout. If the daemon keeps a stream open (e.g. the events
-//! endpoint, which appends live tail after the snapshot replay), an
-//! idle timeout converts "no more data soon" into a graceful EOF --
-//! whatever was read up to that point is returned as the body.
+//! - [`request_with_timeout`]: one-shot, buffers the whole body and
+//!   returns it. Right for small JSON responses (most endpoints).
+//! - [`open_stream`]: returns a [`BodyStream`] you pull chunks from
+//!   one at a time. Right for SSE endpoints where the client wants
+//!   to render events as they arrive rather than wait for the
+//!   connection to close.
 //!
-//! The dispatcher serves HTTP/1.1 over `tokio::net::UnixListener`,
-//! so the wire is plain bytes -- no UDS-specific framing wrapper.
+//! Optional idle read timeout via `SO_RCVTIMEO`. In streaming mode
+//! a timeout converts "no more data soon" into a graceful EOF
+//! (`read_chunk` returns `Ok(None)`). In buffered mode it returns
+//! whatever was read so far.
+//!
+//! No keep-alive, no compression. The dispatcher serves HTTP/1.1
+//! over `tokio::net::UnixListener`, so the wire is plain bytes --
+//! no UDS-specific framing wrapper.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -26,11 +31,8 @@ use std::time::Duration;
 
 use crate::error::Error;
 
-/// HTTP request with an optional idle read timeout. When `Some(d)`
-/// is supplied, the socket's `SO_RCVTIMEO` is set to `d`; a read
-/// that blocks longer than `d` returns the bytes accumulated so
-/// far as a graceful EOF. Used by SSE endpoints where the daemon
-/// keeps the stream open after the replay snapshot completes.
+/// HTTP request that buffers the whole response body before
+/// returning. See module docs for framing details.
 pub fn request_with_timeout(
     socket: &Path,
     method: &str,
@@ -39,6 +41,29 @@ pub fn request_with_timeout(
     body: Option<&[u8]>,
     read_timeout: Option<Duration>,
 ) -> Result<(u16, Vec<u8>), Error> {
+    let (status, mut stream) = open_stream(socket, method, path, headers, body, read_timeout)?;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.read_chunk()? {
+        out.extend_from_slice(&chunk);
+    }
+    Ok((status, out))
+}
+
+/// HTTP request that returns the status code plus a streaming
+/// reader the caller pulls bytes from. The body is *not* read in
+/// advance.
+///
+/// Use this when the server may keep the connection open after
+/// the initial reply (SSE) and the client wants to act on bytes
+/// as they arrive rather than waiting for EOF.
+pub fn open_stream(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    read_timeout: Option<Duration>,
+) -> Result<(u16, BodyStream), Error> {
     let stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
@@ -103,84 +128,142 @@ pub fn request_with_timeout(
         }
     }
 
-    let body = if chunked {
-        read_chunked(&mut reader, read_timeout)?
+    let mode = if chunked {
+        BodyMode::Chunked
     } else if let Some(n) = content_length {
-        let mut buf = vec![0u8; n];
-        reader.read_exact(&mut buf).map_err(Error::Io)?;
-        buf
+        BodyMode::ContentLength { remaining: n }
     } else {
-        let mut buf = Vec::new();
-        match reader.read_to_end(&mut buf) {
-            Ok(_) => buf,
-            Err(e) if is_timeout(&e) && read_timeout.is_some() => buf,
-            Err(e) => return Err(Error::Io(e)),
-        }
+        BodyMode::UntilEof
     };
-    Ok((status, body))
+    Ok((
+        status,
+        BodyStream {
+            reader,
+            mode,
+            timeout_is_eof: read_timeout.is_some(),
+        },
+    ))
 }
 
-/// Decode `Transfer-Encoding: chunked` body bytes.
-///
-/// Format: `<hex-length>[;ext]\r\n<bytes>\r\n` repeated, terminated
-/// by a zero-length chunk. Optional trailer headers after the
-/// terminator are skipped (we don't expose them).
-///
-/// When `read_timeout` is set, a timeout mid-stream is treated as
-/// graceful EOF: whatever chunks have been fully read are returned.
-/// A partial chunk that times out is dropped.
-fn read_chunked(
-    reader: &mut BufReader<UnixStream>,
-    read_timeout: Option<Duration>,
-) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    loop {
+/// Streaming reader over an HTTP response body. Pull bytes one
+/// chunk at a time via [`BodyStream::read_chunk`].
+pub struct BodyStream {
+    reader: BufReader<UnixStream>,
+    mode: BodyMode,
+    /// Whether a `WouldBlock` / `TimedOut` read should be reported
+    /// as graceful EOF rather than an error. True iff a read
+    /// timeout was set on the underlying socket.
+    timeout_is_eof: bool,
+}
+
+enum BodyMode {
+    /// HTTP/1.1 chunked encoding. Each `read_chunk` call returns
+    /// the contents of one chunk-frame (the body bytes only, not
+    /// the size line or trailing CRLF). Reading a zero-length
+    /// chunk transitions to `Done`.
+    Chunked,
+    /// `Content-Length`-framed. The whole body is delivered in one
+    /// `read_chunk` call; subsequent calls return `None`.
+    ContentLength { remaining: usize },
+    /// No framing; read until the server closes the connection.
+    UntilEof,
+    Done,
+}
+
+impl BodyStream {
+    /// Read the next chunk of body data.
+    ///
+    /// Returns `Ok(Some(bytes))` when more data arrived, `Ok(None)`
+    /// when the body is fully consumed (or a graceful EOF -- a
+    /// read timeout when the socket has one set), and `Err(_)` on
+    /// any other failure.
+    pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        match &mut self.mode {
+            BodyMode::Done => Ok(None),
+            BodyMode::ContentLength { remaining } => {
+                if *remaining == 0 {
+                    self.mode = BodyMode::Done;
+                    return Ok(None);
+                }
+                let mut buf = vec![0u8; *remaining];
+                self.reader.read_exact(&mut buf).map_err(Error::Io)?;
+                *remaining = 0;
+                self.mode = BodyMode::Done;
+                Ok(Some(buf))
+            }
+            BodyMode::UntilEof => {
+                let mut buf = Vec::new();
+                match self.reader.read_to_end(&mut buf) {
+                    Ok(_) => {
+                        self.mode = BodyMode::Done;
+                        if buf.is_empty() { Ok(None) } else { Ok(Some(buf)) }
+                    }
+                    Err(e) if is_timeout(&e) && self.timeout_is_eof => {
+                        self.mode = BodyMode::Done;
+                        if buf.is_empty() { Ok(None) } else { Ok(Some(buf)) }
+                    }
+                    Err(e) => Err(Error::Io(e)),
+                }
+            }
+            BodyMode::Chunked => self.read_chunked_one(),
+        }
+    }
+
+    fn read_chunked_one(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let mut size_line = String::new();
-        match reader.read_line(&mut size_line) {
-            Ok(0) => break,
+        match self.reader.read_line(&mut size_line) {
+            Ok(0) => {
+                self.mode = BodyMode::Done;
+                return Ok(None);
+            }
             Ok(_) => {}
-            Err(e) if is_timeout(&e) && read_timeout.is_some() => break,
+            Err(e) if is_timeout(&e) && self.timeout_is_eof => {
+                self.mode = BodyMode::Done;
+                return Ok(None);
+            }
             Err(e) => return Err(Error::Io(e)),
         }
         let line = size_line.trim_end_matches(['\r', '\n']);
-        // Chunk extensions after `;` are allowed but ignored.
         let size_str = line.split(';').next().unwrap_or("").trim();
-        let size = match usize::from_str_radix(size_str, 16) {
-            Ok(n) => n,
-            Err(_) => return Err(Error::Http(format!("bad chunk size: {size_str:?}"))),
-        };
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|_| Error::Http(format!("bad chunk size: {size_str:?}")))?;
         if size == 0 {
-            // Skip optional trailer headers up to the next blank line.
+            // Skip optional trailer headers up to the blank line.
             loop {
                 let mut t = String::new();
-                match reader.read_line(&mut t) {
+                match self.reader.read_line(&mut t) {
                     Ok(0) => break,
                     Ok(_) => {
                         if t.trim_end_matches(['\r', '\n']).is_empty() {
                             break;
                         }
                     }
-                    Err(e) if is_timeout(&e) && read_timeout.is_some() => break,
+                    Err(e) if is_timeout(&e) && self.timeout_is_eof => break,
                     Err(_) => break,
                 }
             }
-            break;
+            self.mode = BodyMode::Done;
+            return Ok(None);
         }
         let mut buf = vec![0u8; size];
-        match reader.read_exact(&mut buf) {
-            Ok(()) => out.extend_from_slice(&buf),
-            Err(e) if is_timeout(&e) && read_timeout.is_some() => break,
-            Err(e) => return Err(Error::Io(e)),
-        }
-        // Trailing CRLF after the chunk body.
-        let mut crlf = [0u8; 2];
-        match reader.read_exact(&mut crlf) {
+        match self.reader.read_exact(&mut buf) {
             Ok(()) => {}
-            Err(e) if is_timeout(&e) && read_timeout.is_some() => break,
+            Err(e) if is_timeout(&e) && self.timeout_is_eof => {
+                self.mode = BodyMode::Done;
+                return Ok(None);
+            }
             Err(e) => return Err(Error::Io(e)),
         }
+        let mut crlf = [0u8; 2];
+        match self.reader.read_exact(&mut crlf) {
+            Ok(()) => {}
+            Err(e) if is_timeout(&e) && self.timeout_is_eof => {
+                self.mode = BodyMode::Done;
+            }
+            Err(e) => return Err(Error::Io(e)),
+        }
+        Ok(Some(buf))
     }
-    Ok(out)
 }
 
 fn is_timeout(e: &std::io::Error) -> bool {
@@ -194,51 +277,46 @@ fn is_timeout(e: &std::io::Error) -> bool {
 mod tests {
     use super::*;
 
-    // Single chunk + zero terminator.
-    #[test]
-    fn read_chunked_single_chunk() {
-        let wire = b"5\r\nhello\r\n0\r\n\r\n";
-        let stream = mock_stream(wire);
-        let mut r = BufReader::new(stream);
-        let out = read_chunked(&mut r, None).expect("decode");
-        assert_eq!(out, b"hello");
-    }
-
-    // Multiple chunks concatenate into the original body.
-    #[test]
-    fn read_chunked_multi_chunk_concatenates() {
-        let wire = b"5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n";
-        let stream = mock_stream(wire);
-        let mut r = BufReader::new(stream);
-        let out = read_chunked(&mut r, None).expect("decode");
-        assert_eq!(out, b"hello, world");
-    }
-
-    // Chunk extensions after `;` are ignored.
-    #[test]
-    fn read_chunked_ignores_extensions() {
-        let wire = b"5;foo=bar\r\nhello\r\n0\r\n\r\n";
-        let stream = mock_stream(wire);
-        let mut r = BufReader::new(stream);
-        let out = read_chunked(&mut r, None).expect("decode");
-        assert_eq!(out, b"hello");
-    }
-
-    // Trailer headers between the terminator and final CRLF are
-    // tolerated and dropped.
-    #[test]
-    fn read_chunked_skips_trailers() {
-        let wire = b"5\r\nhello\r\n0\r\nX-Footer: ok\r\n\r\n";
-        let stream = mock_stream(wire);
-        let mut r = BufReader::new(stream);
-        let out = read_chunked(&mut r, None).expect("decode");
-        assert_eq!(out, b"hello");
-    }
-
-    fn mock_stream(bytes: &[u8]) -> UnixStream {
+    /// Mock a UnixStream pair, write the wire bytes into one half,
+    /// close it, return the other half ready for a HTTP-style read.
+    /// We feed only the response (no request -- the test asserts
+    /// against `open_stream`'s parser by constructing the body
+    /// stream manually).
+    fn body_stream_chunked(wire: &[u8]) -> BodyStream {
         let (a, mut b) = UnixStream::pair().unwrap();
-        b.write_all(bytes).unwrap();
+        b.write_all(wire).unwrap();
         drop(b);
-        a
+        BodyStream {
+            reader: BufReader::new(a),
+            mode: BodyMode::Chunked,
+            timeout_is_eof: false,
+        }
+    }
+
+    #[test]
+    fn read_chunk_returns_each_chunk_in_order() {
+        let wire = b"5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n";
+        let mut s = body_stream_chunked(wire);
+        assert_eq!(s.read_chunk().unwrap().as_deref(), Some(&b"hello"[..]));
+        assert_eq!(s.read_chunk().unwrap().as_deref(), Some(&b", world"[..]));
+        assert!(s.read_chunk().unwrap().is_none());
+        // Subsequent calls keep returning None.
+        assert!(s.read_chunk().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_chunk_handles_extensions_and_trailers() {
+        let wire = b"5;foo=bar\r\nhello\r\n0\r\nX-Footer: ok\r\n\r\n";
+        let mut s = body_stream_chunked(wire);
+        assert_eq!(s.read_chunk().unwrap().as_deref(), Some(&b"hello"[..]));
+        assert!(s.read_chunk().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_chunk_surfaces_bad_size_as_http_error() {
+        let wire = b"nothex\r\n";
+        let mut s = body_stream_chunked(wire);
+        let err = s.read_chunk().expect_err("bad size");
+        assert!(matches!(err, Error::Http(_)));
     }
 }
