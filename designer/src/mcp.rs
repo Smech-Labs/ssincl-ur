@@ -22,9 +22,9 @@ use std::io::{BufRead, BufReader, Write};
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::id::{BlockId, ClosureId, TargetId};
+use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
-use crate::model::TargetState;
+use crate::model::{BlockState, ProposalState, SuggestionState, TargetState};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "designer-mcp";
@@ -167,6 +167,83 @@ fn tools_list_result() -> Value {
                     "required": ["id"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "closure_status",
+                "description":
+                    "Inspect one closure by name; returns the row, per-state target counts, and a digest of every open block.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_inspect",
+                "description":
+                    "Inspect one attempt by ULID; returns every column on the row.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_log_tail",
+                "description":
+                    "Read the last `bytes` of an attempt's log file (capped at 262144). Returns the empty string when no log_path is recorded yet.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "proposal_list",
+                "description":
+                    "List proposals filtered by state ('pending', 'approved', 'rejected', 'withdrawn', or 'all'). Defaults to 'pending'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "proposal_inspect",
+                "description":
+                    "Inspect a proposal by ULID; returns the row plus snapshots of its target and winning attempt.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "block_list",
+                "description":
+                    "List blocks filtered by state ('open', 'resolved', 'withdrawn', or 'all'). Defaults to 'open'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "suggestion_list",
+                "description":
+                    "List seed suggestions filtered by state ('pending', 'accepted', 'rejected', 'snoozed', or 'all'). Defaults to 'pending'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -182,6 +259,13 @@ fn tools_call(journal: &Journal, params: &Value) -> Result<Value, (i64, String)>
         "closure_list" => tool_closure_list(journal),
         "target_inspect" => tool_target_inspect(journal, &args),
         "block_inspect" => tool_block_inspect(journal, &args),
+        "closure_status" => tool_closure_status(journal, &args),
+        "attempt_inspect" => tool_attempt_inspect(journal, &args),
+        "attempt_log_tail" => tool_attempt_log_tail(journal, &args),
+        "proposal_list" => tool_proposal_list(journal, &args),
+        "proposal_inspect" => tool_proposal_inspect(journal, &args),
+        "block_list" => tool_block_list(journal, &args),
+        "suggestion_list" => tool_suggestion_list(journal, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -358,6 +442,324 @@ fn tool_block_inspect(journal: &Journal, args: &Value) -> Result<Value, String> 
     }))
 }
 
+/// Argument helpers. Tools that take an optional `state` string
+/// accept the literal `"all"` to skip the filter; missing means
+/// the tool-specific default state.
+fn arg_string(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("missing {key:?} argument"))
+}
+
+fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let closure = journal
+        .closure_by_name(&name)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("closure {name:?} not found"))?;
+    let counts = target_counts_by_state(journal, &closure.id).map_err(|e| e.to_string())?;
+    // Open blocks attached to this closure or any of its targets.
+    let conn = journal.conn();
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.id, b.target_id, b.kind, b.summary, b.created_at, t.name \
+             FROM blocks b \
+             LEFT JOIN targets t ON t.id = b.target_id \
+             WHERE b.state = 'open' \
+               AND (b.closure_id = ?1 OR t.closure_id = ?1) \
+             ORDER BY b.created_at ASC",
+        )
+        .map_err(|e| format!("sqlite: {e}"))?;
+    let open_blocks: Vec<Value> = stmt
+        .query_map(rusqlite::params![&closure.id], |row| {
+            Ok(json!({
+                "id": row.get::<_, BlockId>(0)?,
+                "target_id": row.get::<_, Option<TargetId>>(1)?,
+                "kind": row.get::<_, String>(2)?,
+                "summary": row.get::<_, String>(3)?,
+                "created_at": row.get::<_, String>(4)?,
+                "target_name": row.get::<_, Option<String>>(5)?,
+            }))
+        })
+        .map_err(|e| format!("sqlite: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(json!({
+        "id": closure.id,
+        "name": closure.name,
+        "spec_path": closure.spec_path,
+        "state": closure.state.as_str(),
+        "created_at": closure.created_at,
+        "updated_at": closure.updated_at,
+        "target_counts": counts,
+        "open_blocks": open_blocks,
+    }))
+}
+
+fn tool_attempt_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let id = AttemptId::from(id_str.as_str());
+    let a = journal
+        .get_attempt(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    Ok(json!({
+        "id": a.id,
+        "target_id": a.target_id,
+        "parent_id": a.parent_id,
+        "recipe_path": a.recipe_path,
+        "mutation": a.mutation,
+        "rule_id": a.rule_id,
+        "run_id": a.run_id,
+        "started_at": a.started_at,
+        "finished_at": a.finished_at,
+        "verdict": a.verdict.map(|v| v.as_str()),
+        "error_excerpt": a.error_excerpt,
+        "log_path": a.log_path,
+        "budget_class": a.budget_class,
+        "created_at": a.created_at,
+    }))
+}
+
+fn tool_attempt_log_tail(journal: &Journal, args: &Value) -> Result<Value, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const DEFAULT_BYTES: u64 = 4096;
+    const MAX_BYTES: u64 = 262_144;
+
+    let id_str = arg_string(args, "id")?;
+    let id = AttemptId::from(id_str.as_str());
+    let bytes_req: u64 = args
+        .get("bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_BYTES)
+        .min(MAX_BYTES);
+    let attempt = journal
+        .get_attempt(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let Some(log_path) = attempt.log_path.as_deref() else {
+        return Ok(json!({
+            "id": attempt.id,
+            "log_path": null,
+            "bytes_returned": 0,
+            "truncated": false,
+            "text": "",
+            "note": "attempt has no log_path recorded",
+        }));
+    };
+    let mut file = match std::fs::File::open(log_path) {
+        Ok(f) => f,
+        Err(e) => {
+            return Ok(json!({
+                "id": attempt.id,
+                "log_path": log_path,
+                "bytes_returned": 0,
+                "truncated": false,
+                "text": "",
+                "note": format!("open: {e}"),
+            }));
+        }
+    };
+    let size = file.metadata().map_err(|e| format!("metadata: {e}"))?.len();
+    let start = size.saturating_sub(bytes_req);
+    file.seek(SeekFrom::Start(start)).map_err(|e| format!("seek: {e}"))?;
+    let mut buf = Vec::with_capacity((size - start) as usize);
+    file.read_to_end(&mut buf).map_err(|e| format!("read: {e}"))?;
+    let text = String::from_utf8_lossy(&buf).to_string();
+    Ok(json!({
+        "id": attempt.id,
+        "log_path": log_path,
+        "bytes_returned": buf.len(),
+        "truncated": start > 0,
+        "text": text,
+    }))
+}
+
+/// Resolve an optional state-filter argument. Returns `None` for
+/// the `"all"` sentinel (caller iterates every state); returns
+/// `Some(default)` when the argument is absent. Any other string
+/// is parsed via `FromStr` and surfaced as a tool error on failure.
+fn resolve_state_filter<T>(args: &Value, default: T) -> Result<Option<T>, String>
+where
+    T: std::str::FromStr<Err = String>,
+{
+    match opt_arg_string(args, "state") {
+        None => Ok(Some(default)),
+        Some(s) if s == "all" => Ok(None),
+        Some(s) => s.parse::<T>().map(Some).map_err(|msg| format!("state: {msg}")),
+    }
+}
+
+fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let filter = resolve_state_filter::<ProposalState>(args, ProposalState::Pending)?;
+    let rows = match filter {
+        Some(s) => journal
+            .list_proposals_by_state(s)
+            .map_err(|e| format!("sqlite: {e}"))?,
+        None => {
+            let mut all = Vec::new();
+            for s in [
+                ProposalState::Pending,
+                ProposalState::Approved,
+                ProposalState::Rejected,
+                ProposalState::Withdrawn,
+            ] {
+                all.extend(
+                    journal
+                        .list_proposals_by_state(s)
+                        .map_err(|e| format!("sqlite: {e}"))?,
+                );
+            }
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            all
+        }
+    };
+    let proposals: Vec<Value> = rows
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "target_id": p.target_id,
+                "winning_attempt_id": p.winning_attempt_id,
+                "rationale": p.rationale,
+                "state": p.state.as_str(),
+                "created_at": p.created_at,
+                "decided_at": p.decided_at,
+                "decided_by": p.decided_by,
+                "decision_note": p.decision_note,
+            })
+        })
+        .collect();
+    Ok(json!({ "proposals": proposals }))
+}
+
+fn tool_proposal_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let id = ProposalId::from(id_str.as_str());
+    let p = journal
+        .get_proposal(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("proposal {id_str:?} not found"))?;
+    let target = journal
+        .get_target(&p.target_id)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    let attempt = journal
+        .get_attempt(&p.winning_attempt_id)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(json!({
+        "id": p.id,
+        "target_id": p.target_id,
+        "winning_attempt_id": p.winning_attempt_id,
+        "rationale": p.rationale,
+        "state": p.state.as_str(),
+        "created_at": p.created_at,
+        "decided_at": p.decided_at,
+        "decided_by": p.decided_by,
+        "decision_note": p.decision_note,
+        "target_snapshot": target.map(|t| json!({
+            "id": t.id,
+            "name": t.name,
+            "state": t.state.as_str(),
+            "closure_id": t.closure_id,
+        })),
+        "winning_attempt_snapshot": attempt.map(|a| json!({
+            "id": a.id,
+            "verdict": a.verdict.map(|v| v.as_str()),
+            "recipe_path": a.recipe_path,
+            "run_id": a.run_id,
+            "finished_at": a.finished_at,
+        })),
+    }))
+}
+
+fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let filter = resolve_state_filter::<BlockState>(args, BlockState::Open)?;
+    let rows = match filter {
+        Some(s) => journal
+            .list_blocks_by_state(s)
+            .map_err(|e| format!("sqlite: {e}"))?,
+        None => {
+            let mut all = Vec::new();
+            for s in [BlockState::Open, BlockState::Resolved, BlockState::Withdrawn] {
+                all.extend(
+                    journal
+                        .list_blocks_by_state(s)
+                        .map_err(|e| format!("sqlite: {e}"))?,
+                );
+            }
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            all
+        }
+    };
+    let blocks: Vec<Value> = rows
+        .into_iter()
+        .map(|b| {
+            json!({
+                "id": b.id,
+                "target_id": b.target_id,
+                "closure_id": b.closure_id,
+                "kind": b.kind.as_str(),
+                "summary": b.summary,
+                "state": b.state.as_str(),
+                "created_at": b.created_at,
+                "waiting_for_target_id": b.waiting_for_target_id,
+            })
+        })
+        .collect();
+    Ok(json!({ "blocks": blocks }))
+}
+
+fn tool_suggestion_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let filter = resolve_state_filter::<SuggestionState>(args, SuggestionState::Pending)?;
+    let rows = match filter {
+        Some(s) => journal
+            .list_suggestions_by_state(s)
+            .map_err(|e| format!("sqlite: {e}"))?,
+        None => {
+            let mut all = Vec::new();
+            for s in [
+                SuggestionState::Pending,
+                SuggestionState::Accepted,
+                SuggestionState::Rejected,
+                SuggestionState::Snoozed,
+            ] {
+                all.extend(
+                    journal
+                        .list_suggestions_by_state(s)
+                        .map_err(|e| format!("sqlite: {e}"))?,
+                );
+            }
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            all
+        }
+    };
+    let suggestions: Vec<Value> = rows
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "version": s.version,
+                "detail": s.detail,
+                "source_kind": s.source_kind.as_str(),
+                "source_attempt_id": s.source_attempt_id,
+                "confidence": s.confidence.as_str(),
+                "state": s.state.as_str(),
+                "created_at": s.created_at,
+                "decided_at": s.decided_at,
+                "decided_by": s.decided_by,
+                "decision_note": s.decision_note,
+            })
+        })
+        .collect();
+    Ok(json!({ "suggestions": suggestions }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,19 +843,12 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_advertises_three_read_tools() {
+    fn every_advertised_tool_has_object_input_schema() {
         let j = fresh();
         let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .unwrap();
         let v = parse_response(&resp);
-        let tools = v["result"]["tools"].as_array().unwrap();
-        let names: Vec<&str> = tools
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["closure_list", "target_inspect", "block_inspect"]);
-        // Every tool advertises a proper inputSchema.
-        for t in tools {
+        for t in v["result"]["tools"].as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
     }
@@ -578,5 +973,301 @@ mod tests {
         let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).unwrap();
         let v = parse_response(&resp);
         assert!(v["result"].is_object());
+    }
+
+    // ---- rounded-out read surface ----
+
+    fn call(j: &Journal, name: &str, args: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0", "id": 100,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args },
+        });
+        let resp = handle_line(j, &req.to_string()).unwrap();
+        parse_response(&resp)
+    }
+
+    fn payload(v: &Value) -> Value {
+        serde_json::from_str(&tool_text(v)).unwrap()
+    }
+
+    #[test]
+    fn tools_list_now_advertises_ten_tools() {
+        let j = fresh();
+        let resp = handle_line(&j, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap();
+        let v = parse_response(&resp);
+        let names: Vec<&str> = v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "closure_list",
+                "target_inspect",
+                "block_inspect",
+                "closure_status",
+                "attempt_inspect",
+                "attempt_log_tail",
+                "proposal_list",
+                "proposal_inspect",
+                "block_list",
+                "suggestion_list",
+            ]
+        );
+    }
+
+    #[test]
+    fn closure_status_returns_counts_and_open_blocks() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1-core");
+        let a = seed_target(&j, &c, "a");
+        let _b = seed_target(&j, &c, "b");
+        j.advance_target_state(&a, TargetState::Building).unwrap();
+        let _block = j.open_block(&NewBlock {
+            target_id: Some(a.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "x".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        let v = call(&j, "closure_status", json!({ "name": "stage1-core" }));
+        let body = payload(&v);
+        assert_eq!(body["name"], "stage1-core");
+        assert_eq!(body["target_counts"]["pending"], 1);
+        assert_eq!(body["target_counts"]["blocked"], 1);
+        let open_blocks = body["open_blocks"].as_array().unwrap();
+        assert_eq!(open_blocks.len(), 1);
+        assert_eq!(open_blocks[0]["kind"], "novel_failure");
+        assert_eq!(open_blocks[0]["target_name"], "a");
+    }
+
+    #[test]
+    fn closure_status_unknown_name_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "closure_status", json!({ "name": "missing" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn attempt_inspect_returns_full_row() {
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: r#"{"k":"v"}"#.into(),
+            rule_id: None,
+            budget_class: Some("default".into()),
+        }).unwrap();
+        j.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, Some("ok"), Some("/log"))
+            .unwrap();
+        let v = call(&j, "attempt_inspect", json!({ "id": a.as_str() }));
+        let body = payload(&v);
+        assert_eq!(body["verdict"], "pass");
+        assert_eq!(body["run_id"], "01KAB000000000000000000000");
+        assert_eq!(body["log_path"], "/log");
+        assert_eq!(body["budget_class"], "default");
+    }
+
+    #[test]
+    fn attempt_log_tail_with_no_log_path_returns_note() {
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let v = call(&j, "attempt_log_tail", json!({ "id": a.as_str() }));
+        let body = payload(&v);
+        assert!(body["log_path"].is_null());
+        assert_eq!(body["text"], "");
+        assert_eq!(body["note"], "attempt has no log_path recorded");
+    }
+
+    #[test]
+    fn attempt_log_tail_reads_last_bytes_of_real_file() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("attempt.log");
+        let mut f = std::fs::File::create(&log).unwrap();
+        // Write 10 KiB of distinct content; ask for last 256 bytes.
+        for i in 0..10240u32 {
+            write!(f, "{}", (b'A' + (i % 26) as u8) as char).unwrap();
+        }
+        drop(f);
+
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_finish(
+            &a,
+            crate::model::AttemptVerdict::FailCompile,
+            None,
+            Some(log.to_str().unwrap()),
+        ).unwrap();
+        let v = call(
+            &j,
+            "attempt_log_tail",
+            json!({ "id": a.as_str(), "bytes": 256 }),
+        );
+        let body = payload(&v);
+        assert_eq!(body["bytes_returned"], 256);
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["text"].as_str().unwrap().len(), 256);
+    }
+
+    #[test]
+    fn proposal_list_defaults_to_pending() {
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&crate::rows::NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        // Approve via the journal so we have one proposal in
+        // non-pending state for the all-state test below.
+        // (Re-create a second proposal that stays pending.)
+        let _ = j.decide_proposal(&p, crate::model::ProposalState::Approved, "auke", None).unwrap();
+
+        let v = call(&j, "proposal_list", json!({}));
+        let body = payload(&v);
+        assert_eq!(body["proposals"].as_array().unwrap().len(), 0);
+
+        let v = call(&j, "proposal_list", json!({ "state": "all" }));
+        let body = payload(&v);
+        let names: Vec<&str> = body["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["approved"]);
+
+        let v = call(&j, "proposal_list", json!({ "state": "approved" }));
+        let body = payload(&v);
+        assert_eq!(body["proposals"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn proposal_inspect_includes_target_and_attempt_snapshots() {
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        let p = j.propose_promotion(&crate::rows::NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a.clone(),
+            rationale: "27 attempts; clean".into(),
+        }).unwrap();
+        let v = call(&j, "proposal_inspect", json!({ "id": p.as_str() }));
+        let body = payload(&v);
+        assert_eq!(body["state"], "pending");
+        assert_eq!(body["target_snapshot"]["name"], "m4");
+        assert_eq!(body["winning_attempt_snapshot"]["verdict"], "pass");
+    }
+
+    #[test]
+    fn block_list_filters_state() {
+        let j = fresh();
+        let c = seed_closure(&j, "x");
+        let t1 = seed_target(&j, &c, "a");
+        let t2 = seed_target(&j, &c, "b");
+        let b1 = j.open_block(&NewBlock {
+            target_id: Some(t1),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "1".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        let _b2 = j.open_block(&NewBlock {
+            target_id: Some(t2),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: "2".into(),
+            detail: "y".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        j.resolve_block(&b1, "auke", "fixed").unwrap();
+
+        let v = call(&j, "block_list", json!({}));
+        let body = payload(&v);
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 1);
+        let v = call(&j, "block_list", json!({ "state": "resolved" }));
+        let body = payload(&v);
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 1);
+        let v = call(&j, "block_list", json!({ "state": "all" }));
+        let body = payload(&v);
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn block_list_invalid_state_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "block_list", json!({ "state": "frozen" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn suggestion_list_carries_version_and_source() {
+        let j = fresh();
+        let _id = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "m4".into(),
+            detail: "watcher".into(),
+            source_kind: crate::model::SuggestionSource::UpstreamBump,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: Some("1.4.20".into()),
+        }).unwrap();
+        let v = call(&j, "suggestion_list", json!({}));
+        let body = payload(&v);
+        let s = &body["suggestions"][0];
+        assert_eq!(s["name"], "m4");
+        assert_eq!(s["version"], "1.4.20");
+        assert_eq!(s["source_kind"], "upstream_bump");
+        assert_eq!(s["confidence"], "high");
+        assert_eq!(s["state"], "pending");
     }
 }

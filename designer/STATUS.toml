@@ -1,61 +1,68 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 60
+progress_pct = 65
 last_updated = "2026-05-17"
 notes = """
-2026-05-17: first MCP read tools land. designer-mcp speaks
-JSON-RPC 2.0 over stdio (line-delimited per the MCP stdio
-transport spec, protocol 2025-03-26) and advertises three
-read tools:
+2026-05-17: round out MCP read surface. designer-mcp now
+advertises ten read tools over the JSON-RPC 2.0 stdio
+transport:
 
-  closure_list             -> every closure + per-state target counts
-  target_inspect(id)       -> target row + full attempt ladder
-  block_inspect(id)        -> block row + parent target snapshot
+  closure_list             closures + per-state target counts
+  closure_status(name)     one closure + counts + open blocks
+  target_inspect(id)       target row + attempt ladder
+  attempt_inspect(id)      one attempt row
+  attempt_log_tail(id, bytes?)
+                           last <=262144 bytes of attempt.log_path;
+                           graceful null/note when no log_path set
+                           or the file is missing
+  block_list(state?)       defaults state='open'; 'all' lists every state
+  block_inspect(id)        block row + parent target snapshot
+  proposal_list(state?)    defaults state='pending'; same 'all' convention
+  proposal_inspect(id)     proposal + target snapshot + winning attempt snapshot
+  suggestion_list(state?)  seed suggestions; defaults 'pending'
 
-Server handshake: initialize / tools/list / tools/call. Pings
-return {}. Notifications (e.g. notifications/initialized) are
-accepted and produce no response. Unknown methods return JSON-RPC
--32601; unknown tool names inside tools/call return -32601 in the
-envelope; tool errors (id not found, missing arguments) come back
-as `isError: true` content in a successful envelope, matching the
-MCP guidance to keep transport errors separate from tool errors.
+State-filter tools accept the four valid state strings of their
+table plus the literal 'all'. Invalid filter strings surface as
+tool errors (isError content), not transport errors.
 
-Designer-mcp serve <data-dir> wires the journal in read mode and
-loops on stdin until EOF. One stderr line on startup signals the
-operator that the server is up without polluting the JSON-RPC
-stream.
+attempt_log_tail caps requested `bytes` at 256 KiB and reports
+truncated=true when the read started past byte 0. Missing
+log_path returns a clean empty result with a note rather than a
+tool error -- the common case during the iteration phase is that
+the file simply doesn't exist yet.
 
-Smoke (end-to-end via real stdio): init data, notify-version on
-m4, add-seed on stage1/m4, then pipe three JSON-RPC lines to
-designer-mcp serve -> initialize, tools/list, closure_list all
-round-trip; closure_list reports the stage1 closure with
-pending=1 and zeros elsewhere.
+closure_status's open_blocks join folds in the parent target's
+name so a Claude Code session can ladder from "which closure has
+trouble" to "which target inside it" in one MCP call.
 
-119 designer tests; 2053 workspace-wide. (+12 since slice B:
-11 new mcp::tests + 1 refactor-discovered case.)
+Tests cover: every-tool input schema is type=object;
+closure_status returns counts + open blocks; closure_status on
+an unknown name is a tool error (not transport); attempt_inspect
+round-trip; attempt_log_tail with no log_path returns the note
+form; attempt_log_tail reads the actual last bytes of a real
+file; proposal_list defaults + 'all' + specific filter;
+proposal_inspect carries target + attempt snapshots; block_list
+defaults + 'all' + specific filter; block_list with an invalid
+state string is a tool error; suggestion_list surfaces the
+version + source columns added in slice 1.
+
+130 designer tests; 2064 workspace-wide.
 
 What's NOT in this slice:
-  - Decide / control / audit tools (proposal_decide,
-    block_resolve, closure_pause, journal_query). Read-only
-    surface only.
-  - attempt_inspect / attempt_log_tail / proposal_list /
-    proposal_inspect / block_list / rule_list / rule_inspect.
-    Each is a small follow-up modelled on the three landed
-    today.
-  - The designer notify channel (SIGUSR1 / UDS) used by
-    designer-mcp to wake designer on decide-class writes --
-    not needed until the first write tool lands.
-  - Real MCP client integration test (we exercise handle_line
-    directly today). Adding a bin smoke-test that spawns
-    designer-mcp and round-trips a JSON-RPC pair lands next.
+  - rule_list / rule_inspect (knowledge_rules table exists in
+    the schema but no CRUD wrapper, no inserts ever happen yet;
+    will land alongside the first knowledge-rule write path).
+  - target_list (`closure_list` already gives the per-closure
+    digest; full-fleet listing is `journal_query` territory).
+  - First decide tool (proposal_decide). Lands next.
+  - journal_query escape hatch.
 
 Next slices:
-  - Round out the read surface: attempt_inspect,
-    attempt_log_tail, proposal_list/inspect, block_list,
-    rule_list/inspect.
-  - First decide tool: proposal_decide(Approve|Reject).
-    Wakes designer via SIGUSR1.
+  - proposal_decide(Approve|Reject|Withdraw) as the first
+    write-class tool. Needs a SIGUSR1/UDS wake channel back to
+    designer so the loop picks the decision up promptly.
+  - block_resolve(Retry|TryMutation|Abandon|ProposeRule).
   - Designer recipe mutation when accepting a 'X needs Y'
     suggestion -- amend X's recipe.toml to declare Y as a
     build_dep so the next attempt on X has the dep available.
