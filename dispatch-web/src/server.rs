@@ -1,9 +1,5 @@
-//! HTTP server: serves the static SPA at `/` and (later) proxies
-//! `/api/v1/*` + SSE endpoints to the dispatcher's UDS.
-//!
-//! Scaffold phase: only the static-asset path is wired. The proxy
-//! responds with 501 Not Implemented so the surface is visible but
-//! not yet functional.
+//! HTTP server: serves the static SPA at `/` and reverse-proxies
+//! `/api/v1/*` (including SSE endpoints) to the dispatcher's UDS.
 
 use std::sync::Arc;
 
@@ -15,6 +11,7 @@ use axum::routing::{any, get};
 use crate::assets;
 use crate::config::Config;
 use crate::error::Error;
+use crate::proxy::{self, ProxyTarget};
 
 pub struct Server {
     config: Config,
@@ -54,10 +51,14 @@ impl Server {
     }
 }
 
-fn router(_config: Arc<Config>) -> Router {
+fn router(config: Arc<Config>) -> Router {
+    let target = ProxyTarget {
+        socket_path: Arc::new(config.socket_path.clone()),
+    };
     Router::new()
         .route("/", get(serve_index))
-        .route("/api/v1/{*rest}", any(proxy_not_implemented))
+        .route("/api/v1/{*rest}", any(proxy::handler))
+        .with_state(target)
         .fallback(get(not_found))
 }
 
@@ -69,14 +70,6 @@ async fn serve_index() -> Response {
             HeaderValue::from_static(assets::INDEX_HTML_CONTENT_TYPE),
         )],
         assets::INDEX_HTML,
-    )
-        .into_response()
-}
-
-async fn proxy_not_implemented() -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        "dispatch-web: API proxy not yet implemented (scaffold phase)\n",
     )
         .into_response()
 }

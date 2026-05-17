@@ -1,29 +1,50 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 10
+progress_pct = 40
 last_invocation_works = true
 last_updated = "2026-05-17"
 notes = """
-2026-05-17 (first turn): crate scaffolded.
+2026-05-17 (second turn): UDS reverse proxy wired up.
 
-Public surface pinned: `Config`, `load_config`, `Server`, `Error`.
-Binary subcommands: `serve`, `check-config`, `version` -- all
-exit-coded correctly and tested by tests/smoke.rs.
+`/api/v1/{*rest}` no longer returns 501. The new `proxy` module
+opens a fresh hyper http1 client connection over a tokio
+UnixStream for each request, forwards method + path + query +
+headers + body to the dispatcher, and streams the response
+end-to-end. The response body is wrapped as `Body::new(incoming)`
+so axum hands raw `hyper::body::Incoming` chunks straight back to
+the TCP socket without an intermediate buffer -- SSE frames reach
+the browser as they arrive.
 
-`serve` brings up an axum HTTP server on the configured TCP
-listener and serves a stub `index.html` at `/`. Any request under
-`/api/v1/*` currently returns 501 Not Implemented with a clear
-message; this is the proxy seam that lands in the implementing
-phase. Everything else returns 404.
+Failure isolation: dispatcher UDS missing or refusing returns
+502 with a plain-text body naming the failed step (connect /
+handshake / send). The proxy itself stays alive.
 
-Static asset (`static/index.html`) is embedded via include_bytes!
-so the binary is self-contained at deploy time.
+Integration coverage in `tests/proxy.rs` (4 tests, all green):
+  - GET request line + path + query + headers round-trip
+    against a stub UDS dispatcher.
+  - POST with body round-trips.
+  - 502 when the dispatcher socket is missing; proxy still
+    serves / afterwards.
+  - SSE-style chunked drip: stub emits 3 frames 300ms apart,
+    client observes them arrive incrementally (asserts at least
+    150ms between successive arrivals, well above network
+    jitter, well below the wait-for-full-body alternative).
 
-Next phase (implementing) replaces the 501 stub with a real
-UDS reverse proxy: forward request line + headers + body to
-`config.socket_path`, stream response back end-to-end so SSE
-frames reach the browser as they arrive (no buffering).
+Smoke test that previously asserted 501 now asserts 502 -- the
+behaviour change reflects the wire-up.
+
+Hop-by-hop header handling and Host: rewrite are intentionally
+unhandled in v0. Both relevant only off-loopback; the v0 invariant
+is loopback-only. Revisit when the off-host story starts.
+
+Next steps:
+  - SPA build: the read-only dashboard views (runs / run / job /
+    registries) under spa/, plus the esbuild step that writes
+    static/bundle.js. Today static/index.html is still the
+    scaffold-phase stub.
+  - Per-request connection is unpooled. Cheap over loopback UDS,
+    but pool the next time it matters.
 """
 
 [blockers]

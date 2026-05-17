@@ -10,6 +10,7 @@
 mod assets;
 mod config;
 mod error;
+mod proxy;
 mod server;
 
 pub use config::{Config, load_config};

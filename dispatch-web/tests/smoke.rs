@@ -126,11 +126,21 @@ fn serve_returns_stub_index_html_at_root() {
 }
 
 #[test]
-fn serve_api_proxy_path_returns_501() {
+fn serve_api_proxy_path_returns_502_when_uds_missing() {
+    // No dispatcher behind /tmp/dispatch-web-smoke-nonexistent.sock --
+    // proxy should answer 502 (rather than crash) and stay alive for
+    // subsequent requests. End-to-end forwarding against a real stub
+    // dispatcher lives in tests/proxy.rs.
     let port = ephemeral_port();
     let listen = format!("127.0.0.1:{port}");
     let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
+        .args([
+            "serve",
+            "--listen",
+            &listen,
+            "--socket",
+            "/tmp/dispatch-web-smoke-nonexistent.sock",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -141,7 +151,7 @@ fn serve_api_proxy_path_returns_501() {
     let _ = child.wait();
 
     let status = result.expect("GET /api/v1/runs");
-    assert_eq!(status, 501);
+    assert_eq!(status, 502);
 }
 
 fn ephemeral_port() -> u16 {
