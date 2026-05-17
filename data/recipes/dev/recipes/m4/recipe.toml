@@ -1,0 +1,16 @@
+# GNU m4 macro processor, dev recipe.
+#
+# Real upstream source (no in-tree source/ subdir; setup.sh fetches
+# the tarball from sources.toml's URL and primes the autobuilder
+# cache). The build needs one tiny patch to compile on GCC 13+ --
+# see patches/series.
+
+[recipe]
+name        = "m4"
+version     = "1.4.19"
+release     = 1
+description = "GNU m4 macro processor"
+license_hint = "GPL-3.0-or-later"
+
+[build_deps]
+needed = []

@@ -1,0 +1,26 @@
+From: urlinux dev recipe
+Subject: Disable C23 [[nodiscard]] in gnulib's _GL_ATTRIBUTE_NODISCARD
+
+m4 1.4.19's bundled gnulib defines _GL_ATTRIBUTE_NODISCARD as
+[[__nodiscard__]] when __STDC_VERSION__ > 201710L. GCC 13+ now
+sets __STDC_VERSION__ to 202000L by default, so the attribute
+expands and lands in a syntactic position the C23 grammar
+rejects (between storage class and type, e.g. `inline
+[[__nodiscard__]] int`). The build fails with
+"expected identifier or '(' before 'int'" in lib/gl_oset.h.
+
+Force the fall-through to the GCC-attribute branch which works
+correctly. One-line change to config.hin; configure regenerates
+lib/config.h from it.
+
+--- a/lib/config.hin
++++ b/lib/config.hin
+@@ -2585,7 +2585,7 @@
+ # define _GL_ATTRIBUTE_MALLOC
+ #endif
+
+-#if 201710L < __STDC_VERSION__
++#if 0 /* C23 [[nodiscard]] path disabled: see patches/0001 */
+ # define _GL_ATTRIBUTE_NODISCARD [[__nodiscard__]]
+ #elif _GL_HAS_ATTRIBUTE (warn_unused_result)
+ # define _GL_ATTRIBUTE_NODISCARD __attribute__ ((__warn_unused_result__))

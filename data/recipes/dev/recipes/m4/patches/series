@@ -1,0 +1,8 @@
+# Patch series for m4 1.4.19 -- TOML format, one entry per patch.
+# Stages: "pre-probe" (before autodetect), "build" (between probe
+# and build phase, default), "post-build" (after build).
+
+[[patches]]
+file  = "0001-config-disable-nodiscard.patch"
+stage = "build"
+strip = 1

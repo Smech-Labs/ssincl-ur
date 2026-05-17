@@ -1,0 +1,28 @@
+# m4 1.4.19 overrides.
+#
+# Two reproducibility flags so the build is byte-identical across
+# the worker's repro-gate runs:
+#
+#   LDFLAGS  -Wl,--build-id=none      drops the random
+#                                     `.note.gnu.build-id` ELF note.
+#   CFLAGS   -O2 -g0                  disables DWARF debug info.
+#     DWARF compilation units embed `DW_AT_comp_dir` and similar
+#     attributes that record the working directory the compiler ran
+#     in. The worker runs the two repro-gate builds out of
+#     $STATE/work/<job>/build-1/ and build-2/, so the embedded paths
+#     differ by exactly one character (`1` vs `2`) -- a 2-byte
+#     divergence per object's compunit. `-g0` strips the .debug_*
+#     sections entirely, sidestepping the problem.
+#
+# A cleaner long-term fix lives in autobuilder-probe-autotools:
+# the probe should pass `-ffile-prefix-map=<work_root>=.` (and the
+# DWARF/macro variants) so debug info still flows through, just
+# without absolute paths.
+
+[[env]]
+key   = "LDFLAGS"
+value = "-Wl,--build-id=none"
+
+[[env]]
+key   = "CFLAGS"
+value = "-O2 -g0"

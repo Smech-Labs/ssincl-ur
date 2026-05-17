@@ -182,6 +182,7 @@ build_recipe_tarball_and_prime() {
     local recipe_basename; recipe_basename="$(basename "$recipe_dir")"
     local recipe_toml="$recipe_dir/recipe.toml"
     local src_dir="$recipe_dir/source"
+    local sources_toml="$recipe_dir/sources.toml"
 
     local recipe; recipe="$(read_toml_field name "$recipe_toml")"
     local version; version="$(read_toml_field version "$recipe_toml")"
@@ -190,30 +191,69 @@ build_recipe_tarball_and_prime() {
         return
     fi
 
-    local stage; stage="$(mktemp -d)"
-    local top="$recipe-$version"
-    mkdir "$stage/$top"
-    cp -a "$src_dir/." "$stage/$top/"
+    local sha
+    if [ -d "$src_dir" ]; then
+        # In-tree source: build a deterministic tar.zst from the
+        # source/ directory and overwrite sources.toml with the
+        # generated url + sha.
+        local stage; stage="$(mktemp -d)"
+        local top="$recipe-$version"
+        mkdir "$stage/$top"
+        cp -a "$src_dir/." "$stage/$top/"
 
-    (cd "$stage" && tar --sort=name \
-        --owner=0 --group=0 --numeric-owner \
-        --mtime='@0' --format=ustar \
-        -cf "$stage/payload.tar" "$top/")
-    zstd -q -f -19 "$stage/payload.tar" -o "$stage/payload.tar.zst"
+        (cd "$stage" && tar --sort=name \
+            --owner=0 --group=0 --numeric-owner \
+            --mtime='@0' --format=ustar \
+            -cf "$stage/payload.tar" "$top/")
+        zstd -q -f -19 "$stage/payload.tar" -o "$stage/payload.tar.zst"
 
-    local sha; sha="$(sha256sum "$stage/payload.tar.zst" | cut -d' ' -f1)"
-    local shard="$CACHE_ROOT/${sha:0:2}/${sha:2:2}"
-    mkdir -p "$shard"
-    cp "$stage/payload.tar.zst" "$shard/$sha"
-    rm -rf "$stage"
+        sha="$(sha256sum "$stage/payload.tar.zst" | cut -d' ' -f1)"
+        local shard="$CACHE_ROOT/${sha:0:2}/${sha:2:2}"
+        mkdir -p "$shard"
+        cp "$stage/payload.tar.zst" "$shard/$sha"
+        rm -rf "$stage"
 
-    local sources_body="[[source]]
+        atomic_write "[[source]]
 name = \"main\"
 url = \"https://example.invalid/$recipe-$version.tar.zst\"
 sha256 = \"$sha\"
 unpack_to = \".\"
-"
-    atomic_write "$sources_body" "$recipe_dir/sources.toml"
+" "$sources_toml"
+        echo "  recipe: $recipe-$version  sha256:${sha:0:12}...  (in-tree source)"
+    elif [ -f "$sources_toml" ]; then
+        # External source: read the tracked sources.toml, fetch
+        # any primary source not already in the cache, and verify
+        # its sha. setup.sh fetches eagerly so that subsequent
+        # dispatches are offline.
+        sha="$(read_toml_field sha256 "$sources_toml")"
+        local url; url="$(read_toml_field url "$sources_toml")"
+        if [ -z "$sha" ] || [ -z "$url" ]; then
+            echo "  skip $recipe_basename: sources.toml missing url / sha256"
+            return
+        fi
+        local shard="$CACHE_ROOT/${sha:0:2}/${sha:2:2}"
+        local cached="$shard/$sha"
+        if [ ! -f "$cached" ]; then
+            mkdir -p "$shard"
+            echo "  fetch: $url"
+            if ! curl -sSfL --retry 2 -o "$cached.tmp" "$url"; then
+                rm -f "$cached.tmp"
+                echo "  skip $recipe_basename: fetch failed"
+                return
+            fi
+            local got; got="$(sha256sum "$cached.tmp" | cut -d' ' -f1)"
+            if [ "$got" != "$sha" ]; then
+                rm -f "$cached.tmp"
+                echo "  skip $recipe_basename: sha mismatch (expected $sha, got $got)"
+                return
+            fi
+            mv "$cached.tmp" "$cached"
+        fi
+        echo "  recipe: $recipe-$version  sha256:${sha:0:12}...  (upstream tarball)"
+    else
+        echo "  skip $recipe_basename: no source/ dir and no sources.toml"
+        return
+    fi
 
     # Dev registry: no pin. (require_pins = false by default; the
     # recipe's own recipe.toml is the source of truth.)
@@ -221,7 +261,6 @@ unpack_to = \".\"
 [[recipe]]
 path = \"recipes/$recipe_basename\"
 "
-    echo "  recipe: $recipe-$version  sha256:${sha:0:12}..."
 }
 
 shopt -s nullglob
