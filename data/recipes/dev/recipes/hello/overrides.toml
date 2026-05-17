@@ -1,8 +1,10 @@
 # Dev `hello` recipe overrides.
 #
-# Tracked. Combined at build time with the generated sources.toml
-# (which carries the sha256 of the tarball setup.sh built from
-# ./source/).
-
-[build_deps]
-needed = []
+# Tracked. Per-probe args, classify hints, license overrides go
+# here. `[build_deps]` lives in recipe.toml (the recipe's identity
+# card) rather than here.
+#
+# Empty for now -- the hello recipe builds cleanly with default
+# autotools args, classifies into the `main` subpkg by default,
+# and gets its license from autobuilder-license discovery
+# (falling back to recipe.toml's `license_hint`).

@@ -137,13 +137,25 @@ atomic_write "$sig_hex"$'\n' "$CATALOG/catalog.toml.sig"
 
 # --- 5. dev recipes: build source tarballs, prime cache, write TOMLs -
 #
-# Each recipe under $RECIPES/recipes/<name>/ tracks its build inputs
-# in ./source/ and its overrides in ./overrides.toml. setup.sh
-# bundles ./source/ into a deterministic tar.zst (so the sha256 is a
-# function of the source bytes alone), primes the autobuilder's
-# content-addressed cache under $STATE/cache/, and writes the
-# matching ./sources.toml. The registry's [[recipe]] entries are
-# appended in registry-declaration order.
+# Auto-discovery: any directory under $RECIPES/recipes/<name>/ that
+# contains a recipe.toml is a recipe. Its tracked layout is
+#
+#   recipe.toml             identity + build_deps + stage
+#   overrides.toml          probe args / classify / license
+#   source/                 build inputs (configure, Makefile.in, ...)
+#   patches/                (optional)
+#
+# setup.sh bundles ./source/ into a deterministic tar.zst (so the
+# sha256 is a function of the source bytes alone), primes the
+# autobuilder's content-addressed cache under $STATE/cache/, and
+# writes the matching sources.toml. The recipe.toml is the source
+# of truth for name/version/release; setup.sh reads version from
+# it for the tarball top-level dir name.
+#
+# Registry.toml: a flat list of `[[recipe]] path = "recipes/<name>"`
+# entries with no pins -- `require_pins = false` (the default) is
+# correct for the dev registry. Adding a new recipe is "create a
+# new directory with a recipe.toml" -- no edits to setup.sh.
 #
 # Determinism contract: same source bytes -> same tar -> same sha.
 # Achieved with `tar --sort=name --owner=0 --group=0 --numeric-owner
@@ -154,17 +166,32 @@ atomic_write "$sig_hex"$'\n' "$CATALOG/catalog.toml.sig"
 CACHE_ROOT="$STATE/cache"
 mkdir -p "$CACHE_ROOT"
 
+# Read a top-level string field from a TOML file. Brittle but
+# sufficient for recipe.toml's flat `[recipe]` block.
+read_toml_field() {
+    awk -F'"' -v key="$1" '
+        $0 ~ "^[[:space:]]*"key"[[:space:]]*=[[:space:]]*\"" { print $2; exit }
+    ' "$2"
+}
+
 # Accumulator for [[recipe]] entries in registry.toml.
 registry_recipes=""
 
 build_recipe_tarball_and_prime() {
-    local recipe="$1"          # e.g. "hello"
-    local version="$2"         # e.g. "1.0.0"
-    local recipe_dir="$RECIPES/recipes/$recipe"
+    local recipe_dir="$1"
+    local recipe_basename; recipe_basename="$(basename "$recipe_dir")"
+    local recipe_toml="$recipe_dir/recipe.toml"
     local src_dir="$recipe_dir/source"
+
+    local recipe; recipe="$(read_toml_field name "$recipe_toml")"
+    local version; version="$(read_toml_field version "$recipe_toml")"
+    if [ -z "$recipe" ] || [ -z "$version" ]; then
+        echo "  skip $recipe_basename: recipe.toml missing [recipe].name / .version"
+        return
+    fi
+
     local stage; stage="$(mktemp -d)"
     local top="$recipe-$version"
-
     mkdir "$stage/$top"
     cp -a "$src_dir/." "$stage/$top/"
 
@@ -188,17 +215,20 @@ unpack_to = \".\"
 "
     atomic_write "$sources_body" "$recipe_dir/sources.toml"
 
+    # Dev registry: no pin. (require_pins = false by default; the
+    # recipe's own recipe.toml is the source of truth.)
     registry_recipes="$registry_recipes
 [[recipe]]
-name = \"$recipe\"
-path = \"recipes/$recipe\"
-version = \"$version\"
-sha256 = \"$sha\"
+path = \"recipes/$recipe_basename\"
 "
-    echo "  recipe: $recipe-$version sha256:${sha:0:12}..."
+    echo "  recipe: $recipe-$version  sha256:${sha:0:12}..."
 }
 
-build_recipe_tarball_and_prime hello 1.0.0
+shopt -s nullglob
+for recipe_toml in "$RECIPES"/recipes/*/recipe.toml; do
+    build_recipe_tarball_and_prime "$(dirname "$recipe_toml")"
+done
+shopt -u nullglob
 
 registry_body="[registry]
 name = \"urlinux-dev\"

@@ -5,7 +5,4 @@ seed = "bootstrap-assets@dev-stub"
 stage_max = "stage2"
 
 [[recipe]]
-name = "hello"
 path = "recipes/hello"
-version = "1.0.0"
-sha256 = "347c1c56f0547084865350757fb58dd62284219250524c4cde74524a3664a922"

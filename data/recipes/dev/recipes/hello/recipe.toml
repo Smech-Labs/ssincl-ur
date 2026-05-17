@@ -1,0 +1,15 @@
+# Dev `hello` recipe: identity + build-time deps.
+#
+# Tracked. The recipe is self-describing -- name, version, release
+# live here regardless of which registry (or no registry, for scratch
+# builds) the dispatcher walks to find this directory.
+
+[recipe]
+name        = "hello"
+version     = "1.0.0"
+release     = 1
+description = "Trivial autotools-shape demo recipe -- prints a greeting"
+license_hint = "GPL-3.0-or-later"
+
+[build_deps]
+needed = []

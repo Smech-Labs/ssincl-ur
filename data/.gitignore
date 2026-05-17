@@ -22,11 +22,15 @@ recipes/*/recipes/*/sources.toml
 repo/stage-dev/data/
 repo/stage-dev/pkgs/
 repo/stage-dev/*.json
+repo/stage-dev/metadata/
 state/*.db
 state/*.db-shm
 state/*.db-wal
 state/api.sock
+state/daemon.log
 state/logs/
+state/work/
+state/cache/
 
 # Bootstrap seed sysroot tarballs are big; not source.
 bootstrap/*.tar*
