@@ -767,6 +767,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatch-cli"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "dispatcher"
 version = "0.0.0"
 dependencies = [
