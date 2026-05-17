@@ -1,0 +1,38 @@
+[package]
+name = "pkg-fetch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Fetch a source tarball from an http(s):// or file:// URL, verify it (operator-paste sha256, sibling .sha256 / SHA256SUMS lookups, or no-verify when explicitly allowed), and report the resulting sha256+size+verification-outcome. GPG signature verification is API-shaped but not yet implemented."
+
+[lib]
+
+[dependencies]
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Temporary isolation block so the crate builds standalone via
+#   cargo build --manifest-path pkg-fetch/Cargo.toml
+# while it is being scaffolded. Removed in its own commit immediately
+# before the single isolated commit that adds this crate to the root
+# workspace `members` array. See ../CLAUDE.md.
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+hex = { version = "0.4", default-features = false, features = ["std"] }
+thiserror = "1"

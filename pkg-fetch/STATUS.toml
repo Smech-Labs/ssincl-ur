@@ -1,0 +1,64 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/pkg-fetch.md"
+progress_pct = 25
+last_updated = "2026-05-17"
+notes = """
+2026-05-17: First scaffold.
+
+Lib:
+  fetch(FetchRequest) -> FetchResult | Error
+  FetchRequest { url, verification, destination, max_bytes? }
+  Verification:
+    KnownSha256 { sha256 }    -- operator paste; bytes hashed on
+                                 stream, mismatch surfaces before
+                                 destination rename
+    Auto                      -- probes <url>.sha256 then sibling
+                                 SHA256SUMS for the file's hash;
+                                 fails loudly if neither found
+    GpgSig { sig_url, keyring } -- API shape only; returns
+                                   NotImplemented in v0
+    None                      -- fetch + hash, returns NotVerified;
+                                 caller decides whether to use
+  VerificationOutcome {
+    Verified { method, source },
+    NotVerified,
+  }
+
+Transport:
+  ureq 2.x over TLS for http(s)://
+  file:// for tests + already-downloaded fallback
+  bytes streamed through sha2 into <destination>.tmp; rename to
+  destination only on successful verification; tmp removed on any
+  failure path.
+
+Trust hooks:
+  host_allowed(url, &[String]) -> bool
+  Caller supplies the allowlist; pkg-fetch never enforces -- the
+  policy lives with the consumer (designer reads from
+  data/designer/upstream/policy.toml).
+
+18 unit tests: file:// known-sha256 round-trip, hash mismatch
+cleanup, malformed sha256 hex rejected up front, None mode round-
+trip, Auto via sibling .sha256, Auto via SHA256SUMS, Auto fails
+loudly with no checksum source, GpgSig NotImplemented, unsupported
+scheme + relative file:// rejected, max_bytes cap enforced, plus
+helper-fn coverage for split_url_filename / lookup_in_sha256sums /
+url_host / host_allowed.
+
+What's NOT in this scaffold:
+  - GPG signature verification (deferred until the Rust GPG
+    ecosystem story is settled).
+  - GitHub release-asset checksum probing in Auto mode (only the
+    generic <url>.sha256 + SHA256SUMS patterns covered).
+  - Retry on transient HTTP errors (single attempt; ureq's
+    timeout handling is enough for v0).
+  - Designer integration (lands in a separate slice).
+
+Temporary [workspace] block in Cargo.toml; the workspace-join
+commit lands separately per workspace convention.
+"""
+
+[blockers]
+internal = []
+external = []
