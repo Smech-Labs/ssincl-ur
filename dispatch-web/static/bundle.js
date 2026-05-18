@@ -1594,8 +1594,13 @@
       ),
     );
 
-    wrap.appendChild(h("h2", null, `packages (${d.packages.length})`));
-    if (!d.packages.length) {
+    // Flatten the server's name -> subpackage -> versions tree
+    // into one row per (name, version, release). That's the
+    // package identity: the source package is n-v-r; subpackages
+    // and arches are children of it.
+    const builds = flattenBuilds(d.packages);
+    wrap.appendChild(h("h2", null, `packages (${builds.length})`));
+    if (!builds.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(no packages published)"));
       return wrap;
     }
@@ -1610,18 +1615,16 @@
           h(
             "tr",
             null,
-            h("th", null, "name"),
+            h("th", null, "n-v-r"),
             h("th", null, "subpackages"),
-            h("th", null, "versions"),
-            h("th", null, "latest"),
+            h("th", null, "arches"),
           ),
         ),
         h(
           "tbody",
           null,
-          d.packages.map((p) => {
-            const latest = pickLatest(p);
-            return h(
+          builds.map((b) =>
+            h(
               "tr",
               null,
               h(
@@ -1629,40 +1632,69 @@
                 null,
                 h(
                   "a",
-                  { href: `#/packages/${encodeURIComponent(p.name)}` },
-                  p.name,
+                  { href: nvrHref(b.name, b.version, b.release) },
+                  `${b.name}-${b.version}-${b.release}`,
                 ),
               ),
-              h(
-                "td",
-                { class: "subs" },
-                p.subpackages.map((s) => s.name).join(", "),
-              ),
-              h("td", null, String(p.total_versions)),
-              h(
-                "td",
-                null,
-                latest ? `${latest.version}-${latest.release}.${latest.arch}` : "--",
-              ),
-            );
-          }),
+              h("td", { class: "subs" }, b.subpackages.join(", ")),
+              h("td", null, b.arches.join(", ")),
+            ),
+          ),
         ),
       ),
     );
     return wrap;
   }
 
-  function pickLatest(pkg) {
-    for (const sub of pkg.subpackages) {
-      if (sub.name === "main" && sub.versions.length) return sub.versions[0];
+  // Group subpackages/versions of every package into (n, v, r)
+  // buckets. Each bucket is one "build" -- the unit of package
+  // identity in RPM-shaped repos.
+  function flattenBuilds(packages) {
+    const byKey = new Map();
+    for (const p of packages || []) {
+      for (const sub of p.subpackages || []) {
+        for (const v of sub.versions || []) {
+          const key = `${p.name} ${v.version} ${v.release}`;
+          let b = byKey.get(key);
+          if (!b) {
+            b = {
+              name: p.name,
+              version: v.version,
+              release: v.release,
+              subpackages: new Set(),
+              arches: new Set(),
+            };
+            byKey.set(key, b);
+          }
+          b.subpackages.add(sub.name);
+          if (v.arch) b.arches.add(v.arch);
+        }
+      }
     }
-    for (const sub of pkg.subpackages) {
-      if (sub.versions.length) return sub.versions[0];
-    }
-    return null;
+    return [...byKey.values()]
+      .map((b) => ({
+        name: b.name,
+        version: b.version,
+        release: b.release,
+        subpackages: [...b.subpackages].sort(),
+        arches: [...b.arches].sort(),
+      }))
+      .sort((a, b) =>
+        a.name.localeCompare(b.name) ||
+        b.version.localeCompare(a.version) ||
+        b.release.localeCompare(a.release),
+      );
   }
 
-  async function viewPackageDetail(name) {
+  function nvrHref(name, version, release) {
+    return (
+      `#/packages/${encodeURIComponent(name)}/${encodeURIComponent(version)}` +
+      `/${encodeURIComponent(release)}`
+    );
+  }
+
+  async function viewPackageDetail(name, version, release) {
+    const nvr = `${name}-${version}-${release}`;
     const root = h("section");
     root.appendChild(
       h(
@@ -1670,7 +1702,7 @@
         null,
         h("a", { href: "#/packages" }, "packages"),
         " / ",
-        name,
+        nvr,
       ),
     );
     const slot = h("div");
@@ -1691,11 +1723,33 @@
       slot.appendChild(h("p", { class: "empty" }, `no package '${name}' in stage repo`));
       return root;
     }
-    slot.appendChild(renderPackageDetail(res.data, pkg));
+    const build = extractBuild(pkg, version, release);
+    if (!build.subpackages.length) {
+      slot.appendChild(h("p", { class: "empty" }, `no build '${nvr}' in stage repo`));
+      return root;
+    }
+    slot.appendChild(renderPackageDetail(res.data, name, version, release, build));
     return root;
   }
 
-  function renderPackageDetail(d, pkg) {
+  // Filter a package to just the subpackages + arches present at
+  // a specific (version, release). Mirrors flattenBuilds but
+  // scoped to one build.
+  function extractBuild(pkg, version, release) {
+    const subpackages = [];
+    for (const sub of pkg.subpackages || []) {
+      const matches = (sub.versions || []).filter(
+        (v) => v.version === version && v.release === release,
+      );
+      if (matches.length) {
+        subpackages.push({ name: sub.name, arches: matches });
+      }
+    }
+    subpackages.sort((a, b) => a.name.localeCompare(b.name));
+    return { subpackages };
+  }
+
+  function renderPackageDetail(d, name, version, release, build) {
     const wrap = h("div", { class: "packages-detail" });
     wrap.appendChild(
       h(
@@ -1704,14 +1758,15 @@
         h(
           "tbody",
           null,
-          metaRow("name", pkg.name),
-          metaRow("subpackages", String(pkg.subpackages.length)),
-          metaRow("versions", String(pkg.total_versions)),
+          metaRow("name", name),
+          metaRow("version", version),
+          metaRow("release", release),
+          metaRow("subpackages", String(build.subpackages.length)),
           metaRow("metadata", d.metadata_dir),
         ),
       ),
     );
-    pkg.subpackages.forEach((sub) => {
+    build.subpackages.forEach((sub) => {
       wrap.appendChild(h("h2", null, sub.name));
       wrap.appendChild(
         h(
@@ -1723,8 +1778,6 @@
             h(
               "tr",
               null,
-              h("th", null, "version"),
-              h("th", null, "release"),
               h("th", null, "arch"),
               h("th", null, "size"),
               h("th", null, "sha256"),
@@ -1733,12 +1786,10 @@
           h(
             "tbody",
             null,
-            sub.versions.map((v) =>
+            sub.arches.map((v) =>
               h(
                 "tr",
                 null,
-                h("td", null, v.version),
-                h("td", null, v.release),
                 h("td", null, v.arch),
                 h("td", null, fmtBytes(v.size)),
                 h(
@@ -2067,8 +2118,22 @@
       } else if (parts[0] === "designer") {
         view = await viewDesigner();
       } else if (parts[0] === "packages") {
-        if (parts.length === 1) view = await viewPackages();
-        else view = await viewPackageDetail(decodeURIComponent(parts[1]));
+        if (parts.length === 1) {
+          view = await viewPackages();
+        } else if (parts.length === 4) {
+          view = await viewPackageDetail(
+            decodeURIComponent(parts[1]),
+            decodeURIComponent(parts[2]),
+            decodeURIComponent(parts[3]),
+          );
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h("p", null, `no view for #/${hash} (packages need #/packages/<name>/<version>/<release>)`),
+          );
+        }
       } else if (parts[0] === "trust") {
         view = await viewTrust();
       } else {

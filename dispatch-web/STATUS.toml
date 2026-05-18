@@ -5,51 +5,37 @@ progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (twelfth turn): activity feed.
+2026-05-18 (thirteenth turn): packages identity is n-v-r.
 
-Twelfth SPA surface and the new default landing view at #/.
-Pure client-side merge across three sources (no new server
-endpoint):
-- /api/v1/jobs            -> one row per job; ts derived from
-                             the job's ULID (the wire shape
-                             carries no timestamps yet).
-- /api/v1/audit?limit=200 -> one row per audit entry (dispatch
-                             actions, MCP -> dispatcher hits).
-- /local/designer         -> recent_attempts + pending_suggestions
-                             + pending_proposals + open_blocks +
-                             curated_rules; each projected as a
-                             timestamped event.
+Rendering change in the packages views to match the
+project-wide convention: packages are identified by n-v-r,
+recipes by n. Previously the package list rendered one row
+per source name (hello, m4); now it flattens the name ->
+subpackage -> versions tree on the client into one row per
+(name, version, release) -- the source-package build is
+the unit of identity in RPM-shaped repos.
 
-Merged descending by ts, top 100. Polls every 15s; the poll
-timer is cancelled on view change via the same closeStreams()
-hook that already handles SSE handles.
+- /#packages: list columns are now "n-v-r", "subpackages",
+  "arches". Subpackages and arches are unioned across all
+  binary outputs of that single build.
+- /#packages/<name>/<version>/<release>: detail URL changed
+  from /#packages/<name>. Renders just the binary
+  subpackages produced at that exact n-v-r (one table per
+  subpackage; arch / size / sha256 columns).
 
-Routing change: #/ now points at the activity feed; the runs
-list moved to #/runs. Existing breadcrumbs that linked to "#/"
-labeled "runs" repointed to "#/runs". The runs nav link is
-now the second entry, after activity.
+No wire-shape change. The server-side projection still
+groups by name -> subpackage -> versions; the flatten +
+extract happens entirely in the browser.
 
-Against the dev tree: 87 merged events (36 build, 32 audit,
-19 designer); the top of the feed is m4's seed-suggestion
-burst from designer's last dry run.
+Activity feed naming is already correct: build rows refer
+to recipes by name (the job's recipe field), which matches
+the recipes-are-n convention.
 
-Out of scope for this slice:
-- Live push. SSE for activity needs a new dispatcher-side
-  endpoint emitting run/audit events; deferred. 15s poll is
-  good enough for v0.
-- Package-published events. TUF targets.json has no per-target
-  timestamp; would need dispatcher to emit a publish event into
-  audit when snapshot advances.
-- Activity filters / search. The view shows everything sorted;
-  filtering by source / kind / target is a follow-up.
+Tests added: none (no behaviour change at the wire layer;
+existing smoke marker for viewPackageDetail still holds).
 
-Tests added:
-- smoke marker for viewActivity. Total: 35 lib + 18 smoke + 8 proxy.
-
-Spec catch-up: docs/components/dispatch-web.md updated for
-twelve views, new Activity-feed bullet describing the merge
-sources + poll cadence + ULID timestamp decoding, acceptance
-list refers to twelve views.
+Spec catch-up: docs/components/dispatch-web.md note on
+n-v-r identity + the URL shape for package detail.
 
 Remaining MVP gaps:
   - reproducible-build CI;
@@ -58,8 +44,7 @@ Remaining MVP gaps:
   - run-detail layer-grid live SSE updates;
   - per-version pkg-meta fetch (license, summary, deps);
   - TUF signature verification surface;
-  - dispatcher-side SSE for activity (would replace the 15s
-    poll with push).
+  - dispatcher-side SSE for activity.
 """
 
 [blockers]
