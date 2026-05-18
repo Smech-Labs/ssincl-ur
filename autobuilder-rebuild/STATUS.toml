@@ -1,10 +1,19 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 92
+progress_pct = 95
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: cargo-mutants pass. 41 mutants tested:
+2026-05-18: cross-lane wiring landed. The
+`[abi].force_rebuild_consumers` field now exists on
+`autobuilder-deps::RecipeAbi`, exposed via `RecipeRef.abi`,
+and parsed from each `recipe.toml`'s optional `[abi]` block
+(commit d91e87c). signing-farm-controller will read this and
+pass it to `propagate()` at the API boundary -- no change
+in this crate; the bool parameter has been the contract from
+day one.
+
+Earlier 2026-05-18: cargo-mutants pass. 41 mutants tested:
   - 26 caught (every test-killable mutant)
   - 15 unviable (don't compile -- mostly Default::default()
     on newtypes that don't impl Default)
@@ -105,8 +114,6 @@ Remaining work before MVP -> mvp phase:
   - 10-recipe synthetic-bootstrap fixture under test-corpus
     that exercises a real cascade (libstdc++ -> compiler ->
     consumers).
-  - Wire [abi].force_rebuild_consumers through
-    autobuilder-deps's RecipeToml once cross-lane is open.
 
 Out of MVP scope (specified in the design doc):
   - Symbol-level analysis (autobuilder-abi-symbols).
