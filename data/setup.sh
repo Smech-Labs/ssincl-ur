@@ -122,6 +122,9 @@ ref = \"refs/heads/main\"
 shape = \"local\"
 publishes_to = \"stage-dev\"
 stage_max = \"stage2\"
+
+[signing]
+farm_url = \"https://signing.invalid/dev\"
 "
 atomic_write "$catalog_body" "$CATALOG/catalog.toml"
 
