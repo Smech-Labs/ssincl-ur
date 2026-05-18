@@ -795,6 +795,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatch-token"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-api",
+ "ed25519-dalek",
+ "hex",
+ "rusty_paseto",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "dispatch-web"
 version = "0.0.0"
 dependencies = [

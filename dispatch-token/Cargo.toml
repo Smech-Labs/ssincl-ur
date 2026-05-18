@@ -1,31 +1,18 @@
 [package]
 name = "dispatch-token"
-# Field values inlined here match the workspace defaults
-# (version 0.0.0, edition 2024, etc.); they are swapped to
-# `*.workspace = true` in the workspace-add commit, when the
-# temporary [workspace] block below is also removed.
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "Mint PASETO v4 public tokens carrying autobuilder-api TokenClaims. Shared by dispatcher (token-mint subcommand) and dispatch-web (in-process Viewer token for the trivial-startup data-dir mode)."
-
-# Temporary [workspace] block to validate this crate in isolation
-# before adding it to the root workspace members array. Dropped in
-# the workspace-add commit per the in-tree convention.
-[workspace]
 
 [lib]
 
 [dependencies]
-# Versions inlined here mirror the root workspace's
-# [workspace.dependencies]; they switch to `{ workspace = true }`
-# in the workspace-add commit when the temp [workspace] block is
-# dropped.
 autobuilder-api = { path = "../autobuilder-api" }
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "zeroize"] }
-hex = { version = "0.4", default-features = false, features = ["std"] }
-serde_json = { version = "1", default-features = false, features = ["std"] }
-thiserror = "1"
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
