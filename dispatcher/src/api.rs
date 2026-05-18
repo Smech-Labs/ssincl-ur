@@ -24,8 +24,9 @@ use std::sync::Arc;
 
 use autobuilder_api::{
     ApiError, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest, RegistryName,
-    RegistrySummary, Role, Run, RunId, TokenClaims, Trigger,
+    ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest, RecipeDetail,
+    RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunId, TokenClaims,
+    Trigger,
 };
 use axum::{
     Json, Router,
@@ -73,6 +74,14 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
         .route("/api/v1/registries", get(list_registries))
+        .route(
+            "/api/v1/registries/{name}/recipes",
+            get(list_registry_recipes),
+        )
+        .route(
+            "/api/v1/registries/{name}/recipes/{recipe}",
+            get(get_registry_recipe),
+        )
         .route(
             "/api/v1/registries/{name}/refresh",
             axum::routing::post(refresh_registry),
@@ -785,6 +794,188 @@ async fn list_registries(
         });
     }
     Ok(Json(out))
+}
+
+async fn list_registry_recipes(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<RecipeSummary>>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Viewer)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+    let cfg = registry_by_name(&app, &name)?;
+    let mut out = scan_registry_recipes(&cfg.local_path)?;
+    out.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    Ok(Json(out))
+}
+
+async fn get_registry_recipe(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((name, recipe)): Path<(String, String)>,
+) -> Result<Json<RecipeDetail>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Viewer)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+    let cfg = registry_by_name(&app, &name)?;
+    validate_recipe_name(&recipe)?;
+    let recipe_dir = cfg.local_path.join("recipes").join(&recipe);
+    if !recipe_dir.is_dir() {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("recipe {recipe} in registry {name}"),
+        ));
+    }
+    let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
+    let sources_toml = std::fs::read_to_string(recipe_dir.join("sources.toml")).unwrap_or_default();
+    let overrides_toml = std::fs::read_to_string(recipe_dir.join("overrides.toml")).ok();
+    let patches = read_patch_series(&recipe_dir.join("patches"));
+    let parsed = parse_recipe_minimal(&recipe_toml).ok_or_else(|| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("recipe.toml in {} is unparseable", recipe_dir.display()),
+        )
+    })?;
+    Ok(Json(RecipeDetail {
+        name: RecipeName::from(parsed.name.as_str()),
+        version: parsed.version,
+        release: parsed.release,
+        recipe_toml,
+        sources_toml,
+        overrides_toml,
+        patches,
+    }))
+}
+
+fn registry_by_name<'a>(
+    app: &'a AppState,
+    name: &str,
+) -> Result<&'a RegistryConfig, ApiErr> {
+    app.registries
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::NOT_FOUND,
+                ERR_NOT_FOUND,
+                format!("registry {name}"),
+            )
+        })
+}
+
+fn validate_recipe_name(name: &str) -> Result<(), ApiErr> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            ERR_BAD_REQUEST,
+            format!("invalid recipe name '{name}'"),
+        ));
+    }
+    Ok(())
+}
+
+fn read_required(path: &std::path::Path) -> Result<String, ApiErr> {
+    std::fs::read_to_string(path).map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("read {}: {e}", path.display()),
+        )
+    })
+}
+
+fn read_patch_series(patches_dir: &std::path::Path) -> Vec<String> {
+    let series = patches_dir.join("series");
+    let Ok(content) = std::fs::read_to_string(&series) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct ParsedRecipeMinimal {
+    name: String,
+    version: String,
+    release: u32,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    license_hint: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RecipeFileMinimal {
+    recipe: ParsedRecipeMinimal,
+    #[serde(default)]
+    build_deps: Option<BuildDepsMinimal>,
+}
+
+#[derive(Deserialize, Default)]
+struct BuildDepsMinimal {
+    #[serde(default)]
+    needed: Vec<String>,
+}
+
+fn parse_recipe_minimal(toml_str: &str) -> Option<ParsedRecipeMinimal> {
+    let file: RecipeFileMinimal = toml::from_str(toml_str).ok()?;
+    Some(file.recipe)
+}
+
+fn parse_recipe_with_deps(toml_str: &str) -> Option<(ParsedRecipeMinimal, u32)> {
+    let file: RecipeFileMinimal = toml::from_str(toml_str).ok()?;
+    let deps_count = file
+        .build_deps
+        .as_ref()
+        .map(|d| d.needed.len() as u32)
+        .unwrap_or(0);
+    Some((file.recipe, deps_count))
+}
+
+fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSummary>, ApiErr> {
+    let recipes_dir = local_path.join("recipes");
+    let entries = match std::fs::read_dir(&recipes_dir) {
+        Ok(e) => e,
+        // No recipes dir -> empty list, not an error. The registry
+        // is still "valid" but empty.
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let dir = entry.path();
+        let recipe_toml_path = dir.join("recipe.toml");
+        let Ok(content) = std::fs::read_to_string(&recipe_toml_path) else {
+            continue;
+        };
+        let Some((parsed, build_deps_count)) = parse_recipe_with_deps(&content) else {
+            continue;
+        };
+        let has_patches = dir.join("patches").join("series").is_file();
+        out.push(RecipeSummary {
+            name: RecipeName::from(parsed.name.as_str()),
+            version: parsed.version,
+            release: parsed.release,
+            description: parsed.description,
+            license_hint: parsed.license_hint,
+            build_deps_count,
+            has_patches,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Default, Deserialize)]

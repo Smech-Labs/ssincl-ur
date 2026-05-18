@@ -32,13 +32,13 @@ pub use errors::{
 };
 pub use events::{JobEvent, LogEvent, LogStream};
 pub use paths::{
-    API_V1, audit, job, job_events, job_log, jobs, registries, registry_order, registry_refresh,
-    stage_repo_index, stage_repo_runs,
+    API_V1, audit, job, job_events, job_log, jobs, registries, registry_order, registry_recipe,
+    registry_recipes, registry_refresh, stage_repo_index, stage_repo_runs,
 };
 pub use types::{
-    ArtifactRef, BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeName, RegistryName,
-    RegistryOrder, RegistrySummary, Run, RunId, RunSummary, StageRepoIndex, StageRepoName,
-    Trigger,
+    ArtifactRef, BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeDetail, RecipeName,
+    RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
+    StageRepoIndex, StageRepoName, Trigger,
 };
 
 /// Wire protocol version. Major-bump on removed or renamed fields;

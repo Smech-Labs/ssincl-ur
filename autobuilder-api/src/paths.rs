@@ -1,4 +1,4 @@
-use crate::types::{JobId, RegistryName, StageRepoName};
+use crate::types::{JobId, RecipeName, RegistryName, StageRepoName};
 
 /// API path prefix. All endpoints in v1 live under this.
 pub const API_V1: &str = "/api/v1";
@@ -29,6 +29,18 @@ pub fn registry_order(name: &RegistryName) -> String {
 
 pub fn registry_refresh(name: &RegistryName) -> String {
     format!("{API_V1}/registries/{}/refresh", name.as_str())
+}
+
+pub fn registry_recipes(name: &RegistryName) -> String {
+    format!("{API_V1}/registries/{}/recipes", name.as_str())
+}
+
+pub fn registry_recipe(registry: &RegistryName, recipe: &RecipeName) -> String {
+    format!(
+        "{API_V1}/registries/{}/recipes/{}",
+        registry.as_str(),
+        recipe.as_str()
+    )
 }
 
 pub fn stage_repo_index(name: &StageRepoName) -> String {

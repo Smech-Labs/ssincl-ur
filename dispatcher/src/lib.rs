@@ -70,6 +70,7 @@ pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 // re-exports, not redefinitions.
 pub use autobuilder_api::{
     ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
-    RecipeName, RegistryName, RegistryOrder, RegistrySummary, Role, Run, RunId, RunSummary, Scope,
-    StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims, Trigger,
+    RecipeDetail, RecipeName, RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Role,
+    Run, RunId, RunSummary, Scope, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
+    Trigger,
 };

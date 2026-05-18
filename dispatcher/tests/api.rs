@@ -18,9 +18,10 @@ use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt as _;
 use dispatcher::{
     AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
-    LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RegistryConfig, RegistryName,
-    RegistrySummary, Role, Run, RunId, RunSummary, Scope, SqliteStateStore, StageRepoName,
-    StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
+    LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
+    RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
+    Scope, SqliteStateStore, StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger,
+    routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -339,6 +340,105 @@ async fn list_registries_returns_configured() {
 
 fn autobuilder_api_str_to_stage_repo(s: &str) -> dispatcher::StageRepoName {
     dispatcher::StageRepoName::from(s)
+}
+
+#[tokio::test]
+async fn list_registry_recipes_returns_summaries() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(recipes.len(), 2);
+    let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
+    assert_eq!(m4.version, "1.4.21");
+    assert_eq!(m4.release, 1);
+    assert_eq!(m4.build_deps_count, 0);
+    assert!(!m4.has_patches);
+    let make = recipes.iter().find(|r| r.name == RecipeName::from("make")).unwrap();
+    assert_eq!(make.build_deps_count, 1, "make declares one build_dep");
+}
+
+#[tokio::test]
+async fn list_registry_recipes_without_token_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn list_registry_recipes_unknown_registry_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/nonesuch/recipes")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_registry_recipe_returns_detail() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/m4")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: RecipeDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.name, RecipeName::from("m4"));
+    assert_eq!(detail.version, "1.4.21");
+    assert!(detail.recipe_toml.contains("name = \"m4\""));
+    assert!(detail.sources_toml.contains("https://example.invalid/m4.tar.gz"));
+    assert!(detail.overrides_toml.is_none(), "test fixture has no overrides");
+    assert!(detail.patches.is_empty());
+}
+
+#[tokio::test]
+async fn get_registry_recipe_unknown_recipe_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/nonesuch")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_registry_recipe_rejects_path_traversal() {
+    // Axum's router strips/normalizes some forms, so the test
+    // exercises the validate_recipe_name check via a name that
+    // would slip through normalization: a literal `..` segment
+    // appended as a percent-encoded slash.
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/%2E%2E")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert!(
+        status == StatusCode::BAD_REQUEST || status == StatusCode::NOT_FOUND,
+        "want 400 or 404, got {status:?}"
+    );
 }
 
 #[tokio::test]

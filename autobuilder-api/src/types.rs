@@ -261,6 +261,48 @@ pub struct RegistrySummary {
     pub git_sha: Option<String>,
 }
 
+/// Compact summary of one recipe in a registry. Used by the
+/// `GET /api/v1/registries/{name}/recipes` listing.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecipeSummary {
+    pub name: RecipeName,
+    pub version: String,
+    pub release: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_hint: Option<String>,
+    pub build_deps_count: u32,
+    pub has_patches: bool,
+}
+
+/// Detailed view of one recipe.
+///
+/// Raw TOML contents are passed through verbatim so the consumer
+/// (web UI, CLI, etc.) can render or parse with its own tooling.
+/// Patches are listed by filename only; their contents can be
+/// large and a separate endpoint is reserved for serving them
+/// when that need lands.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecipeDetail {
+    pub name: RecipeName,
+    pub version: String,
+    pub release: u32,
+    /// Verbatim recipe.toml.
+    pub recipe_toml: String,
+    /// Verbatim sources.toml. Empty string if the recipe directory
+    /// does not contain one (rare; some scratch recipes have only
+    /// recipe.toml).
+    pub sources_toml: String,
+    /// Verbatim overrides.toml when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides_toml: Option<String>,
+    /// Patch filenames in series order (the `patches/series` file's
+    /// non-comment lines). Empty when the recipe carries no patches.
+    #[serde(default)]
+    pub patches: Vec<String>,
+}
+
 /// Topologically ordered partition of a registry's recipes.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistryOrder {
