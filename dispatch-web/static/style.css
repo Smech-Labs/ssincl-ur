@@ -155,3 +155,21 @@ pre.log {
 .log-stdout { color: var(--fg); }
 
 .sha { color: var(--fg-mute); }
+
+/* Audit view */
+.audit-controls { margin-bottom: 0.6em; }
+.audit-controls a {
+  font-family: var(--mono);
+  margin-right: 0.6em;
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #fff;
+}
+.audit-controls a.active {
+  border-color: var(--link);
+  color: var(--fg);
+  font-weight: 600;
+}
+table.audit td.action { font-weight: 600; }
+table.audit td.target { word-break: break-all; }

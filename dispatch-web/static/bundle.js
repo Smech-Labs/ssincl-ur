@@ -462,6 +462,89 @@
     );
   }
 
+  // -- View: audit ---------------------------------------------------
+
+  async function viewAudit() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Audit"));
+
+    // Crude limit chooser. The dispatcher caps at 1000.
+    const limitPicker = h("div", { class: "audit-controls" });
+    const limits = [50, 200, 500, 1000];
+    const current = parseInt(
+      (new URLSearchParams(window.location.hash.split("?")[1] || "")).get("limit"),
+      10,
+    ) || 200;
+    for (const n of limits) {
+      const a = h(
+        "a",
+        {
+          href: `#/audit?limit=${n}`,
+          class: n === current ? "active" : "",
+        },
+        `last ${n}`,
+      );
+      limitPicker.appendChild(a);
+      limitPicker.appendChild(document.createTextNode(" "));
+    }
+    root.appendChild(limitPicker);
+
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const entries = await api(`/api/v1/audit?limit=${current}`);
+      clear(slot);
+      slot.appendChild(renderAuditTable(entries));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderAuditTable(entries) {
+    if (!entries || entries.length === 0) {
+      return h("p", { class: "empty" }, "no audit entries");
+    }
+    return h(
+      "table",
+      { class: "audit" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          h("th", null, "subject"),
+          h("th", null, "action"),
+          h("th", null, "target"),
+          h("th", null, "token"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        entries.map((e) =>
+          h(
+            "tr",
+            null,
+            h("td", null, fmtAgo(e.ts)),
+            h("td", null, e.subject || "--"),
+            h("td", { class: "action" }, e.action || "--"),
+            h("td", { class: "target" }, e.target || "--"),
+            h(
+              "td",
+              { class: "sha", title: e.token_claims_hash || "" },
+              (e.token_claims_hash || "--").slice(0, 12),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // -- Router --------------------------------------------------------
 
   async function route() {
@@ -482,6 +565,8 @@
         view = await viewJobDetail(parts[1]);
       } else if (parts[0] === "registries") {
         view = await viewRegistries();
+      } else if (parts[0] === "audit" || parts[0].startsWith("audit?")) {
+        view = await viewAudit();
       } else {
         view = h(
           "section",
@@ -504,6 +589,8 @@
       h("a", { href: "#/" }, "runs"),
       " | ",
       h("a", { href: "#/registries" }, "registries"),
+      " | ",
+      h("a", { href: "#/audit" }, "audit"),
     );
   }
 
