@@ -22,8 +22,15 @@ one binary:
   TypeScript, no framework) that renders the read-only dashboard:
   runs list, run detail with per-layer status grid, job detail with
   live event stream + live log tail, registries list, per-registry
-  recipes list, recipe detail (verbatim TOML), and audit tail. No
-  login, no privileged actions.
+  recipes list, recipe detail (verbatim TOML), audit tail, and
+  catalog (local). No login, no privileged actions.
+- **Local catalog reader.** The `GET /local/catalog` endpoint is
+  served by dispatch-web itself (not proxied): when launched in
+  trivial-startup mode, dispatch-web validates the on-disk catalog
+  under `<data-dir>/catalog/` using the `catalog` crate and
+  projects it into a flat JSON shape. Returns 404 with a JSON
+  reason in explicit-config mode or when catalog/owner-key files
+  are missing.
 
 The web UI does not consume the `autobuilder-api` Rust crate from the
 browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
@@ -41,6 +48,12 @@ crates for runtime behavior).
     (HTTP server + UDS client via `hyper` underneath), `hyper-util`
     for the UDS connector. Same dependency choices as `dispatcher`'s
     server side; matches the established pattern.
+  - `autobuilder-api` for the claim types behind the viewer-token
+    trust bridge, `dispatch-token` for in-process Viewer-token
+    minting, `catalog` + `pkg-sign` for the `GET /local/catalog`
+    endpoint's validate + project flow. These are all read-only
+    types/parsers; dispatch-web grows no business logic of its
+    own.
   - Build-time only: a Node.js + `esbuild` toolchain to compile the
     SPA's TypeScript into a single `.js` bundle. The compiled bundle
     is checked in (under `dispatch-web/static/`) so `cargo build` on
@@ -49,11 +62,14 @@ crates for runtime behavior).
     `dispatch-web/spa/` change.
 - **Depended on by:** browsers. No other urlinux crate.
 
-The relationship to `dispatcher` is one-way and runtime-only: at
-startup `dispatch-web` connects to the daemon's UDS. It does not link
-against `dispatcher`'s lib crate and does not need to be co-deployed
-in any tighter sense than "the daemon is running and its socket is
-reachable."
+The relationship to `dispatcher` remains one-way and runtime-only:
+at startup `dispatch-web` connects to the daemon's UDS. It does not
+link against `dispatcher`'s lib crate and does not need to be
+co-deployed in any tighter sense than "the daemon is running and
+its socket is reachable." Local-only reads (catalog validation,
+viewer-token mint) consume the same on-disk data tree the daemon
+runs from but route through their own crates, not through the
+daemon.
 
 ## Subcomponents
 
@@ -179,18 +195,31 @@ impl Server {
     /// `config.viewer_token_path`.
     pub fn with_token(config: Config, viewer_token: Option<String>) -> Server;
 
+    /// Attach a local catalog root + owner-key path. When both
+    /// are `Some`, `GET /local/catalog` reads, validates, and
+    /// projects the on-disk catalog. When either is `None`, the
+    /// endpoint returns 404 with a JSON reason.
+    pub fn with_local_catalog(self, lc: LocalCatalog) -> Server;
+
     pub async fn run(self) -> Result<(), Error>;
 }
 
-/// Derive a Config + viewer token from a dispatcher data tree.
-/// See "CLI surface" for the layout convention and the token
-/// resolution priority.
+/// Derive a Config + viewer token + (optional) catalog refs from
+/// a dispatcher data tree. See "CLI surface" for the layout
+/// convention and the token resolution priority.
 pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error>;
 
 pub struct ResolvedDataDir {
     pub config:         Config,
     pub viewer_token:   Option<String>,
     pub token_source:   TokenSource,
+    pub catalog_root:   Option<PathBuf>,  // <data-dir>/catalog if it exists
+    pub owner_key_path: Option<PathBuf>,  // <data-dir>/keys/owner[-dev].pub.hex
+}
+
+pub struct LocalCatalog {
+    pub catalog_root:   Option<Arc<PathBuf>>,
+    pub owner_key_path: Option<Arc<PathBuf>>,
 }
 
 pub enum TokenSource {
@@ -268,10 +297,10 @@ opaque byte streams.
 - [ ] `serve` brings up the server, binds the TCP listener, proxies
       to a live dispatcher's UDS.
 - [ ] Static SPA bundle is embedded and served at `/`.
-- [ ] All seven dashboard views (runs / run / job / registries /
-      recipes-list / recipe-detail / audit) render against a live
-      dispatcher and update on SSE events where applicable (job
-      detail is the only live-updating one).
+- [ ] All eight dashboard views (runs / run / job / registries /
+      recipes-list / recipe-detail / audit / catalog) render
+      against a live dispatcher and update on SSE events where
+      applicable (job detail is the only live-updating one).
 - [ ] `check-config` covers every documented config error shape.
 - [ ] Integration test against a stub dispatcher in CI.
 - [ ] Reproducible SPA build (byte-identical bundle for the same
@@ -305,7 +334,7 @@ opaque byte streams.
   `/api/v1/*` to a live dispatcher's UDS and returns the body
   unchanged. SSE forwarding works end-to-end. SPA grows beyond
   the stub.
-- **Implementing -> MVP:** All seven dashboard views render against
+- **Implementing -> MVP:** All eight dashboard views render against
   a live dispatcher, with live SSE updates on job detail.
   Reproducible SPA build in CI. Integration tests against a stub
   dispatcher.
