@@ -1,0 +1,41 @@
+phase = "scaffolding"
+api_stable = false
+spec = "docs/components/autobuilder-rebuild.md"
+progress_pct = 5
+last_updated = "2026-05-18"
+notes = """
+2026-05-18: crate scaffolded. Component spec just landed in commit
+7865cf7; this crate is the MVP implementation.
+
+Design constraints from docs/design/abi-rebuild.md and the
+component spec docs/components/autobuilder-rebuild.md:
+  - Pure metadata: never reads tarballs, never invokes sandbox.
+  - Conservative trigger: soname removal or recipe-declared
+    force_rebuild_consumers. No false negatives.
+  - Symbol-level analysis is a follow-on (autobuilder-abi-symbols
+    spec at docs/components/autobuilder-abi-symbols.md), plugged
+    in via the AbiSymbolsFilter trait shipped from this crate.
+  - Cascade-depth control lives in the dispatcher, not here.
+
+MVP scope (this crate):
+  - diff_abi over a (previous, candidate) Manifest pair, detecting
+    soname-level Provides changes.
+  - ReverseDepIndex trait + affected_consumers walking it.
+  - rebuild_jobs emitting deterministic, sorted RebuildJob lists
+    with cause/triggered_by/depth fields.
+  - AbiSymbolsFilter trait + a NoopFilter default impl.
+  - propagate() top-level entry composing the above.
+
+Deliberately NOT in MVP:
+  - The [abi].force_rebuild_consumers recipe field. The flag is
+    accepted as a bool argument at the API boundary; wiring it
+    through autobuilder-deps's RecipeToml is a separate
+    cross-lane commit on that crate.
+  - The autobuilder-abi-symbols filter implementation.
+  - Cascade-cycle detection (dispatcher's job).
+  - Promotion gating (signing-farm-controller's job).
+"""
+
+[blockers]
+internal = []
+external = []

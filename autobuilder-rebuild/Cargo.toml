@@ -1,0 +1,18 @@
+[package]
+name = "autobuilder-rebuild"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "ABI-rebuild propagation: detect soname-level ABI breaks in newly-built packages and enumerate the downstream rebuild jobs that must follow. Pure metadata; never invokes the build pipeline."
+
+[lib]
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
