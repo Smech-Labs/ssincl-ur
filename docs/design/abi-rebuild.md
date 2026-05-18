@@ -1,0 +1,197 @@
+# ABI rebuild propagation
+
+When a library bumps its ABI, every consumer linked against the old
+ABI must be rebuilt before the new library can be safely published to
+end users. This is the propagation problem: detect the ABI break,
+enumerate the affected consumers, and dispatch the rebuilds.
+
+This document specifies the policy. The component that implements it
+is [`autobuilder-rebuild`](../components/autobuilder-rebuild.md).
+
+## Scenario
+
+1. Package A links to `libB.so.1` (recorded as
+   `Requires[soname] = libB.so.1` in A's manifest).
+2. libB bumps to a new upstream version. `pkg-build` produces a new
+   libB package whose `Provides[soname] = libB.so.2`.
+3. The new libB lands in the stage repo (or a release channel).
+4. A's installed copy still links `libB.so.1`. Without a rebuild of
+   A, either:
+   - the new libB ships with a versioned-symlink hack to keep the
+     old soname alive (lifetime grows unboundedly), or
+   - A breaks at load time the moment the old libB is gc'd.
+
+Either outcome is unacceptable. A must be rebuilt against the new
+libB before the new libB can be promoted.
+
+## Policy
+
+After every successful build that lands in a stage repo:
+
+1. The autobuilder diffs the new package's `Provides[soname]` set
+   against the previous build's `Provides[soname]` set for the same
+   package name.
+2. A soname `s` is **ABI-broken** if any of the following hold:
+   - `s` was in the old set and is not in the new set
+     (soname removal).
+   - `s` had a major-version-bumped sibling in the new set
+     (e.g. `libB.so.1` -> `libB.so.2`); the old major is gone.
+   - The recipe carries `force_rebuild_consumers = true` for this
+     build (operator-declared ABI break that doesn't surface as a
+     soname change -- see "non-soname ABI breaks" below).
+3. For each ABI-broken soname `s`, the autobuilder walks the stage
+   repo's reverse-dep index and enumerates every package whose
+   `Requires[soname]` referenced `s`.
+4. For each affected package, the autobuilder looks up the recipe
+   that produced it and emits a `recipe-rebuild` job with:
+   - `cause = "abi-rebuild-of: <libB recipe name>@<new version>"`
+   - `triggered_by = <the job id of the libB build>`
+5. Rebuild jobs are dispatched the same way operator-initiated
+   builds are. They flow through `autobuilder-deps` for ordering
+   (consumers of multiple updated libraries must wait for all of
+   them), then through `autobuilder-core` for the actual build.
+
+## What counts as an "ABI break"
+
+The MVP triggers only on the cases above (soname removal, soname
+major bump, recipe-declared force-rebuild). This is the conservative
+fallback: it over-rebuilds but never under-rebuilds.
+
+**Symbol-level analysis is a planned follow-on, not an indefinite
+deferral.** A separate component
+(`autobuilder-abi-symbols`, sized ~M) plugs in between the
+conservative trigger and the rebuild queue as a precision filter.
+Its job is to *lower* the rebuild count, not raise it:
+
+- **Soname major-bumped but ABI actually compatible.** Upstream
+  bumped a soname for marketing or convention reasons, but no
+  symbols were removed and no signatures changed. Symbol diff
+  recognises this and skips the consumer rebuilds entirely.
+- **`force_rebuild_consumers = true` blast radius.** The blunt knob
+  enumerates every consumer of every soname the package exposes.
+  Symbol analysis on the *consumer* side prunes that set to only
+  the consumers that actually reference a changed symbol. For a
+  C++ STL flip, that's still most of them; for an ICU rebuild that
+  only changed obscure collation tables, it can be a small minority.
+- **Soname removal that's actually a rename + compat symbol set.**
+  Old soname gone, new soname provides a strict superset of the old
+  exported symbols. Some libraries do this on major bumps; symbol
+  diff catches it and downgrades the trigger to "no rebuild needed."
+
+Why a follow-on rather than MVP-included:
+
+- The conservative trigger is correct (no false negatives), so
+  shipping it first gets propagation working end-to-end while the
+  precision filter is built.
+- Symbol analysis is a meaningful trust surface
+  (abidiff / libabigail, or an in-tree Rust ELF reader) and worth
+  its own design pass.
+- C++ vtable layout, Rust crate metadata, kernel kABI, and Python C
+  ABI each need their own per-language analyzer. Shipping the C
+  case first and adding languages incrementally is a cleaner roll-
+  out than trying to ship all of them at once.
+
+The `autobuilder-rebuild` component is designed so the filter slots
+in without restructuring: the rebuild-job list passes through an
+optional `AbiSymbolsFilter` before dispatch.
+
+## Non-soname ABI breaks
+
+Some ABI breaks don't change a soname:
+
+- C++ STL ABI changes (gcc-libcxx flip, libstdc++ dual ABI).
+- Rust crate metadata changes (no soname concept at all; crates link
+  by exact hash, but the recipe-level rebuild problem is identical).
+- Kernel modules (kABI -- separate problem; out of scope here).
+- Header-only library bumps (binary size unchanged, but inlined
+  contents differ).
+
+For these, the recipe carries:
+
+```toml
+[abi]
+force_rebuild_consumers = true
+reason = "C++ STL ABI flip, see upstream NEWS for 14.0.0"
+```
+
+The autobuilder treats this as if every soname in
+`Provides[soname]` were ABI-broken, and enumerates all consumers.
+`reason` is recorded in the rebuild job's `cause` field for audit.
+
+This knob is intentionally noisy: when set, every downstream package
+gets rebuilt. That's the correct behaviour for these breaks. The
+cost of false positives is wasted CPU; the cost of false negatives is
+shipped breakage.
+
+## Cascading
+
+A propagated rebuild may itself ship an ABI break (rare but real --
+e.g. rebuilding A against libB also caused A's own soname to bump
+because A re-exported libB types). The propagation algorithm is
+identical for the cascaded round:
+
+- Each rebuild job records `cause` and `triggered_by`, so the
+  ancestry of any rebuild is fully traceable.
+- The dispatcher caps cascade depth at a configurable limit
+  (default 8). ClearLinux observed legitimate cascade depths up to
+  5 in production (toolchain rebuilds, ICU bumps); 8 gives headroom
+  without making runaway cycles invisible. Hitting the cap is a
+  hard error surfaced to operators, not a silent termination. Farm
+  CPU is cheap relative to a decade ago, so erring on the side of
+  "let the cascade finish" rather than "cut it short" is the right
+  default.
+- Rebuild jobs are idempotent on (recipe, input-closure-hash): if
+  two cascading triggers would queue the same rebuild, only one
+  runs.
+
+## Promotion gate
+
+A new library version is **not promoted** out of the stage repo
+until all its propagated consumer rebuilds have either succeeded or
+been explicitly marked "compatible-without-rebuild" by an operator.
+This is the load-bearing invariant: end users never see a stage
+where libB is updated but A still links the old libB.
+
+The gate is enforced by the `signing-farm-controller` (or whichever
+component owns the promotion step). It reads the cascade graph from
+the rebuild job records and refuses to sign a promotion that would
+leave a known consumer un-rebuilt.
+
+## Audit trail
+
+Every propagated rebuild is visible end-to-end:
+
+- `dispatch-web`'s activity feed surfaces rebuild jobs with the
+  `cause = "abi-rebuild-of: ..."` field as a distinguishing chip.
+- The dispatcher's audit log records the trigger relationship
+  (`triggered_by` -> parent job id), so a future "why did A get
+  rebuilt?" query has a definite answer.
+- `manifest-diff-ui` already flags soname changes on the libB diff;
+  the rebuild propagation is the *action* taken in response, not a
+  separate notification surface.
+
+## What this is not
+
+- **Not** a build-from-source-on-update package manager. End users
+  install pre-built binaries; the rebuild happens in the build farm
+  before promotion.
+- **Not** a substitute for proper soname discipline in libraries.
+  Libraries that bump their soname every release thrash the rebuild
+  queue and waste farm CPU. That's a recipe-review problem, not an
+  autobuilder problem.
+- **Not** a way to keep two ABI versions of a library shipped
+  simultaneously. urlinux's policy is "one ABI per channel"; the
+  rebuild is how that's maintained. Multi-ABI shipping (the
+  "compat libs" pattern) is deliberately out of scope.
+
+## Out of scope (for now)
+
+- Symbol-level ABI diffing in this component's MVP -- but explicitly
+  *not* deferred indefinitely. `autobuilder-abi-symbols` is the
+  planned follow-on precision filter; see "What counts as an ABI
+  break" above.
+- Cross-channel propagation (stable channel never auto-rebuilds
+  because a stage repo bumped; promotions cross channels under
+  separate human review).
+- Inter-distro propagation (urlinux doesn't import binary packages
+  from other distros).
