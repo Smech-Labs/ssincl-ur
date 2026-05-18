@@ -198,6 +198,22 @@ table.recipes td.desc {
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
 .catalog-detail td.url { word-break: break-all; }
 
+/* Trust view */
+.trust-detail .frame-note {
+  color: var(--fg-mute);
+  font-style: italic;
+  margin: 0 0 0.6em;
+}
+.trust-detail table { margin-bottom: 0.8em; }
+table.trust-roles td.keyids {
+  font-family: var(--mono);
+  color: var(--fg-mute);
+  max-width: 40em;
+  word-break: break-all;
+}
+table.trust-roles tr.expired td { background: #fff5f5; color: var(--fail); }
+table.trust-roles tr.expiring-soon td { background: #fffaf0; color: var(--running); }
+
 /* Packages view */
 .packages-detail .frame-note {
   color: var(--fg-mute);

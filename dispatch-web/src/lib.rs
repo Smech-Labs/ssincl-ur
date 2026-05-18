@@ -17,6 +17,7 @@ mod mint;
 mod packages;
 mod proxy;
 mod server;
+mod trust;
 
 pub use catalog::{CatalogView, LocalCatalog};
 pub use config::{Config, load_config};
@@ -26,3 +27,4 @@ pub use error::Error;
 pub use mint::mint_viewer_token;
 pub use packages::{LocalPackages, PackagesView};
 pub use server::Server;
+pub use trust::{LocalTrust, TrustView};

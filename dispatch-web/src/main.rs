@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, Server, TokenSource,
-    load_config, resolve_data_dir,
+    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, LocalTrust, Server,
+    TokenSource, load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -214,8 +214,12 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         Some(root) => Some(root.join("metadata")),
         None => resolved.stage_repo_metadata_dir,
     };
+    let metadata_arc = stage_metadata_dir.map(Arc::new);
     let local_packages = LocalPackages {
-        metadata_dir: stage_metadata_dir.map(Arc::new),
+        metadata_dir: metadata_arc.clone(),
+    };
+    let local_trust = LocalTrust {
+        metadata_dir: metadata_arc,
     };
     match local_packages.metadata_dir.as_deref() {
         Some(p) => {
@@ -230,7 +234,8 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let server = Server::with_token(config, resolved.viewer_token)
         .with_local_catalog(local_catalog)
         .with_local_designer(local_designer)
-        .with_local_packages(local_packages);
+        .with_local_packages(local_packages)
+        .with_local_trust(local_trust);
     server.run()?;
     Ok(())
 }

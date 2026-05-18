@@ -1,51 +1,60 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 93
+progress_pct = 94
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (tenth turn): packages view.
+2026-05-18 (eleventh turn): trust view.
 
-Tenth SPA surface: /#packages (list) and /#packages/<name>
-(per-package detail). Backed by a new /local/packages
-endpoint that reads the stage repo's TUF metadata under
-<data-dir>/repo/stage-dev/metadata/ (overridable via
---stage-repo). The parser anchors on the pkg-meta leaf and
-groups by package -> subpackage -> versions; subpackages
-with extra path components (e.g. lang/<locale>) join the
-middle segments into a multi-segment subpackage atom.
+Eleventh SPA surface: /#trust. Backed by a new /local/trust
+endpoint that reads the rest of the TUF metadata next to the
+stage repo's targets.json (root + snapshot + timestamp), and
+projects versions / expiry / role threshold + keyids / the key
+set into a flat wire shape.
 
-No signature verification: the catalog view already
-validates the trust root, and a standalone TUF verify pass
-belongs in a future "trust" view alongside root.json /
-snapshot.json. Non-pkgs/* targets are silently skipped and
-counted in the wire shape.
+Root discovery: consistent_snapshot = true publishes root as
+<N>.root.json (one file per root rotation); the reader picks
+the highest <N> and surfaces that one. Older versions are not
+enumerated. Plain root.json is a fallback for non-consistent
+trees.
 
-Against the dev tree: 2 packages (hello, m4), 29 subpackages
-(28 of those are m4 locale slices under lang/<locale>), 29
-total versions.
+The endpoint reuses the same metadata dir as /local/packages
+(LocalPackages and LocalTrust both consume the same Arc<PathBuf>
+threaded from main.rs), so no new CLI flag was needed --
+--stage-repo PATH already overrides the conventional location.
+
+No signature verification. The view is operator-facing
+introspection: surface expiring metadata before a downstream
+verifier notices, surface key rotation, surface threshold
+changes. A standalone TUF verify pass remains in scope for a
+future hardening surface.
+
+SPA: summary table with role / file / version / expires /
+"in N days" computed client-side from the ISO timestamp, plus
+expired / expiring-soon row tinting (red / orange). Then the
+root keyset (with keyid prefixes) and the snapshot.meta /
+timestamp.meta entries.
 
 Tests added:
-- dispatch-web: 7 new packages unit tests + smoke marker
-  for viewPackages/viewPackageDetail + 404-when-absent.
-  Total: 30 lib + 17 smoke + 8 proxy.
+- dispatch-web: 5 new trust unit tests (root discovery, full
+  projection, missing snapshot, malformed root) + smoke marker
+  for viewTrust + 404-when-absent. Total: 35 lib + 18 smoke +
+  8 proxy.
 
 Spec catch-up: docs/components/dispatch-web.md updated for
-ten views, --stage-repo flag, new data-tree entry, new
-Server::with_local_packages builder, new LocalPackages
-struct, new ResolvedDataDir.stage_repo_metadata_dir field.
+eleven views, new /local/trust endpoint description, new
+Server::with_local_trust builder, new LocalTrust struct.
 
 Remaining MVP gaps:
   - reproducible-build CI;
   - workspace coverage gate;
-  - patch file contents (deferred until a real use case
-    materialises for browsing them);
+  - patch file contents (deferred);
   - run-detail layer-grid live SSE updates;
-  - cross-link "this package was produced by run/job X"
-    needs a dispatcher-side index that does not exist yet;
-  - per-version pkg-meta fetch (license, summary) -- one
-    extra read per row, deferred for now.
+  - cross-link "this package was produced by run/job X";
+  - per-version pkg-meta fetch (license, summary, deps);
+  - TUF signature verification (operator-facing introspection
+    is what /local/trust gives today, not a verified chain).
 """
 
 [blockers]

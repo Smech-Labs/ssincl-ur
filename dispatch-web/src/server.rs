@@ -18,6 +18,7 @@ use crate::designer::{LocalDesigner, load_view as load_designer_view};
 use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
+use crate::trust::{LocalTrust, load_view as load_trust_view};
 
 pub struct Server {
     config: Config,
@@ -25,6 +26,7 @@ pub struct Server {
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_trust: LocalTrust,
 }
 
 impl Server {
@@ -39,6 +41,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_trust: LocalTrust::default(),
         })
     }
 
@@ -52,6 +55,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_trust: LocalTrust::default(),
         }
     }
 
@@ -76,6 +80,15 @@ impl Server {
     /// grouped wire shape. When `None`, the endpoint returns 404.
     pub fn with_local_packages(mut self, lp: LocalPackages) -> Self {
         self.local_packages = lp;
+        self
+    }
+
+    /// Attach a local TUF metadata dir. When `Some`,
+    /// `GET /local/trust` reads root + snapshot + timestamp +
+    /// targets and projects expiry / version / role / key info.
+    /// When `None`, the endpoint returns 404.
+    pub fn with_local_trust(mut self, lt: LocalTrust) -> Self {
+        self.local_trust = lt;
         self
     }
 
@@ -105,6 +118,7 @@ impl Server {
             self.local_catalog,
             self.local_designer,
             self.local_packages,
+            self.local_trust,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -141,6 +155,7 @@ fn router(
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_trust: LocalTrust,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -154,6 +169,9 @@ fn router(
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
         .with_state(local_packages);
+    let local_tst = Router::new()
+        .route("/local/trust", get(serve_local_trust))
+        .with_state(local_trust);
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -162,6 +180,7 @@ fn router(
         .merge(local_cat)
         .merge(local_des)
         .merge(local_pkg)
+        .merge(local_tst)
         .fallback(get(not_found))
 }
 
@@ -204,6 +223,20 @@ async fn serve_local_packages(State(lp): State<LocalPackages>) -> Response {
     match load_packages_view(metadata_dir) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
+    }
+}
+
+async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
+    let Some(metadata_dir) = lt.metadata_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local trust not configured",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no TUF metadata at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
+        );
+    };
+    match load_trust_view(metadata_dir) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
     }
 }
 

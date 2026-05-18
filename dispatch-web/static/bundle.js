@@ -1549,6 +1549,269 @@
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
   }
 
+  // -- View: trust (local TUF metadata read) -------------------------
+
+  async function viewTrust() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Trust"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/trust", {
+        headers: { Accept: "application/json" },
+      });
+      if (r.status === 404) {
+        const detail = await r.json().catch(() => ({ reason: "not configured" }));
+        clear(slot);
+        slot.appendChild(
+          h("p", { class: "empty" }, `no local trust: ${detail.reason || "not configured"}`),
+        );
+        return root;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h("div", { class: "err" }, `trust read failed: ${body && body.reason ? body.reason : r.statusText}`),
+        );
+        return root;
+      }
+      const t = await r.json();
+      clear(slot);
+      slot.appendChild(renderTrust(t));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderTrust(t) {
+    const wrap = h("div", { class: "trust-detail" });
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "frame-note" },
+        "TUF metadata as found on disk. Versions + expiry + roles + ",
+        "keys, projected directly. No signature verification: a ",
+        "downstream verifier is the source of truth, this view ",
+        "is here so an operator notices expiring metadata first.",
+      ),
+    );
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h("tbody", null, metaRow("metadata", t.metadata_dir)),
+      ),
+    );
+
+    wrap.appendChild(h("h2", null, "summary"));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "trust-roles" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "role"),
+            h("th", null, "file"),
+            h("th", null, "version"),
+            h("th", null, "expires"),
+            h("th", null, "in"),
+            h("th", null, "sigs"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          [
+            rowForRole("root", t.root.filename, t.root.version, t.root.expires, t.root.signature_count),
+            rowForRole("snapshot", t.snapshot.filename, t.snapshot.version, t.snapshot.expires, t.snapshot.signature_count),
+            rowForRole("targets", t.targets.filename, t.targets.version, t.targets.expires, t.targets.signature_count),
+            rowForRole("timestamp", t.timestamp.filename, t.timestamp.version, t.timestamp.expires, t.timestamp.signature_count),
+          ],
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h2", null, "root"));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("spec_version", t.root.spec_version || "--"),
+          metaRow("consistent_snapshot", t.root.consistent_snapshot ? "yes" : "no"),
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h3", null, "roles"));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "trust-roles" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "name"),
+            h("th", null, "threshold"),
+            h("th", null, "keyids"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          t.root.roles.map((r) =>
+            h(
+              "tr",
+              null,
+              h("td", null, r.name),
+              h("td", null, String(r.threshold)),
+              h("td", { class: "keyids" }, (r.keyids || []).map((k) => k.slice(0, 12)).join(", ")),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h3", null, `keys (${t.root.keys.length})`));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "trust-roles" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "keyid"),
+            h("th", null, "type"),
+            h("th", null, "scheme"),
+            h("th", null, "public"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          t.root.keys.map((k) =>
+            h(
+              "tr",
+              null,
+              h("td", { class: "sha", title: k.keyid }, k.keyid.slice(0, 12)),
+              h("td", null, k.keytype),
+              h("td", null, k.scheme),
+              h("td", { class: "sha" }, k.public_prefix),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (t.snapshot.meta.length) {
+      wrap.appendChild(h("h2", null, "snapshot.meta"));
+      wrap.appendChild(renderMetaTable(t.snapshot.meta));
+    }
+    if (t.timestamp.meta.length) {
+      wrap.appendChild(h("h2", null, "timestamp.meta"));
+      wrap.appendChild(renderMetaTable(t.timestamp.meta));
+    }
+    if (typeof t.targets.target_count === "number") {
+      wrap.appendChild(h("h2", null, "targets"));
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "meta" },
+          h("tbody", null, metaRow("count", String(t.targets.target_count))),
+        ),
+      );
+    }
+
+    return wrap;
+  }
+
+  function renderMetaTable(meta) {
+    return h(
+      "table",
+      { class: "trust-roles" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "name"),
+          h("th", null, "version"),
+          h("th", null, "length"),
+          h("th", null, "sha256"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        meta.map((m) =>
+          h(
+            "tr",
+            null,
+            h("td", null, m.name),
+            h("td", null, String(m.version)),
+            h("td", null, m.length != null ? String(m.length) : "--"),
+            h(
+              "td",
+              { class: "sha", title: m.sha256 || "" },
+              (m.sha256 || "--").slice(0, 12),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function rowForRole(name, filename, version, expires, sigs) {
+    return h(
+      "tr",
+      { class: rowExpiryClass(expires) },
+      h("td", null, name),
+      h("td", null, filename),
+      h("td", null, String(version)),
+      h("td", null, expires || "--"),
+      h("td", null, fmtExpiryDelta(expires)),
+      h("td", null, String(sigs)),
+    );
+  }
+
+  function fmtExpiryDelta(iso) {
+    if (!iso) return "--";
+    const t = Date.parse(iso);
+    if (Number.isNaN(t)) return "--";
+    const days = Math.round((t - Date.now()) / (1000 * 60 * 60 * 24));
+    if (days < 0) return `EXPIRED (${-days}d ago)`;
+    if (days === 0) return "today";
+    if (days === 1) return "1 day";
+    return `${days} days`;
+  }
+
+  function rowExpiryClass(iso) {
+    if (!iso) return null;
+    const t = Date.parse(iso);
+    if (Number.isNaN(t)) return null;
+    const days = (t - Date.now()) / (1000 * 60 * 60 * 24);
+    if (days < 0) return "expired";
+    if (days < 30) return "expiring-soon";
+    return null;
+  }
+
   // -- Router --------------------------------------------------------
 
   async function route() {
@@ -1591,6 +1854,8 @@
       } else if (parts[0] === "packages") {
         if (parts.length === 1) view = await viewPackages();
         else view = await viewPackageDetail(decodeURIComponent(parts[1]));
+      } else if (parts[0] === "trust") {
+        view = await viewTrust();
       } else {
         view = h(
           "section",
@@ -1615,6 +1880,8 @@
       h("a", { href: "#/registries" }, "registries"),
       " | ",
       h("a", { href: "#/packages" }, "packages"),
+      " | ",
+      h("a", { href: "#/trust" }, "trust"),
       " | ",
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",
