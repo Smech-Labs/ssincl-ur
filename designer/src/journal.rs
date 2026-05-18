@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -36,6 +36,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_suggestion_version.sql")),
     (4, include_str!("../migrations/0004_closure_note.sql")),
     (5, include_str!("../migrations/0005_rule_retirement.sql")),
+    (6, include_str!("../migrations/0006_rule_budget_class.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -638,6 +639,24 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// Count attempts on `target_id` that recorded the given
+    /// `budget_class`. Used by the runner's per-class budget gate:
+    /// once the count >= `ExploreBudget::cap_for(class)`, further
+    /// attempts in that class trigger a BudgetExhausted block.
+    pub fn count_attempts_for_target_in_class(
+        &self,
+        target_id: &TargetId,
+        budget_class: &str,
+    ) -> Result<i64, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM attempts \
+             WHERE target_id = ?1 AND budget_class = ?2",
+            params![target_id, budget_class],
+            |row| row.get(0),
+        )?;
+        Ok(n)
+    }
+
     pub fn list_attempts_for_target(&self, target_id: &TargetId) -> Result<Vec<Attempt>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
@@ -682,13 +701,23 @@ impl Journal {
     // ---- knowledge_rules ----
 
     pub fn insert_rule(&self, new: &NewKnowledgeRule) -> Result<RuleId, Error> {
+        let budget_class = new.budget_class.as_deref().unwrap_or("default");
+        if !crate::config::is_known_budget_class(budget_class) {
+            return Err(Error::ConfigInvalid {
+                field: "rule.budget_class",
+                reason: format!(
+                    "{budget_class:?} is not one of {:?}",
+                    crate::config::BUDGET_CLASSES
+                ),
+            });
+        }
         let id = RuleId::new();
         let now = now_rfc3339();
         self.conn.execute(
             "INSERT INTO knowledge_rules \
-                (id, slug, state, description, condition, mutation, \
+                (id, slug, state, description, condition, mutation, budget_class, \
                  successes, failures, derived_from_block_id, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9)",
             params![
                 &id,
                 &new.slug,
@@ -696,6 +725,7 @@ impl Journal {
                 &new.description,
                 &new.condition,
                 &new.mutation,
+                budget_class,
                 new.derived_from_block_id.as_ref(),
                 &now,
             ],
@@ -707,8 +737,9 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, slug, state, description, condition, mutation, \
-                        successes, failures, derived_from_block_id, created_at, \
-                        promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+                        budget_class, successes, failures, derived_from_block_id, \
+                        created_at, promoted_at, promoted_by, retired_at, retired_by, \
+                        retire_reason \
                  FROM knowledge_rules WHERE id = ?1",
                 params![id],
                 row_to_rule,
@@ -721,8 +752,9 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, slug, state, description, condition, mutation, \
-                        successes, failures, derived_from_block_id, created_at, \
-                        promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+                        budget_class, successes, failures, derived_from_block_id, \
+                        created_at, promoted_at, promoted_by, retired_at, retired_by, \
+                        retire_reason \
                  FROM knowledge_rules WHERE slug = ?1",
                 params![slug],
                 row_to_rule,
@@ -734,8 +766,9 @@ impl Journal {
     pub fn list_rules_by_state(&self, state: RuleState) -> Result<Vec<KnowledgeRule>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, slug, state, description, condition, mutation, \
-                    successes, failures, derived_from_block_id, created_at, \
-                    promoted_at, promoted_by, retired_at, retired_by, retire_reason \
+                    budget_class, successes, failures, derived_from_block_id, \
+                    created_at, promoted_at, promoted_by, retired_at, retired_by, \
+                    retire_reason \
              FROM knowledge_rules WHERE state = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -1230,15 +1263,16 @@ fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeRule> {
         description: row.get(3)?,
         condition: row.get(4)?,
         mutation: row.get(5)?,
-        successes: row.get(6)?,
-        failures: row.get(7)?,
-        derived_from_block_id: row.get(8)?,
-        created_at: row.get(9)?,
-        promoted_at: row.get(10)?,
-        promoted_by: row.get(11)?,
-        retired_at: row.get(12)?,
-        retired_by: row.get(13)?,
-        retire_reason: row.get(14)?,
+        budget_class: row.get(6)?,
+        successes: row.get(7)?,
+        failures: row.get(8)?,
+        derived_from_block_id: row.get(9)?,
+        created_at: row.get(10)?,
+        promoted_at: row.get(11)?,
+        promoted_by: row.get(12)?,
+        retired_at: row.get(13)?,
+        retired_by: row.get(14)?,
+        retire_reason: row.get(15)?,
     })
 }
 
@@ -1877,12 +1911,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_five() {
+    fn schema_version_is_six() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(5));
+        assert_eq!(j.schema_version().unwrap(), Some(6));
     }
 
     #[test]

@@ -71,6 +71,34 @@ impl Default for ExploreBudget {
     }
 }
 
+/// All budget class strings recognized by [`ExploreBudget::cap_for`].
+/// The journal stores knowledge_rules.budget_class as TEXT; this
+/// allowlist gates inserts so we can't accumulate typos that would
+/// silently fall back to `default`.
+pub const BUDGET_CLASSES: &[&str] =
+    &["default", "known_pattern", "known_pattern_2x", "expensive_build"];
+
+impl ExploreBudget {
+    /// Look up the per-class cap by string name. Unknown classes
+    /// fall back to `default` -- this is a safety net for journals
+    /// that survived a schema-rule-validation regression, not the
+    /// happy path; callers should validate at write time via
+    /// [`is_known_budget_class`].
+    pub fn cap_for(&self, class: &str) -> u32 {
+        match class {
+            "known_pattern" => self.known_pattern,
+            "known_pattern_2x" => self.known_pattern_2x,
+            "expensive_build" => self.expensive_build,
+            _ => self.default,
+        }
+    }
+}
+
+/// True if `class` is one of the four recognized budget classes.
+pub fn is_known_budget_class(class: &str) -> bool {
+    BUDGET_CLASSES.contains(&class)
+}
+
 impl Config {
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.

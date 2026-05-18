@@ -1,70 +1,87 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
-progress_pct = 98
-last_updated = "2026-05-17"
+progress_pct = 99
+last_updated = "2026-05-18"
 notes = """
-2026-05-17: outcome refinement + dispatcher-watch for replays.
+2026-05-18: per-rule budget classes wired end-to-end.
 
-Outcome refinement (slice 16):
-  After each attempt_finish, the runner looks back for the
-  target's most-recent rule_application with outcome='neutral'
-  and refines it based on this attempt's verdict:
-    Pass            -> outcome='helped';  rule.successes += 1
-    any failure     -> outcome='harmful'; rule.failures  += 1
-  The journal helper refine_rule_application updates the row
-  and bumps the rule counter atomically; re-refining an already-
-  refined row is a no-op so duplicate calls are safe.
+Migration 0006 adds knowledge_rules.budget_class TEXT NOT NULL
+DEFAULT 'default'. The four valid classes are the same set the
+ExploreBudget config already had:
 
-  Knowledge rule counters are now non-zero in production:
-  curated rules accumulate evidence over time, which is the
-  ground truth a future "retire underperforming rules" pass
-  needs.
+  default            cap = 20  (operator-provided / no rule applied)
+  known_pattern      cap = 3   (the rule says \"I know this fix\")
+  known_pattern_2x   cap = 6   (slightly less-known patterns)
+  expensive_build    cap = 10  (long builds; few tries each)
 
-Dispatcher-watch (slice 17):
-  Runner::poll_replay_verdicts walks every attempt with run_id
-  set + finished_at null, asks the dispatcher for the current
-  job state, and -- on a terminal state -- writes the verdict
-  via attempt_finish and re-runs the same refinement hook.
-  Called at the top of every run_once before pick_next_target
-  so a replay completed between two runner iterations gets
-  observed promptly.
+Validation is at INSERT time: insert_rule (and therefore
+block_resolve(propose_rule)) rejects anything outside that set
+with a typed tool error so typos can't slip through. Schema
+version 5 -> 6.
 
-  Failures during the poll (dispatcher unreachable, missing
-  jobs, malformed run_ids) are silently skipped per-row so a
-  single bad attempt can't poison the entire pass.
+ExploreBudget gains:
+  cap_for(class)        -- class string -> u32 cap
+  is_known_budget_class -- bool helper used by validation
+  BUDGET_CLASSES        -- public allowlist constant
 
-  attempt_replay's fire-and-forget contract is unchanged
-  externally -- the MCP tool still doesn't wait for the build.
-  Internally, designer now eventually observes the replay's
-  verdict in the journal, which means:
-    - operator queries via target_inspect / attempt_inspect
-      see the replay's verdict + error_excerpt
-    - rule counters refine across replays too (a replay that
-      fixes a Failed attempt will mark the previous rule's
-      outcome=helped on the next poll)
+Runner integration:
+  At attempt-insert time, derive_next_budget_class looks back
+  for the most-recent neutral rule_application on the target.
+  If one exists, inherit that rule's budget_class AND set the
+  attempt's rule_id (closing the previously-empty rule_id
+  column on rule-driven attempts). Otherwise -> 'default'.
 
-221 designer tests; 2174 workspace-wide. (+6: 3 refinement
-end-to-end tests across helped/harmful/no-rule paths, 3 poll
-tests across terminal/non-terminal/empty pending sets.)
+  At fail-check time, count_attempts_for_target_in_class
+  measures the per-class history against
+  ExploreBudget::cap_for(class). >= cap -> BudgetExhausted
+  block with a summary that names the class
+  ('exhausted \"known_pattern\" budget (3/3) on m4'). Operator
+  sees the class-specific dead-end rather than a generic
+  budget number that obscures which kind of strategy is
+  saturated.
+
+MCP layer:
+  block_resolve(propose_rule, ...) accepts optional
+  rule_budget_class. Schema enum locks the valid values down
+  for clients that read the schema.
+  rule_json output now exposes budget_class so rule_list /
+  rule_inspect surface it.
+
+225 designer tests; 2182 workspace-wide. (+4: cap_for matrix,
+insert rejection on unknown class, full known_pattern cap
+loop, rule_id + budget_class inheritance across iterations.)
+
+Smoke (end-to-end via real stdio): block_resolve(propose_rule,
+rule_budget_class='known_pattern') created a rule visible via
+rule_list with budget_class='known_pattern'. Submitting
+rule_budget_class='unknown_class' returned the validation
+tool error 'is not one of [default, known_pattern,
+known_pattern_2x, expensive_build]' with the rule not inserted.
+
+Loop semantics now matches the doc's design intent:
+  - default (20 attempts) for operator-provided recipes that
+    haven't matched a known pattern yet.
+  - known_pattern (3) cuts off cheap-fix rules quickly when
+    they're not actually helping.
+  - known_pattern_2x (6) for rules that are more general /
+    less confident.
+  - expensive_build (10) when the inner build is slow enough
+    that we want to be patient before declaring the rule
+    harmful.
 
 What's NOT in this slice:
-  - Per-rule budget classes per the doc's explore_budget
-    matrix (known_pattern=3 etc). Today the runner uses a
-    single explore_budget.default for all classes.
-  - Rule-application audit fields: today we don't record WHICH
-    attempt's verdict was the refinement signal. A target's
-    history is recoverable via the attempt ladder, but adding
-    an explicit refined_by_attempt_id column would simplify
-    the future "retire underperforming rules" analytics.
-  - Bound on the poll's per-iteration cost. If many replays
-    pile up, the poll iterates all of them every run_once.
-    Re-evaluate if/when this becomes a problem in practice.
+  - per-target override of explore_budget (e.g., kernel +
+    other genuinely-expensive targets currently use the global
+    cap matrix).
+  - automatic rule retirement when failures > N * successes.
+    The counters are now correctly populated; the retirement
+    pass is a separate slice.
+  - throttled poll_replay_verdicts under high replay load.
 
-Designer's MCP + runner surfaces are now feature-complete vs
-the doc's V1 acceptance criteria. The next slices are
-optimization (budget classes, poll throttle) or pivoting to
-another component.
+Designer V1 is now within rounding distance of feature-
+complete. Next slices either tighten this (retirement
+analytics) or pivot to another component.
 """
 
 [blockers]

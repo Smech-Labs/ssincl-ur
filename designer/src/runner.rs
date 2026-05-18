@@ -260,6 +260,11 @@ impl Runner {
         self.journal
             .advance_target_state(&target.id, TargetState::Building)?;
         self.journal.bump_attempts_used(&target.id)?;
+        // Inherit budget_class from the most-recent neutral
+        // rule_application on this target -- if a rule fired
+        // last time, the next attempt sits in that rule's class.
+        // No rule application -> "default".
+        let (budget_class, rule_id_for_attempt) = self.derive_next_budget_class(&target.id)?;
         let attempt_id = self.journal.insert_attempt(&NewAttempt {
             target_id: target.id.clone(),
             parent_id: None,
@@ -269,8 +274,8 @@ impl Runner {
                 "recipe_path": recipe_path.to_string_lossy(),
             })
             .to_string(),
-            rule_id: None,
-            budget_class: Some("default".into()),
+            rule_id: rule_id_for_attempt,
+            budget_class: Some(budget_class.clone()),
         })?;
 
         // Dispatch + wait.
@@ -335,15 +340,26 @@ impl Runner {
                         .journal
                         .get_target(&target.id)?
                         .unwrap_or_else(|| target.clone());
-                    let budget_used = fresh_target.attempts_used as u32;
-                    let budget_cap = self.config.explore_budget.default;
-                    if budget_used >= budget_cap {
+                    // Read the just-finished attempt's class back
+                    // from the journal -- that's what derive_next
+                    // wrote -- and count attempts on this target
+                    // in that class. >= cap means the class is
+                    // exhausted: opening a BudgetExhausted block
+                    // is the only way for the operator to see the
+                    // class-specific dead-end.
+                    let class_count = self.journal.count_attempts_for_target_in_class(
+                        &target.id,
+                        &budget_class,
+                    )? as u32;
+                    let class_cap =
+                        self.config.explore_budget.cap_for(&budget_class);
+                    if class_count >= class_cap {
                         let block_id = self.journal.open_block(&NewBlock {
                             target_id: Some(target.id.clone()),
                             closure_id: None,
                             kind: BlockKind::BudgetExhausted,
                             summary: format!(
-                                "exhausted explore budget ({budget_used}/{budget_cap}) on {}",
+                                "exhausted {budget_class:?} budget ({class_count}/{class_cap}) on {}",
                                 target.name
                             ),
                             detail: error_excerpt.clone().unwrap_or_default(),
@@ -355,6 +371,7 @@ impl Runner {
                             block_id,
                         });
                     }
+                    let _ = fresh_target;
                     if let Some(applied) = self.try_apply_curated_rule(
                         &fresh_target,
                         &attempt_id,
@@ -650,6 +667,36 @@ impl Runner {
             finalized += 1;
         }
         Ok(finalized)
+    }
+
+    /// Derive the budget_class string + the rule_id (if any) for
+    /// a freshly-inserted attempt on `target_id`. If the most-
+    /// recent rule_application on this target is still neutral
+    /// (i.e. the next attempt is testing that rule's mutation),
+    /// inherit the rule's `budget_class` and record the rule on
+    /// the attempt. Otherwise default to "default" + no rule.
+    fn derive_next_budget_class(
+        &self,
+        target_id: &TargetId,
+    ) -> Result<(String, Option<RuleId>), Error> {
+        let Some((_app_id, rule_id)) = self
+            .journal
+            .find_unsettled_rule_application_for_target(target_id)?
+        else {
+            return Ok(("default".to_string(), None));
+        };
+        let rule = self
+            .journal
+            .get_rule(&rule_id)?
+            .ok_or_else(|| Error::NotImplemented("rule disappeared between lookup and read"))?;
+        let class = if crate::config::is_known_budget_class(&rule.budget_class) {
+            rule.budget_class.clone()
+        } else {
+            // Unknown class -- corrupt journal; fall through to
+            // default rather than panic.
+            "default".to_string()
+        };
+        Ok((class, Some(rule_id)))
     }
 
     /// If the previous attempt on `target_id` triggered a rule
@@ -1309,6 +1356,7 @@ recipe_path = "/abs/b"
             description: format!("{slug} test rule"),
             condition: condition.into(),
             mutation: mutation.into(),
+            budget_class: None,
             derived_from_block_id: None,
         }).unwrap();
         let _ = j.promote_rule(&id, "test").unwrap();
@@ -1481,6 +1529,192 @@ recipe_path = "{}"
             }
             other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
         }
+    }
+
+    // ---- per-rule budget classes ----
+
+    #[test]
+    fn budget_class_cap_for_maps_known_classes() {
+        let b = ExploreBudget::default();
+        assert_eq!(b.cap_for("default"), 20);
+        assert_eq!(b.cap_for("known_pattern"), 3);
+        assert_eq!(b.cap_for("known_pattern_2x"), 6);
+        assert_eq!(b.cap_for("expensive_build"), 10);
+        // Unknown -> default fallback.
+        assert_eq!(b.cap_for("typo"), 20);
+    }
+
+    #[test]
+    fn insert_rule_rejects_unknown_budget_class() {
+        let j = Journal::open_in_memory().unwrap();
+        let err = j.insert_rule(&crate::rows::NewKnowledgeRule {
+            slug: "x".into(),
+            description: "x".into(),
+            condition: "{}".into(),
+            mutation: "{}".into(),
+            budget_class: Some("not_a_class".into()),
+            derived_from_block_id: None,
+        }).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("budget_class"), "{msg}");
+    }
+
+    /// Seed a curated rule with an explicit budget_class.
+    fn seed_curated_rule_with_class(
+        j: &Journal,
+        slug: &str,
+        condition: &str,
+        mutation: &str,
+        budget_class: &str,
+    ) -> crate::id::RuleId {
+        let id = j.insert_rule(&crate::rows::NewKnowledgeRule {
+            slug: slug.into(),
+            description: format!("{slug} test rule"),
+            condition: condition.into(),
+            mutation: mutation.into(),
+            budget_class: Some(budget_class.into()),
+            derived_from_block_id: None,
+        }).unwrap();
+        let _ = j.promote_rule(&id, "test").unwrap();
+        id
+    }
+
+    #[test]
+    fn known_pattern_budget_caps_at_three_attempts() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // Three failing iterations: first one is "default"
+        // (cap=20, far from limit), but the rule fires, so the
+        // next two attempts are "known_pattern" (cap=3). On the
+        // third attempt's fail, count_attempts_in_class=3 == cap;
+        // BudgetExhausted opens.
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000001")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000002")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000003")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let _ = seed_curated_rule_with_class(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+            "known_pattern",
+        );
+        // Iteration 1 -- attempt class "default"; cap=20; fail
+        // triggers rule application.
+        match runner.run_once().unwrap() {
+            Step::RuleApplied { .. } => {}
+            other => panic!("expected RuleApplied, got {other:?}"),
+        }
+        // Iteration 2 -- attempt class "known_pattern"; count=1
+        // < cap=3; fail triggers rule application again.
+        match runner.run_once().unwrap() {
+            Step::RuleApplied { .. } => {}
+            other => panic!("expected RuleApplied, got {other:?}"),
+        }
+        // Iteration 3 -- attempt class "known_pattern"; count=2
+        // < cap=3; fail triggers rule application.
+        match runner.run_once().unwrap() {
+            Step::RuleApplied { .. } => {}
+            other => panic!("expected RuleApplied, got {other:?}"),
+        }
+        // Iteration 4 -- attempt class "known_pattern"; count=3
+        // == cap=3 on this iteration's fail; BudgetExhausted.
+        match runner.run_once().unwrap() {
+            Step::Failed { block_id, .. } => {
+                let b = runner.journal.get_block(&block_id).unwrap().unwrap();
+                assert_eq!(b.kind, BlockKind::BudgetExhausted);
+                assert!(b.summary.contains("known_pattern"), "{}", b.summary);
+            }
+            other => panic!("expected Failed(BudgetExhausted), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attempt_inherits_rule_id_and_budget_class_from_prior_rule_app() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+                accepted_with(&sample_run("01KAB000000000000000000001")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let rule_id = seed_curated_rule_with_class(
+            &runner.journal,
+            "add-readline",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["readline"]}"#,
+            "known_pattern",
+        );
+        // Iteration 1: rule applies.
+        let _ = runner.run_once().unwrap();
+        // Iteration 2: attempt inherits rule's budget_class +
+        // rule_id from the prior neutral rule_application.
+        let _ = runner.run_once().unwrap();
+        // Find the second attempt (chronologically later); the
+        // target's attempt list is chronological.
+        // pick_next_target picked the only one; just find target.
+        let stage1 = runner.journal.list_targets_by_state(
+            &runner.journal.closure_by_name("stage1-core").unwrap().unwrap().id,
+            TargetState::Proposed,
+        ).unwrap();
+        let t = &stage1[0];
+        let attempts = runner.journal.list_attempts_for_target(&t.id).unwrap();
+        assert_eq!(attempts.len(), 2);
+        // First attempt: default class, no rule_id.
+        assert_eq!(attempts[0].budget_class.as_deref(), Some("default"));
+        assert!(attempts[0].rule_id.is_none());
+        // Second attempt (post-rule-fire): inherits.
+        assert_eq!(attempts[1].budget_class.as_deref(), Some("known_pattern"));
+        assert_eq!(attempts[1].rule_id.as_ref(), Some(&rule_id));
     }
 
     // ---- outcome refinement ----

@@ -333,15 +333,16 @@ fn tools_list_result() -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "id":               { "type": "string" },
-                        "instruction":      { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
-                        "resolved_by":      { "type": "string" },
-                        "mutation":         { "type": "string" },
-                        "reason":           { "type": "string" },
-                        "rule_slug":        { "type": "string" },
-                        "rule_description": { "type": "string" },
-                        "rule_condition":   { "type": "string" },
-                        "rule_mutation":    { "type": "string" }
+                        "id":                 { "type": "string" },
+                        "instruction":        { "type": "string", "enum": ["retry", "try_mutation", "abandon", "propose_rule"] },
+                        "resolved_by":        { "type": "string" },
+                        "mutation":           { "type": "string" },
+                        "reason":             { "type": "string" },
+                        "rule_slug":          { "type": "string" },
+                        "rule_description":   { "type": "string" },
+                        "rule_condition":     { "type": "string" },
+                        "rule_mutation":      { "type": "string" },
+                        "rule_budget_class":  { "type": "string", "enum": ["default", "known_pattern", "known_pattern_2x", "expensive_build"] }
                     },
                     "required": ["id", "instruction", "resolved_by"],
                     "additionalProperties": false
@@ -1130,6 +1131,7 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
                 .map_err(|_| "instruction 'propose_rule' requires `rule_condition`".to_string())?;
             let rule_mutation = arg_string(args, "rule_mutation")
                 .map_err(|_| "instruction 'propose_rule' requires `rule_mutation`".to_string())?;
+            let rule_budget_class = opt_arg_string(args, "rule_budget_class");
             let new_rule_id = ctx
                 .journal
                 .insert_rule(&crate::rows::NewKnowledgeRule {
@@ -1137,6 +1139,7 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
                     description: rule_description,
                     condition: rule_condition,
                     mutation: rule_mutation.clone(),
+                    budget_class: rule_budget_class,
                     derived_from_block_id: Some(id.clone()),
                 })
                 .map_err(|e| format!("insert candidate rule: {e}"))?;
@@ -1317,6 +1320,7 @@ fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
         "description": r.description,
         "condition": r.condition,
         "mutation": r.mutation,
+        "budget_class": r.budget_class,
         "successes": r.successes,
         "failures": r.failures,
         "derived_from_block_id": r.derived_from_block_id,
@@ -3272,6 +3276,7 @@ host_only = []
             description: format!("{slug} description"),
             condition: r#"{"verdict":"fail_compile"}"#.into(),
             mutation: r#"{"set":{"build_deps":["readline"]}}"#.into(),
+            budget_class: None,
             derived_from_block_id: None,
         }).unwrap()
     }

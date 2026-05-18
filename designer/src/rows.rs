@@ -157,6 +157,10 @@ pub struct KnowledgeRule {
     pub condition: String,
     /// JSON / TOML body describing the mutation the rule emits.
     pub mutation: String,
+    /// One of "default", "known_pattern", "known_pattern_2x",
+    /// "expensive_build". The runner derives the next attempt's
+    /// budget from this string when the rule fires.
+    pub budget_class: String,
     pub successes: i64,
     pub failures: i64,
     pub derived_from_block_id: Option<BlockId>,
@@ -174,6 +178,8 @@ pub struct NewKnowledgeRule {
     pub description: String,
     pub condition: String,
     pub mutation: String,
+    /// Optional budget class. `None` falls back to "default".
+    pub budget_class: Option<String>,
     /// Set when the rule was proposed from a specific block's
     /// resolution (the typical path via `block_resolve(propose_rule)`).
     /// `None` when the operator authors a rule directly.
