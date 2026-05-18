@@ -103,8 +103,13 @@ fn init<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         Ok(j) => {
             let v = j.schema_version().unwrap_or(None).unwrap_or(0);
             if !dirs.config_path.exists() {
-                let cfg = Config::default_for_init();
-                if let Err(e) = std::fs::write(&dirs.config_path, cfg.to_toml()) {
+                // Hand-formatted commented template -- guides a
+                // first-time operator on which paths point at the
+                // dispatcher tree rather than the designer one.
+                // Round-trip parity with Config::default_for_init
+                // is locked in by config.rs's
+                // init_template_parses_to_default_values test.
+                if let Err(e) = std::fs::write(&dirs.config_path, Config::init_template()) {
                     eprintln!("designer init: write config: {e}");
                     return ExitCode::FAILURE;
                 }

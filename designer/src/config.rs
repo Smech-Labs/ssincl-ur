@@ -192,6 +192,110 @@ impl Config {
         toml::to_string_pretty(self).unwrap()
     }
 
+    /// Initial config text written by `designer init`. Same
+    /// values `default_for_init` produces, but hand-formatted
+    /// with comments that explain the non-obvious knobs to a
+    /// first-time operator. Parity with `default_for_init` is
+    /// locked in by a unit test.
+    pub fn init_template() -> &'static str {
+        Self::DEFAULT_CONFIG_TEMPLATE
+    }
+
+    /// Hand-written config template emitted by `designer init`.
+    /// Keep parity with `default_for_init` -- the
+    /// `init_template_parses_to_default_values` test verifies
+    /// they produce equal `Config` values.
+    const DEFAULT_CONFIG_TEMPLATE: &'static str = r#"# designer/config.toml
+#
+# Editable per-deployment knobs for designer + designer-mcp.
+# Re-read on every `designer run` / `designer-mcp serve` start;
+# changing a value here does not require recompilation.
+
+# --- dispatcher integration ---------------------------------
+#
+# Designer talks to the dispatcher over its Unix socket. The
+# path below is RELATIVE to the current working directory of
+# whoever invokes designer; in practice you almost always want
+# this to point at the dispatcher's `data/state/api.sock`,
+# which lives OUTSIDE this designer data dir. Adjust to taste:
+#
+#   /home/auke/git/urlinux/data/state/api.sock
+#   ../dispatcher/data/state/api.sock
+#
+dispatcher_socket = "data/state/api.sock"
+
+# Stage repo name (declared in the dispatcher's dispatch.toml)
+# that designer publishes scratch builds against. The
+# operator-driven promotion path later copies winning artifacts
+# from this stage repo into the registry.
+scratch_stage_repo = "stage-dev"
+
+# Optional on-disk root of `scratch_stage_repo`. When set, the
+# runner scans each successful build's published `pkg-meta`
+# files and seeds ClosureExpand suggestions for the deps it
+# finds. Leave commented out to disable manifest-driven
+# suggestion emission. Typical value: same dispatcher tree,
+# e.g. /home/auke/git/urlinux/data/repo/stage-dev
+# scratch_stage_repo_root = "data/repo/stage-dev"
+
+# Maximum number of targets to keep `building` at once.
+# Independent of the dispatcher's worker pool; designer
+# rate-limits itself on top of that so a runaway closure
+# doesn't drown the daemon in scratch jobs.
+max_parallel_targets = 4
+
+# PASETO v4 token for designer's dispatcher calls. Two shapes:
+#
+# [dispatcher_token]
+# kind  = "inline"
+# token = "v4.local.<...>"
+#
+# [dispatcher_token]
+# kind = "file"
+# path = "data/keys/designer.token"
+#
+# `kind = "file"` is the typical choice; the path is again
+# RELATIVE to the invoking cwd and almost always points at the
+# dispatcher's keys/ tree, not this designer data dir. The
+# matching signing key stays offline; designer only needs the
+# verifying token written here.
+[dispatcher_token]
+kind = "file"
+path = "data/keys/designer.token"
+
+# --- per-class attempt budgets ------------------------------
+#
+# When a curated knowledge rule fires on a failed attempt, the
+# next attempt is tagged with that rule's `budget_class`. Once
+# attempts_in_class >= cap, designer opens a BudgetExhausted
+# block on the target.
+#
+#   default            -- operator-provided recipe, no rule fired
+#   known_pattern      -- rule says "I know this fix"
+#   known_pattern_2x   -- slightly less-known patterns
+#   expensive_build    -- long builds; few tries each
+#
+[explore_budget]
+default          = 20
+known_pattern    = 3
+known_pattern_2x = 6
+expensive_build  = 10
+
+# --- auto-retirement of curated rules -----------------------
+#
+# After each attempt verdict, designer refines the prior
+# rule_application's outcome to `helped` / `harmful` and
+# bumps `knowledge_rules.successes` / `.failures`. The
+# auto-retire pass runs once per `run_once` iteration and
+# retires curated rules that have fired at least
+# `min_evaluations` times AND have `failures > failure_ratio
+# * successes`. The strict-gt is intentional: a borderline
+# rule gets one more firing before being retired.
+[rule_retirement]
+min_evaluations = 5
+failure_ratio   = 2.0
+"#;
+
     fn validate(&self) -> Result<(), Error> {
         if self.dispatcher_socket.is_empty() {
             return Err(Error::ConfigInvalid {
@@ -256,6 +360,30 @@ mod tests {
         let mut cfg = Config::default_for_init();
         cfg.max_parallel_targets = 0;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn init_template_parses_to_default_values() {
+        // Designer init writes Config::init_template() verbatim,
+        // not the toml::to_string_pretty round-trip. This test
+        // locks in parity: the commented template MUST parse
+        // back to exactly default_for_init(), otherwise a
+        // freshly-init'd config would silently behave
+        // differently from the in-code default.
+        let parsed: Config = toml::from_str(Config::init_template()).unwrap();
+        assert_eq!(parsed, Config::default_for_init());
+        parsed.validate().unwrap();
+    }
+
+    #[test]
+    fn init_template_mentions_dispatcher_paths_are_external() {
+        // Anti-papercut: the comment block should make it
+        // obvious that dispatcher_socket / dispatcher_token
+        // typically point OUTSIDE this data dir.
+        let t = Config::init_template();
+        assert!(t.contains("OUTSIDE"), "template lost the external-path warning");
+        assert!(t.contains("dispatcher_socket"));
+        assert!(t.contains("dispatcher_token"));
     }
 
     #[test]

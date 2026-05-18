@@ -72,12 +72,12 @@ source and asserts both survive into the candidate. Commit
 
 ### Open papercuts (none blocking)
 
-- **Init config has no comments.** The generated
-  `data/designer/config.toml` lists `dispatcher_socket =
-  "data/state/api.sock"` and `dispatcher_token` paths without
-  hinting that those almost always point *outside* the designer
-  data dir at the dispatcher's own tree. A first-time operator
-  will likely set them wrong before realizing.
+- ~~**Init config has no comments.**~~ Fixed: `designer init`
+  now writes a hand-commented template that explains each
+  knob, calls out which paths typically live OUTSIDE the
+  designer data dir, and shows the inline-vs-file
+  dispatcher-token shapes. Template-vs-default parity locked
+  in by a unit test.
 - **No telemetry line on `retire_underperforming_rules` firing.**
   The `retired_by = "auto-retire"` audit row is on each retired
   rule, but the runner doesn't log a structured per-pass message.
