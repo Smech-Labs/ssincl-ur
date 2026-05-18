@@ -452,7 +452,15 @@
           h(
             "tr",
             null,
-            h("td", null, r.name),
+            h(
+              "td",
+              null,
+              h(
+                "a",
+                { href: `#/registries/${encodeURIComponent(r.name)}/recipes` },
+                r.name,
+              ),
+            ),
             h("td", null, r.stage_repo),
             h("td", null, String(r.recipes_total)),
             h("td", { class: "sha" }, (r.git_sha || "--").slice(0, 12)),
@@ -460,6 +468,150 @@
         ),
       ),
     );
+  }
+
+  // -- View: recipes (per-registry list + detail) --------------------
+
+  async function viewRecipesList(registryName) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/registries" }, "registries"),
+        " / ",
+        registryName,
+        " / recipes",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const recipes = await api(
+        `/api/v1/registries/${encodeURIComponent(registryName)}/recipes`,
+      );
+      clear(slot);
+      slot.appendChild(renderRecipesTable(registryName, recipes));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderRecipesTable(registryName, recipes) {
+    if (!recipes || recipes.length === 0) {
+      return h("p", { class: "empty" }, "no recipes in this registry");
+    }
+    return h(
+      "table",
+      { class: "recipes" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "name"),
+          h("th", null, "version"),
+          h("th", null, "release"),
+          h("th", null, "description"),
+          h("th", null, "license"),
+          h("th", null, "build deps"),
+          h("th", null, "patches"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        recipes.map((r) =>
+          h(
+            "tr",
+            null,
+            h(
+              "td",
+              null,
+              h(
+                "a",
+                {
+                  href: `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(r.name)}`,
+                },
+                r.name,
+              ),
+            ),
+            h("td", null, r.version || "--"),
+            h("td", null, r.release != null ? String(r.release) : "--"),
+            h("td", { class: "desc" }, r.description || ""),
+            h("td", null, r.license_hint || ""),
+            h("td", null, String(r.build_deps_count || 0)),
+            h("td", null, r.has_patches ? "yes" : ""),
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function viewRecipeDetail(registryName, recipeName) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/registries" }, "registries"),
+        " / ",
+        h(
+          "a",
+          { href: `#/registries/${encodeURIComponent(registryName)}/recipes` },
+          registryName,
+        ),
+        " / ",
+        recipeName,
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const d = await api(
+        `/api/v1/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}`,
+      );
+      clear(slot);
+      slot.appendChild(renderRecipeDetail(d));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderRecipeDetail(d) {
+    const wrap = h("div", { class: "recipe-detail" });
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("name", d.name),
+          metaRow("version", d.version),
+          metaRow("release", String(d.release)),
+          metaRow("patches", d.patches.length ? d.patches.join(", ") : "--"),
+        ),
+      ),
+    );
+    wrap.appendChild(h("h2", null, "recipe.toml"));
+    wrap.appendChild(h("pre", { class: "toml" }, d.recipe_toml));
+    if (d.sources_toml) {
+      wrap.appendChild(h("h2", null, "sources.toml"));
+      wrap.appendChild(h("pre", { class: "toml" }, d.sources_toml));
+    }
+    if (d.overrides_toml) {
+      wrap.appendChild(h("h2", null, "overrides.toml"));
+      wrap.appendChild(h("pre", { class: "toml" }, d.overrides_toml));
+    }
+    return wrap;
   }
 
   // -- View: audit ---------------------------------------------------
@@ -564,7 +716,20 @@
       } else if (parts[0] === "jobs" && parts[1]) {
         view = await viewJobDetail(parts[1]);
       } else if (parts[0] === "registries") {
-        view = await viewRegistries();
+        if (parts.length === 1) {
+          view = await viewRegistries();
+        } else if (parts.length === 3 && parts[2] === "recipes") {
+          view = await viewRecipesList(parts[1]);
+        } else if (parts.length === 4 && parts[2] === "recipes") {
+          view = await viewRecipeDetail(parts[1], parts[3]);
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h("p", null, `no view for #/${hash}`),
+          );
+        }
       } else if (parts[0] === "audit" || parts[0].startsWith("audit?")) {
         view = await viewAudit();
       } else {

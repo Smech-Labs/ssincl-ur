@@ -173,3 +173,23 @@ pre.log {
 }
 table.audit td.action { font-weight: 600; }
 table.audit td.target { word-break: break-all; }
+
+/* Recipes view */
+table.recipes td.desc {
+  color: var(--fg-mute);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  max-width: 36em;
+}
+.recipe-detail pre.toml {
+  background: #fcfcfc;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.6em 0.8em;
+  font-family: var(--mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0 0 0.8em;
+  max-height: 36em;
+  overflow: auto;
+}
