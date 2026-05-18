@@ -1,10 +1,27 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 78
+progress_pct = 85
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: proptest landed.
+2026-05-18: reproducibility / serde-roundtrip tests landed.
+  - tests/reproducibility.rs (6):
+    * json_serialization_is_byte_identical_across_runs.
+    * json_round_trips_through_deserialization.
+    * json_matches_pinned_shape -- the wire-format pin; a
+      schema change has to deliberately update this test.
+    * rebuild_jobs_input_ordering_does_not_perturb_output.
+    * empty_job_list_serializes_to_empty_json_array.
+    * rebuild_jobs_helper_outputs_sorted_records.
+  Wire format pinned: JSON array of
+    {"recipe": "...", "cause": "...", "triggered_by": "...",
+     "depth": <u32>}
+  with #[serde(transparent)] on the RecipeName / JobId newtypes
+  so the wire is identical to whatever the dispatcher's existing
+  job-queue records would look like.
+  33 tests total, all green.
+
+Earlier 2026-05-18: proptest landed.
   - tests/proptest_propagate.rs (2 cases x 256 iters):
     * propagate_correctness    -- random library/consumer worlds
                                   with one synthetic soname
@@ -70,8 +87,6 @@ Design deviations from the component spec:
     "any removed soname or force-rebuild".
 
 Remaining work before MVP -> mvp phase:
-  - Reproducibility test: serde-roundtrip RebuildJob byte-
-    identically; pin the wire format.
   - llvm-cov measurement >=90% (target docs/design/testing.md).
   - cargo-mutants pass.
   - 10-recipe synthetic-bootstrap fixture under test-corpus
