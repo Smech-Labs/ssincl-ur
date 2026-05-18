@@ -38,3 +38,8 @@ bootstrap/*.tar*
 
 # Generated config (it embeds absolute paths from $(pwd) at setup time).
 config/dispatch.toml
+
+# Designer's per-developer working tree (journal + candidate work).
+# Created by `designer init data/designer` when the developer wants
+# to point dispatch-web's /local/designer view at this clone.
+designer/

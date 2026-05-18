@@ -197,3 +197,20 @@ table.recipes td.desc {
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
 .catalog-detail td.url { word-break: break-all; }
+
+/* Designer view */
+.designer-detail .frame-note {
+  color: var(--fg-mute);
+  font-style: italic;
+  margin: 0 0 0.6em;
+}
+.designer-detail table { margin-bottom: 0.8em; }
+.designer-detail td.rationale,
+.designer-detail td.summary,
+.designer-detail td.detail {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  max-width: 50em;
+  word-break: break-word;
+}
+.designer-detail td.kind { font-weight: 600; }
+.designer-detail td.desc { color: var(--fg-mute); }

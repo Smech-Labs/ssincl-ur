@@ -42,6 +42,10 @@ pub struct ResolvedDataDir {
     /// present at `<data-dir>/keys/owner.pub.hex` or the dev
     /// fallback `<data-dir>/keys/owner-dev.pub.hex`.
     pub owner_key_path: Option<PathBuf>,
+    /// Designer journal under the conventional location
+    /// `<data-dir>/designer/journal.sqlite`. The
+    /// `--designer-dir` flag overrides this in main.rs.
+    pub designer_journal_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,12 +112,20 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     let dev_owner_key = keys_dir.join("owner-dev.pub.hex");
     let owner_key_path = first_existing(&[prod_owner_key, dev_owner_key]);
 
+    let designer_journal = data_dir.join("designer").join("journal.sqlite");
+    let designer_journal_path = if designer_journal.is_file() {
+        Some(designer_journal)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
         token_source,
         catalog_root,
         owner_key_path,
+        designer_journal_path,
     })
 }
 

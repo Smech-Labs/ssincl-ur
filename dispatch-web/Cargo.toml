@@ -34,6 +34,15 @@ dispatch-token = { path = "../dispatch-token" }
 # at runtime -- worth the cost for a one-arg local read.
 catalog = { path = "../catalog" }
 pkg-sign = { path = "../pkg-sign" }
+# Local-designer read endpoint (`GET /local/designer`): open
+# designer's SQLite journal read-only, project closure / target /
+# proposal / suggestion / block counts into a flat wire shape.
+# The schema knowledge (table + column names) is duplicated here
+# rather than depending on the designer crate -- designer is
+# api_stable = false and a path dep would invite tighter coupling
+# than the queries actually need. The SQL is small enough that
+# review-by-comparison-to-designer/migrations/*.sql is honest.
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

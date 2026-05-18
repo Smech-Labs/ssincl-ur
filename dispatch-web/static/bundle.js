@@ -873,6 +873,361 @@
     return wrap;
   }
 
+  // -- View: designer (local journal read) ---------------------------
+
+  async function viewDesigner() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Designer"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/designer", {
+        headers: { Accept: "application/json" },
+      });
+      if (r.status === 404) {
+        const detail = await r.json().catch(() => ({ reason: "not configured" }));
+        clear(slot);
+        slot.appendChild(
+          h(
+            "p",
+            { class: "empty" },
+            `no local designer: ${detail.reason || "not configured"}`,
+          ),
+        );
+        return root;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            `designer read failed: ${body && body.reason ? body.reason : r.statusText}`,
+          ),
+        );
+        return root;
+      }
+      const d = await r.json();
+      clear(slot);
+      slot.appendChild(renderDesigner(d));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderDesigner(d) {
+    const wrap = h("div", { class: "designer-detail" });
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "frame-note" },
+        "What designer has proposed (and the intermediate state behind those proposals). ",
+        "Decisions still flow through designer-mcp + operator commit.",
+      ),
+    );
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("journal", d.journal_path),
+          metaRow("schema", String(d.schema_version)),
+          metaRow("closures", String(d.totals.closures)),
+          metaRow("targets", String(d.totals.targets)),
+          metaRow("pending proposals", String(d.totals.pending_proposals)),
+          metaRow("pending suggestions", String(d.totals.pending_suggestions)),
+          metaRow("curated rules", String(d.totals.curated_rules)),
+          metaRow("open blocks", String(d.totals.open_blocks)),
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h2", null, "closures"));
+    if (!d.closures.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
+    } else {
+      wrap.appendChild(renderClosuresTable(d.closures));
+    }
+
+    wrap.appendChild(h("h2", null, `pending proposals (${d.pending_proposals.length})`));
+    if (!d.pending_proposals.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderProposalsTable(d.pending_proposals));
+    }
+
+    wrap.appendChild(h("h2", null, `pending suggestions (${d.pending_suggestions.length})`));
+    if (!d.pending_suggestions.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderSuggestionsTable(d.pending_suggestions));
+    }
+
+    wrap.appendChild(h("h2", null, `curated rules (${d.curated_rules.length})`));
+    if (!d.curated_rules.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderRulesTable(d.curated_rules));
+    }
+
+    wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
+    if (!d.open_blocks.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderBlocksTable(d.open_blocks));
+    }
+
+    wrap.appendChild(h("h2", null, "recent attempts"));
+    if (!d.recent_attempts.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderAttemptsTable(d.recent_attempts));
+    }
+
+    return wrap;
+  }
+
+  function renderClosuresTable(closures) {
+    return h(
+      "table",
+      { class: "designer-closures" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "name"),
+          h("th", null, "state"),
+          h("th", null, "pend"),
+          h("th", null, "bld"),
+          h("th", null, "prop"),
+          h("th", null, "prom"),
+          h("th", null, "blk"),
+          h("th", null, "abnd"),
+          h("th", null, "total"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        closures.map((c) => {
+          const t = c.target_counts;
+          return h(
+            "tr",
+            null,
+            h("td", null, c.name),
+            h("td", null, c.state),
+            h("td", null, String(t.pending)),
+            h("td", null, String(t.building)),
+            h("td", { class: stateClass("succeeded") }, String(t.proposed)),
+            h("td", { class: stateClass("succeeded") }, String(t.promoted)),
+            h(
+              "td",
+              { class: t.blocked > 0 ? stateClass("failed") : null },
+              String(t.blocked),
+            ),
+            h("td", null, String(t.abandoned)),
+            h("td", null, String(t.total)),
+          );
+        }),
+      ),
+    );
+  }
+
+  function renderProposalsTable(proposals) {
+    return h(
+      "table",
+      { class: "designer-proposals" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          h("th", null, "target"),
+          h("th", null, "rationale"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        proposals.map((p) =>
+          h(
+            "tr",
+            null,
+            h("td", null, fmtAgo(p.created_at)),
+            h("td", { class: "sha", title: p.target_id }, p.target_id.slice(0, 10) + "..."),
+            h("td", { class: "rationale" }, p.rationale),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderSuggestionsTable(suggestions) {
+    return h(
+      "table",
+      { class: "designer-suggestions" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          h("th", null, "name"),
+          h("th", null, "source"),
+          h("th", null, "confidence"),
+          h("th", null, "detail"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        suggestions.map((s) =>
+          h(
+            "tr",
+            null,
+            h("td", null, fmtAgo(s.created_at)),
+            h("td", null, s.name),
+            h("td", null, s.source_kind),
+            h("td", null, s.confidence),
+            h("td", { class: "detail" }, s.detail),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderRulesTable(rules) {
+    return h(
+      "table",
+      { class: "designer-rules" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "slug"),
+          h("th", null, "description"),
+          h("th", null, "S"),
+          h("th", null, "F"),
+          h("th", null, "promoted"),
+          h("th", null, "by"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rules.map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", null, r.slug),
+            h("td", { class: "desc" }, r.description),
+            h("td", { class: stateClass("succeeded") }, String(r.successes)),
+            h(
+              "td",
+              { class: r.failures > 0 ? stateClass("failed") : null },
+              String(r.failures),
+            ),
+            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
+            h("td", null, r.promoted_by || "--"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderBlocksTable(blocks) {
+    return h(
+      "table",
+      { class: "designer-blocks" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          h("th", null, "kind"),
+          h("th", null, "summary"),
+          h("th", null, "target"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        blocks.map((b) =>
+          h(
+            "tr",
+            null,
+            h("td", null, fmtAgo(b.created_at)),
+            h("td", { class: "kind" }, b.kind),
+            h("td", { class: "summary" }, b.summary),
+            h(
+              "td",
+              { class: "sha", title: b.target_id || "" },
+              b.target_id ? b.target_id.slice(0, 10) + "..." : "--",
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderAttemptsTable(attempts) {
+    return h(
+      "table",
+      { class: "designer-attempts" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          h("th", null, "target"),
+          h("th", null, "verdict"),
+          h("th", null, "budget"),
+          h("th", null, "run"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        attempts.map((a) =>
+          h(
+            "tr",
+            null,
+            h("td", null, fmtAgo(a.created_at)),
+            h("td", { class: "sha", title: a.target_id }, a.target_id.slice(0, 10) + "..."),
+            h(
+              "td",
+              { class: a.verdict === "fail" ? stateClass("failed") : null },
+              a.verdict || "--",
+            ),
+            h("td", null, a.budget_class || "--"),
+            h(
+              "td",
+              { class: "sha", title: a.run_id || "" },
+              a.run_id ? a.run_id.slice(0, 10) + "..." : "--",
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // -- View: audit ---------------------------------------------------
 
   async function viewAudit() {
@@ -993,6 +1348,8 @@
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
+      } else if (parts[0] === "designer") {
+        view = await viewDesigner();
       } else {
         view = h(
           "section",
@@ -1017,6 +1374,8 @@
       h("a", { href: "#/registries" }, "registries"),
       " | ",
       h("a", { href: "#/catalog" }, "catalog"),
+      " | ",
+      h("a", { href: "#/designer" }, "designer"),
       " | ",
       h("a", { href: "#/audit" }, "audit"),
     );

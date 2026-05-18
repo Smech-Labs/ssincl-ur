@@ -12,8 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 
 use crate::assets;
-use crate::catalog::{LocalCatalog, load_view};
+use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
+use crate::designer::{LocalDesigner, load_view as load_designer_view};
 use crate::error::Error;
 use crate::proxy::{self, ProxyTarget};
 
@@ -21,6 +22,7 @@ pub struct Server {
     config: Config,
     viewer_token: Option<Arc<String>>,
     local_catalog: LocalCatalog,
+    local_designer: LocalDesigner,
 }
 
 impl Server {
@@ -33,6 +35,7 @@ impl Server {
             config,
             viewer_token,
             local_catalog: LocalCatalog::default(),
+            local_designer: LocalDesigner::default(),
         })
     }
 
@@ -44,6 +47,7 @@ impl Server {
             config,
             viewer_token: viewer_token.map(Arc::new),
             local_catalog: LocalCatalog::default(),
+            local_designer: LocalDesigner::default(),
         }
     }
 
@@ -52,6 +56,14 @@ impl Server {
     /// catalog. When either is `None`, the endpoint returns 404.
     pub fn with_local_catalog(mut self, lc: LocalCatalog) -> Self {
         self.local_catalog = lc;
+        self
+    }
+
+    /// Attach a local designer journal path. When `Some`,
+    /// `GET /local/designer` opens the journal read-only and
+    /// projects a snapshot. When `None`, the endpoint returns 404.
+    pub fn with_local_designer(mut self, ld: LocalDesigner) -> Self {
+        self.local_designer = ld;
         self
     }
 
@@ -76,7 +88,7 @@ impl Server {
             viewer_token: self.viewer_token,
         };
         let config = Arc::new(self.config);
-        let app = router(target, self.local_catalog);
+        let app = router(target, self.local_catalog, self.local_designer);
 
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
@@ -107,47 +119,82 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
     Ok(trimmed)
 }
 
-fn router(target: ProxyTarget, local_catalog: LocalCatalog) -> Router {
+fn router(
+    target: ProxyTarget,
+    local_catalog: LocalCatalog,
+    local_designer: LocalDesigner,
+) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
         .with_state(target);
-    let local = Router::new()
+    let local_cat = Router::new()
         .route("/local/catalog", get(serve_local_catalog))
         .with_state(local_catalog);
+    let local_des = Router::new()
+        .route("/local/designer", get(serve_local_designer))
+        .with_state(local_designer);
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
         .route("/style.css", get(serve_style_css))
         .merge(api)
-        .merge(local)
+        .merge(local_cat)
+        .merge(local_des)
         .fallback(get(not_found))
 }
 
 async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
     let (Some(root), Some(key)) = (lc.catalog_root.as_deref(), lc.owner_key_path.as_deref()) else {
-        return (
+        return json_error_static(
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-            r#"{"error":"local catalog not configured","reason":"dispatch-web was launched without a data-dir, or <data-dir>/catalog/catalog.toml is missing, or no owner public key was found under <data-dir>/keys/"}"#,
-        )
-            .into_response();
+            "local catalog not configured",
+            "dispatch-web was launched without a data-dir, or <data-dir>/catalog/catalog.toml is missing, or no owner public key was found under <data-dir>/keys/",
+        );
     };
-    match load_view(root, key) {
-        Ok(v) => match serde_json::to_vec(&v) {
-            Ok(body) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-                body,
-            )
-                .into_response(),
-            Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("encode: {e}")),
-        },
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &reason),
+    match load_catalog_view(root, key) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "catalog", &reason),
     }
 }
 
-fn json_error(status: StatusCode, reason: &str) -> Response {
-    let body = serde_json::json!({ "error": "catalog", "reason": reason }).to_string();
+async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
+    let Some(journal) = ld.journal_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local designer not configured",
+            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
+        );
+    };
+    match load_designer_view(journal) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
+    }
+}
+
+fn json_ok<T: serde::Serialize>(v: &T) -> Response {
+    match serde_json::to_vec(v) {
+        Ok(body) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            body,
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "encode", &e.to_string()),
+    }
+}
+
+fn json_error(status: StatusCode, kind: &str, reason: &str) -> Response {
+    let body = serde_json::json!({ "error": kind, "reason": reason }).to_string();
+    (
+        status,
+        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        body,
+    )
+        .into_response()
+}
+
+fn json_error_static(status: StatusCode, kind: &'static str, reason: &'static str) -> Response {
+    let body = serde_json::json!({ "error": kind, "reason": reason }).to_string();
     (
         status,
         [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],

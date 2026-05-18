@@ -817,6 +817,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pkg-sign",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

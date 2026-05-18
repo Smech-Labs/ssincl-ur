@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, Server, TokenSource, load_config, resolve_data_dir,
+    Config, Error, LocalCatalog, LocalDesigner, Server, TokenSource, load_config,
+    resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -70,7 +71,7 @@ fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <subcommand>\n\
          subcommands:\n  \
-           serve <data-dir> [--listen ADDR]\n  \
+           serve <data-dir> [--listen ADDR] [--designer-dir PATH]\n  \
            serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
            check-config PATH\n  \
            version"
@@ -106,6 +107,7 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
 
 fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let mut listen_override: Option<String> = None;
+    let mut designer_dir_override: Option<PathBuf> = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -116,9 +118,14 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
                         .clone(),
                 );
             }
+            "--designer-dir" => {
+                designer_dir_override = Some(PathBuf::from(it.next().ok_or_else(|| {
+                    UsageError::Missing("--designer-dir requires a value".into())
+                })?));
+            }
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (data-dir mode accepts only --listen)"
+                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir)"
                 )));
             }
         }
@@ -175,7 +182,29 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             // case (dev tree without one, or catalog not yet wired).
         }
     }
-    let server = Server::with_token(config, resolved.viewer_token).with_local_catalog(local_catalog);
+    // Designer journal: --designer-dir <path> wins over the
+    // conventional `<data-dir>/designer/journal.sqlite`.
+    let designer_journal_path = match designer_dir_override {
+        Some(d) => Some(d.join("journal.sqlite")),
+        None => resolved.designer_journal_path,
+    };
+    let local_designer = LocalDesigner {
+        journal_path: designer_journal_path.map(Arc::new),
+    };
+    match local_designer.journal_path.as_deref() {
+        Some(p) => {
+            eprintln!("dispatch-web: local designer journal {}", p.display());
+        }
+        None => {
+            // Silent: no designer journal is the common case
+            // until designer has been initialised against this
+            // data tree.
+        }
+    }
+
+    let server = Server::with_token(config, resolved.viewer_token)
+        .with_local_catalog(local_catalog)
+        .with_local_designer(local_designer);
     server.run()?;
     Ok(())
 }
