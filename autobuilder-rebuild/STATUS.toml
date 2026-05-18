@@ -1,11 +1,27 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 70
+progress_pct = 78
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: MVP scaffold landed. All public-API modules are in
-place and 25 tests pass (commits 4497650 + 63b61f7).
+2026-05-18: proptest landed.
+  - tests/proptest_propagate.rs (2 cases x 256 iters):
+    * propagate_correctness    -- random library/consumer worlds
+                                  with one synthetic soname
+                                  removal; asserts emitted job
+                                  set equals the manually-
+                                  computed expected set (both
+                                  no-false-positives and no-
+                                  false-negatives), determinism,
+                                  sortedness, and per-recipe
+                                  uniqueness.
+    * force_rebuild_covers_every_indexed_recipe -- force-rebuild
+                                  with no soname change blasts
+                                  every recipe in the index.
+  27 tests total, all green.
+
+Earlier 2026-05-18: MVP scaffold landed. All public-API modules
+are in place and 25 tests pass (commits 4497650 + 63b61f7).
 
 Module layout:
   - src/types.rs       RecipeName, PackageName newtypes (local;
@@ -54,8 +70,6 @@ Design deviations from the component spec:
     "any removed soname or force-rebuild".
 
 Remaining work before MVP -> mvp phase:
-  - Property test over (manifest, reverse-dep index) pairs:
-    every emitted job's recipe is in the diff's affected set.
   - Reproducibility test: serde-roundtrip RebuildJob byte-
     identically; pin the wire format.
   - llvm-cov measurement >=90% (target docs/design/testing.md).
