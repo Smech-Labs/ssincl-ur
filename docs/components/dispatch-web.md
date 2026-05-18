@@ -36,17 +36,31 @@ one binary:
   journal's recent attempts / pending suggestions / pending
   proposals / open blocks / curated rules (`/local/designer`).
   All three sources are fetched in parallel and merged in the
-  browser; no new server endpoint. Polls every 15s. Live SSE
-  for activity is a separate (larger) lift -- it would need
-  dispatcher-side SSE for run/audit events. The 15s poll is
-  cancelled when the user navigates away. Audit rows show the
-  token-holder subject on a per-subject coloured chip (today:
-  `dev` = operator/CLI, `designer` = autonomous loop). MCP
-  interactions are *not* surfaced as a distinct source: there
-  is no `designer-mcp` crate yet, and audit currently has no
-  `mcp` subject. When designer-mcp lands and holds its own
-  PASETO, audit rows tagged `mcp` will appear in this feed
+  browser; the feed also pulls `/api/v1/registries` and
+  `/local/packages` once per poll to resolve recipe-name
+  references into clickable links. Polls every 15s; the timer
+  is cancelled when the user navigates away. Live SSE for
+  activity is a separate (larger) lift -- it would need
+  dispatcher-side SSE for run/audit events. Audit rows show
+  the token-holder subject on a per-subject coloured chip
+  (today: `dev` = operator/CLI, `designer` = autonomous loop).
+  MCP interactions are *not* surfaced as a distinct source:
+  there is no `designer-mcp` crate yet, and audit currently
+  has no `mcp` subject. When designer-mcp lands and holds its
+  own PASETO, audit rows tagged `mcp` will appear in this feed
   automatically with their own chip colour -- no client change.
+  Each row is single-line: `[when] [chip] [kind] [entity]`,
+  with no second-line detail. Recipe references link to the
+  recipe view; recipe references that have a published n-v-r
+  link to the package view instead (the package shape wins
+  because it's more specific). Designer `target_id` hashes
+  are opaque and only link to `#/designer`.
+- **Single-line lists everywhere.** Tables use a fixed layout
+  with overflowed cells truncating via ellipsis; the full
+  value is reachable through the cell's `title` tooltip.
+  Only the key/value `table.meta` sidebars (recipe / package /
+  trust / catalog detail pages) allow normal text wrapping --
+  they are not lists.
 - **Local reads under `/local/`.** Four non-proxied endpoints serve
   out of dispatch-web's own data tree rather than the dispatcher.
   `GET /local/catalog` validates the on-disk catalog under

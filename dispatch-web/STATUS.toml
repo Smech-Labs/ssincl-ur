@@ -5,57 +5,58 @@ progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (fifteenth turn): rename runs -> builds; fix
-text corruption from earlier replace_all.
+2026-05-18 (sixteenth turn): activity-feed entity links +
+single-line discipline across all lists.
 
-Two cleanups in one slice.
+Activity feed: rows are strict single-line now. The grid is
+`[when] [chip] [kind] [entity]` -- no second-line detail.
+The entity column is rendered through a single helper that
+produces the right shape per row:
+- build / job: recipe name from j.recipe, resolved to its
+  published n-v-r if /local/packages has it (links to the
+  package view, more specific), else to the recipe view.
+- audit dispatch: the recipe name is parsed out of the
+  audit target's '/recipes/<name>' suffix; same resolution
+  as above. Non-dispatch audit rows fall back to the raw
+  target text.
+- designer suggestion (seed): suggestion.name is a recipe
+  name -> recipe link (or package link if published).
+- designer attempt: target_id is an opaque designer hash;
+  link to the build if there is one, else #/designer with
+  a short hash.
+- designer proposal / block: target_id opaque -> short
+  hash + #/designer.
+- designer rule curated: slug -> #/designer.
 
-1. Runs -> builds rename in the web UI. A "build" is a
-   single dispatcher invocation (a run_id on the wire) that
-   composes N jobs across layers; "jobs" stays as the
-   per-recipe-per-layer unit. The wire shape from the
-   dispatcher is unchanged (field is still run_id) -- only
-   user-facing copy, function names, CSS classes, and URLs
-   in the SPA move. Specifically:
-   - #/runs   -> #/builds
-   - #/runs/<id> -> #/builds/<id>
-   - viewRunsList -> viewBuildsList; viewRunDetail ->
-     viewBuildDetail; groupRuns -> groupBuilds;
-     renderRunsTable -> renderBuildsTable.
-   - table.runs CSS -> table.builds.
-   - nav "runs" -> "builds"; H1 "Runs" -> "Builds";
-     "no runs yet" -> "no builds yet"; column "run" ->
-     "build"; job-detail meta row "run" -> "build";
-     designer recent-attempts column "run" -> "build".
-   - Activity feed source chip "build" -> "job" (each row
-     is per-job); detail line "run <id>" -> "build <id>";
-     designer-attempt href "#/runs/..." -> "#/builds/...".
-   - smoke marker bumps: viewBuildsList, viewBuildDetail.
+The collectActivity() fan-out now also fetches
+/api/v1/registries (for the registry name to point recipe
+links at) and /local/packages (for the published n-v-r
+map). Five parallel fetches per poll, still under 100 KB
+on the dev tree.
 
-2. Doc text corruption fix. The chain of "nine" -> "ten"
-   -> "eleven" -> "twelve" replace_all calls in earlier
-   slices ran as substring substitutions and mangled
-   unrelated words: "listen" -> "listwelve", "written" ->
-   "writtwelve", "intentionally" -> "intwelvetionally",
-   "frontend" -> "frontwelved", "listener" ->
-   "listwelveer". All fixed in this commit. The
-   "twelve dashboard views" wording is the legitimate
-   numeric usage and is preserved.
+Single-line discipline globally: th/td default to
+white-space: nowrap + overflow: hidden + text-overflow:
+ellipsis, with table-layout: fixed so columns don't blow
+up. The only exception is table.meta (the key/value
+sidebar in detail pages) where wrapping is restored
+because those are not lists. JS adds title= attributes on
+the previously-wrapping cells (audit target, recipes
+desc, designer rationale/summary/detail, packages subs)
+so hovering recovers the full content.
+
+Removed the now-dead .activity-detail CSS, the
+shortTarget() helper, and the second-line detail rendering
+path.
 
 Tests: all green (35 lib + 18 smoke + 8 proxy).
 
 Spec catch-up: docs/components/dispatch-web.md
-- Purpose paragraph: "builds list, build detail" with a
-  parenthetical noting the wire-shape relationship.
-- aspirational TS source-tree table: spa/src/views/
-  runs.ts -> builds.ts, run.ts -> build.ts.
-- Test-requirements stub-dispatcher reference: corrected
-  /api/v1/runs to /api/v1/jobs (the wire shape always was
-  jobs; runs was a doc inaccuracy).
-- Acceptance list: views are activity / builds / build /
-  job / ...
+- Activity-feed bullet rewritten: lists the five fetched
+  sources, the entity-link policy, the single-line shape.
+- New bullet "Single-line lists everywhere" calling out
+  the table-layout invariant and the table.meta carve-out.
 
-Remaining MVP gaps unchanged from prior turn.
+Remaining MVP gaps unchanged.
 """
 
 [blockers]

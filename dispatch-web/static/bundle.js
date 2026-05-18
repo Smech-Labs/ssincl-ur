@@ -177,22 +177,100 @@
   }
 
   async function collectActivity() {
-    const [jobs, audit, designer] = await Promise.all([
+    const [jobs, audit, designer, registries, packages] = await Promise.all([
       api("/api/v1/jobs").catch(() => []),
       api("/api/v1/audit?limit=200").catch(() => []),
       fetch("/local/designer", { headers: { Accept: "application/json" } })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
+      api("/api/v1/registries").catch(() => []),
+      fetch("/local/packages", { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ]);
+    const ctx = buildLinkContext(registries, packages);
     const events = [];
-    eventsFromJobs(jobs, events);
-    eventsFromAudit(audit, events);
-    eventsFromDesigner(designer, events);
+    eventsFromJobs(jobs, events, ctx);
+    eventsFromAudit(audit, events, ctx);
+    eventsFromDesigner(designer, events, ctx);
     events.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
     return events.slice(0, ACTIVITY_LIMIT);
   }
 
-  function eventsFromJobs(jobs, out) {
+  // Build a name -> link resolver. Recipe names resolve to the
+  // first registry that lists them (today the dev tree has just
+  // one, but the lookup is general). Package names resolve to
+  // their latest n-v-r build if /local/packages has them.
+  function buildLinkContext(registries, packages) {
+    const firstRegistry = Array.isArray(registries) && registries.length
+      ? registries[0].name
+      : "dev";
+    const latestPkg = new Map(); // name -> {name, version, release}
+    for (const p of (packages && packages.packages) || []) {
+      let best = null;
+      for (const sub of p.subpackages || []) {
+        for (const v of sub.versions || []) {
+          if (!best || `${v.version}-${v.release}` > `${best.version}-${best.release}`) {
+            best = { version: v.version, release: v.release };
+          }
+        }
+      }
+      if (best) latestPkg.set(p.name, { name: p.name, ...best });
+    }
+    return { firstRegistry, latestPkg };
+  }
+
+  function recipeEntity(name, ctx) {
+    if (!name) return null;
+    return {
+      kind: "recipe",
+      label: name,
+      href: `#/registries/${encodeURIComponent(ctx.firstRegistry)}/recipes/${encodeURIComponent(name)}`,
+    };
+  }
+
+  // Try a package first (n-v-r); fall back to a recipe link.
+  function recipeOrPackageEntity(name, ctx) {
+    if (!name) return null;
+    const pkg = ctx.latestPkg.get(name);
+    if (pkg) {
+      return {
+        kind: "package",
+        label: `${pkg.name}-${pkg.version}-${pkg.release}`,
+        href: nvrHref(pkg.name, pkg.version, pkg.release),
+      };
+    }
+    return recipeEntity(name, ctx);
+  }
+
+  function buildEntity(buildId) {
+    if (!buildId) return null;
+    return {
+      kind: "build",
+      label: buildId,
+      href: `#/builds/${encodeURIComponent(buildId)}`,
+    };
+  }
+
+  function jobEntity(jobId) {
+    if (!jobId) return null;
+    return {
+      kind: "job",
+      label: jobId,
+      href: `#/jobs/${encodeURIComponent(jobId)}`,
+    };
+  }
+
+  // Parse "<registry>//<path>/recipes/<name>" -> recipe name.
+  // Returns null when the audit target doesn't look like a
+  // recipe dispatch (e.g. cancel actions, future shapes).
+  function recipeFromAuditTarget(t) {
+    if (typeof t !== "string") return null;
+    const m = t.match(/\/recipes\/([^/]+)\/?$/);
+    return m ? m[1] : null;
+  }
+
+  function eventsFromJobs(jobs, out, ctx) {
     if (!Array.isArray(jobs)) return;
     for (const j of jobs) {
       const ts = ulidTimestamp(j.id);
@@ -201,29 +279,32 @@
         ts,
         source: "job",
         kind: j.state,
-        title: `build ${j.recipe || j.id}: ${j.state}`,
-        detail: `build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
+        entity: recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id),
         href: `#/jobs/${encodeURIComponent(j.id)}`,
+        tooltip: `job ${j.id} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
       });
     }
   }
 
-  function eventsFromAudit(rows, out) {
+  function eventsFromAudit(rows, out, ctx) {
     if (!Array.isArray(rows)) return;
     for (const r of rows) {
       if (!r.ts) continue;
+      const recipe = recipeFromAuditTarget(r.target);
+      const entity = recipe
+        ? recipeOrPackageEntity(recipe, ctx)
+        : { kind: "raw", label: r.target || "(no target)" };
       out.push({
         ts: r.ts,
         source: "audit",
         // Subject tells you *who* held the token for this hit
         // (dev = CLI, designer = autonomous loop, mcp = future
-        // MCP-server-held token). The chip surfaces it so dev
-        // hits look different from designer hits at a glance.
+        // MCP-server-held token).
         subject: r.subject || "unknown",
         kind: r.action || "?",
-        title: `${r.action || "?"} ${shortTarget(r.target)}`,
-        detail: r.target && r.target.length > 60 ? r.target : null,
+        entity,
         href: "#/audit",
+        tooltip: r.target || "",
       });
     }
   }
@@ -245,46 +326,48 @@
     };
   }
 
-  function shortTarget(t) {
-    if (!t) return "";
-    if (t.length <= 60) return t;
-    return t.slice(0, 30) + "..." + t.slice(-20);
-  }
-
-  function eventsFromDesigner(d, out) {
+  function eventsFromDesigner(d, out, ctx) {
     if (!d) return;
     for (const a of d.recent_attempts || []) {
       const ts = a.finished_at || a.started_at || a.created_at;
       if (!ts) continue;
+      // target_id is an opaque designer hash, not a recipe name.
+      // Link to the build if there is one, else to #/designer.
+      const entity = buildEntity(a.run_id) || {
+        kind: "opaque",
+        label: shortHash(a.target_id),
+      };
       out.push({
         ts,
         source: "designer",
         kind: a.verdict ? `attempt.${a.verdict}` : "attempt.pending",
-        title: `designer attempt on ${a.target_id}: ${a.verdict || "in flight"}`,
-        detail: a.run_id ? `build ${a.run_id}` : null,
+        entity,
         href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer",
+        tooltip: `target ${a.target_id || "?"} budget=${a.budget_class || "?"}`,
       });
     }
     for (const s of d.pending_suggestions || []) {
       if (!s.created_at) continue;
+      // suggestion.name is a recipe name (e.g. "xz", "tar").
       out.push({
         ts: s.created_at,
         source: "designer",
         kind: `seed.${s.source_kind || "?"}`,
-        title: `seed suggestion: ${s.name}`,
-        detail: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
+        entity: recipeOrPackageEntity(s.name, ctx),
         href: "#/designer",
+        tooltip: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
       });
     }
     for (const p of d.pending_proposals || []) {
       if (!p.created_at) continue;
+      // proposal.target_id is opaque -- show short hash only.
       out.push({
         ts: p.created_at,
         source: "designer",
         kind: `proposal.${p.state || "?"}`,
-        title: `proposal on ${p.target_id}`,
-        detail: p.rationale,
+        entity: { kind: "opaque", label: shortHash(p.target_id) },
         href: "#/designer",
+        tooltip: p.rationale || "",
       });
     }
     for (const b of d.open_blocks || []) {
@@ -293,9 +376,9 @@
         ts: b.created_at,
         source: "designer",
         kind: `block.${b.kind || "?"}`,
-        title: `block on ${b.target_id || b.closure_id || "?"}: ${b.kind || "?"}`,
-        detail: b.summary,
+        entity: { kind: "opaque", label: shortHash(b.target_id || b.closure_id) },
         href: "#/designer",
+        tooltip: b.summary || "",
       });
     }
     for (const r of d.curated_rules || []) {
@@ -304,11 +387,16 @@
         ts: r.promoted_at,
         source: "designer",
         kind: "rule.curated",
-        title: `rule curated: ${r.slug}`,
-        detail: r.description,
+        entity: { kind: "rule", label: r.slug },
         href: "#/designer",
+        tooltip: r.description || "",
       });
     }
+  }
+
+  function shortHash(s) {
+    if (!s) return "?";
+    return s.length <= 12 ? s : s.slice(0, 12);
   }
 
   function renderActivityList(events) {
@@ -319,19 +407,26 @@
         const chip = activityChip(e);
         return h(
           "li",
-          { class: `activity-item activity-${e.source}` },
+          { class: `activity-item activity-${e.source}`, title: e.tooltip || "" },
           h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
           h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
-          e.href
-            ? h("a", { class: "activity-title", href: e.href }, e.title)
-            : h("span", { class: "activity-title" }, e.title),
-          e.detail
-            ? h("span", { class: "activity-detail" }, e.detail)
-            : null,
+          renderEntity(e.entity, e.href),
         );
       }),
     );
+  }
+
+  function renderEntity(entity, fallbackHref) {
+    if (!entity) {
+      return h("span", { class: "activity-entity activity-entity-empty" }, "--");
+    }
+    const cls = `activity-entity activity-entity-${entity.kind}`;
+    const linkable = entity.href || fallbackHref;
+    if (linkable) {
+      return h("a", { class: cls, href: entity.href || fallbackHref }, entity.label);
+    }
+    return h("span", { class: cls }, entity.label);
   }
 
   // -- View: runs list -----------------------------------------------
@@ -778,7 +873,7 @@
             ),
             h("td", null, r.version || "--"),
             h("td", null, r.release != null ? String(r.release) : "--"),
-            h("td", { class: "desc" }, r.description || ""),
+            h("td", { class: "desc", title: r.description || "" }, r.description || ""),
             h("td", null, r.license_hint || ""),
             h("td", null, String(r.build_deps_count || 0)),
             h("td", null, r.has_patches ? "yes" : ""),
@@ -1301,7 +1396,7 @@
             null,
             h("td", null, fmtAgo(p.created_at)),
             h("td", { class: "sha", title: p.target_id }, p.target_id.slice(0, 10) + "..."),
-            h("td", { class: "rationale" }, p.rationale),
+            h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
           ),
         ),
       ),
@@ -1336,7 +1431,7 @@
             h("td", null, s.name),
             h("td", null, s.source_kind),
             h("td", null, s.confidence),
-            h("td", { class: "detail" }, s.detail),
+            h("td", { class: "detail", title: s.detail || "" }, s.detail),
           ),
         ),
       ),
@@ -1369,7 +1464,7 @@
             "tr",
             null,
             h("td", null, r.slug),
-            h("td", { class: "desc" }, r.description),
+            h("td", { class: "desc", title: r.description || "" }, r.description),
             h("td", { class: stateClass("succeeded") }, String(r.successes)),
             h(
               "td",
@@ -1409,7 +1504,7 @@
             null,
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
-            h("td", { class: "summary" }, b.summary),
+            h("td", { class: "summary", title: b.summary || "" }, b.summary),
             h(
               "td",
               { class: "sha", title: b.target_id || "" },
@@ -1535,7 +1630,7 @@
             h("td", null, fmtAgo(e.ts)),
             h("td", null, e.subject || "--"),
             h("td", { class: "action" }, e.action || "--"),
-            h("td", { class: "target" }, e.target || "--"),
+            h("td", { class: "target", title: e.target || "" }, e.target || "--"),
             h(
               "td",
               { class: "sha", title: e.token_claims_hash || "" },
@@ -1659,7 +1754,7 @@
                   `${b.name}-${b.version}-${b.release}`,
                 ),
               ),
-              h("td", { class: "subs" }, b.subpackages.join(", ")),
+              h("td", { class: "subs", title: b.subpackages.join(", ") }, b.subpackages.join(", ")),
               h("td", null, b.arches.join(", ")),
             ),
           ),
