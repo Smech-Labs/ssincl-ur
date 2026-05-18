@@ -1469,14 +1469,6 @@
     const wrap = h("div", { class: "designer-detail" });
     wrap.appendChild(
       h(
-        "p",
-        { class: "frame-note" },
-        "What designer has proposed (and the intermediate state behind those proposals). ",
-        "Decisions still flow through designer-mcp + operator commit.",
-      ),
-    );
-    wrap.appendChild(
-      h(
         "table",
         { class: "meta" },
         h(
@@ -1902,15 +1894,6 @@
     const wrap = h("div", { class: "packages-detail" });
     wrap.appendChild(
       h(
-        "p",
-        { class: "frame-note" },
-        "What the stage repo has published. Read directly from the on-disk ",
-        "TUF targets.json; no dispatcher round-trip and no signature ",
-        "verification (the catalog view already validates the trust root).",
-      ),
-    );
-    wrap.appendChild(
-      h(
         "table",
         { class: "meta" },
         h(
@@ -2186,16 +2169,6 @@
 
   function renderTrust(t) {
     const wrap = h("div", { class: "trust-detail" });
-    wrap.appendChild(
-      h(
-        "p",
-        { class: "frame-note" },
-        "TUF metadata as found on disk. Versions + expiry + roles + ",
-        "keys, projected directly. No signature verification: a ",
-        "downstream verifier is the source of truth, this view ",
-        "is here so an operator notices expiring metadata first.",
-      ),
-    );
     wrap.appendChild(
       h(
         "table",

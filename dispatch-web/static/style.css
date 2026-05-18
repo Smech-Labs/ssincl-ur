@@ -255,11 +255,6 @@ table.recipes td.desc {
   min-width: 18em;
 }
 
-.activity-feed .frame-note {
-  color: var(--fg-mute);
-  font-style: italic;
-  margin: 0 0 0.6em;
-}
 ul.activity-list {
   list-style: none;
   padding: 0;
@@ -334,11 +329,6 @@ a.activity-entity:hover { text-decoration: underline; }
 .activity-entity-job   { font-family: var(--mono); }
 
 /* Trust view */
-.trust-detail .frame-note {
-  color: var(--fg-mute);
-  font-style: italic;
-  margin: 0 0 0.6em;
-}
 .trust-detail table { margin-bottom: 0.8em; }
 table.trust-roles td.keyids {
   font-family: var(--mono);
@@ -348,11 +338,6 @@ table.trust-roles tr.expired td { background: #fff5f5; color: var(--fail); }
 table.trust-roles tr.expiring-soon td { background: #fffaf0; color: var(--running); }
 
 /* Packages view */
-.packages-detail .frame-note {
-  color: var(--fg-mute);
-  font-style: italic;
-  margin: 0 0 0.6em;
-}
 .packages-detail table { margin-bottom: 0.8em; }
 table.packages td.subs {
   color: var(--fg-mute);
@@ -360,11 +345,6 @@ table.packages td.subs {
 }
 
 /* Designer view */
-.designer-detail .frame-note {
-  color: var(--fg-mute);
-  font-style: italic;
-  margin: 0 0 0.6em;
-}
 .designer-detail table { margin-bottom: 0.8em; }
 .designer-detail td.rationale,
 .designer-detail td.summary,
