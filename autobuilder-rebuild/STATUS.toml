@@ -1,37 +1,73 @@
-phase = "scaffolding"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 5
+progress_pct = 70
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: crate scaffolded. Component spec just landed in commit
-7865cf7; this crate is the MVP implementation.
+2026-05-18: MVP scaffold landed. All public-API modules are in
+place and 25 tests pass (commits 4497650 + 63b61f7).
 
-Design constraints from docs/design/abi-rebuild.md and the
-component spec docs/components/autobuilder-rebuild.md:
-  - Pure metadata: never reads tarballs, never invokes sandbox.
-  - Conservative trigger: soname removal or recipe-declared
-    force_rebuild_consumers. No false negatives.
-  - Symbol-level analysis is a follow-on (autobuilder-abi-symbols
-    spec at docs/components/autobuilder-abi-symbols.md), plugged
-    in via the AbiSymbolsFilter trait shipped from this crate.
-  - Cascade-depth control lives in the dispatcher, not here.
+Module layout:
+  - src/types.rs       RecipeName, PackageName newtypes (local;
+                       no dep on autobuilder-deps for the MVP).
+  - src/soname.rs      Soname newtype + is_soname classifier +
+                       classify_provides / classify_requires
+                       extractors over pkg_format::Manifest.
+  - src/diff.rs        AbiDiff + diff_abi + is_abi_break.
+  - src/index.rs       ReverseDepIndex trait + affected_consumers.
+  - src/jobs.rs        JobId + RebuildJob + rebuild_jobs.
+  - src/filter.rs      AbiSymbolsFilter trait + NoopFilter +
+                       FilterCtx (#[non_exhaustive] for future
+                       field growth from autobuilder-abi-symbols).
+  - src/propagate.rs   End-to-end pipeline composing the above.
+  - src/error.rs       NameMismatch only for now.
 
-MVP scope (this crate):
-  - diff_abi over a (previous, candidate) Manifest pair, detecting
-    soname-level Provides changes.
-  - ReverseDepIndex trait + affected_consumers walking it.
-  - rebuild_jobs emitting deterministic, sorted RebuildJob lists
-    with cause/triggered_by/depth fields.
-  - AbiSymbolsFilter trait + a NoopFilter default impl.
-  - propagate() top-level entry composing the above.
+Test coverage (25 tests, all green):
+  - src/soname.rs::tests    (2) classifier accept/reject corpus.
+  - tests/diff.rs           (9) first-build, unchanged, added,
+                            removed, major-bump, force-rebuild,
+                            package-key not-a-soname, name
+                            mismatch error, determinism.
+  - tests/index.rs          (6) empty diff, three consumers,
+                            multi-soname collapse, multi-pkg
+                            one-recipe collapse, force-rebuild
+                            blast, recipe-of None branch.
+  - tests/jobs_and_filter.rs (8) job ordering, empty case,
+                            NoopFilter identity, propagate
+                            short-circuit, end-to-end, drop-all
+                            filter wiring, force-rebuild
+                            propagate, determinism.
 
-Deliberately NOT in MVP:
-  - The [abi].force_rebuild_consumers recipe field. The flag is
-    accepted as a bool argument at the API boundary; wiring it
-    through autobuilder-deps's RecipeToml is a separate
-    cross-lane commit on that crate.
-  - The autobuilder-abi-symbols filter implementation.
+Design deviations from the component spec:
+  - RecipeName / PackageName / JobId are local newtypes rather
+    than re-used from autobuilder-deps. Pulling autobuilder-deps
+    drags autobuilder-core + pkg-build + pkg-lua, too heavy for
+    a metadata-only crate. signing-farm-controller does a one-
+    line From<String> at the boundary.
+  - force_rebuild_consumers is a bool argument at the API
+    boundary, not parsed from a [abi] section of recipe.toml.
+    Wiring it through autobuilder-deps::RecipeToml is a
+    separate cross-lane commit when that lane is open.
+  - AbiDiff no longer carries a sonames_major_bumped field.
+    Major-bump is logically subsumed by "soname removed + new
+    one added" so the trigger predicate stays just
+    "any removed soname or force-rebuild".
+
+Remaining work before MVP -> mvp phase:
+  - Property test over (manifest, reverse-dep index) pairs:
+    every emitted job's recipe is in the diff's affected set.
+  - Reproducibility test: serde-roundtrip RebuildJob byte-
+    identically; pin the wire format.
+  - llvm-cov measurement >=90% (target docs/design/testing.md).
+  - cargo-mutants pass.
+  - 10-recipe synthetic-bootstrap fixture under test-corpus
+    that exercises a real cascade (libstdc++ -> compiler ->
+    consumers).
+  - Wire [abi].force_rebuild_consumers through
+    autobuilder-deps's RecipeToml once cross-lane is open.
+
+Out of MVP scope (specified in the design doc):
+  - Symbol-level analysis (autobuilder-abi-symbols).
   - Cascade-cycle detection (dispatcher's job).
   - Promotion gating (signing-farm-controller's job).
 """
