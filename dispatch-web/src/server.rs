@@ -32,6 +32,16 @@ impl Server {
         })
     }
 
+    /// Constructor for the trivial-startup path: caller has already
+    /// resolved the viewer token (in-process mint, pre-minted file,
+    /// or `None`). Bypasses `config.viewer_token_path`.
+    pub fn with_token(config: Config, viewer_token: Option<String>) -> Self {
+        Self {
+            config,
+            viewer_token: viewer_token.map(Arc::new),
+        }
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {

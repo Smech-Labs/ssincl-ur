@@ -166,6 +166,85 @@ fn serve_returns_style_css() {
 }
 
 #[test]
+fn serve_data_dir_form_starts_and_serves_index() {
+    // Trivial-startup mode: positional <data-dir> derives socket
+    // path. No keys here -> token-less start (one stderr warning),
+    // server still up.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn dispatch-web serve <data-dir>");
+
+    let result = wait_for_get(&listen, "/", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let body = result.expect("GET /");
+    assert!(body.contains("dispatch-web"), "body = {body:?}");
+}
+
+#[test]
+fn serve_data_dir_rejects_nonexistent_path() {
+    let out = Command::new(bin())
+        .args(["serve", "/nonexistent/dispatch-data-dir"])
+        .output()
+        .expect("run");
+    assert!(!out.status.success());
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("not a directory"), "stderr = {s:?}");
+}
+
+#[test]
+fn serve_data_dir_mints_token_from_dev_seed() {
+    // auth-dev.seed.hex on disk -> in-process Viewer-token mint.
+    // The token itself can't be tested over the wire without a
+    // stub dispatcher (tests/proxy.rs covers that surface), but we
+    // can assert the startup banner reports the mint.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    std::fs::write(
+        tmp.path().join("keys").join("auth-dev.seed.hex"),
+        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933\n",
+    )
+    .unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_get(&listen, "/", Duration::from_secs(5));
+    let mut stderr_buf = Vec::new();
+    let _ = child.kill();
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_end(&mut stderr_buf);
+    }
+    let _ = child.wait();
+    result.expect("GET /");
+
+    let stderr = String::from_utf8_lossy(&stderr_buf);
+    assert!(stderr.contains("minted in-process"), "stderr = {stderr:?}");
+    assert!(stderr.contains("auth-dev.seed.hex"), "stderr = {stderr:?}");
+}
+
+#[test]
 fn serve_api_proxy_path_returns_502_when_uds_missing() {
     // No dispatcher behind /tmp/dispatch-web-smoke-nonexistent.sock --
     // proxy should answer 502 (rather than crash) and stay alive for

@@ -1,54 +1,69 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 85
+progress_pct = 88
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (fourth turn): viewer-token trust bridge.
+2026-05-18 (fifth turn): trivial-startup mode.
 
-The dispatcher's read endpoints require a Viewer-role PASETO token
-(every GET goes through `require_role(.., Role::Viewer)` in
-dispatcher/src/api.rs). The browser holds no credentials in v0, so
-dispatch-web now plays trust bridge:
+Operator friction: spinning up dispatch-web previously required
+knowing the socket path, minting a Viewer-role token externally,
+and pointing a TOML config at the token file. Three things to
+remember before `dispatch-web` would render anything.
 
-  Config gains `viewer_token_path: Option<PathBuf>`. When set, the
-  daemon reads the file at startup (whitespace-trimmed, must be
-  non-empty -- fails fast otherwise) and injects
-  `Authorization: Bearer <token>` on every proxied request that
-  did not already carry an Authorization header.
+New positional form: `dispatch-web serve <data-dir>`. Derives
+everything from the dispatcher data tree:
 
-  If the inbound request already has Authorization (debug client,
-  someone testing with a different token), the configured token
-  must NOT overwrite it -- the client's choice wins. Tested.
+  <data-dir>/state/api.sock          -- socket
+  <data-dir>/keys/viewer.token       -- pre-minted token (preferred)
+  <data-dir>/keys/auth.seed.hex      -- prod auth seed (mint in-process)
+  <data-dir>/keys/auth-dev.seed.hex  -- dev auth seed (mint in-process)
 
-Operator workflow: mint a Viewer token once, drop it at
-e.g. /etc/dispatch/viewer.token (mode 0600), set
-`viewer_token_path = '/etc/dispatch/viewer.token'` in
-/etc/dispatch/web.toml. The browser side stays auth-free.
+Token resolution priority: file > prod seed > dev seed > none.
+In-process minting produces a Viewer-role v4.public PASETO with
+sub=dispatch-web, exp=1h, scope unrestricted. Production
+deployments where the auth seed is offline drop a pre-minted
+token at `<data-dir>/keys/viewer.token` and the mint path is
+never taken. The token-less fallback runs the server but emits
+one stderr warning that dispatcher reads will return 401.
 
-Loopback-only is still load-bearing: anyone who can reach the
-TCP port can talk through the proxy with the daemon's Viewer
-token. v0 invariant is `--listen 127.0.0.1`; the off-host story
-is out of scope.
+Startup banner now declares the token mode -- one of:
+  - dispatch-web: viewer token from <path>
+  - dispatch-web: viewer token minted in-process from <seed-path> (1h)
+  - dispatch-web: no viewer token found ... -- dispatcher reads will return 401
 
-Three new integration tests in tests/proxy.rs:
-  - token configured + inbound has no Authorization -> stub sees
-    `Bearer <token>`.
-  - token configured + inbound HAS Authorization -> stub sees the
-    inbound value (not the configured one).
-  - no token configured -> stub sees `<none>`.
-Plus one smoke-shaped test that a missing token file fails fast
-(non-zero exit, stderr mentions "viewer token") rather than
-silently starting.
+Pre-existing flag-based form (`serve --config / --listen /
+--socket`) is preserved unchanged for callers wiring an explicit
+TOML config.
 
-Total: 23 tests (5 unit + 8 proxy + 10 smoke), all green.
+New crate deps: autobuilder-api (path) for the token claim
+types, rusty_paseto v4_public, ed25519-dalek, hex, serde_json --
+all matching the dispatcher's own choices for the token-mint
+subcommand. The mint logic itself is duplicated rather than
+factored out of dispatcher/src/main.rs to keep this slice
+in-lane; the right long-term factor is a `mint_token` helper
+under autobuilder-api alongside TokenClaims/Role/Scope.
 
-Acceptance: the SPA can now render against a real dispatcher.
-Remaining MVP gaps: (a) all four dashboard views actually
-exercised against a live daemon end-to-end -- only the stub
-matrix today; (b) reproducible-build CI; (c) workspace coverage
-gate.
+Tests added: 8 unit tests (5 data_dir + 3 mint) + 3 smoke
+tests (data-dir form starts + rejects missing path + mints from
+dev seed). 16 unit + 8 proxy + 13 smoke = 37 dispatch-web tests
+total, all green. Live smoke against the real `data/` tree
+prints the expected banner and serves `/`.
+
+Spec drift to surface: docs/components/dispatch-web.md still
+documents only the flag-based CLI shape; the trivial-startup
+positional form is unmentioned there. Maintainer-driven doc
+edit pending.
+
+Acceptance: `dispatch-web serve data` now Just Works against
+this clone's `data/` tree with zero other prep.
+
+Remaining MVP gaps (unchanged from prior turn):
+  - all four dashboard views exercised against a live daemon
+    end-to-end -- only the stub matrix today;
+  - reproducible-build CI;
+  - workspace coverage gate.
 """
 
 [blockers]

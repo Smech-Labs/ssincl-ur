@@ -1,0 +1,192 @@
+//! Trivial-startup mode: `dispatch-web serve <data-dir>` derives
+//! everything else from a dispatcher data tree.
+//!
+//! Layout the dev tree (and the production shape) commits to:
+//!
+//! ```text
+//! <data-dir>/state/api.sock            -- dispatcher UDS
+//! <data-dir>/keys/viewer.token         -- pre-minted Viewer-role token (preferred)
+//! <data-dir>/keys/auth.seed.hex        -- production auth seed (rare; offline elsewhere)
+//! <data-dir>/keys/auth-dev.seed.hex    -- dev auth seed
+//! ```
+//!
+//! Token resolution priority:
+//!   1. `<data-dir>/keys/viewer.token`     -- read as-is, no mint.
+//!   2. `<data-dir>/keys/auth.seed.hex` or
+//!      `<data-dir>/keys/auth-dev.seed.hex` -- mint a fresh Viewer
+//!      token in-process, exp 1h.
+//!   3. None                               -- start without a token;
+//!      stderr warning.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::mint::mint_viewer_token;
+
+/// Resolved view of what `dispatch-web serve <data-dir>` should
+/// run with. Carries the token inline (not via a file path) so the
+/// in-process mint case doesn't need a tempfile.
+#[derive(Debug)]
+pub struct ResolvedDataDir {
+    pub config: Config,
+    pub viewer_token: Option<String>,
+    /// Human-readable note for the startup banner -- mode + path
+    /// (or in-process mint).
+    pub token_source: TokenSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    File(PathBuf),
+    Minted { seed_path: PathBuf },
+    None,
+}
+
+const VIEWER_TOKEN_EXP_SECS: i64 = 3600;
+
+pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
+    if !data_dir.is_dir() {
+        return Err(Error::ConfigInvalid(format!(
+            "data-dir {} is not a directory",
+            data_dir.display()
+        )));
+    }
+
+    let socket_path = data_dir.join("state").join("api.sock");
+    let keys_dir = data_dir.join("keys");
+    let token_file = keys_dir.join("viewer.token");
+    let prod_seed = keys_dir.join("auth.seed.hex");
+    let dev_seed = keys_dir.join("auth-dev.seed.hex");
+
+    let (viewer_token, token_source) = if token_file.is_file() {
+        let raw = std::fs::read_to_string(&token_file).map_err(|e| {
+            Error::Server(format!(
+                "read viewer token {}: {e}",
+                token_file.display()
+            ))
+        })?;
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(Error::Server(format!(
+                "viewer token file {} is empty",
+                token_file.display()
+            )));
+        }
+        (Some(trimmed), TokenSource::File(token_file))
+    } else if let Some(seed_path) = first_existing(&[prod_seed, dev_seed]) {
+        let seed_hex = std::fs::read_to_string(&seed_path).map_err(|e| {
+            Error::Server(format!("read auth seed {}: {e}", seed_path.display()))
+        })?;
+        let token = mint_viewer_token(seed_hex.trim(), VIEWER_TOKEN_EXP_SECS)?;
+        (Some(token), TokenSource::Minted { seed_path })
+    } else {
+        (None, TokenSource::None)
+    };
+
+    let config = Config {
+        socket_path,
+        viewer_token_path: None,
+        ..Config::default()
+    };
+
+    Ok(ResolvedDataDir {
+        config,
+        viewer_token,
+        token_source,
+    })
+}
+
+fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths.iter().find(|p| p.is_file()).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const TEST_SEED_HEX: &str =
+        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933\n";
+
+    fn make_tree() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("state")).unwrap();
+        fs::create_dir_all(d.path().join("keys")).unwrap();
+        d
+    }
+
+    #[test]
+    fn derives_socket_path_from_data_dir() {
+        let d = make_tree();
+        let r = resolve_data_dir(d.path()).unwrap();
+        assert_eq!(r.config.socket_path, d.path().join("state").join("api.sock"));
+    }
+
+    #[test]
+    fn uses_pre_minted_token_file_when_present() {
+        let d = make_tree();
+        let token_path = d.path().join("keys").join("viewer.token");
+        fs::write(&token_path, "v4.public.fake-token-bytes\n").unwrap();
+        let r = resolve_data_dir(d.path()).unwrap();
+        assert_eq!(r.viewer_token.as_deref(), Some("v4.public.fake-token-bytes"));
+        assert_eq!(r.token_source, TokenSource::File(token_path));
+    }
+
+    #[test]
+    fn mints_when_dev_seed_present_and_no_token_file() {
+        let d = make_tree();
+        let seed_path = d.path().join("keys").join("auth-dev.seed.hex");
+        fs::write(&seed_path, TEST_SEED_HEX).unwrap();
+        let r = resolve_data_dir(d.path()).unwrap();
+        let token = r.viewer_token.as_deref().expect("token");
+        assert!(token.starts_with("v4.public."), "got {token}");
+        assert_eq!(r.token_source, TokenSource::Minted { seed_path });
+    }
+
+    #[test]
+    fn prefers_token_file_over_seed() {
+        let d = make_tree();
+        fs::write(d.path().join("keys").join("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
+        fs::write(d.path().join("keys").join("viewer.token"), "v4.public.preminted\n").unwrap();
+        let r = resolve_data_dir(d.path()).unwrap();
+        assert_eq!(r.viewer_token.as_deref(), Some("v4.public.preminted"));
+        assert!(matches!(r.token_source, TokenSource::File(_)));
+    }
+
+    #[test]
+    fn prefers_prod_seed_over_dev_seed() {
+        let d = make_tree();
+        fs::write(d.path().join("keys").join("auth.seed.hex"), TEST_SEED_HEX).unwrap();
+        fs::write(d.path().join("keys").join("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
+        let r = resolve_data_dir(d.path()).unwrap();
+        match r.token_source {
+            TokenSource::Minted { seed_path } => {
+                assert!(seed_path.ends_with("auth.seed.hex"));
+            }
+            other => panic!("expected Minted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_token_when_neither_file_nor_seed() {
+        let d = make_tree();
+        let r = resolve_data_dir(d.path()).unwrap();
+        assert!(r.viewer_token.is_none());
+        assert_eq!(r.token_source, TokenSource::None);
+    }
+
+    #[test]
+    fn rejects_nonexistent_data_dir() {
+        let err = resolve_data_dir(Path::new("/nonexistent/dispatch-data-dir")).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_empty_token_file() {
+        let d = make_tree();
+        fs::write(d.path().join("keys").join("viewer.token"), "   \n").unwrap();
+        let err = resolve_data_dir(d.path()).unwrap_err();
+        assert!(matches!(err, Error::Server(_)), "got {err:?}");
+    }
+}

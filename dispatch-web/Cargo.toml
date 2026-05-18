@@ -15,12 +15,20 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 thiserror = "1"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+# Used only by the trivial-startup path (`dispatch-web serve <data-dir>`):
+# in-process mint of a short-lived Viewer-role token when the data tree
+# carries an auth seed. Pre-minted tokens (production shape) skip this.
+autobuilder-api = { path = "../autobuilder-api" }
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
 
 [dev-dependencies]
 tempfile = "3"

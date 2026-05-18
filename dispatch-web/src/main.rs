@@ -2,7 +2,12 @@
 //!
 //! Subcommands:
 //!
+//! - `serve <data-dir> [--listen ADDR]`
+//!     Trivial-startup path: derives socket path + viewer token
+//!     from the dispatcher data tree.
 //! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
+//!     Explicit-config path: TOML config with optional flag
+//!     overrides. Pre-existing surface.
 //! - `check-config PATH`
 //! - `version`
 //!
@@ -11,7 +16,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use dispatch_web::{Config, Error, Server, load_config};
+use dispatch_web::{
+    Config, Error, Server, TokenSource, load_config, resolve_data_dir,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -61,7 +68,11 @@ impl From<Error> for UsageError {
 fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <subcommand>\n\
-         subcommands: serve, check-config, version"
+         subcommands:\n  \
+           serve <data-dir> [--listen ADDR]\n  \
+           serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
+           check-config PATH\n  \
+           version"
     )
 }
 
@@ -81,6 +92,70 @@ fn check_config(args: &[String]) -> Result<(), UsageError> {
 }
 
 fn serve(args: &[String]) -> Result<(), UsageError> {
+    // Dispatch on the first positional arg. A bare path (anything
+    // that does not start with `--`) selects the trivial-startup
+    // mode; anything else is the explicit-config mode.
+    if let Some(first) = args.first() {
+        if !first.starts_with("--") {
+            return serve_data_dir(Path::new(first), &args[1..]);
+        }
+    }
+    serve_explicit(args)
+}
+
+fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
+    let mut listen_override: Option<String> = None;
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--listen" => {
+                listen_override = Some(
+                    it.next()
+                        .ok_or_else(|| UsageError::Missing("--listen requires a value".into()))?
+                        .clone(),
+                );
+            }
+            other => {
+                return Err(UsageError::Unknown(format!(
+                    "unknown serve flag '{other}' (data-dir mode accepts only --listen)"
+                )));
+            }
+        }
+    }
+
+    let resolved = resolve_data_dir(data_dir)?;
+    let mut config = resolved.config;
+    if let Some(addr) = listen_override {
+        config.listen = addr
+            .parse()
+            .map_err(|e| UsageError::Other(format!("invalid --listen '{addr}': {e}")))?;
+    }
+
+    match &resolved.token_source {
+        TokenSource::File(p) => {
+            eprintln!("dispatch-web: viewer token from {}", p.display());
+        }
+        TokenSource::Minted { seed_path } => {
+            eprintln!(
+                "dispatch-web: viewer token minted in-process from {} (1h)",
+                seed_path.display()
+            );
+        }
+        TokenSource::None => {
+            eprintln!(
+                "dispatch-web: no viewer token found under {}/keys -- \
+                 dispatcher reads will return 401",
+                data_dir.display()
+            );
+        }
+    }
+
+    let server = Server::with_token(config, resolved.viewer_token);
+    server.run()?;
+    Ok(())
+}
+
+fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
     let mut config_path: Option<PathBuf> = None;
     let mut listen_override: Option<String> = None;
     let mut socket_override: Option<PathBuf> = None;

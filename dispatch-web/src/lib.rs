@@ -9,10 +9,14 @@
 
 mod assets;
 mod config;
+mod data_dir;
 mod error;
+mod mint;
 mod proxy;
 mod server;
 
 pub use config::{Config, load_config};
+pub use data_dir::{ResolvedDataDir, TokenSource, resolve_data_dir};
 pub use error::Error;
+pub use mint::mint_viewer_token;
 pub use server::Server;

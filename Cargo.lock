@@ -798,10 +798,15 @@ dependencies = [
 name = "dispatch-web"
 version = "0.0.0"
 dependencies = [
+ "autobuilder-api",
  "axum",
+ "ed25519-dalek",
+ "hex",
  "hyper",
  "hyper-util",
+ "rusty_paseto",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
