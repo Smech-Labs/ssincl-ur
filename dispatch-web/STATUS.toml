@@ -1,60 +1,65 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 94
+progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (eleventh turn): trust view.
+2026-05-18 (twelfth turn): activity feed.
 
-Eleventh SPA surface: /#trust. Backed by a new /local/trust
-endpoint that reads the rest of the TUF metadata next to the
-stage repo's targets.json (root + snapshot + timestamp), and
-projects versions / expiry / role threshold + keyids / the key
-set into a flat wire shape.
+Twelfth SPA surface and the new default landing view at #/.
+Pure client-side merge across three sources (no new server
+endpoint):
+- /api/v1/jobs            -> one row per job; ts derived from
+                             the job's ULID (the wire shape
+                             carries no timestamps yet).
+- /api/v1/audit?limit=200 -> one row per audit entry (dispatch
+                             actions, MCP -> dispatcher hits).
+- /local/designer         -> recent_attempts + pending_suggestions
+                             + pending_proposals + open_blocks +
+                             curated_rules; each projected as a
+                             timestamped event.
 
-Root discovery: consistent_snapshot = true publishes root as
-<N>.root.json (one file per root rotation); the reader picks
-the highest <N> and surfaces that one. Older versions are not
-enumerated. Plain root.json is a fallback for non-consistent
-trees.
+Merged descending by ts, top 100. Polls every 15s; the poll
+timer is cancelled on view change via the same closeStreams()
+hook that already handles SSE handles.
 
-The endpoint reuses the same metadata dir as /local/packages
-(LocalPackages and LocalTrust both consume the same Arc<PathBuf>
-threaded from main.rs), so no new CLI flag was needed --
---stage-repo PATH already overrides the conventional location.
+Routing change: #/ now points at the activity feed; the runs
+list moved to #/runs. Existing breadcrumbs that linked to "#/"
+labeled "runs" repointed to "#/runs". The runs nav link is
+now the second entry, after activity.
 
-No signature verification. The view is operator-facing
-introspection: surface expiring metadata before a downstream
-verifier notices, surface key rotation, surface threshold
-changes. A standalone TUF verify pass remains in scope for a
-future hardening surface.
+Against the dev tree: 87 merged events (36 build, 32 audit,
+19 designer); the top of the feed is m4's seed-suggestion
+burst from designer's last dry run.
 
-SPA: summary table with role / file / version / expires /
-"in N days" computed client-side from the ISO timestamp, plus
-expired / expiring-soon row tinting (red / orange). Then the
-root keyset (with keyid prefixes) and the snapshot.meta /
-timestamp.meta entries.
+Out of scope for this slice:
+- Live push. SSE for activity needs a new dispatcher-side
+  endpoint emitting run/audit events; deferred. 15s poll is
+  good enough for v0.
+- Package-published events. TUF targets.json has no per-target
+  timestamp; would need dispatcher to emit a publish event into
+  audit when snapshot advances.
+- Activity filters / search. The view shows everything sorted;
+  filtering by source / kind / target is a follow-up.
 
 Tests added:
-- dispatch-web: 5 new trust unit tests (root discovery, full
-  projection, missing snapshot, malformed root) + smoke marker
-  for viewTrust + 404-when-absent. Total: 35 lib + 18 smoke +
-  8 proxy.
+- smoke marker for viewActivity. Total: 35 lib + 18 smoke + 8 proxy.
 
 Spec catch-up: docs/components/dispatch-web.md updated for
-eleven views, new /local/trust endpoint description, new
-Server::with_local_trust builder, new LocalTrust struct.
+twelve views, new Activity-feed bullet describing the merge
+sources + poll cadence + ULID timestamp decoding, acceptance
+list refers to twelve views.
 
 Remaining MVP gaps:
   - reproducible-build CI;
   - workspace coverage gate;
   - patch file contents (deferred);
   - run-detail layer-grid live SSE updates;
-  - cross-link "this package was produced by run/job X";
   - per-version pkg-meta fetch (license, summary, deps);
-  - TUF signature verification (operator-facing introspection
-    is what /local/trust gives today, not a verified chain).
+  - TUF signature verification surface;
+  - dispatcher-side SSE for activity (would replace the 15s
+    poll with push).
 """
 
 [blockers]

@@ -106,6 +106,215 @@
     return h("div", { class: "loading" }, "loading...");
   }
 
+  // -- View: activity (cross-source feed) ----------------------------
+
+  // ULID timestamp prefix: first 10 chars, Crockford base32, ms epoch.
+  const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  function ulidTimestamp(id) {
+    if (typeof id !== "string" || id.length < 10) return null;
+    const head = id.slice(0, 10).toUpperCase();
+    let n = 0;
+    for (const c of head) {
+      const v = ULID_ALPHABET.indexOf(c);
+      if (v < 0) return null;
+      n = n * 32 + v;
+    }
+    return new Date(n).toISOString();
+  }
+
+  const ACTIVITY_POLL_MS = 15000;
+  const ACTIVITY_LIMIT = 100;
+
+  async function viewActivity() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Activity"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "frame-note" },
+        "Cross-source event stream. Polls every ",
+        String(ACTIVITY_POLL_MS / 1000),
+        "s. Sources: jobs (dispatcher), audit (dispatcher), and ",
+        "designer's journal (local). Build timestamps are decoded ",
+        "from the job's ULID since the jobs endpoint does not carry ",
+        "them yet.",
+      ),
+    );
+    const status = h("p", { class: "activity-status" }, "loading...");
+    root.appendChild(status);
+    const slot = h("div", { class: "activity-feed" });
+    root.appendChild(slot);
+
+    async function refresh() {
+      const events = await collectActivity();
+      clear(slot);
+      if (!events.length) {
+        slot.appendChild(h("p", { class: "empty" }, "(no events yet)"));
+      } else {
+        slot.appendChild(renderActivityList(events));
+      }
+      status.textContent = `${events.length} events -- updated ${new Date().toLocaleTimeString()}`;
+    }
+    try {
+      await refresh();
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    const tick = () => {
+      const handle = setTimeout(async () => {
+        try {
+          await refresh();
+        } catch (e) {
+          status.textContent = `poll failed: ${e.message || e}`;
+        }
+        tick();
+      }, ACTIVITY_POLL_MS);
+      pollTimers.push(handle);
+    };
+    tick();
+    return root;
+  }
+
+  async function collectActivity() {
+    const [jobs, audit, designer] = await Promise.all([
+      api("/api/v1/jobs").catch(() => []),
+      api("/api/v1/audit?limit=200").catch(() => []),
+      fetch("/local/designer", { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]);
+    const events = [];
+    eventsFromJobs(jobs, events);
+    eventsFromAudit(audit, events);
+    eventsFromDesigner(designer, events);
+    events.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
+    return events.slice(0, ACTIVITY_LIMIT);
+  }
+
+  function eventsFromJobs(jobs, out) {
+    if (!Array.isArray(jobs)) return;
+    for (const j of jobs) {
+      const ts = ulidTimestamp(j.id);
+      if (!ts) continue;
+      out.push({
+        ts,
+        source: "build",
+        kind: j.state,
+        title: `build ${j.recipe || j.id}: ${j.state}`,
+        detail: `run ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
+        href: `#/jobs/${encodeURIComponent(j.id)}`,
+      });
+    }
+  }
+
+  function eventsFromAudit(rows, out) {
+    if (!Array.isArray(rows)) return;
+    for (const r of rows) {
+      if (!r.ts) continue;
+      out.push({
+        ts: r.ts,
+        source: "audit",
+        kind: r.action || "?",
+        title: `${r.subject || "?"} ${r.action || "?"} ${shortTarget(r.target)}`,
+        detail: r.target && r.target.length > 60 ? r.target : null,
+        href: "#/audit",
+      });
+    }
+  }
+
+  function shortTarget(t) {
+    if (!t) return "";
+    if (t.length <= 60) return t;
+    return t.slice(0, 30) + "..." + t.slice(-20);
+  }
+
+  function eventsFromDesigner(d, out) {
+    if (!d) return;
+    for (const a of d.recent_attempts || []) {
+      const ts = a.finished_at || a.started_at || a.created_at;
+      if (!ts) continue;
+      out.push({
+        ts,
+        source: "designer",
+        kind: a.verdict ? `attempt.${a.verdict}` : "attempt.pending",
+        title: `designer attempt on ${a.target_id}: ${a.verdict || "in flight"}`,
+        detail: a.run_id ? `run ${a.run_id}` : null,
+        href: a.run_id ? `#/runs/${encodeURIComponent(a.run_id)}` : "#/designer",
+      });
+    }
+    for (const s of d.pending_suggestions || []) {
+      if (!s.created_at) continue;
+      out.push({
+        ts: s.created_at,
+        source: "designer",
+        kind: `seed.${s.source_kind || "?"}`,
+        title: `seed suggestion: ${s.name}`,
+        detail: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
+        href: "#/designer",
+      });
+    }
+    for (const p of d.pending_proposals || []) {
+      if (!p.created_at) continue;
+      out.push({
+        ts: p.created_at,
+        source: "designer",
+        kind: `proposal.${p.state || "?"}`,
+        title: `proposal on ${p.target_id}`,
+        detail: p.rationale,
+        href: "#/designer",
+      });
+    }
+    for (const b of d.open_blocks || []) {
+      if (!b.created_at) continue;
+      out.push({
+        ts: b.created_at,
+        source: "designer",
+        kind: `block.${b.kind || "?"}`,
+        title: `block on ${b.target_id || b.closure_id || "?"}: ${b.kind || "?"}`,
+        detail: b.summary,
+        href: "#/designer",
+      });
+    }
+    for (const r of d.curated_rules || []) {
+      if (!r.promoted_at) continue;
+      out.push({
+        ts: r.promoted_at,
+        source: "designer",
+        kind: "rule.curated",
+        title: `rule curated: ${r.slug}`,
+        detail: r.description,
+        href: "#/designer",
+      });
+    }
+  }
+
+  function renderActivityList(events) {
+    return h(
+      "ul",
+      { class: "activity-list" },
+      events.map((e) =>
+        h(
+          "li",
+          { class: `activity-item activity-${e.source}` },
+          h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
+          h(
+            "span",
+            { class: `activity-source activity-source-${e.source}` },
+            e.source,
+          ),
+          h("span", { class: "activity-kind" }, e.kind || ""),
+          e.href
+            ? h("a", { class: "activity-title", href: e.href }, e.title)
+            : h("span", { class: "activity-title" }, e.title),
+          e.detail
+            ? h("span", { class: "activity-detail" }, e.detail)
+            : null,
+        ),
+      ),
+    );
+  }
+
   // -- View: runs list -----------------------------------------------
 
   async function viewRunsList() {
@@ -202,7 +411,7 @@
       h(
         "h1",
         null,
-        h("a", { href: "#/" }, "runs"),
+        h("a", { href: "#/runs" }, "runs"),
         " / ",
         runId,
       ),
@@ -263,8 +472,10 @@
 
   // -- View: job detail (live events + log) --------------------------
 
-  // Track open SSE handles so navigation closes them.
+  // Track open SSE handles + polling timers so navigation cancels
+  // both. The name is historical: it predates the activity feed.
   let openStreams = [];
+  let pollTimers = [];
   function closeStreams() {
     for (const es of openStreams) {
       try {
@@ -274,6 +485,8 @@
       }
     }
     openStreams = [];
+    for (const t of pollTimers) clearTimeout(t);
+    pollTimers = [];
   }
 
   async function viewJobDetail(jobId) {
@@ -283,7 +496,7 @@
       h(
         "h1",
         null,
-        h("a", { href: "#/" }, "runs"),
+        h("a", { href: "#/runs" }, "runs"),
         " / job ",
         jobId,
       ),
@@ -1825,7 +2038,9 @@
     const parts = hash.split("/").filter(Boolean);
     let view;
     try {
-      if (parts.length === 0 || parts[0] === "runs") {
+      if (parts.length === 0 || parts[0] === "activity") {
+        view = await viewActivity();
+      } else if (parts[0] === "runs") {
         if (parts.length <= 1) view = await viewRunsList();
         else view = await viewRunDetail(parts[1]);
       } else if (parts[0] === "jobs" && parts[1]) {
@@ -1875,7 +2090,9 @@
     return h(
       "nav",
       null,
-      h("a", { href: "#/" }, "runs"),
+      h("a", { href: "#/" }, "activity"),
+      " | ",
+      h("a", { href: "#/runs" }, "runs"),
       " | ",
       h("a", { href: "#/registries" }, "registries"),
       " | ",
