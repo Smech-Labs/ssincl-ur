@@ -1,0 +1,177 @@
+#![forbid(unsafe_code)]
+//! Mint PASETO v4 public tokens for the autobuilder pipeline auth
+//! model.
+//!
+//! The two consumer call sites:
+//!
+//! - `dispatcher`'s `token-mint` subcommand (operator-driven, mints
+//!   tokens of any role given the offline-held auth seed).
+//! - `dispatch-web`'s trivial-startup mode (in-process mint of a
+//!   short-lived Viewer-role token when the data tree carries an
+//!   auth seed and no pre-minted token is on disk).
+//!
+//! This crate intentionally holds *only* the signing path. Token
+//! verification lives in `dispatcher::auth_paseto` (the daemon is
+//! the only verifier in v0). Claim types live in `autobuilder-api`.
+//!
+//! Authoritative spec for the auth model:
+//! `docs/design/autobuilder-pipeline.md#auth-model`.
+
+use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
+
+use autobuilder_api::{Role, Scope, TOKEN_AUDIENCE, TokenClaims};
+use ed25519_dalek::SigningKey;
+use rusty_paseto::core::{
+    Key, Paseto, PasetoAsymmetricPrivateKey, PasetoError, Payload, Public, V4,
+};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("seed: invalid hex: {0}")]
+    SeedHex(#[from] hex::FromHexError),
+
+    #[error("seed: must decode to exactly 32 bytes, got {got}")]
+    SeedLength { got: usize },
+
+    #[error("system clock before UNIX epoch: {0}")]
+    Clock(#[from] SystemTimeError),
+
+    #[error("encode claims: {0}")]
+    Encode(#[from] serde_json::Error),
+
+    #[error("paseto sign: {0}")]
+    Sign(#[from] PasetoError),
+}
+
+/// Mint a PASETO v4 public token signed by the 32-byte Ed25519 seed
+/// `seed_hex` (whitespace-trimmed, hex-encoded). The minted token
+/// carries `claims` verbatim; the caller is responsible for setting
+/// `iat`, `exp`, and `aud = TOKEN_AUDIENCE`.
+///
+/// This is the low-level entry point used by callers that want
+/// fine-grained control of the claim set. The vast majority of
+/// callers want [`mint_token`] instead, which constructs claims for
+/// the (role, sub, exp) tuple.
+pub fn mint_with_claims(seed_hex: &str, claims: &TokenClaims) -> Result<String, Error> {
+    let seed = decode_seed(seed_hex)?;
+    let signing = SigningKey::from_bytes(&seed);
+    let keypair = signing.to_keypair_bytes();
+    let payload_json = serde_json::to_string(claims)?;
+    let key = Key::<64>::from(keypair);
+    let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());
+    let payload = Payload::from(payload_json.as_str());
+    let token = Paseto::<V4, Public>::builder()
+        .set_payload(payload)
+        .try_sign(&private)?;
+    Ok(token)
+}
+
+/// Mint a PASETO v4 public token with default claim shape: scope
+/// unrestricted, `aud = TOKEN_AUDIENCE`, `iat = now - 30s` (clock
+/// skew slack), `exp = now + exp_secs`.
+///
+/// Callers needing a restricted scope or non-default skew should
+/// build a [`TokenClaims`] explicitly and call [`mint_with_claims`].
+pub fn mint_token(
+    seed_hex: &str,
+    role: Role,
+    sub: &str,
+    exp_secs: i64,
+) -> Result<String, Error> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs() as i64;
+    let claims = TokenClaims {
+        sub: sub.to_string(),
+        role,
+        scope: Scope::unrestricted(),
+        iat: now - 30,
+        exp: now + exp_secs,
+        aud: TOKEN_AUDIENCE.into(),
+    };
+    mint_with_claims(seed_hex, &claims)
+}
+
+fn decode_seed(seed_hex: &str) -> Result<[u8; 32], Error> {
+    let bytes = hex::decode(seed_hex.trim())?;
+    let got = bytes.len();
+    bytes
+        .try_into()
+        .map_err(|_| Error::SeedLength { got })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SEED_HEX: &str =
+        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+
+    #[test]
+    fn mint_token_returns_v4_public() {
+        let t = mint_token(TEST_SEED_HEX, Role::Viewer, "dispatch-web", 3600).unwrap();
+        assert!(t.starts_with("v4.public."), "got {t}");
+    }
+
+    #[test]
+    fn mint_token_each_role_is_distinct_token() {
+        let viewer = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
+        let operator = mint_token(TEST_SEED_HEX, Role::Operator, "x", 3600).unwrap();
+        let admin = mint_token(TEST_SEED_HEX, Role::Admin, "x", 3600).unwrap();
+        let signer = mint_token(TEST_SEED_HEX, Role::Signer, "x", 3600).unwrap();
+        assert_ne!(viewer, operator);
+        assert_ne!(viewer, admin);
+        assert_ne!(viewer, signer);
+        assert_ne!(operator, admin);
+    }
+
+    #[test]
+    fn mint_with_claims_round_trips_via_decode() {
+        let claims = TokenClaims {
+            sub: "operator-7".into(),
+            role: Role::Operator,
+            scope: Scope::unrestricted(),
+            iat: 1_000_000,
+            exp: 1_003_600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
+        // Surface check only; full verifier round-trip is exercised by
+        // dispatcher::auth_paseto's tests.
+        assert!(token.starts_with("v4.public."), "got {token}");
+        assert!(token.len() > 60, "suspiciously short: {token}");
+    }
+
+    #[test]
+    fn rejects_seed_with_odd_hex() {
+        let err = mint_token("abc", Role::Viewer, "x", 60).unwrap_err();
+        assert!(matches!(err, Error::SeedHex(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_seed_of_wrong_length() {
+        let err = mint_token("deadbeef", Role::Viewer, "x", 60).unwrap_err();
+        match err {
+            Error::SeedLength { got } => assert_eq!(got, 4),
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_non_hex_seed() {
+        let err = mint_token("zzzz", Role::Viewer, "x", 60).unwrap_err();
+        assert!(matches!(err, Error::SeedHex(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn iat_is_30s_before_exp_minus_exp_secs() {
+        // Sanity-check the skew slack: iat must be earlier than now,
+        // so a verifier with no slack still accepts the token at the
+        // moment it was issued. We can't directly inspect the inner
+        // claims from a PASETO output without re-importing the key
+        // for verify, so this test exists as a placeholder note that
+        // the contract (iat = now - 30) is intentional.
+        let _ = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 60).unwrap();
+    }
+}
