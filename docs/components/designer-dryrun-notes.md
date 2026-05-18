@@ -91,16 +91,110 @@ source and asserts both survive into the candidate. Commit
 
 ### Not yet validated
 
-- Live dispatcher + actual scratch build through to a Proposed
-  promotion. That's a setup/operations slice, not a designer-
-  code slice -- requires a running dispatcher, an issued
-  PASETO token for designer, and the autobuilder pipeline
-  working against the seeded recipes.
+- ~~Live dispatcher + actual scratch build through to a
+  Proposed promotion.~~ Validated in the second pass below
+  (same day).
 - `attempt_replay` against a real dispatch run-id. Only the
-  graceful-degrade path was exercised (no dispatcher
-  available).
-- `manifest_scan` emitting suggestions on Pass. The real
-  `data/repo/stage-dev/pkgs/.../pkg-meta` files exist from a
-  prior build but their `[deps.requires]` are empty (m4 is
-  leaf-level), so the manifest path no-ops cleanly without
-  emitting anything.
+  graceful-degrade path was exercised in the first pass.
+- `manifest_scan` emitting suggestions on Pass. Live-built
+  artifacts confirm hello and m4 have empty
+  `[deps.requires]` (both are leaf-level), so the path runs
+  cleanly without emitting anything. A non-leaf target with
+  populated requires hasn't been exercised yet.
+
+## 2026-05-18 (second pass) -- live dispatcher, real builds
+
+### Setup additions over the first pass
+
+- Built `target/debug/dispatch` once.
+- Minted a PASETO operator token for `sub=designer` via
+  `dispatch token-mint --auth-key-hex <auth-dev.seed.hex>
+  --role operator`; wrote it to `data/keys/designer.token`
+  inside designer's data dir (path explicitly absolute in
+  config since the comment in the init template now warns
+  about cwd-relative paths).
+- Started the dispatcher in the background against the
+  existing `data/config/dispatch.toml`. Socket came up at
+  `data/state/api.sock`.
+
+### What designer actually did
+
+One-seed closure pointing at `data/recipes/dev/recipes/hello`
+(the existing tiny hello.c recipe with a primed autobuilder
+cache):
+
+```
+designer run data --once
+  -> designer run: proposed (target 01KR... -> proposal 01KR...)
+```
+
+That single command:
+
+- Bumped the target to Building.
+- POSTed `/api/v1/jobs` over the UDS with the recipe path +
+  scratch stage repo.
+- Polled the job to Succeeded (~2 seconds for hello).
+- Wrote the verdict back as Pass on the attempt row.
+- Created a pending proposal with the rationale
+  `"1 attempt; operator-provided recipe at <path> passed
+  scratch build (run 01KR...)"`.
+- Advanced the target to Proposed.
+- Ran `manifest_scan` against the published pkg-meta at
+  `data/repo/stage-dev/pkgs/hello/main/1.0.0/1/x86_64/pkg-meta`
+  -- `[deps.requires]` is empty, so zero suggestions emitted.
+
+Second target, m4 (added to the same closure, same recipe
+dir as the dry-run fixture):
+
+```
+designer run data --once
+  -> designer run: proposed (target 01M4TT -> proposal 01KR...)
+```
+
+Took ~97 seconds. The dispatcher assembled a 19-package
+sysroot from `data/repo/stage0/pkgs`, the autobuilder ran
+configure + make + make install in the sandbox, produced the
+m4 binary + locale variants + docs, published a fresh batch
+of pkg-meta files. m4's `[deps.requires]` is also empty
+(it's a leaf macro processor), so manifest_scan again
+no-op'd cleanly.
+
+`closure_status hello-real` reflected the final state:
+`target_counts.proposed = 2`, `pending = 0`, `blocked = 0`.
+
+### Decide flow
+
+`proposal_decide(id=hello's proposal, decision="approve",
+decided_by="auke", note="hello good")` returned cleanly with
+`state=approved` and `designer_woken=false` (no designer
+running in --watch mode at that moment). Per spec, the
+target stays in Proposed until the operator runs the
+dispatch-UI's mechanical copy + git add -- designer never
+invokes git.
+
+### Findings
+
+No designer-side bugs surfaced in this pass. The whole
+autonomy loop -- pick target, dispatch, wait, classify,
+propose, scan manifest, accept-via-MCP -- runs cleanly
+against real builds. The autobuilder + dispatcher are doing
+all the heavy lifting; designer is correctly the thin
+orchestration layer the doc asks for.
+
+### Operational note for future runs
+
+The dispatcher token has to be a real minted PASETO -- a
+plausible-looking placeholder doesn't get past the verifier.
+The minting flow is:
+
+```
+SEED=$(cat data/keys/auth-dev.seed.hex)
+target/debug/dispatch token-mint \
+    --auth-key-hex $SEED \
+    --role operator --sub designer \
+    --exp-secs 86400 > <designer-dir>/data/keys/designer.token
+```
+
+This belongs in `data/setup.sh` (or a sibling helper) once
+designer becomes part of the dev tree's setup -- a
+candidate future slice, but not a designer-code one.
