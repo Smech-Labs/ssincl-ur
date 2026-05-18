@@ -158,8 +158,11 @@ fn strip_archive_ext(filename: &str) -> Option<&str> {
 ///   then sorted + deduped. Idempotent: accepting the same
 ///   suggestion twice produces the same set.
 /// - Missing `[build_deps]` section is created.
-/// - `sources.toml` and `patches/series` are copied verbatim from
-///   the source recipe dir if present.
+/// - Every other file / subdirectory in `src_recipe_dir` is
+///   cloned verbatim into the candidate dir, so files designer
+///   doesn't know about (overrides.toml, multi-arch shards, etc.)
+///   land in the mutated candidate without designer having to
+///   track them by name.
 /// - The new directory lives at
 ///   `<dirs.candidates>/<name>/<ulid>/` -- a fresh ULID per call,
 ///   so older candidates stay readable for audit.
@@ -189,7 +192,21 @@ pub fn add_build_dep(
         .candidates
         .join(name)
         .join(Ulid::new().to_string());
-    std::fs::create_dir_all(candidate_dir.join("patches"))?;
+    // Mirror the source recipe dir verbatim first, then overwrite
+    // recipe.toml with the mutated version. Cloning everything is
+    // safer than enumerating known files -- the autobuilder grows
+    // new recipe artifacts over time (overrides.toml, multi-arch
+    // shards, etc.) and designer should not silently drop them.
+    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
+    // Ensure the patches subdir exists even if the source didn't
+    // ship it: the autobuilder probes a uniform shape.
+    let patches_dir = candidate_dir.join("patches");
+    std::fs::create_dir_all(&patches_dir)?;
+    let series = patches_dir.join("series");
+    if !series.exists() {
+        write_atomic(&series, b"")?;
+    }
+    // Now overwrite recipe.toml with the mutated TOML.
     write_atomic(
         &candidate_dir.join("recipe.toml"),
         toml::to_string_pretty(&doc)
@@ -199,23 +216,34 @@ pub fn add_build_dep(
             })?
             .as_bytes(),
     )?;
-    // Copy sources.toml verbatim if present.
-    let src_sources = src_recipe_dir.join("sources.toml");
-    if src_sources.is_file() {
-        let bytes = std::fs::read(&src_sources)?;
-        write_atomic(&candidate_dir.join("sources.toml"), &bytes)?;
-    }
-    // Copy patches/series verbatim if present.
-    let src_series = src_recipe_dir.join("patches").join("series");
-    if src_series.is_file() {
-        let bytes = std::fs::read(&src_series)?;
-        write_atomic(&candidate_dir.join("patches").join("series"), &bytes)?;
-    } else {
-        // Make sure the directory exists with an empty series file
-        // so the autobuilder probes a uniform shape.
-        write_atomic(&candidate_dir.join("patches").join("series"), b"")?;
-    }
     Ok(candidate_dir)
+}
+
+/// Recursively copy every file in `src` into `dst`, preserving
+/// directory structure. `dst` is created if absent. Used by
+/// `add_build_dep` to clone an existing recipe directory before
+/// rewriting recipe.toml.
+fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if kind.is_dir() {
+            clone_dir_contents(&from, &to)?;
+        } else if kind.is_file() {
+            // Atomic per-file: tmp + rename inside the destination
+            // dir (must be on the same filesystem). Designer's
+            // candidates/ tree always lives under data/designer/
+            // so this is safe.
+            let bytes = std::fs::read(&from)?;
+            write_atomic(&to, &bytes)?;
+        }
+        // Symlinks and other special entries are ignored -- recipes
+        // are expected to be plain files / dirs.
+    }
+    Ok(())
 }
 
 /// Mutate `doc` in place: ensure `[build_deps].needed` contains
@@ -481,6 +509,29 @@ needed = "not an array"
         let err = add_build_dep(&dirs, &src, "m4", "readline").unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("must be an array"), "got: {msg}");
+    }
+
+    #[test]
+    fn add_build_dep_clones_unknown_recipe_artifacts() {
+        // Real recipes can ship overrides.toml, per-arch shards,
+        // etc. The mutated candidate must carry them through;
+        // dropping a file the autobuilder needs would silently
+        // change build behavior.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        std::fs::write(src.join("overrides.toml"), b"[probe]\nautotools = true\n").unwrap();
+        std::fs::create_dir_all(src.join("arch/x86_64")).unwrap();
+        std::fs::write(src.join("arch/x86_64/extra.toml"), b"shard = 1\n").unwrap();
+
+        let out = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
+        // recipe.toml mutated.
+        assert!(read(&out.join("recipe.toml")).contains("readline"));
+        // Verbatim clones survive.
+        assert_eq!(read(&out.join("overrides.toml")),
+                   "[probe]\nautotools = true\n");
+        assert_eq!(read(&out.join("arch/x86_64/extra.toml")), "shard = 1\n");
     }
 
     #[test]

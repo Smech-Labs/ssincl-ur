@@ -4,71 +4,71 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: automatic rule retirement closes the rule-quality
-feedback loop.
+2026-05-18: real-corpus dry-run + recipe-clone bug fix.
 
-Now that knowledge_rules.successes / .failures populate via
-the slice-16 refinement pass, the runner can act on the
-counters. New config block (TOML round-trips, #[serde(default)]
-keeps older configs working):
+Drove designer end-to-end against the live data/recipes/dev/m4
+recipe (operator-authored, with patches + overrides.toml). The
+synthetic test suite had been using simplified recipes that
+didn't exercise the full file set.
 
-  [rule_retirement]
-  min_evaluations = 5
-  failure_ratio   = 2.0
+Bug found: recipe_gen::add_build_dep was hand-copying
+sources.toml + patches/series, dropping every other file in
+the recipe directory. Against a real recipe this silently lost
+overrides.toml (the per-recipe probe configuration the
+autobuilder reads) and any patches beyond the series file
+itself.
 
-A curated rule is auto-retired when BOTH:
-  - total firings (successes + failures) >= min_evaluations
-  - failures > failure_ratio * successes
-This is scale-invariant: 1F/4S behaves the same as 10F/40S.
+Fix: clone the source recipe directory verbatim first
+(recursive, file-at-a-time, atomic per file), then overwrite
+recipe.toml with the mutated TOML. Patches dir + empty series
+are still ensured for shape uniformity, but every other file
+the autobuilder might consume now lands in the candidate
+without designer having to know about it by name.
 
-The min-evaluations floor keeps fresh rules from being retired
-on a single sample. The strict-greater-than guard ensures a
-borderline ratio (exactly N x) is kept for one more firing.
+New test in recipe_gen: add_build_dep_clones_unknown_recipe_artifacts
+plants overrides.toml + arch/x86_64/extra.toml in the source
+and asserts both survive into the candidate. Locks in the
+verbatim-clone invariant against future regressions.
 
-Runner: retire_underperforming_rules() walks list_curated_rules,
-filters via RuleRetirement::should_retire, and retires matches
-with retired_by="auto-retire" + an audit reason that names the
-counters and ratio so journal_query traces back the policy
-decision. Per-rule retire failures are silently swallowed so
-the pass never blocks the main loop.
+Dry-run results:
+  - designer init produces a working config; comments could
+    clarify the dispatcher_socket / dispatcher_token paths are
+    external (papercut, not fixed this slice -- non-blocking)
+  - load-closure parses a real closure.toml + populates targets
+    cleanly
+  - designer-mcp serve gracefully degrades attempt_replay
+    when no dispatcher token exists (stderr message, rest of
+    surface stays usable)
+  - block_resolve(propose_rule) -> rule_list -> journal_query
+    flow round-trips through the real journal against a real
+    recipe
+  - suggestion_accept against m4 + new readline dep correctly
+    mutated the recipe (after the bug fix), auto-seeded
+    readline, opened the wait block, all in one MCP call
 
-Wired into run_once before pick_next_target so the next
-attempt's derive_next_budget_class doesn't inherit a rule
-that's about to be auto-retired. Cost is one SELECT on the
-curated subset per iteration; cheap.
+230 designer tests; 2187 workspace-wide. (+1: the verbatim-
+clone regression test.)
 
-CLI: designer retire-rules <data-dir> opens a runner and
-invokes the pass once, printing the retired count. Useful for
-operator-triggered cleanup against an idle journal without
-spinning up the full design loop.
+Not fixed this slice (papercuts, none blocking):
+  - init's generated config has no comments hinting that
+    dispatcher_socket / dispatcher_token paths likely point
+    OUTSIDE the designer data dir. A first-time operator may
+    not realize.
+  - The closure spec we loaded didn't have a budget_class hint
+    or a 'expensive_build' flag for kernel-sized targets; the
+    explore_budget matrix is global. Per-target overrides land
+    when there's a concrete kernel-or-similar example to test
+    against.
+  - No telemetry/log line when retire_underperforming_rules
+    actually fires. The retired_by='auto-retire' audit field is
+    there but a structured log line on each pass would help
+    operators watching the rule lifecycle.
 
-229 designer tests; 2186 workspace-wide. (+4: should_retire
-matrix across the four corners of the policy table, config
-TOML round-trip including the new block, end-to-end runner
-test that retires the clear loser while keeping the winner +
-the too-fresh, and an idempotency test that asserts the second
-pass finds nothing.)
-
-What's NOT in this slice:
-  - Throttled poll_replay_verdicts / retire-rules cadence
-    under heavy load. Currently both run on every run_once.
-    Re-evaluate if profiling shows them dominating.
-  - Per-target overrides of ExploreBudget for genuinely-
-    expensive targets (kernel etc.).
-  - Tightened auto-retire policy variants (e.g., decay-based
-    instead of pure ratio).
-
-Designer V1 is now feature-complete vs the doc's acceptance
-criteria. The autonomy loop has all four feedback edges
-closed:
-  - manifest_scan emits ClosureExpand suggestions on Pass.
-  - suggestion_accept materializes a mutated recipe AND auto-
-    seeds the dep target AND opens a wait block, so X doesn't
-    race ahead of Y.
-  - curated rules consume failures, recipe-mutate, refine
-    outcome on the next attempt's verdict, and bump counters.
-  - auto-retire prunes the rule set when a curated rule turns
-    out to be wrong.
+Designer V1 is feature-complete. The dry-run surfaced one
+real bug (worth fixing now) and no broken surfaces. The next
+real validation is running designer against a live dispatcher
++ building the m4 sysroot end-to-end -- that's a setup/
+operations slice, not designer-code.
 """
 
 [blockers]
