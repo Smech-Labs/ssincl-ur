@@ -228,7 +228,7 @@ ul.activity-list {
 }
 ul.activity-list li.activity-item {
   display: grid;
-  grid-template-columns: 6.5em 5em 11em 1fr;
+  grid-template-columns: 6.5em 1.5em 5em 11em 1fr;
   gap: 0 0.6em;
   padding: 0.35em 0.7em;
   border-bottom: 1px solid #f0f0f0;
@@ -238,6 +238,19 @@ ul.activity-list li.activity-item {
   white-space: nowrap;
   overflow: hidden;
 }
+/* Outcome glyph: geometric shape + color. Color does the
+   semantic work; shape is a fallback signal. */
+.activity-outcome {
+  text-align: center;
+  font-weight: 700;
+  line-height: 1;
+}
+.activity-outcome-ok    { color: var(--ok); }
+.activity-outcome-fail  { color: var(--fail); }
+.activity-outcome-run   { color: var(--running); }
+.activity-outcome-wait  { color: var(--fg-mute); }
+.activity-outcome-warn  { color: #d9822b; }
+.activity-outcome-none  { color: transparent; }
 ul.activity-list li.activity-item:last-child { border-bottom: none; }
 .activity-when { color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; }
 .activity-source {
@@ -251,7 +264,7 @@ ul.activity-list li.activity-item:last-child { border-bottom: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.activity-source-build    { background: #b8860b; }
+.activity-source-job      { background: #b8860b; }
 .activity-source-audit    { background: #0b5fff; }
 .activity-source-designer { background: #6f42c1; }
 /* Audit subjects: who held the token. dev = operator/CLI;

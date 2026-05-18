@@ -270,6 +270,26 @@
     return m ? m[1] : null;
   }
 
+  // Map a job/state value (or designer verdict) to one of the five
+  // outcome buckets. Returns null for events with no outcome (audit
+  // entries are informational; nothing succeeded or failed).
+  function outcomeFromState(s) {
+    switch (s) {
+      case "succeeded": case "success": case "pass": case "ok":
+        return "ok";
+      case "failed": case "fail": case "error":
+        return "fail";
+      case "running": case "in_flight":
+        return "run";
+      case "pending": case "queued":
+        return "wait";
+      case "cancelled": case "canceled": case "skipped":
+        return "fail";
+      default:
+        return null;
+    }
+  }
+
   function eventsFromJobs(jobs, out, ctx) {
     if (!Array.isArray(jobs)) return;
     for (const j of jobs) {
@@ -278,10 +298,11 @@
       out.push({
         ts,
         source: "job",
-        kind: j.state,
+        outcome: outcomeFromState(j.state),
+        kind: "build",
         entity: recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id),
         href: `#/jobs/${encodeURIComponent(j.id)}`,
-        tooltip: `job ${j.id} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
+        tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
       });
     }
   }
@@ -301,6 +322,10 @@
         // (dev = CLI, designer = autonomous loop, mcp = future
         // MCP-server-held token).
         subject: r.subject || "unknown",
+        // Audit rows are informational -- the row records that an
+        // action was logged, not whether the action's downstream
+        // work passed or failed. Outcome stays blank.
+        outcome: null,
         kind: r.action || "?",
         entity,
         href: "#/audit",
@@ -331,8 +356,9 @@
     for (const a of d.recent_attempts || []) {
       const ts = a.finished_at || a.started_at || a.created_at;
       if (!ts) continue;
-      // target_id is an opaque designer hash, not a recipe name.
-      // Link to the build if there is one, else to #/designer.
+      const outcome = a.verdict
+        ? outcomeFromState(a.verdict)
+        : a.started_at ? "run" : "wait";
       const entity = buildEntity(a.run_id) || {
         kind: "opaque",
         label: shortHash(a.target_id),
@@ -340,18 +366,22 @@
       out.push({
         ts,
         source: "designer",
-        kind: a.verdict ? `attempt.${a.verdict}` : "attempt.pending",
+        outcome,
+        kind: "attempt",
         entity,
         href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer",
-        tooltip: `target ${a.target_id || "?"} budget=${a.budget_class || "?"}`,
+        tooltip: `target ${a.target_id || "?"} verdict=${a.verdict || "(none)"} budget=${a.budget_class || "?"}`,
       });
     }
     for (const s of d.pending_suggestions || []) {
       if (!s.created_at) continue;
-      // suggestion.name is a recipe name (e.g. "xz", "tar").
       out.push({
         ts: s.created_at,
         source: "designer",
+        outcome: "wait",
+        // Keep the source_kind sub-tag (closure_expand, manifest_scan,
+        // operator, ...) so the kind column stays useful for filtering
+        // at finer grain than just "all seeds".
         kind: `seed.${s.source_kind || "?"}`,
         entity: recipeOrPackageEntity(s.name, ctx),
         href: "#/designer",
@@ -360,11 +390,14 @@
     }
     for (const p of d.pending_proposals || []) {
       if (!p.created_at) continue;
-      // proposal.target_id is opaque -- show short hash only.
+      const outcome = p.state === "approved" ? "ok"
+        : p.state === "rejected" ? "fail"
+        : "wait";
       out.push({
         ts: p.created_at,
         source: "designer",
-        kind: `proposal.${p.state || "?"}`,
+        outcome,
+        kind: "proposal",
         entity: { kind: "opaque", label: shortHash(p.target_id) },
         href: "#/designer",
         tooltip: p.rationale || "",
@@ -375,6 +408,9 @@
       out.push({
         ts: b.created_at,
         source: "designer",
+        outcome: "warn",
+        // Block-kind (missing_dep, test_failure, etc.) is real type
+        // info, kept as a sub-tag for filtering.
         kind: `block.${b.kind || "?"}`,
         entity: { kind: "opaque", label: shortHash(b.target_id || b.closure_id) },
         href: "#/designer",
@@ -386,7 +422,8 @@
       out.push({
         ts: r.promoted_at,
         source: "designer",
-        kind: "rule.curated",
+        outcome: "ok",
+        kind: "rule",
         entity: { kind: "rule", label: r.slug },
         href: "#/designer",
         tooltip: r.description || "",
@@ -399,6 +436,28 @@
     return s.length <= 12 ? s : s.slice(0, 12);
   }
 
+  // Outcome glyph: geometric shape + color. Project rule forbids
+  // checkmarks; these are all neutral shapes (color carries the
+  // semantic, shape gives a backup signal for colorblind viewers).
+  const OUTCOME_GLYPH = {
+    ok:   "●",  // BLACK CIRCLE          -- pass
+    fail: "■",  // BLACK SQUARE          -- fail / cancelled
+    run:  "◐",  // CIRCLE LEFT HALF      -- in flight
+    wait: "○",  // WHITE CIRCLE          -- pending
+    warn: "▲",  // BLACK UP TRIANGLE     -- open block / alert
+  };
+
+  function renderOutcome(o) {
+    if (!o || !OUTCOME_GLYPH[o]) {
+      return h("span", { class: "activity-outcome activity-outcome-none" }, "");
+    }
+    return h(
+      "span",
+      { class: `activity-outcome activity-outcome-${o}`, title: o },
+      OUTCOME_GLYPH[o],
+    );
+  }
+
   function renderActivityList(events) {
     return h(
       "ul",
@@ -409,6 +468,7 @@
           "li",
           { class: `activity-item activity-${e.source}`, title: e.tooltip || "" },
           h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
+          renderOutcome(e.outcome),
           h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
           renderEntity(e.entity, e.href),

@@ -5,56 +5,43 @@ progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (sixteenth turn): activity-feed entity links +
-single-line discipline across all lists.
+2026-05-18 (seventeenth turn): activity-feed outcome column
++ kind/type clarified.
 
-Activity feed: rows are strict single-line now. The grid is
-`[when] [chip] [kind] [entity]` -- no second-line detail.
-The entity column is rendered through a single helper that
-produces the right shape per row:
-- build / job: recipe name from j.recipe, resolved to its
-  published n-v-r if /local/packages has it (links to the
-  package view, more specific), else to the recipe view.
-- audit dispatch: the recipe name is parsed out of the
-  audit target's '/recipes/<name>' suffix; same resolution
-  as above. Non-dispatch audit rows fall back to the raw
-  target text.
-- designer suggestion (seed): suggestion.name is a recipe
-  name -> recipe link (or package link if published).
-- designer attempt: target_id is an opaque designer hash;
-  link to the build if there is one, else #/designer with
-  a short hash.
-- designer proposal / block: target_id opaque -> short
-  hash + #/designer.
-- designer rule curated: slug -> #/designer.
+Two changes to the activity row layout:
 
-The collectActivity() fan-out now also fetches
-/api/v1/registries (for the registry name to point recipe
-links at) and /local/packages (for the published n-v-r
-map). Five parallel fetches per poll, still under 100 KB
-on the dev tree.
+1. New leading outcome column. Geometric UTF-8 glyph plus
+   colour, no checkmarks:
+   - ok   = filled circle, green   (succeeded / pass / approved)
+   - fail = filled square, red     (failed / cancelled / rejected)
+   - run  = half circle, amber     (running / in flight)
+   - wait = hollow circle, gray    (pending / queued)
+   - warn = triangle, orange       (open blocks)
+   - none = blank                  (audit rows -- informational)
+   Per-source mapping is in the bundle: jobs map j.state via
+   outcomeFromState; designer attempts map a.verdict the same
+   way (with wait/run fallback when no verdict yet); proposals
+   map p.state; blocks fixed to warn; rules fixed to ok; seeds
+   fixed to wait; audit rows null.
 
-Single-line discipline globally: th/td default to
-white-space: nowrap + overflow: hidden + text-overflow:
-ellipsis, with table-layout: fixed so columns don't blow
-up. The only exception is table.meta (the key/value
-sidebar in detail pages) where wrapping is restored
-because those are not lists. JS adds title= attributes on
-the previously-wrapping cells (audit target, recipes
-desc, designer rationale/summary/detail, packages subs)
-so hovering recovers the full content.
+2. Kind column kept as the filterable type, but cleaned up so
+   the verb is in 'kind' and the outcome is no longer mixed
+   in there. Was: 'succeeded', 'attempt.pass', 'proposal.pending'.
+   Now: 'build', 'attempt', 'proposal'. The sub-tag form is
+   preserved where it carries real type info (seed.<source_kind>,
+   block.<kind>) so the column stays useful at finer grain.
 
-Removed the now-dead .activity-detail CSS, the
-shortTarget() helper, and the second-line detail rendering
-path.
+Row layout is now [when] [outcome] [chip] [kind] [entity],
+single-line, grid columns 6.5em 1.5em 5em 11em 1fr.
 
-Tests: all green (35 lib + 18 smoke + 8 proxy).
+Project-rule note: dispatch-web's CLAUDE.md ancestor
+explicitly forbids checkmarks; the outcome glyphs deliberately
+avoid them. They are user-authorised UTF-8 shapes -- the only
+non-ASCII output in the workspace. A memory note records the
+carve-out so future agents don't 'fix' it.
 
-Spec catch-up: docs/components/dispatch-web.md
-- Activity-feed bullet rewritten: lists the five fetched
-  sources, the entity-link policy, the single-line shape.
-- New bullet "Single-line lists everywhere" calling out
-  the table-layout invariant and the table.meta carve-out.
+Tests: all green (35 lib + 18 smoke + 8 proxy). No new
+markers; activity rendering is presentation.
 
 Remaining MVP gaps unchanged.
 """
