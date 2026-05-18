@@ -1,50 +1,58 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 89
+progress_pct = 92
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (sixth turn): mint logic deduped + spec caught up.
+2026-05-18 (seventh turn): audit view + recipes views.
 
-Two follow-ups to the trivial-startup slice landed in one pass:
+Two new dashboard surfaces, taking the SPA from four views to
+seven:
 
-- docs/components/dispatch-web.md updated: new `serve <data-dir>`
-  CLI form documented, viewer-token trust bridge promoted to a
-  named invariant, ResolvedDataDir + TokenSource + with_token +
-  mint_viewer_token added to the public-API section. Spec drift
-  closed.
+- `#/audit` -- table of audit entries (when / subject / action /
+  target / token hash). Limit picker for 50 / 200 / 500 / 1000.
+  Required downgrading the dispatcher's `/api/v1/audit` from
+  Admin to Viewer role, since the trust bridge's token is
+  Viewer-only and the dashboard's whole purpose is showing what
+  happened. Rationale in the dispatcher commit landing the
+  downgrade.
+- `#/registries/<name>/recipes` (list) and
+  `#/registries/<name>/recipes/<recipe>` (detail). Each backed
+  by a new Viewer-gated dispatcher endpoint that walks the
+  registry's local_path. Detail renders verbatim recipe.toml /
+  sources.toml / overrides.toml plus a patches-series listing.
+  Patch contents are not served in v0; needs a separate endpoint
+  when surfaced. Path-traversal defense rejects empty / `.`/`..`
+  / slash / backslash / NUL in recipe names.
 
-- Mint logic extracted into a new shared crate, dispatch-token,
-  consumed by both dispatcher's `token-mint` subcommand and
-  dispatch-web's `mint_viewer_token` helper. dispatch-token's
-  public surface is two functions (mint_token + mint_with_claims)
-  with 7 unit tests. autobuilder-api was the wrong home -- its
-  lib.rs explicitly forbids "no token signing" -- so the helper
-  lives in dispatch-token, which depends on autobuilder-api for
-  the claim types but holds no business logic of its own.
+The registries view's name column became a link to the
+per-registry recipes view -- the natural drill-down.
 
-  dispatch-web's own crypto-side deps (ed25519-dalek, hex,
-  rusty_paseto, serde_json) dropped now that the heavy lifting
-  is in dispatch-token. Only autobuilder-api + dispatch-token
-  remain.
+Spec catch-up: docs/components/dispatch-web.md updated to seven
+views in Purpose + acceptance + phase exits.
+docs/components/dispatcher.md HTTP+SSE-API line lists the new
+recipe endpoints and notes audit's Viewer downgrade.
 
-Workspace tests: 2213 passed (+6 vs prior turn: dispatch-token
-adds 7 unit tests, dispatch-web's consolidated mint module drops
-1 net).
+Live smoke against the running dev tree: hello renders as 0
+build deps + no patches; m4 renders as 19 build deps + patches
+yes; audit shows designer's dispatch entries from the dry-runs.
 
-Trivial-startup mode (fifth-turn summary, preserved):
-  `dispatch-web serve <data-dir>` derives socket path from
-  <data-dir>/state/api.sock and resolves the Viewer-role token
-  via: file > prod seed > dev seed > none. In-process mint via
-  dispatch-token::mint_token when a seed is on disk and no
-  pre-minted token. Pre-existing flag-based form preserved.
+Tests added:
+- dispatcher: 6 new api tests (50 total, +7 net with last
+  turn's audit role-change test).
+- dispatch-web: smoke now asserts all 7 view function names
+  present in the bundle.
 
-Remaining MVP gaps (unchanged from prior turn):
-  - all four dashboard views exercised against a live daemon
-    end-to-end -- only the stub matrix today;
+Remaining MVP gaps:
   - reproducible-build CI;
-  - workspace coverage gate.
+  - workspace coverage gate;
+  - patch file contents (deferred until a real use case
+    materialises for browsing them);
+  - run-detail layer-grid live SSE updates (only job-detail
+    streams today; runs list polls);
+  - designer/closure surfacing (separate design fork; see
+    'Catalog + Designer views' parking-lot note).
 """
 
 [blockers]
