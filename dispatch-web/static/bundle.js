@@ -215,12 +215,34 @@
       out.push({
         ts: r.ts,
         source: "audit",
+        // Subject tells you *who* held the token for this hit
+        // (dev = CLI, designer = autonomous loop, mcp = future
+        // MCP-server-held token). The chip surfaces it so dev
+        // hits look different from designer hits at a glance.
+        subject: r.subject || "unknown",
         kind: r.action || "?",
-        title: `${r.subject || "?"} ${r.action || "?"} ${shortTarget(r.target)}`,
+        title: `${r.action || "?"} ${shortTarget(r.target)}`,
         detail: r.target && r.target.length > 60 ? r.target : null,
         href: "#/audit",
       });
     }
+  }
+
+  // Audit chips break out by subject (dev / designer / mcp / ...);
+  // other sources stay one chip per source.
+  function activityChip(e) {
+    if (e.source === "audit") {
+      const subj = e.subject || "unknown";
+      const slug = subj.toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "unknown";
+      return {
+        text: subj,
+        cls: `activity-source activity-source-audit activity-source-audit-${slug}`,
+      };
+    }
+    return {
+      text: e.source,
+      cls: `activity-source activity-source-${e.source}`,
+    };
   }
 
   function shortTarget(t) {
@@ -293,16 +315,13 @@
     return h(
       "ul",
       { class: "activity-list" },
-      events.map((e) =>
-        h(
+      events.map((e) => {
+        const chip = activityChip(e);
+        return h(
           "li",
           { class: `activity-item activity-${e.source}` },
           h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
-          h(
-            "span",
-            { class: `activity-source activity-source-${e.source}` },
-            e.source,
-          ),
+          h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
           e.href
             ? h("a", { class: "activity-title", href: e.href }, e.title)
@@ -310,8 +329,8 @@
           e.detail
             ? h("span", { class: "activity-detail" }, e.detail)
             : null,
-        ),
-      ),
+        );
+      }),
     );
   }
 

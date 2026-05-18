@@ -37,7 +37,14 @@ one binary:
   browser; no new server endpoint. Polls every 15s. Live SSE
   for activity is a separate (larger) lift -- it would need
   dispatcher-side SSE for run/audit events. The 15s poll is
-  cancelled when the user navigates away.
+  cancelled when the user navigates away. Audit rows show the
+  token-holder subject on a per-subject coloured chip (today:
+  `dev` = operator/CLI, `designer` = autonomous loop). MCP
+  interactions are *not* surfaced as a distinct source: there
+  is no `designer-mcp` crate yet, and audit currently has no
+  `mcp` subject. When designer-mcp lands and holds its own
+  PASETO, audit rows tagged `mcp` will appear in this feed
+  automatically with their own chip colour -- no client change.
 - **Local reads under `/local/`.** Four non-proxied endpoints serve
   out of dispatch-web's own data tree rather than the dispatcher.
   `GET /local/catalog` validates the on-disk catalog under

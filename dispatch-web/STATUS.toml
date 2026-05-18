@@ -5,37 +5,40 @@ progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (thirteenth turn): packages identity is n-v-r.
+2026-05-18 (fourteenth turn): per-subject audit chips +
+retract MCP-in-audit claim.
 
-Rendering change in the packages views to match the
-project-wide convention: packages are identified by n-v-r,
-recipes by n. Previously the package list rendered one row
-per source name (hello, m4); now it flattens the name ->
-subpackage -> versions tree on the client into one row per
-(name, version, release) -- the source-package build is
-the unit of identity in RPM-shaped repos.
+Two related fixes:
 
-- /#packages: list columns are now "n-v-r", "subpackages",
-  "arches". Subpackages and arches are unioned across all
-  binary outputs of that single build.
-- /#packages/<name>/<version>/<release>: detail URL changed
-  from /#packages/<name>. Renders just the binary
-  subpackages produced at that exact n-v-r (one table per
-  subpackage; arch / size / sha256 columns).
+1. Activity-feed audit rows now show the token-holder
+   subject on the source chip (today: 'dev' = operator/CLI,
+   'designer' = autonomous loop), with per-subject colour.
+   The audit title also drops the leading '<subject>' word
+   since the chip carries it now.
 
-No wire-shape change. The server-side projection still
-groups by name -> subpackage -> versions; the flatten +
-extract happens entirely in the browser.
+2. Retraction: commit 1f99438 (activity feed) and earlier
+   conversation notes claimed that 'MCP -> dispatcher
+   dispatches land in audit (designer-mcp triggering a build
+   shows up as an audit hit).' That is wrong for the current
+   tree -- there is no designer-mcp crate (only docs
+   references), and audit subjects are just 'dev' and
+   'designer'. No row carries subject 'mcp' because no MCP
+   token exists. The activity feed is not hiding anything;
+   the source genuinely is not there yet.
 
-Activity feed naming is already correct: build rows refer
-to recipes by name (the job's recipe field), which matches
-the recipes-are-n convention.
+   When designer-mcp lands the recommended wiring is for it
+   to hold its own PASETO with a distinct subject ('mcp' or
+   similar). Audit rows then appear in this feed
+   automatically with a dedicated chip colour (CSS already
+   has activity-source-audit-mcp ready) -- no SPA change
+   needed.
 
-Tests added: none (no behaviour change at the wire layer;
-existing smoke marker for viewPackageDetail still holds).
+Tests added: none (chip rendering is presentation, the
+smoke marker for viewActivity still covers it).
 
-Spec catch-up: docs/components/dispatch-web.md note on
-n-v-r identity + the URL shape for package detail.
+Spec catch-up: docs/components/dispatch-web.md activity-feed
+bullet now spells out the current audit subjects and the
+deliberate absence of an MCP source.
 
 Remaining MVP gaps:
   - reproducible-build CI;
@@ -44,7 +47,10 @@ Remaining MVP gaps:
   - run-detail layer-grid live SSE updates;
   - per-version pkg-meta fetch (license, summary, deps);
   - TUF signature verification surface;
-  - dispatcher-side SSE for activity.
+  - dispatcher-side SSE for activity;
+  - designer-mcp doesn't exist yet -- once it does, audit
+    will surface its hits automatically via the per-subject
+    chip; no further dispatch-web work expected.
 """
 
 [blockers]

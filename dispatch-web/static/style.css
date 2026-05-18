@@ -242,6 +242,12 @@ ul.activity-list li.activity-item:last-child { border-bottom: none; }
 .activity-source-build    { background: #b8860b; }
 .activity-source-audit    { background: #0b5fff; }
 .activity-source-designer { background: #6f42c1; }
+/* Audit subjects: who held the token. dev = operator/CLI;
+   designer = autonomous loop; mcp = future MCP-held token. */
+.activity-source-audit-dev      { background: #0b5fff; }
+.activity-source-audit-designer { background: #6f42c1; }
+.activity-source-audit-mcp      { background: #1a7f6f; }
+.activity-source-audit-unknown  { background: #888; }
 .activity-kind {
   color: var(--fg-mute);
   font-size: 0.9em;
