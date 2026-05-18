@@ -22,6 +22,16 @@ pub struct Config {
 
     #[serde(default)]
     pub cors_origin: Option<String>,
+
+    /// Path to a file containing a single PASETO v4 public Viewer-role
+    /// token (whitespace-trimmed). When set, dispatch-web injects
+    /// `Authorization: Bearer <token>` on every proxied request that
+    /// lacks an explicit Authorization header. This is the v0
+    /// trust-bridge: the browser carries no credentials, dispatch-web
+    /// (loopback-only) holds the read token. See
+    /// docs/components/dispatch-web.md.
+    #[serde(default)]
+    pub viewer_token_path: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -30,6 +40,7 @@ impl Default for Config {
             listen: default_listen(),
             socket_path: default_socket_path(),
             cors_origin: None,
+            viewer_token_path: None,
         }
     }
 }

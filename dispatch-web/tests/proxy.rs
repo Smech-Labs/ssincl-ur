@@ -40,21 +40,32 @@ fn ephemeral_port() -> u16 {
 /// Spawn the dispatch-web binary; return the child + the listen
 /// address. Caller is responsible for killing it.
 fn spawn_dispatch_web(socket_path: &std::path::Path) -> (Child, String) {
+    spawn_dispatch_web_with_config(socket_path, None)
+}
+
+/// Same as [`spawn_dispatch_web`] but lets the caller hand over a
+/// path to a TOML config file (e.g. one that sets
+/// `viewer_token_path`).
+fn spawn_dispatch_web_with_config(
+    socket_path: &std::path::Path,
+    config_path: Option<&std::path::Path>,
+) -> (Child, String) {
     let port = ephemeral_port();
     let listen = format!("127.0.0.1:{port}");
-    let child = Command::new(bin())
-        .args([
-            "serve",
-            "--listen",
-            &listen,
-            "--socket",
-            socket_path.to_str().unwrap(),
-        ])
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve")
+        .arg("--listen")
+        .arg(&listen)
+        .arg("--socket")
+        .arg(socket_path.to_str().unwrap());
+    if let Some(p) = config_path {
+        cmd.arg("--config").arg(p);
+    }
+    let child = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn dispatch-web");
-    // Wait for the listener to come up.
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         if TcpStream::connect(&listen).is_ok() {
@@ -76,6 +87,9 @@ enum StubMode {
     /// Respond with Content-Length-framed body containing the body
     /// of the incoming request. Confirms request-body forwarding.
     EchoBody,
+    /// Respond with the value of the incoming Authorization header
+    /// (or "<none>" if absent). Confirms outbound auth injection.
+    EchoAuthHeader,
 }
 
 /// Spawn a stub dispatcher on its own OS thread + its own tokio
@@ -188,6 +202,30 @@ async fn handle_stub_conn(mut stream: UnixStream, mode: StubMode) -> std::io::Re
             );
             stream.write_all(resp_head.as_bytes()).await?;
             stream.write_all(&body).await?;
+        }
+        StubMode::EchoAuthHeader => {
+            let auth = head_str
+                .lines()
+                .find_map(|l| {
+                    let l = l.trim();
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("authorization") {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "<none>".to_string());
+            let body = format!("{auth}\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/plain\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\
+                 \r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await?;
         }
         StubMode::ChunkedDrip { frames, gap } => {
             let head = "HTTP/1.1 200 OK\r\n\
@@ -426,3 +464,152 @@ fn proxy_streams_chunks_incrementally_without_buffering_full_body() {
         "frame 3 arrived too soon after frame 2: arrivals={arrivals:?}, gap2={between2:?}"
     );
 }
+
+// -- viewer token injection ----------------------------------------
+
+fn write_config(dir: &std::path::Path, toml: &str) -> PathBuf {
+    let p = dir.join("dispatch-web.toml");
+    std::fs::write(&p, toml).unwrap();
+    p
+}
+
+fn write_token(dir: &std::path::Path, token: &str) -> PathBuf {
+    let p = dir.join("viewer.token");
+    std::fs::write(&p, token).unwrap();
+    p
+}
+
+#[test]
+fn proxy_injects_viewer_token_when_inbound_request_has_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("api.sock");
+    let token = "v4.public.testtokenbytes";
+    let token_path = write_token(tmp.path(), token);
+    // Single-quoted TOML string to keep the path literal.
+    let cfg = write_config(
+        tmp.path(),
+        &format!("viewer_token_path = '{}'\n", token_path.display()),
+    );
+
+    let (sd, h) = spawn_stub_dispatcher(sock.clone(), StubMode::EchoAuthHeader);
+    let _stub = StubGuard {
+        shutdown: sd,
+        handle: Some(h),
+    };
+    let (child, listen) = spawn_dispatch_web_with_config(&sock, Some(&cfg));
+    let _web = WebGuard { child: Some(child) };
+
+    let (status, _head, body) = http_request(
+        &listen,
+        "GET /api/v1/jobs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.trim() == format!("Bearer {token}"),
+        "stub did not see injected Authorization: got {body:?}"
+    );
+}
+
+#[test]
+fn proxy_preserves_inbound_authorization_header() {
+    // dispatch-web is configured with a viewer token, but the
+    // client sends its own Authorization. The configured token
+    // must NOT overwrite it.
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("api.sock");
+    let token_path = write_token(tmp.path(), "v4.public.serverside");
+    let cfg = write_config(
+        tmp.path(),
+        &format!("viewer_token_path = '{}'\n", token_path.display()),
+    );
+
+    let (sd, h) = spawn_stub_dispatcher(sock.clone(), StubMode::EchoAuthHeader);
+    let _stub = StubGuard {
+        shutdown: sd,
+        handle: Some(h),
+    };
+    let (child, listen) = spawn_dispatch_web_with_config(&sock, Some(&cfg));
+    let _web = WebGuard { child: Some(child) };
+
+    let (status, _head, body) = http_request(
+        &listen,
+        "GET /api/v1/jobs HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Authorization: Bearer v4.public.clientside\r\n\
+         Connection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.trim() == "Bearer v4.public.clientside",
+        "client header was overwritten or dropped: {body:?}"
+    );
+}
+
+#[test]
+fn proxy_sends_no_authorization_when_no_token_configured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("api.sock");
+
+    let (sd, h) = spawn_stub_dispatcher(sock.clone(), StubMode::EchoAuthHeader);
+    let _stub = StubGuard {
+        shutdown: sd,
+        handle: Some(h),
+    };
+    let (child, listen) = spawn_dispatch_web(&sock);
+    let _web = WebGuard { child: Some(child) };
+
+    let (status, _head, body) = http_request(
+        &listen,
+        "GET /api/v1/jobs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.trim() == "<none>",
+        "auth header was unexpectedly present: {body:?}"
+    );
+}
+
+#[test]
+fn dispatch_web_fails_fast_when_viewer_token_file_missing() {
+    // dispatch-web should refuse to start (and not bind its TCP
+    // listener) when the configured token file is missing. We can't
+    // assert on exit code easily without racing the TCP probe in
+    // spawn_dispatch_web, so just check the binary exits non-zero.
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("api.sock");
+    let cfg = write_config(
+        tmp.path(),
+        &format!(
+            "viewer_token_path = '{}'\n",
+            tmp.path().join("does-not-exist").display()
+        ),
+    );
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let out = Command::new(bin())
+        .args([
+            "serve",
+            "--listen",
+            &listen,
+            "--socket",
+            sock.to_str().unwrap(),
+            "--config",
+            cfg.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run dispatch-web serve");
+    assert!(!out.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("viewer token"),
+        "stderr did not mention viewer token: {stderr}"
+    );
+}
+

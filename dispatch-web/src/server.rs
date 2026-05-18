@@ -1,6 +1,8 @@
 //! HTTP server: serves the static SPA at `/` and reverse-proxies
 //! `/api/v1/*` (including SSE endpoints) to the dispatcher's UDS.
 
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -15,11 +17,19 @@ use crate::proxy::{self, ProxyTarget};
 
 pub struct Server {
     config: Config,
+    viewer_token: Option<Arc<String>>,
 }
 
 impl Server {
     pub fn from_config(config: Config) -> Result<Self, Error> {
-        Ok(Self { config })
+        let viewer_token = match config.viewer_token_path.as_deref() {
+            Some(p) => Some(Arc::new(read_viewer_token(p)?)),
+            None => None,
+        };
+        Ok(Self {
+            config,
+            viewer_token,
+        })
     }
 
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
@@ -33,14 +43,23 @@ impl Server {
     }
 
     pub async fn run_async(self) -> Result<(), Error> {
+        let token_note = if self.viewer_token.is_some() {
+            " (viewer token loaded)"
+        } else {
+            ""
+        };
+        let target = ProxyTarget {
+            socket_path: Arc::new(self.config.socket_path.clone()),
+            viewer_token: self.viewer_token,
+        };
         let config = Arc::new(self.config);
-        let app = router(config.clone());
+        let app = router(target);
 
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
             .map_err(|e| Error::Server(format!("bind {}: {e}", config.listen)))?;
         eprintln!(
-            "dispatch-web: serving on http://{} (proxying to unix:{})",
+            "dispatch-web: serving on http://{} (proxying to unix:{}){token_note}",
             config.listen,
             config.socket_path.display()
         );
@@ -51,10 +70,21 @@ impl Server {
     }
 }
 
-fn router(config: Arc<Config>) -> Router {
-    let target = ProxyTarget {
-        socket_path: Arc::new(config.socket_path.clone()),
-    };
+fn read_viewer_token(p: &Path) -> Result<String, Error> {
+    let raw = fs::read_to_string(p).map_err(|e| {
+        Error::Server(format!("read viewer token {}: {e}", p.display()))
+    })?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(Error::Server(format!(
+            "viewer token file {} is empty",
+            p.display()
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn router(target: ProxyTarget) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))

@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -33,9 +33,30 @@ use tokio::net::UnixStream;
 #[derive(Clone)]
 pub struct ProxyTarget {
     pub socket_path: Arc<PathBuf>,
+    /// Optional Viewer-role bearer token. Injected into outbound
+    /// requests as `Authorization: Bearer <token>` only when the
+    /// inbound request did not already carry an Authorization
+    /// header. The browser does not see or hold the token; this is
+    /// the v0 trust-bridge.
+    pub viewer_token: Option<Arc<String>>,
 }
 
-pub async fn handler(State(target): State<ProxyTarget>, req: Request) -> Response {
+pub async fn handler(State(target): State<ProxyTarget>, mut req: Request) -> Response {
+    if let Some(token) = target.viewer_token.as_deref() {
+        if !req.headers().contains_key(header::AUTHORIZATION) {
+            match HeaderValue::from_str(&format!("Bearer {token}")) {
+                Ok(v) => {
+                    req.headers_mut().insert(header::AUTHORIZATION, v);
+                }
+                Err(_) => {
+                    return bad_gateway(
+                        "viewer token contains characters invalid for an HTTP header".into(),
+                    );
+                }
+            }
+        }
+    }
+
     let stream = match UnixStream::connect(target.socket_path.as_path()).await {
         Ok(s) => s,
         Err(e) => {
