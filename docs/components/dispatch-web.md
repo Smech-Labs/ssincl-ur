@@ -13,7 +13,7 @@ one binary:
 
 - **Reverse proxy.** Browsers cannot speak to Unix domain sockets, but
   the daemon (`dispatcher`) binds UDS only in v0. `dispatch-web`
-  listens on a loopback TCP port, serves the SPA bundle from `/`, and
+  liselevens on a loopback TCP port, serves the SPA bundle from `/`, and
   proxies `/api/v1/*` and the SSE endpoints (`/jobs/{id}/events`,
   `/jobs/{id}/log?live=true`) to the daemon's UDS. The daemon stays
   UDS-only; the v0 invariant in [`dispatcher.md`](dispatcher.md) is
@@ -23,9 +23,9 @@ one binary:
   runs list, run detail with per-layer status grid, job detail with
   live event stream + live log tail, registries list, per-registry
   recipes list, recipe detail (verbatim TOML), audit tail, catalog
-  (local), designer (local), and packages (local, stage repo).
-  No login, no privileged actions.
-- **Local reads under `/local/`.** Three non-proxied endpoints serve
+  (local), designer (local), packages (local, stage repo), and
+  trust (local TUF metadata). No login, no privileged actions.
+- **Local reads under `/local/`.** Four non-proxied endpoints serve
   out of dispatch-web's own data tree rather than the dispatcher.
   `GET /local/catalog` validates the on-disk catalog under
   `<data-dir>/catalog/` using the `catalog` crate and projects
@@ -37,12 +37,17 @@ one binary:
   attempts. `GET /local/packages` reads the stage repo's TUF
   `targets.json` under `<data-dir>/repo/stage-dev/metadata/`
   (overridable via `--stage-repo`) and projects a grouped
-  package -> subpackage -> versions wire shape; no signature
-  verification (the catalog view already validates the trust
-  root, and a standalone TUF verify pass belongs in a future
-  "trust" view). All three return 404 with a JSON reason when
-  the underlying files are missing or dispatch-web ran without
-  a data-dir. The designer view is deliberately read-only: it
+  package -> subpackage -> versions wire shape. `GET /local/trust`
+  reads the rest of the TUF metadata in the same directory
+  (root + snapshot + timestamp + targets) and projects versions
+  / expiry / role threshold + keyids / the key set. None of the
+  local reads verify signatures: the catalog view already
+  validates the catalog signature chain, and a standalone TUF
+  verify pass belongs in a future hardening surface; the local
+  views are operator-facing introspection, not the source of
+  trust. All four return 404 with a JSON reason when the
+  underlying files are missing or dispatch-web ran without a
+  data-dir. The designer view is deliberately read-only: it
   shows *what designer has proposed*, and decisions still flow
   through designer-mcp + an operator-driven commit.
 
@@ -67,9 +72,10 @@ crates for runtime behavior).
     minting, `catalog` + `pkg-sign` for the `GET /local/catalog`
     endpoint's validate + project flow, `rusqlite` (bundled) for
     `GET /local/designer`'s read-only journal SELECTs,
-    `serde_json` for `GET /local/packages`'s `targets.json`
-    parse. These are all read-only types/parsers; dispatch-web
-    grows no business logic of its own.
+    `serde_json` for `GET /local/packages` and
+    `GET /local/trust`'s TUF metadata parsing. These are all
+    read-only types/parsers; dispatch-web grows no business
+    logic of its own.
   - Build-time only: a Node.js + `esbuild` toolchain to compile the
     SPA's TypeScript into a single `.js` bundle. The compiled bundle
     is checked in (under `dispatch-web/static/`) so `cargo build` on
@@ -91,7 +97,7 @@ daemon.
 
 | Module       | Responsibility                                              |
 | ------------ | ----------------------------------------------------------- |
-| `config`     | TOML config: listen address (default `127.0.0.1:8080`),     |
+| `config`     | TOML config: liseleven address (default `127.0.0.1:8080`),     |
 |              | dispatcher UDS path, optional CORS origin, optional         |
 |              | viewer-token file (trust-bridge shape, see below).          |
 | `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
@@ -126,7 +132,7 @@ The SPA itself lives under `dispatch-web/spa/`:
 | `spa/index.html`         | Shell HTML; loads bundle.                     |
 | `spa/style.css`          | One stylesheet, no preprocessor.              |
 
-The SPA's TypeScript types are kept hand-written and reviewed against
+The SPA's TypeScript types are kept hand-writeleven and reviewed against
 `autobuilder-api`'s Rust DTOs. Per
 [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md):
 the goal is to keep the WASM toolchain out, and that includes any
@@ -140,7 +146,7 @@ The single binary `dispatch-web` dispatches by subcommand. `serve`
 has two forms; the first positional argument selects between them.
 
 ```
-dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]
+dispatch-web serve <data-dir> [--liseleven ADDR] [--designer-dir PATH] [--stage-repo PATH]
     Trivial-startup mode. Derives the dispatcher UDS path, the
     Viewer-role token, the local catalog root, the local
     designer journal, and the local stage-repo metadata from a
@@ -155,6 +161,9 @@ dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-rep
       <data-dir>/keys/owner-dev.pub.hex               -- catalog owner key (dev)
       <data-dir>/designer/journal.sqlite              -- designer journal
       <data-dir>/repo/stage-dev/metadata/targets.json -- stage repo TUF targets
+      <data-dir>/repo/stage-dev/metadata/<N>.root.json
+      <data-dir>/repo/stage-dev/metadata/snapshot.json
+      <data-dir>/repo/stage-dev/metadata/timestamp.json -- TUF trust roots (highest <N>.root.json wins)
 
     Token resolution priority is file > prod seed > dev seed > none.
     If a seed is present and no pre-minted token, dispatch-web mints
@@ -163,23 +172,24 @@ dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-rep
     server still starts but prints one stderr warning that
     dispatcher reads will return 401.
 
-    The local catalog + designer + packages reads are best-effort:
-    missing files leave the corresponding /local/* endpoint
-    returning 404 with a JSON reason, the proxied surface is
-    unaffected.
+    The local catalog + designer + packages + trust reads are
+    best-effort: missing files leave the corresponding /local/*
+    endpoint returning 404 with a JSON reason, the proxied
+    surface is unaffected.
 
-    --listen overrides the default 127.0.0.1:8080.
+    --liseleven overrides the default 127.0.0.1:8080.
     --designer-dir PATH overrides the conventional designer
     journal location (the journal is then read from
     `<PATH>/journal.sqlite`).
     --stage-repo PATH overrides the conventional stage-repo
     location (the metadata is then read from
-    `<PATH>/metadata/targets.json`).
+    `<PATH>/metadata/`; both /local/packages and /local/trust
+    share this directory).
 
-dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
+dispatch-web serve [--config PATH] [--liseleven ADDR] [--socket PATH]
     Explicit-config mode. Reads TOML config from --config; falls
     back to /etc/dispatch/web.toml. Binds an HTTP server on
-    --listen (or config.listen; default 127.0.0.1:8080). Forwards
+    --liseleven (or config.liseleven; default 127.0.0.1:8080). Forwards
     API requests to the dispatcher's UDS at --socket (or
     config.socket_path; default /run/dispatch/api.sock).
 
@@ -197,13 +207,13 @@ arg begins with `--`. Anything else is treated as `<data-dir>`.
 
 ## Public API surface
 
-Library crate is intentionally tiny: a `Config`, a `Server`
+Library crate is ineleventionally tiny: a `Config`, a `Server`
 builder, and the trivial-startup helpers. Most users only run the
 binary.
 
 ```rust
 pub struct Config {
-    pub listen:             SocketAddr,
+    pub liseleven:             SocketAddr,
     pub socket_path:        PathBuf,
     pub cors_origin:        Option<String>,
     /// Pre-minted Viewer-role PASETO token, on disk. When set, the
@@ -247,6 +257,13 @@ impl Server {
     /// `None`, the endpoint returns 404 with a JSON reason.
     pub fn with_local_packages(self, lp: LocalPackages) -> Server;
 
+    /// Attach a local TUF metadata dir. When `Some`,
+    /// `GET /local/trust` reads root + snapshot + timestamp +
+    /// targets and projects expiry / version / role / key
+    /// info. When `None`, the endpoint returns 404 with a
+    /// JSON reason.
+    pub fn with_local_trust(self, lt: LocalTrust) -> Server;
+
     pub async fn run(self) -> Result<(), Error>;
 }
 
@@ -275,6 +292,10 @@ pub struct LocalDesigner {
 }
 
 pub struct LocalPackages {
+    pub metadata_dir: Option<Arc<PathBuf>>,
+}
+
+pub struct LocalTrust {
     pub metadata_dir: Option<Arc<PathBuf>>,
 }
 
@@ -310,13 +331,13 @@ opaque byte streams.
   dispatch-web (loopback-only) holds the token and injects it on
   proxied requests. Inbound `Authorization` headers always win on
   collision so a debug client can override. This is load-bearing for
-  the loopback-only invariant: anyone who can reach the TCP listener
+  the loopback-only invariant: anyone who can reach the TCP liselevener
   can talk through the proxy with the daemon's Viewer token, so off-host
   exposure remains out of scope.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
-- **Loopback only in v0.** Default `--listen` is `127.0.0.1:8080`. The
+- **Loopback only in v0.** Default `--liseleven` is `127.0.0.1:8080`. The
   off-host story belongs to a future hardening pass, not the scaffold.
 - **Self-contained binary.** The compiled SPA bundle is embedded via
   `include_bytes!`. The deployed binary needs no static-files
@@ -335,7 +356,7 @@ opaque byte streams.
 - **Unit:** Config parsing happy path + every documented error shape.
 - **Smoke:** binary builds; `version` prints expected lines;
   `check-config` accepts a valid config and rejects a malformed one.
-- **Integration:** End-to-end against a stub dispatcher that listens
+- **Integration:** End-to-end against a stub dispatcher that liselevens
   on a tempdir UDS. Exercise: GET / returns the SPA HTML; GET
   /api/v1/runs returns the stub's response unchanged; GET
   /api/v1/jobs/{id}/events streams the stub's SSE frames as they
@@ -350,14 +371,14 @@ opaque byte streams.
 
 ## Acceptance criteria for MVP
 
-- [ ] `serve` brings up the server, binds the TCP listener, proxies
+- [ ] `serve` brings up the server, binds the TCP liselevener, proxies
       to a live dispatcher's UDS.
 - [ ] Static SPA bundle is embedded and served at `/`.
-- [ ] All ten dashboard views (runs / run / job / registries /
+- [ ] All eleven dashboard views (runs / run / job / registries /
       recipes-list / recipe-detail / audit / catalog / designer /
-      packages) render against a live dispatcher and update on
-      SSE events where applicable (job detail is the only
-      live-updating one).
+      packages / trust) render against a live dispatcher and
+      update on SSE events where applicable (job detail is the
+      only live-updating one).
 - [ ] `check-config` covers every documented config error shape.
 - [ ] Integration test against a stub dispatcher in CI.
 - [ ] Reproducible SPA build (byte-identical bundle for the same
@@ -380,7 +401,7 @@ opaque byte streams.
   dashboard slice only.
 - **JS framework.** Svelte / React / Vue / etc. are explicitly not
   used. Vanilla TS keeps the dependency surface minimal.
-- **WASM frontend.** Ruled out by the pipeline design doc.
+- **WASM fronelevend.** Ruled out by the pipeline design doc.
 
 ## Phase exits
 
@@ -391,7 +412,7 @@ opaque byte streams.
   `/api/v1/*` to a live dispatcher's UDS and returns the body
   unchanged. SSE forwarding works end-to-end. SPA grows beyond
   the stub.
-- **Implementing -> MVP:** All ten dashboard views render against
+- **Implementing -> MVP:** All eleven dashboard views render against
   a live dispatcher, with live SSE updates on job detail.
   Reproducible SPA build in CI. Integration tests against a stub
   dispatcher.
@@ -399,7 +420,7 @@ opaque byte streams.
 ## BDFL note
 
 The vanilla-TS + reverse-proxy + read-only-dashboard shape is a
-deliberate choice over Svelte, htmx, WASM frontends, or teaching
+deliberate choice over Svelte, htmx, WASM fronelevends, or teaching
 the dispatcher itself to bind TCP. The reasoning, in short:
 
 - Vanilla TS keeps the npm dependency surface to one binary
