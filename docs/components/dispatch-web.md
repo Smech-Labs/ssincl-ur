@@ -50,7 +50,13 @@ one binary:
   attempts. `GET /local/packages` reads the stage repo's TUF
   `targets.json` under `<data-dir>/repo/stage-dev/metadata/`
   (overridable via `--stage-repo`) and projects a grouped
-  package -> subpackage -> versions wire shape. `GET /local/trust`
+  package -> subpackage -> versions wire shape. The SPA
+  flattens that tree into one row per (name, version,
+  release) -- the unit of package identity in RPM-shaped
+  repos -- and the detail URL is keyed the same way:
+  `#/packages/<name>/<version>/<release>`. (Recipes are
+  keyed by name alone; only packages take an n-v-r.)
+  `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
   / expiry / role threshold + keyids / the key set. None of the
