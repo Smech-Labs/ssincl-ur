@@ -65,6 +65,26 @@ pub enum Step {
     },
 }
 
+/// One row recorded per auto-retirement firing -- enough to log
+/// the event without re-querying the journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetirementRecord {
+    pub rule_id: RuleId,
+    pub slug: String,
+    pub successes: i64,
+    pub failures: i64,
+}
+
+impl std::fmt::Display for RetirementRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "rule {} ({:?}) -- {}F / {}S",
+            self.rule_id, self.slug, self.failures, self.successes,
+        )
+    }
+}
+
 /// Counters across a multi-step `run_until_idle`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RunSummary {
@@ -143,7 +163,14 @@ impl Runner {
         // derive_next_budget_class doesn't inherit a rule that
         // designer is about to give up on. Failures here are
         // swallowed (logged-as-zero) and never block the loop.
-        let _ = self.retire_underperforming_rules();
+        // Each retirement emits one stderr line so operators
+        // watching the log see the rule lifecycle without
+        // having to query the journal.
+        if let Ok(records) = self.retire_underperforming_rules() {
+            for r in &records {
+                eprintln!("designer auto-retire: {r}");
+            }
+        }
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -617,35 +644,15 @@ impl Runner {
     }
 
     /// Walk every curated rule and retire any that match the
-    /// `rule_retirement` policy. Returns the count retired. The
-    /// `retired_by` audit field is set to `"auto-retire"` so
-    /// journal queries can distinguish operator decisions from
-    /// automation. Per-rule retire failures are silently
-    /// swallowed -- this pass should never block the main loop.
-    pub fn retire_underperforming_rules(&self) -> Result<u32, Error> {
-        let policy = &self.config.rule_retirement;
-        let rules = self.journal.list_curated_rules()?;
-        let mut retired: u32 = 0;
-        for rule in rules {
-            if !policy.should_retire(rule.successes, rule.failures) {
-                continue;
-            }
-            let reason = format!(
-                "auto-retired: {} failures vs {} successes (>{:.1}x ratio after {} firings)",
-                rule.failures,
-                rule.successes,
-                policy.failure_ratio,
-                rule.successes + rule.failures,
-            );
-            if self
-                .journal
-                .retire_rule(&rule.id, "auto-retire", &reason)
-                .is_ok()
-            {
-                retired += 1;
-            }
-        }
-        Ok(retired)
+    /// `rule_retirement` policy. Returns a record per retirement
+    /// so callers can log / surface them; an empty Vec is a clean
+    /// no-op pass. The `retired_by` audit field is set to
+    /// `"auto-retire"` so journal queries can distinguish operator
+    /// decisions from automation. Per-rule retire failures are
+    /// silently swallowed -- this pass should never block the
+    /// main loop.
+    pub fn retire_underperforming_rules(&self) -> Result<Vec<RetirementRecord>, Error> {
+        retire_underperforming_rules_against(&self.journal, &self.config.rule_retirement)
     }
 
     /// Poll the dispatcher for any attempts whose `run_id` is
@@ -865,6 +872,42 @@ pub(crate) fn parse_rule_mutation_build_deps(
         }
     }
     Ok(out)
+}
+
+/// Freestanding auto-retire: callable with just a journal +
+/// policy, so operator-driven entrypoints (the `designer
+/// retire-rules` CLI) can run the pass without standing up a
+/// full dispatcher-aware Runner.
+pub fn retire_underperforming_rules_against(
+    journal: &Journal,
+    policy: &crate::config::RuleRetirement,
+) -> Result<Vec<RetirementRecord>, Error> {
+    let rules = journal.list_curated_rules()?;
+    let mut records = Vec::new();
+    for rule in rules {
+        if !policy.should_retire(rule.successes, rule.failures) {
+            continue;
+        }
+        let reason = format!(
+            "auto-retired: {} failures vs {} successes (>{:.1}x ratio after {} firings)",
+            rule.failures,
+            rule.successes,
+            policy.failure_ratio,
+            rule.successes + rule.failures,
+        );
+        if journal
+            .retire_rule(&rule.id, "auto-retire", &reason)
+            .is_ok()
+        {
+            records.push(RetirementRecord {
+                rule_id: rule.id.clone(),
+                slug: rule.slug.clone(),
+                successes: rule.successes,
+                failures: rule.failures,
+            });
+        }
+    }
+    Ok(records)
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
@@ -1827,8 +1870,11 @@ recipe_path = "{}"
         // Too-fresh: 1 failure, no successes. 1 < 5 -> keep.
         let fresh = seed_rule_with_counters(&runner.journal, "fresh", 0, 1);
 
-        let n = runner.retire_underperforming_rules().unwrap();
-        assert_eq!(n, 1);
+        let records = runner.retire_underperforming_rules().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].slug, "loser");
+        assert_eq!(records[0].successes, 1);
+        assert_eq!(records[0].failures, 4);
         let loser_after = runner.journal.get_rule(&loser).unwrap().unwrap();
         assert_eq!(loser_after.state, crate::model::RuleState::Retired);
         assert_eq!(loser_after.retired_by.as_deref(), Some("auto-retire"));
@@ -1870,9 +1916,23 @@ recipe_path = "{}"
             crate::config::RuleRetirement { min_evaluations: 5, failure_ratio: 2.0 },
         );
         let _loser = seed_rule_with_counters(&runner.journal, "loser", 1, 4);
-        assert_eq!(runner.retire_underperforming_rules().unwrap(), 1);
+        assert_eq!(runner.retire_underperforming_rules().unwrap().len(), 1);
         // Second pass finds nothing to retire.
-        assert_eq!(runner.retire_underperforming_rules().unwrap(), 0);
+        assert!(runner.retire_underperforming_rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retirement_record_display_includes_slug_and_counters() {
+        let r = RetirementRecord {
+            rule_id: crate::id::RuleId::from("01ZZ000000000000000000000Z"),
+            slug: "add-readline".into(),
+            successes: 1,
+            failures: 4,
+        };
+        let s = format!("{r}");
+        assert!(s.contains("add-readline"), "{s}");
+        assert!(s.contains("4F"), "{s}");
+        assert!(s.contains("1S"), "{s}");
     }
 
     // ---- outcome refinement ----

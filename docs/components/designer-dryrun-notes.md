@@ -78,11 +78,13 @@ source and asserts both survive into the candidate. Commit
   designer data dir, and shows the inline-vs-file
   dispatcher-token shapes. Template-vs-default parity locked
   in by a unit test.
-- **No telemetry line on `retire_underperforming_rules` firing.**
-  The `retired_by = "auto-retire"` audit row is on each retired
-  rule, but the runner doesn't log a structured per-pass message.
-  Operators watching the rule lifecycle currently have to query
-  the journal to notice retirements.
+- ~~**No telemetry line on `retire_underperforming_rules`
+  firing.**~~ Fixed: every auto-retire firing now writes one
+  stderr line via `designer run` (`designer auto-retire: rule
+  ... (slug) -- NF / NS`) and one stdout line via the
+  operator-driven `designer retire-rules` CLI. The CLI also
+  no longer requires a dispatcher token -- it goes straight
+  to the journal via `retire_underperforming_rules_against`.
 - **No per-target ExploreBudget override.** The matrix is global.
   Useful once a kernel-or-similar genuinely expensive target
   exists to test against; speculative without one.

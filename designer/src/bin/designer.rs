@@ -569,16 +569,33 @@ fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let runner = match Runner::open(&data_dir) {
-        Ok(r) => r,
+    // Journal-only: bypass Runner::open so an operator can run
+    // retire-rules against an idle data dir without a live
+    // dispatcher token (the full Runner needs one).
+    let dirs = DataDirs::at(&data_dir);
+    let config = match Config::read(&dirs.config_path) {
+        Ok(c) => c,
         Err(e) => {
-            eprintln!("designer retire-rules: open: {e}");
+            eprintln!("designer retire-rules: read config: {e}");
             return ExitCode::FAILURE;
         }
     };
-    match runner.retire_underperforming_rules() {
-        Ok(n) => {
-            println!("designer retire-rules: retired {n} rule(s)");
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer retire-rules: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match designer::runner::retire_underperforming_rules_against(
+        &journal,
+        &config.rule_retirement,
+    ) {
+        Ok(records) => {
+            for r in &records {
+                println!("retired: {r}");
+            }
+            println!("designer retire-rules: retired {} rule(s)", records.len());
             ExitCode::SUCCESS
         }
         Err(e) => {
