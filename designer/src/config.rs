@@ -43,6 +43,14 @@ pub struct Config {
     /// Per-attempt budget knobs by failure class. See
     /// `docs/components/designer.md` for the meaning of each.
     pub explore_budget: ExploreBudget,
+
+    /// When the runner auto-retires curated rules whose failure
+    /// counter has outpaced their success counter. Defaults are
+    /// deliberately conservative so a rule needs both *some*
+    /// firings AND a clear-loss ratio before designer pulls the
+    /// trigger.
+    #[serde(default)]
+    pub rule_retirement: RuleRetirement,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +107,49 @@ pub fn is_known_budget_class(class: &str) -> bool {
     BUDGET_CLASSES.contains(&class)
 }
 
+/// Auto-retirement policy for curated knowledge rules.
+///
+/// A curated rule is considered "underperforming" and retired
+/// when BOTH:
+/// - it has fired at least `min_evaluations` times (i.e.
+///   `successes + failures >= min_evaluations`), AND
+/// - `failures > failure_ratio * successes`.
+///
+/// The minimum-evaluations gate keeps single-sample noise from
+/// retiring a fresh rule; the ratio gate makes the policy
+/// scale-invariant (10F/2S behaves the same as 100F/20S).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuleRetirement {
+    pub min_evaluations: u32,
+    pub failure_ratio: f64,
+}
+
+impl Default for RuleRetirement {
+    fn default() -> Self {
+        Self {
+            min_evaluations: 5,
+            failure_ratio: 2.0,
+        }
+    }
+}
+
+impl Eq for RuleRetirement {}
+
+impl RuleRetirement {
+    /// True if a rule with these counters should be auto-retired
+    /// per this policy.
+    pub fn should_retire(&self, successes: i64, failures: i64) -> bool {
+        if successes < 0 || failures < 0 {
+            return false; // defensive; counters are NOT NULL i64
+        }
+        let total = (successes as i128) + (failures as i128);
+        if total < self.min_evaluations as i128 {
+            return false;
+        }
+        (failures as f64) > self.failure_ratio * (successes as f64)
+    }
+}
+
 impl Config {
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.
@@ -112,6 +163,7 @@ impl Config {
             },
             max_parallel_targets: 4,
             explore_budget: ExploreBudget::default(),
+            rule_retirement: RuleRetirement::default(),
         }
     }
 
@@ -204,6 +256,33 @@ mod tests {
         let mut cfg = Config::default_for_init();
         cfg.max_parallel_targets = 0;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rule_retirement_policy_respects_min_evaluations() {
+        let p = RuleRetirement {
+            min_evaluations: 5,
+            failure_ratio: 2.0,
+        };
+        // Below the evaluation floor -> keep regardless of ratio.
+        assert!(!p.should_retire(0, 4));
+        assert!(!p.should_retire(1, 3));
+        // At the floor + ratio not breached -> keep.
+        assert!(!p.should_retire(3, 2));   // 2/3 < 2 * 3
+        // At the floor + ratio breached -> retire.
+        assert!(p.should_retire(1, 4));    // 4 > 2 * 1
+        assert!(p.should_retire(0, 5));    // 5 > 2 * 0
+        // Scale invariance.
+        assert!(p.should_retire(10, 25));  // 25 > 2 * 10
+        assert!(!p.should_retire(10, 20)); // 20 = 2 * 10 (strict gt)
+    }
+
+    #[test]
+    fn rule_retirement_round_trips_through_toml() {
+        let cfg = Config::default_for_init();
+        let s = cfg.to_toml();
+        let back: Config = toml::from_str(&s).unwrap();
+        assert_eq!(back.rule_retirement, cfg.rule_retirement);
     }
 
     #[test]

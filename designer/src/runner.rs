@@ -138,6 +138,12 @@ impl Runner {
     /// swallowed -- they don't block the main loop.
     pub fn run_once(&self) -> Result<Step, Error> {
         let _ = self.poll_replay_verdicts();
+        // Auto-retire underperforming curated rules before
+        // picking the next target so the next attempt's
+        // derive_next_budget_class doesn't inherit a rule that
+        // designer is about to give up on. Failures here are
+        // swallowed (logged-as-zero) and never block the loop.
+        let _ = self.retire_underperforming_rules();
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -610,6 +616,38 @@ impl Runner {
         }))
     }
 
+    /// Walk every curated rule and retire any that match the
+    /// `rule_retirement` policy. Returns the count retired. The
+    /// `retired_by` audit field is set to `"auto-retire"` so
+    /// journal queries can distinguish operator decisions from
+    /// automation. Per-rule retire failures are silently
+    /// swallowed -- this pass should never block the main loop.
+    pub fn retire_underperforming_rules(&self) -> Result<u32, Error> {
+        let policy = &self.config.rule_retirement;
+        let rules = self.journal.list_curated_rules()?;
+        let mut retired: u32 = 0;
+        for rule in rules {
+            if !policy.should_retire(rule.successes, rule.failures) {
+                continue;
+            }
+            let reason = format!(
+                "auto-retired: {} failures vs {} successes (>{:.1}x ratio after {} firings)",
+                rule.failures,
+                rule.successes,
+                policy.failure_ratio,
+                rule.successes + rule.failures,
+            );
+            if self
+                .journal
+                .retire_rule(&rule.id, "auto-retire", &reason)
+                .is_ok()
+            {
+                retired += 1;
+            }
+        }
+        Ok(retired)
+    }
+
     /// Poll the dispatcher for any attempts whose `run_id` is
     /// set but `finished_at` is null -- typically replay attempts
     /// injected by designer-mcp's `attempt_replay` tool (fire-and-
@@ -1007,6 +1045,7 @@ mod tests {
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -1050,6 +1089,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -1214,6 +1254,7 @@ recipe_path = "/abs/b"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -1255,6 +1296,7 @@ recipe_path = "/abs/b"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -1717,6 +1759,122 @@ recipe_path = "{}"
         assert_eq!(attempts[1].rule_id.as_ref(), Some(&rule_id));
     }
 
+    // ---- auto-retire ----
+
+    fn make_runner_with_retirement_policy(
+        tmp_root: &Path,
+        spec: &ClosureSpec,
+        spec_path: PathBuf,
+        socket: &Path,
+        policy: crate::config::RuleRetirement,
+    ) -> Runner {
+        let mut r = make_runner(tmp_root, spec, spec_path, socket);
+        r.config.rule_retirement = policy;
+        r
+    }
+
+    fn seed_rule_with_counters(
+        j: &Journal,
+        slug: &str,
+        successes: i64,
+        failures: i64,
+    ) -> crate::id::RuleId {
+        let id = seed_curated_rule(
+            j,
+            slug,
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["x"]}"#,
+        );
+        // Bump counters via raw SQL to avoid having to drive the
+        // full attempt+refinement loop for what's a setup detail.
+        j.conn().execute(
+            "UPDATE knowledge_rules SET successes = ?1, failures = ?2 WHERE id = ?3",
+            rusqlite::params![successes, failures, &id],
+        ).unwrap();
+        id
+    }
+
+    #[test]
+    fn retire_underperforming_rules_retires_clear_losers() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner_with_retirement_policy(
+            tmp.path(),
+            &spec,
+            spec_path,
+            &socket,
+            crate::config::RuleRetirement { min_evaluations: 5, failure_ratio: 2.0 },
+        );
+        // Loser: 1 success, 4 failures. 5 total, 4 > 2 * 1 -> retire.
+        let loser = seed_rule_with_counters(&runner.journal, "loser", 1, 4);
+        // Winner: 4 successes, 1 failure. 5 total, 1 not > 2 * 4 -> keep.
+        let winner = seed_rule_with_counters(&runner.journal, "winner", 4, 1);
+        // Too-fresh: 1 failure, no successes. 1 < 5 -> keep.
+        let fresh = seed_rule_with_counters(&runner.journal, "fresh", 0, 1);
+
+        let n = runner.retire_underperforming_rules().unwrap();
+        assert_eq!(n, 1);
+        let loser_after = runner.journal.get_rule(&loser).unwrap().unwrap();
+        assert_eq!(loser_after.state, crate::model::RuleState::Retired);
+        assert_eq!(loser_after.retired_by.as_deref(), Some("auto-retire"));
+        assert!(loser_after.retire_reason.as_deref().unwrap_or("").contains("failures"));
+        assert_eq!(
+            runner.journal.get_rule(&winner).unwrap().unwrap().state,
+            crate::model::RuleState::Curated
+        );
+        assert_eq!(
+            runner.journal.get_rule(&fresh).unwrap().unwrap().state,
+            crate::model::RuleState::Curated
+        );
+    }
+
+    #[test]
+    fn retire_underperforming_rules_is_idempotent() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner_with_retirement_policy(
+            tmp.path(),
+            &spec,
+            spec_path,
+            &socket,
+            crate::config::RuleRetirement { min_evaluations: 5, failure_ratio: 2.0 },
+        );
+        let _loser = seed_rule_with_counters(&runner.journal, "loser", 1, 4);
+        assert_eq!(runner.retire_underperforming_rules().unwrap(), 1);
+        // Second pass finds nothing to retire.
+        assert_eq!(runner.retire_underperforming_rules().unwrap(), 0);
+    }
+
     // ---- outcome refinement ----
 
     #[test]
@@ -1910,6 +2068,7 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -1964,6 +2123,7 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -1993,6 +2153,7 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -2028,6 +2189,7 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };
@@ -2062,6 +2224,7 @@ recipe_path = "{}"
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
             },
             params: LoopParams::default(),
         };

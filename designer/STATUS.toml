@@ -4,84 +4,71 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: per-rule budget classes wired end-to-end.
+2026-05-18: automatic rule retirement closes the rule-quality
+feedback loop.
 
-Migration 0006 adds knowledge_rules.budget_class TEXT NOT NULL
-DEFAULT 'default'. The four valid classes are the same set the
-ExploreBudget config already had:
+Now that knowledge_rules.successes / .failures populate via
+the slice-16 refinement pass, the runner can act on the
+counters. New config block (TOML round-trips, #[serde(default)]
+keeps older configs working):
 
-  default            cap = 20  (operator-provided / no rule applied)
-  known_pattern      cap = 3   (the rule says \"I know this fix\")
-  known_pattern_2x   cap = 6   (slightly less-known patterns)
-  expensive_build    cap = 10  (long builds; few tries each)
+  [rule_retirement]
+  min_evaluations = 5
+  failure_ratio   = 2.0
 
-Validation is at INSERT time: insert_rule (and therefore
-block_resolve(propose_rule)) rejects anything outside that set
-with a typed tool error so typos can't slip through. Schema
-version 5 -> 6.
+A curated rule is auto-retired when BOTH:
+  - total firings (successes + failures) >= min_evaluations
+  - failures > failure_ratio * successes
+This is scale-invariant: 1F/4S behaves the same as 10F/40S.
 
-ExploreBudget gains:
-  cap_for(class)        -- class string -> u32 cap
-  is_known_budget_class -- bool helper used by validation
-  BUDGET_CLASSES        -- public allowlist constant
+The min-evaluations floor keeps fresh rules from being retired
+on a single sample. The strict-greater-than guard ensures a
+borderline ratio (exactly N x) is kept for one more firing.
 
-Runner integration:
-  At attempt-insert time, derive_next_budget_class looks back
-  for the most-recent neutral rule_application on the target.
-  If one exists, inherit that rule's budget_class AND set the
-  attempt's rule_id (closing the previously-empty rule_id
-  column on rule-driven attempts). Otherwise -> 'default'.
+Runner: retire_underperforming_rules() walks list_curated_rules,
+filters via RuleRetirement::should_retire, and retires matches
+with retired_by="auto-retire" + an audit reason that names the
+counters and ratio so journal_query traces back the policy
+decision. Per-rule retire failures are silently swallowed so
+the pass never blocks the main loop.
 
-  At fail-check time, count_attempts_for_target_in_class
-  measures the per-class history against
-  ExploreBudget::cap_for(class). >= cap -> BudgetExhausted
-  block with a summary that names the class
-  ('exhausted \"known_pattern\" budget (3/3) on m4'). Operator
-  sees the class-specific dead-end rather than a generic
-  budget number that obscures which kind of strategy is
-  saturated.
+Wired into run_once before pick_next_target so the next
+attempt's derive_next_budget_class doesn't inherit a rule
+that's about to be auto-retired. Cost is one SELECT on the
+curated subset per iteration; cheap.
 
-MCP layer:
-  block_resolve(propose_rule, ...) accepts optional
-  rule_budget_class. Schema enum locks the valid values down
-  for clients that read the schema.
-  rule_json output now exposes budget_class so rule_list /
-  rule_inspect surface it.
+CLI: designer retire-rules <data-dir> opens a runner and
+invokes the pass once, printing the retired count. Useful for
+operator-triggered cleanup against an idle journal without
+spinning up the full design loop.
 
-225 designer tests; 2182 workspace-wide. (+4: cap_for matrix,
-insert rejection on unknown class, full known_pattern cap
-loop, rule_id + budget_class inheritance across iterations.)
-
-Smoke (end-to-end via real stdio): block_resolve(propose_rule,
-rule_budget_class='known_pattern') created a rule visible via
-rule_list with budget_class='known_pattern'. Submitting
-rule_budget_class='unknown_class' returned the validation
-tool error 'is not one of [default, known_pattern,
-known_pattern_2x, expensive_build]' with the rule not inserted.
-
-Loop semantics now matches the doc's design intent:
-  - default (20 attempts) for operator-provided recipes that
-    haven't matched a known pattern yet.
-  - known_pattern (3) cuts off cheap-fix rules quickly when
-    they're not actually helping.
-  - known_pattern_2x (6) for rules that are more general /
-    less confident.
-  - expensive_build (10) when the inner build is slow enough
-    that we want to be patient before declaring the rule
-    harmful.
+229 designer tests; 2186 workspace-wide. (+4: should_retire
+matrix across the four corners of the policy table, config
+TOML round-trip including the new block, end-to-end runner
+test that retires the clear loser while keeping the winner +
+the too-fresh, and an idempotency test that asserts the second
+pass finds nothing.)
 
 What's NOT in this slice:
-  - per-target override of explore_budget (e.g., kernel +
-    other genuinely-expensive targets currently use the global
-    cap matrix).
-  - automatic rule retirement when failures > N * successes.
-    The counters are now correctly populated; the retirement
-    pass is a separate slice.
-  - throttled poll_replay_verdicts under high replay load.
+  - Throttled poll_replay_verdicts / retire-rules cadence
+    under heavy load. Currently both run on every run_once.
+    Re-evaluate if profiling shows them dominating.
+  - Per-target overrides of ExploreBudget for genuinely-
+    expensive targets (kernel etc.).
+  - Tightened auto-retire policy variants (e.g., decay-based
+    instead of pure ratio).
 
-Designer V1 is now within rounding distance of feature-
-complete. Next slices either tighten this (retirement
-analytics) or pivot to another component.
+Designer V1 is now feature-complete vs the doc's acceptance
+criteria. The autonomy loop has all four feedback edges
+closed:
+  - manifest_scan emits ClosureExpand suggestions on Pass.
+  - suggestion_accept materializes a mutated recipe AND auto-
+    seeds the dep target AND opens a wait block, so X doesn't
+    race ahead of Y.
+  - curated rules consume failures, recipe-mutate, refine
+    outcome on the next attempt's verdict, and bump counters.
+  - auto-retire prunes the rule set when a curated rule turns
+    out to be wrong.
 """
 
 [blockers]

@@ -777,6 +777,14 @@ impl Journal {
         Ok(rows)
     }
 
+    /// Return every curated rule. Used by the auto-retirement
+    /// pass; it'll filter by the in-Rust `RuleRetirement` policy
+    /// rather than the journal so the policy stays editable
+    /// without a schema change.
+    pub fn list_curated_rules(&self) -> Result<Vec<KnowledgeRule>, Error> {
+        self.list_rules_by_state(RuleState::Curated)
+    }
+
     /// Candidate -> Curated. Records who promoted and when.
     pub fn promote_rule(
         &self,

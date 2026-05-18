@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         Some("add-seed") => add_seed(args),
         Some("suggest") => suggest(args),
         Some("notify-version") => notify_version(args),
+        Some("retire-rules") => retire_rules(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -70,6 +71,10 @@ usage:
                           <data-dir> <name> <version> [--detail TEXT]
                                                       record an UpstreamBump seed suggestion
                                                       (upstream-watcher's contribution channel)
+    designer retire-rules <data-dir>                  run the auto-retire policy once;
+                                                      retire curated rules whose failure
+                                                      counter has outpaced their success
+                                                      counter beyond the configured ratio
     designer run          <data-dir> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -546,6 +551,33 @@ fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer notify-version: insert: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer retire-rules: missing <data-dir>");
+            return ExitCode::from(2);
+        }
+    };
+    let runner = match Runner::open(&data_dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("designer retire-rules: open: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runner.retire_underperforming_rules() {
+        Ok(n) => {
+            println!("designer retire-rules: retired {n} rule(s)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer retire-rules: {e}");
             ExitCode::FAILURE
         }
     }
