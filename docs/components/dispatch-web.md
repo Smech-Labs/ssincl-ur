@@ -21,7 +21,9 @@ one binary:
 - **Static SPA host.** Ships a pre-built single-page app (vanilla
   TypeScript, no framework) that renders the read-only dashboard:
   runs list, run detail with per-layer status grid, job detail with
-  live event stream + live log tail. No login, no privileged actions.
+  live event stream + live log tail, registries list, per-registry
+  recipes list, recipe detail (verbatim TOML), and audit tail. No
+  login, no privileged actions.
 
 The web UI does not consume the `autobuilder-api` Rust crate from the
 browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
@@ -266,8 +268,10 @@ opaque byte streams.
 - [ ] `serve` brings up the server, binds the TCP listener, proxies
       to a live dispatcher's UDS.
 - [ ] Static SPA bundle is embedded and served at `/`.
-- [ ] All four dashboard views (runs / run / job / registries) render
-      against a live dispatcher and update on SSE events.
+- [ ] All seven dashboard views (runs / run / job / registries /
+      recipes-list / recipe-detail / audit) render against a live
+      dispatcher and update on SSE events where applicable (job
+      detail is the only live-updating one).
 - [ ] `check-config` covers every documented config error shape.
 - [ ] Integration test against a stub dispatcher in CI.
 - [ ] Reproducible SPA build (byte-identical bundle for the same
@@ -301,9 +305,10 @@ opaque byte streams.
   `/api/v1/*` to a live dispatcher's UDS and returns the body
   unchanged. SSE forwarding works end-to-end. SPA grows beyond
   the stub.
-- **Implementing -> MVP:** All four dashboard views render against
-  a live dispatcher, with live SSE updates. Reproducible SPA build
-  in CI. Integration tests against a stub dispatcher.
+- **Implementing -> MVP:** All seven dashboard views render against
+  a live dispatcher, with live SSE updates on job detail.
+  Reproducible SPA build in CI. Integration tests against a stub
+  dispatcher.
 
 ## BDFL note
 
