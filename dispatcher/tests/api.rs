@@ -342,7 +342,10 @@ fn autobuilder_api_str_to_stage_repo(s: &str) -> dispatcher::StageRepoName {
 }
 
 #[tokio::test]
-async fn audit_with_viewer_returns_403() {
+async fn audit_with_viewer_returns_ok() {
+    // Audit is Viewer-readable in v0: the dashboard renders it and
+    // the dispatch-web trust bridge holds a Viewer-role token. See
+    // dispatcher/src/api.rs::audit_tail for the rationale.
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Viewer);
     let req = Request::builder()
@@ -350,8 +353,11 @@ async fn audit_with_viewer_returns_403() {
         .header(name, value)
         .body(Body::empty())
         .unwrap();
-    let (status, _) = send(fx.router, req).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let entries: Vec<dispatcher::AuditEntry> =
+        serde_json::from_slice(&body).unwrap();
+    assert!(entries.is_empty());
 }
 
 #[tokio::test]
@@ -368,6 +374,17 @@ async fn audit_with_admin_returns_empty() {
     let entries: Vec<dispatcher::AuditEntry> =
         serde_json::from_slice(&body).unwrap();
     assert!(entries.is_empty());
+}
+
+#[tokio::test]
+async fn audit_without_token_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/audit")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

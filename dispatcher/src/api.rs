@@ -797,7 +797,11 @@ async fn audit_tail(
     headers: HeaderMap,
     Query(q): Query<AuditQuery>,
 ) -> Result<Json<Vec<crate::state::AuditEntry>>, ApiErr> {
-    let _ = require_role(&app, &headers, Role::Admin)?;
+    // Audit is a read surface and the dashboard's main job is "show
+    // what happened"; gating it harder than `GET /jobs` doesn't earn
+    // anything in the v0 loopback model. See commit landing this
+    // change for the design note.
+    let _ = require_role(&app, &headers, Role::Viewer)?;
     let limit = q.limit.unwrap_or(50).min(1000);
     let entries = app.store.audit_tail(limit).map_err(ApiErr::from)?;
     Ok(Json(entries))
