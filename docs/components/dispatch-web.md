@@ -59,14 +59,22 @@ reachable."
 | ------------ | ----------------------------------------------------------- |
 | `config`     | TOML config: listen address (default `127.0.0.1:8080`),     |
 |              | dispatcher UDS path, optional CORS origin, optional         |
-|              | request log destination.                                    |
+|              | viewer-token file (trust-bridge shape, see below).          |
+| `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
+|              | tree (the trivial-startup `serve <data-dir>` shape).        |
+| `mint`       | In-process mint of a short-lived Viewer-role PASETO when    |
+|              | `serve <data-dir>` finds an auth seed on disk and no        |
+|              | pre-minted token. Uses the shared mint helper in            |
+|              | `autobuilder-api`.                                          |
 | `proxy`      | Forward `/api/v1/*` and SSE endpoints to the dispatcher's   |
 |              | UDS. Streams response bodies end-to-end (no buffering),     |
-|              | so SSE frames reach the browser as they arrive.             |
+|              | so SSE frames reach the browser as they arrive. Injects a   |
+|              | Viewer-role `Authorization: Bearer ...` on every proxied    |
+|              | request that did not already carry one.                     |
 | `assets`     | Serves the static SPA bundle from `static/`. In v0 the      |
 |              | bundle is compiled into the binary via `include_bytes!`     |
 |              | so the deployed binary is self-contained.                   |
-| `daemon`     | Top-level wiring: build the runtime, start the HTTP server, |
+| `server`     | Top-level wiring: build the runtime, start the HTTP server, |
 |              | install signal handlers.                                    |
 
 The SPA itself lives under `dispatch-web/spa/`:
@@ -94,16 +102,34 @@ OpenAPI-driven TS type generator is the natural escape hatch
 
 ## CLI surface (binary subcommands)
 
-The single binary `dispatch-web` dispatches by subcommand:
+The single binary `dispatch-web` dispatches by subcommand. `serve`
+has two forms; the first positional argument selects between them.
 
 ```
+dispatch-web serve <data-dir> [--listen ADDR]
+    Trivial-startup mode. Derives the dispatcher UDS path and the
+    Viewer-role token from a dispatcher data tree:
+
+      <data-dir>/state/api.sock            -- UDS to proxy to
+      <data-dir>/keys/viewer.token         -- pre-minted token (preferred)
+      <data-dir>/keys/auth.seed.hex        -- production auth seed
+      <data-dir>/keys/auth-dev.seed.hex    -- dev auth seed
+
+    Token resolution priority is file > prod seed > dev seed > none.
+    If a seed is present and no pre-minted token, dispatch-web mints
+    a fresh Viewer-role v4.public PASETO in-process (1h expiry,
+    sub=dispatch-web). If neither file nor seed is present, the
+    server still starts but prints one stderr warning that
+    dispatcher reads will return 401.
+
+    --listen overrides the default 127.0.0.1:8080.
+
 dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
-    Run the proxy + static server. Foreground. Reads TOML config
-    from --config; falls back to /etc/dispatch/web.toml. Binds an
-    HTTP server on --listen (or config.listen; default
-    127.0.0.1:8080). Forwards API requests to the dispatcher's UDS
-    at --socket (or config.socket_path; default
-    /run/dispatch/api.sock).
+    Explicit-config mode. Reads TOML config from --config; falls
+    back to /etc/dispatch/web.toml. Binds an HTTP server on
+    --listen (or config.listen; default 127.0.0.1:8080). Forwards
+    API requests to the dispatcher's UDS at --socket (or
+    config.socket_path; default /run/dispatch/api.sock).
 
 dispatch-web check-config PATH
     Parse and validate a TOML config without starting the server.
@@ -114,16 +140,26 @@ dispatch-web version
     (autobuilder-api's API_VERSION) for compatibility checks.
 ```
 
+The two `serve` forms dispatch on whether the first positional
+arg begins with `--`. Anything else is treated as `<data-dir>`.
+
 ## Public API surface
 
-Library crate is intentionally tiny: a `Config` and a `Server`
-builder. Most users only run the binary.
+Library crate is intentionally tiny: a `Config`, a `Server`
+builder, and the trivial-startup helpers. Most users only run the
+binary.
 
 ```rust
 pub struct Config {
-    pub listen:      SocketAddr,
-    pub socket_path: PathBuf,
-    pub cors_origin: Option<String>,
+    pub listen:             SocketAddr,
+    pub socket_path:        PathBuf,
+    pub cors_origin:        Option<String>,
+    /// Pre-minted Viewer-role PASETO token, on disk. When set, the
+    /// server reads + trims the file at startup and injects
+    /// `Authorization: Bearer <token>` on every proxied request
+    /// that did not already carry an Authorization header.
+    /// Fail-fast: missing or empty file -> startup error.
+    pub viewer_token_path:  Option<PathBuf>,
 }
 
 pub fn load_config(path: &Path) -> Result<Config, Error>;
@@ -131,9 +167,40 @@ pub fn load_config(path: &Path) -> Result<Config, Error>;
 pub struct Server { /* opaque */ }
 
 impl Server {
+    /// Resolves `viewer_token_path` from disk; returns Error if it
+    /// is set but unreadable or empty.
     pub fn from_config(config: Config) -> Result<Server, Error>;
+
+    /// Direct-injection constructor for the trivial-startup path.
+    /// The caller has already resolved the token (in-process mint,
+    /// pre-minted file load, or None) and the server bypasses
+    /// `config.viewer_token_path`.
+    pub fn with_token(config: Config, viewer_token: Option<String>) -> Server;
+
     pub async fn run(self) -> Result<(), Error>;
 }
+
+/// Derive a Config + viewer token from a dispatcher data tree.
+/// See "CLI surface" for the layout convention and the token
+/// resolution priority.
+pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error>;
+
+pub struct ResolvedDataDir {
+    pub config:         Config,
+    pub viewer_token:   Option<String>,
+    pub token_source:   TokenSource,
+}
+
+pub enum TokenSource {
+    File(PathBuf),
+    Minted { seed_path: PathBuf },
+    None,
+}
+
+/// Mint a fresh Viewer-role v4.public PASETO from a 32-byte
+/// Ed25519 seed (hex-encoded). Used internally by `resolve_data_dir`
+/// when only a seed is present.
+pub fn mint_viewer_token(seed_hex: &str, exp_secs: i64) -> Result<String, Error>;
 ```
 
 No wire-type DTOs are re-exported; the browser speaks the wire
@@ -151,6 +218,14 @@ opaque byte streams.
   bearer tokens are not held in the browser. Operator actions (submit,
   cancel, registry refresh) wait for the browser-session story called
   out as post-MVP in `dispatcher.md`.
+- **Viewer-token trust bridge.** The dispatcher requires a Viewer-role
+  PASETO on every GET. The browser holds no credentials, so
+  dispatch-web (loopback-only) holds the token and injects it on
+  proxied requests. Inbound `Authorization` headers always win on
+  collision so a debug client can override. This is load-bearing for
+  the loopback-only invariant: anyone who can reach the TCP listener
+  can talk through the proxy with the daemon's Viewer token, so off-host
+  exposure remains out of scope.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
