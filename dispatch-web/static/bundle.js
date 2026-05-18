@@ -282,18 +282,6 @@
     const filters = readFilters(query || new URLSearchParams());
     const root = h("section");
     root.appendChild(h("h1", null, "Activity"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "frame-note" },
-        "Cross-source event stream. Polls every ",
-        String(ACTIVITY_POLL_MS / 1000),
-        "s. Sources: jobs (dispatcher), audit (dispatcher), and ",
-        "designer's journal (local). Build timestamps are decoded ",
-        "from the job's ULID since the jobs endpoint does not carry ",
-        "them yet. Filters AND together; click a chip to toggle.",
-      ),
-    );
     const filterSlot = h("div");
     root.appendChild(filterSlot);
     const status = h("p", { class: "activity-status" }, "loading...");
