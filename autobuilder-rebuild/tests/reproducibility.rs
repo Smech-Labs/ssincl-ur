@@ -48,6 +48,17 @@ fn json_round_trips_through_deserialization() {
     assert_eq!(jobs, back);
 }
 
+#[test]
+fn jobid_accessor_returns_the_original_string() {
+    // Pins JobId::as_str against value-replacement mutants.
+    let id = JobId::from("job-libB-2.0");
+    assert_eq!(id.as_str(), "job-libB-2.0");
+    let jobs = fixture_jobs();
+    for job in &jobs {
+        assert_eq!(job.triggered_by.as_str(), "job-libB-2.0");
+    }
+}
+
 /// Pin the wire format. Unintentional changes to field order,
 /// newtype transparency, or field names will fail this test.
 #[test]

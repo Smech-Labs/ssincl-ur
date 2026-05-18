@@ -1,10 +1,24 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 85
+progress_pct = 92
 last_updated = "2026-05-18"
 notes = """
-2026-05-18: reproducibility / serde-roundtrip tests landed.
+2026-05-18: cargo-mutants pass. 41 mutants tested:
+  - 26 caught (every test-killable mutant)
+  - 15 unviable (don't compile -- mostly Default::default()
+    on newtypes that don't impl Default)
+  -  0 missed
+Four follow-on tests were added to kill the initial gaps:
+  - is_soname rejects "lib/foo.so.1" (catches an ||/&& swap
+    in the empty/slash short-circuit).
+  - classify_provides + classify_requires extract sonames in
+    sorted order (catches vec![] replacements).
+  - JobId::as_str / Soname::as_str round-trip (catches value-
+    replacement mutants on the accessors).
+37 tests total now pass.
+
+Earlier 2026-05-18: reproducibility / serde-roundtrip tests landed.
   - tests/reproducibility.rs (6):
     * json_serialization_is_byte_identical_across_runs.
     * json_round_trips_through_deserialization.
@@ -88,7 +102,6 @@ Design deviations from the component spec:
 
 Remaining work before MVP -> mvp phase:
   - llvm-cov measurement >=90% (target docs/design/testing.md).
-  - cargo-mutants pass.
   - 10-recipe synthetic-bootstrap fixture under test-corpus
     that exercises a real cascade (libstdc++ -> compiler ->
     consumers).

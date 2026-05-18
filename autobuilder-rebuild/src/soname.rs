@@ -105,6 +105,85 @@ pub fn classify_requires(m: &Manifest) -> Vec<Soname> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    use pkg_format::{
+        Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+        PayloadRef, ProvideAttrs, Signature,
+    };
+
+    fn mk_manifest(
+        provides: &[&str],
+        requires: &[&str],
+    ) -> Manifest {
+        let mut p = BTreeMap::new();
+        for s in provides {
+            p.insert((*s).to_string(), ProvideAttrs::default());
+        }
+        let mut r = BTreeMap::new();
+        for s in requires {
+            r.insert((*s).to_string(), String::new());
+        }
+        Manifest {
+            package: PackageHeader {
+                name: "x".into(),
+                subpkg: "main".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: r,
+                provides: p,
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        }
+    }
+
+    #[test]
+    fn classify_provides_extracts_sonames_sorted() {
+        let m = mk_manifest(
+            &["libB.so.2", "libA.so.1", "glibc/main"],
+            &[],
+        );
+        let got = classify_provides(&m);
+        let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
+        assert_eq!(names, vec!["libA.so.1", "libB.so.2"]);
+    }
+
+    #[test]
+    fn classify_requires_extracts_sonames_sorted() {
+        let m = mk_manifest(
+            &[],
+            &["libZ.so.1", "libA.so.5", "glibc/main"],
+        );
+        let got = classify_requires(&m);
+        let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
+        assert_eq!(names, vec!["libA.so.5", "libZ.so.1"]);
+    }
+
+    #[test]
+    fn soname_accessor_returns_original_string() {
+        let s = Soname::from("libfoo.so.7");
+        assert_eq!(s.as_str(), "libfoo.so.7");
+    }
 
     #[test]
     fn classifier_accepts_canonical_sonames() {
@@ -125,5 +204,10 @@ mod tests {
         assert!(!is_soname("libfoo.so.1."));
         assert!(!is_soname("libfoo.so.1.2."));
         assert!(!is_soname("libfoo.so.1..2"));
+        // A key that contains both a slash and a soname-shaped
+        // suffix must still be rejected on the slash check.
+        // Catches a mutation that swaps `||` for `&&` in the
+        // empty/slash short-circuit.
+        assert!(!is_soname("lib/foo.so.1"));
     }
 }
