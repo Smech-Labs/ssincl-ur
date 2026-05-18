@@ -1,11 +1,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use autobuilder_api::{Role, Scope, TOKEN_AUDIENCE, TokenClaims};
+use autobuilder_api::Role;
 use dispatcher::{Daemon, DemoWorkerArgs, Error, load_config, run_demo_worker};
-use ed25519_dalek::SigningKey;
-use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -153,40 +150,11 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         }
     };
 
-    let seed_bytes = hex::decode(seed_hex.trim()).map_err(|e| Error::ConfigInvalid {
-        message: format!("--auth-key-hex: invalid hex: {e}"),
+    let token = dispatch_token::mint_token(&seed_hex, role, &sub, exp_secs).map_err(|e| {
+        Error::ConfigInvalid {
+            message: format!("mint: {e}"),
+        }
     })?;
-    let seed: [u8; 32] = seed_bytes.try_into().map_err(|_| Error::ConfigInvalid {
-        message: "--auth-key-hex: must decode to exactly 32 bytes".into(),
-    })?;
-    let signing = SigningKey::from_bytes(&seed);
-    let keypair = signing.to_keypair_bytes();
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| Error::ConfigInvalid { message: e.to_string() })?
-        .as_secs() as i64;
-    let claims = TokenClaims {
-        sub,
-        role,
-        scope: Scope::unrestricted(),
-        iat: now - 30,
-        exp: now + exp_secs,
-        aud: TOKEN_AUDIENCE.into(),
-    };
-
-    let key = Key::<64>::from(keypair);
-    let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());
-    let payload_json = serde_json::to_string(&claims).map_err(|e| Error::ConfigInvalid {
-        message: format!("encode claims: {e}"),
-    })?;
-    let payload = Payload::from(payload_json.as_str());
-    let token = Paseto::<V4, Public>::builder()
-        .set_payload(payload)
-        .try_sign(&private)
-        .map_err(|e| Error::ConfigInvalid {
-            message: format!("paseto sign: {e}"),
-        })?;
     println!("{token}");
     Ok(())
 }

@@ -17,6 +17,7 @@ path = "src/main.rs"
 autobuilder-api = { path = "../autobuilder-api" }
 autobuilder-deps = { path = "../autobuilder-deps" }
 autobuilder-core = { path = "../autobuilder-core" }
+dispatch-token = { path = "../dispatch-token" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
