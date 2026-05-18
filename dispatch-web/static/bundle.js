@@ -199,10 +199,10 @@
       if (!ts) continue;
       out.push({
         ts,
-        source: "build",
+        source: "job",
         kind: j.state,
         title: `build ${j.recipe || j.id}: ${j.state}`,
-        detail: `run ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
+        detail: `build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
         href: `#/jobs/${encodeURIComponent(j.id)}`,
       });
     }
@@ -261,8 +261,8 @@
         source: "designer",
         kind: a.verdict ? `attempt.${a.verdict}` : "attempt.pending",
         title: `designer attempt on ${a.target_id}: ${a.verdict || "in flight"}`,
-        detail: a.run_id ? `run ${a.run_id}` : null,
-        href: a.run_id ? `#/runs/${encodeURIComponent(a.run_id)}` : "#/designer",
+        detail: a.run_id ? `build ${a.run_id}` : null,
+        href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer",
       });
     }
     for (const s of d.pending_suggestions || []) {
@@ -336,17 +336,17 @@
 
   // -- View: runs list -----------------------------------------------
 
-  async function viewRunsList() {
+  async function viewBuildsList() {
     const root = h("section");
-    root.appendChild(h("h1", null, "Runs"));
+    root.appendChild(h("h1", null, "Builds"));
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
       const jobs = await api("/api/v1/jobs");
-      const runs = groupRuns(jobs);
+      const builds = groupBuilds(jobs);
       clear(slot);
-      slot.appendChild(renderRunsTable(runs));
+      slot.appendChild(renderBuildsTable(builds));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -354,7 +354,11 @@
     return root;
   }
 
-  function groupRuns(jobs) {
+  // A build = a single dispatcher invocation (a run_id in the
+  // wire shape). Builds compose jobs across layers. The internal
+  // field names stay run_id / byRun to mirror /api/v1/jobs; only
+  // the user-facing terminology and URLs use "build".
+  function groupBuilds(jobs) {
     const byRun = new Map();
     for (const j of jobs) {
       const r = byRun.get(j.run_id) || {
@@ -371,25 +375,25 @@
       }
       byRun.set(j.run_id, r);
     }
-    const runs = Array.from(byRun.values());
-    runs.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
-    return runs;
+    const builds = Array.from(byRun.values());
+    builds.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    return builds;
   }
 
-  function renderRunsTable(runs) {
-    if (runs.length === 0) {
-      return h("p", { class: "empty" }, "no runs yet");
+  function renderBuildsTable(builds) {
+    if (builds.length === 0) {
+      return h("p", { class: "empty" }, "no builds yet");
     }
     return h(
       "table",
-      { class: "runs" },
+      { class: "builds" },
       h(
         "thead",
         null,
         h(
           "tr",
           null,
-          h("th", null, "run"),
+          h("th", null, "build"),
           h("th", null, "started"),
           h("th", null, "jobs"),
           h("th", null, "ok"),
@@ -401,14 +405,14 @@
       h(
         "tbody",
         null,
-        runs.map((r) =>
+        builds.map((r) =>
           h(
             "tr",
             null,
             h(
               "td",
               null,
-              h("a", { href: `#/runs/${r.run_id}` }, r.run_id),
+              h("a", { href: `#/builds/${r.run_id}` }, r.run_id),
             ),
             h("td", null, fmtAgo(r.started_at)),
             h("td", null, String(r.jobs.length)),
@@ -422,24 +426,24 @@
     );
   }
 
-  // -- View: run detail (per-layer grid of jobs) ---------------------
+  // -- View: build detail (per-layer grid of jobs) -------------------
 
-  async function viewRunDetail(runId) {
+  async function viewBuildDetail(buildId) {
     const root = h("section");
     root.appendChild(
       h(
         "h1",
         null,
-        h("a", { href: "#/runs" }, "runs"),
+        h("a", { href: "#/builds" }, "builds"),
         " / ",
-        runId,
+        buildId,
       ),
     );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const jobs = await api(`/api/v1/jobs?run_id=${encodeURIComponent(runId)}`);
+      const jobs = await api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`);
       clear(slot);
       slot.appendChild(renderLayerGrid(jobs));
     } catch (e) {
@@ -451,7 +455,7 @@
 
   function renderLayerGrid(jobs) {
     if (jobs.length === 0) {
-      return h("p", { class: "empty" }, "no jobs in this run");
+      return h("p", { class: "empty" }, "no jobs in this build");
     }
     const layers = new Map();
     for (const j of jobs) {
@@ -515,7 +519,7 @@
       h(
         "h1",
         null,
-        h("a", { href: "#/runs" }, "runs"),
+        h("a", { href: "#/builds" }, "builds"),
         " / job ",
         jobId,
       ),
@@ -583,7 +587,7 @@
       { class: "meta" },
       h("tbody", null,
         metaRow("recipe", j.recipe),
-        metaRow("run", h("a", { href: `#/runs/${j.run_id}` }, j.run_id)),
+        metaRow("build", h("a", { href: `#/builds/${j.run_id}` }, j.run_id)),
         metaRow("layer", String(j.layer)),
         metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
         metaRow("started", j.started_at || "--"),
@@ -1431,7 +1435,7 @@
           h("th", null, "target"),
           h("th", null, "verdict"),
           h("th", null, "budget"),
-          h("th", null, "run"),
+          h("th", null, "build"),
         ),
       ),
       h(
@@ -2110,9 +2114,9 @@
     try {
       if (parts.length === 0 || parts[0] === "activity") {
         view = await viewActivity();
-      } else if (parts[0] === "runs") {
-        if (parts.length <= 1) view = await viewRunsList();
-        else view = await viewRunDetail(parts[1]);
+      } else if (parts[0] === "builds") {
+        if (parts.length <= 1) view = await viewBuildsList();
+        else view = await viewBuildDetail(parts[1]);
       } else if (parts[0] === "jobs" && parts[1]) {
         view = await viewJobDetail(parts[1]);
       } else if (parts[0] === "registries") {
@@ -2176,7 +2180,7 @@
       null,
       h("a", { href: "#/" }, "activity"),
       " | ",
-      h("a", { href: "#/runs" }, "runs"),
+      h("a", { href: "#/builds" }, "builds"),
       " | ",
       h("a", { href: "#/registries" }, "registries"),
       " | ",

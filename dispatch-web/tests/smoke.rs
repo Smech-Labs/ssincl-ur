@@ -144,8 +144,8 @@ fn serve_returns_bundle_js() {
     // Twelve views as documented in docs/components/dispatch-web.md.
     for marker in [
         "viewActivity",
-        "viewRunsList",
-        "viewRunDetail",
+        "viewBuildsList",
+        "viewBuildDetail",
         "viewJobDetail",
         "viewRegistries",
         "viewRecipesList",

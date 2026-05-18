@@ -5,52 +5,57 @@ progress_pct = 95
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (fourteenth turn): per-subject audit chips +
-retract MCP-in-audit claim.
+2026-05-18 (fifteenth turn): rename runs -> builds; fix
+text corruption from earlier replace_all.
 
-Two related fixes:
+Two cleanups in one slice.
 
-1. Activity-feed audit rows now show the token-holder
-   subject on the source chip (today: 'dev' = operator/CLI,
-   'designer' = autonomous loop), with per-subject colour.
-   The audit title also drops the leading '<subject>' word
-   since the chip carries it now.
+1. Runs -> builds rename in the web UI. A "build" is a
+   single dispatcher invocation (a run_id on the wire) that
+   composes N jobs across layers; "jobs" stays as the
+   per-recipe-per-layer unit. The wire shape from the
+   dispatcher is unchanged (field is still run_id) -- only
+   user-facing copy, function names, CSS classes, and URLs
+   in the SPA move. Specifically:
+   - #/runs   -> #/builds
+   - #/runs/<id> -> #/builds/<id>
+   - viewRunsList -> viewBuildsList; viewRunDetail ->
+     viewBuildDetail; groupRuns -> groupBuilds;
+     renderRunsTable -> renderBuildsTable.
+   - table.runs CSS -> table.builds.
+   - nav "runs" -> "builds"; H1 "Runs" -> "Builds";
+     "no runs yet" -> "no builds yet"; column "run" ->
+     "build"; job-detail meta row "run" -> "build";
+     designer recent-attempts column "run" -> "build".
+   - Activity feed source chip "build" -> "job" (each row
+     is per-job); detail line "run <id>" -> "build <id>";
+     designer-attempt href "#/runs/..." -> "#/builds/...".
+   - smoke marker bumps: viewBuildsList, viewBuildDetail.
 
-2. Retraction: commit 1f99438 (activity feed) and earlier
-   conversation notes claimed that 'MCP -> dispatcher
-   dispatches land in audit (designer-mcp triggering a build
-   shows up as an audit hit).' That is wrong for the current
-   tree -- there is no designer-mcp crate (only docs
-   references), and audit subjects are just 'dev' and
-   'designer'. No row carries subject 'mcp' because no MCP
-   token exists. The activity feed is not hiding anything;
-   the source genuinely is not there yet.
+2. Doc text corruption fix. The chain of "nine" -> "ten"
+   -> "eleven" -> "twelve" replace_all calls in earlier
+   slices ran as substring substitutions and mangled
+   unrelated words: "listen" -> "listwelve", "written" ->
+   "writtwelve", "intentionally" -> "intwelvetionally",
+   "frontend" -> "frontwelved", "listener" ->
+   "listwelveer". All fixed in this commit. The
+   "twelve dashboard views" wording is the legitimate
+   numeric usage and is preserved.
 
-   When designer-mcp lands the recommended wiring is for it
-   to hold its own PASETO with a distinct subject ('mcp' or
-   similar). Audit rows then appear in this feed
-   automatically with a dedicated chip colour (CSS already
-   has activity-source-audit-mcp ready) -- no SPA change
-   needed.
+Tests: all green (35 lib + 18 smoke + 8 proxy).
 
-Tests added: none (chip rendering is presentation, the
-smoke marker for viewActivity still covers it).
+Spec catch-up: docs/components/dispatch-web.md
+- Purpose paragraph: "builds list, build detail" with a
+  parenthetical noting the wire-shape relationship.
+- aspirational TS source-tree table: spa/src/views/
+  runs.ts -> builds.ts, run.ts -> build.ts.
+- Test-requirements stub-dispatcher reference: corrected
+  /api/v1/runs to /api/v1/jobs (the wire shape always was
+  jobs; runs was a doc inaccuracy).
+- Acceptance list: views are activity / builds / build /
+  job / ...
 
-Spec catch-up: docs/components/dispatch-web.md activity-feed
-bullet now spells out the current audit subjects and the
-deliberate absence of an MCP source.
-
-Remaining MVP gaps:
-  - reproducible-build CI;
-  - workspace coverage gate;
-  - patch file contents (deferred);
-  - run-detail layer-grid live SSE updates;
-  - per-version pkg-meta fetch (license, summary, deps);
-  - TUF signature verification surface;
-  - dispatcher-side SSE for activity;
-  - designer-mcp doesn't exist yet -- once it does, audit
-    will surface its hits automatically via the per-subject
-    chip; no further dispatch-web work expected.
+Remaining MVP gaps unchanged from prior turn.
 """
 
 [blockers]
