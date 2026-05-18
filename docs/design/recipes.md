@@ -88,6 +88,16 @@ host_only = [
 [stage]
 min = "stage0"   # built only against seed (or later) sysroot
 max = "stage2"   # rebuild stops here; stage3 doesn't re-run unless changed
+
+# Optional. Operator-declared ABI-rebuild override. Consumed by
+# autobuilder-rebuild per `docs/design/abi-rebuild.md`. Default is
+# false; setting it true forces every downstream consumer to be
+# rebuilt regardless of soname state (used for non-soname ABI
+# breaks: C++ STL flips, Rust crate metadata changes, header-only
+# library updates).
+[abi]
+force_rebuild_consumers = true
+reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 ```
 
 ### `[recipe]` semantics
@@ -131,6 +141,26 @@ max = "stage2"   # rebuild stops here; stage3 doesn't re-run unless changed
   (seed-built native), `stage2` (stage1-built native, used for
   fixed-point comparison), `native` (steady-state; everything past
   stage2).
+
+### `[abi]` semantics
+
+- `force_rebuild_consumers` defaults to `false`. The conservative
+  soname-based trigger in `autobuilder-rebuild` covers the common
+  case; setting this `true` says "every consumer of any soname I
+  provide must rebuild even though the soname is unchanged."
+- Use only for non-soname ABI breaks: C++ STL ABI flips, Rust
+  crate-metadata changes, header-only library updates, kernel
+  module ABI breaks, Python C-extension ABI shifts. These are
+  cases where the binary contract changed but the soname is the
+  same name.
+- `reason` is a short free-form string recorded verbatim in the
+  rebuild jobs' audit trail (`cause` field). Helpful for
+  operators reviewing later: a `force_rebuild_consumers = true`
+  with no `reason` is a discoverability problem.
+- The recipe-level knob is intentionally blunt. The planned
+  follow-on `autobuilder-abi-symbols` filter prunes the blast
+  radius by inspecting which symbols a given consumer actually
+  references; see [`abi-rebuild.md`](abi-rebuild.md).
 
 ## Recipe registry
 

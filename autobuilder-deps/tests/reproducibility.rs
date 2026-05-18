@@ -31,6 +31,7 @@ fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
         build_deps_host_only: Vec::new(),
         stage_min: Stage::MIN_DEFAULT,
         stage_max: Stage::MAX_DEFAULT,
+        abi: Default::default(),
     }
 }
 

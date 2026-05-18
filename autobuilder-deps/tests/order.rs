@@ -37,6 +37,7 @@ fn recipe_staged(
         build_deps_host_only: build_host.iter().map(|s| (*s).into()).collect(),
         stage_min,
         stage_max,
+        abi: Default::default(),
     }
 }
 

@@ -19,8 +19,8 @@ mod stage;
 
 pub use error::Error;
 pub use registry::{
-    BuildOrder, ClosureResolver, ManifestRef, RecipeBuildDeps, RecipeHeader, RecipeName,
-    RecipeRef, RecipeStage, RecipeToml, Registry, RegistryHeader, RegistryRecipeEntry,
-    RegistryToml, closure, load, order, read_recipe_toml,
+    BuildOrder, ClosureResolver, ManifestRef, RecipeAbi, RecipeBuildDeps, RecipeHeader,
+    RecipeName, RecipeRef, RecipeStage, RecipeToml, Registry, RegistryHeader,
+    RegistryRecipeEntry, RegistryToml, closure, load, order, read_recipe_toml,
 };
 pub use stage::Stage;

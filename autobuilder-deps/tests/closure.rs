@@ -63,6 +63,7 @@ fn recipe(name: &str, needed: &[&str], host: &[&str]) -> RecipeRef {
         build_deps_host_only: host.iter().map(|s| (*s).into()).collect(),
         stage_min: Stage::MIN_DEFAULT,
         stage_max: Stage::MAX_DEFAULT,
+        abi: Default::default(),
     }
 }
 

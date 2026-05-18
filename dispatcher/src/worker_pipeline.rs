@@ -352,6 +352,7 @@ fn build_scratch_recipe_ref(
             .collect(),
         stage_min,
         stage_max,
+        abi: recipe_toml.abi,
     })
 }
 

@@ -2,9 +2,32 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-05-17"
+last_updated = "2026-05-18"
 notes = """
-2026-05-17: recipe.toml landed; registry shape simplified to
+2026-05-18: [abi] section added to recipe.toml schema, consumed
+by autobuilder-rebuild per docs/design/abi-rebuild.md.
+
+New types in the public surface:
+  - RecipeAbi { force_rebuild_consumers: bool, reason: Option<String> }
+RecipeToml grows an optional `abi` field (default-constructed).
+RecipeRef grows a matching `abi` field that load() populates from
+the recipe.toml block.
+
+Schema is additive (the [abi] block is optional, defaults to
+all-zero). api_stable holds: every existing RecipeRef call site
+that uses the struct literal needs `abi: Default::default()` (or
+equivalent), so this is technically a source-breaking change for
+those literals -- but every in-tree consumer was updated in the
+same commit cluster (4 test files + dispatcher::worker_pipeline).
+
+Four new tests in tests/load.rs cover the abi-section path:
+  - abi_defaults_when_section_absent
+  - abi_force_rebuild_consumers_true_loads
+  - abi_with_reason_is_captured
+  - abi_force_rebuild_consumers_false_is_legal_explicit
+Total: 20 tests in load.rs, 54+ tests workspace-wide for this crate.
+
+Earlier 2026-05-17: recipe.toml landed; registry shape simplified to
 "path + optional pins". Per the BDFL design rollout in
 docs/design/recipes.md (commit 981c329).
 

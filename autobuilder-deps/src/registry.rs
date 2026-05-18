@@ -44,6 +44,8 @@ pub struct RecipeToml {
     pub build_deps: RecipeBuildDeps,
     #[serde(default)]
     pub stage: RecipeStage,
+    #[serde(default)]
+    pub abi: RecipeAbi,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +75,23 @@ pub struct RecipeStage {
     pub max: Option<String>,
 }
 
+/// `[abi]` section. Operator-declared override for ABI-rebuild
+/// propagation, consumed by `autobuilder-rebuild` (spec in
+/// `docs/design/abi-rebuild.md`). Default `force_rebuild_consumers
+/// = false` -- the conservative soname-based trigger handles the
+/// common case. Set `true` for non-soname ABI breaks (C++ STL
+/// flip, Rust crate metadata changes, header-only library
+/// updates) where every consumer must rebuild even though the
+/// soname is unchanged. The `reason` is recorded in the rebuild
+/// job's audit trail.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecipeAbi {
+    #[serde(default)]
+    pub force_rebuild_consumers: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// One recipe in a loaded registry.
 #[derive(Debug)]
 pub struct RecipeRef {
@@ -85,6 +104,10 @@ pub struct RecipeRef {
     pub build_deps_host_only: Vec<RecipeName>,
     pub stage_min: Stage,
     pub stage_max: Stage,
+    /// `[abi]` block from `recipe.toml`. Default-constructed
+    /// when absent. Consumed by `autobuilder-rebuild` -- see
+    /// `docs/design/abi-rebuild.md`.
+    pub abi: RecipeAbi,
 }
 
 /// A loaded registry: the `registry.toml` manifest plus every recipe
@@ -335,6 +358,7 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
                 build_deps_host_only,
                 stage_min,
                 stage_max,
+                abi: recipe_toml.abi,
             },
         );
     }

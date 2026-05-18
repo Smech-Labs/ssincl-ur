@@ -561,3 +561,121 @@ needed = ["m4"]
         .collect();
     assert_eq!(layers, vec![vec!["m4".to_string()], vec!["make".to_string()]]);
 }
+
+#[test]
+fn abi_defaults_when_section_absent() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "t"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
+    let r = load(root).unwrap();
+    let m4 = r.recipes.get(&RecipeName::from("m4")).unwrap();
+    assert!(!m4.abi.force_rebuild_consumers);
+    assert!(m4.abi.reason.is_none());
+}
+
+#[test]
+fn abi_force_rebuild_consumers_true_loads() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "t"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/libstdcpp"
+"#,
+    );
+    write_recipe(
+        root,
+        "libstdcpp",
+        "14.0.0",
+        SHA_A,
+        r#"
+[abi]
+force_rebuild_consumers = true
+"#,
+    );
+    let r = load(root).unwrap();
+    let r = r.recipes.get(&RecipeName::from("libstdcpp")).unwrap();
+    assert!(r.abi.force_rebuild_consumers);
+    assert!(r.abi.reason.is_none());
+}
+
+#[test]
+fn abi_with_reason_is_captured() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "t"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/libstdcpp"
+"#,
+    );
+    write_recipe(
+        root,
+        "libstdcpp",
+        "14.0.0",
+        SHA_A,
+        r#"
+[abi]
+force_rebuild_consumers = true
+reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
+"#,
+    );
+    let r = load(root).unwrap();
+    let r = r.recipes.get(&RecipeName::from("libstdcpp")).unwrap();
+    assert!(r.abi.force_rebuild_consumers);
+    assert_eq!(
+        r.abi.reason.as_deref(),
+        Some("C++ STL ABI flip; see upstream NEWS for 14.0.0"),
+    );
+}
+
+#[test]
+fn abi_force_rebuild_consumers_false_is_legal_explicit() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "t"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    write_recipe(
+        root,
+        "m4",
+        "1.4.21",
+        SHA_A,
+        r#"
+[abi]
+force_rebuild_consumers = false
+"#,
+    );
+    let r = load(root).unwrap();
+    let m4 = r.recipes.get(&RecipeName::from("m4")).unwrap();
+    assert!(!m4.abi.force_rebuild_consumers);
+}
