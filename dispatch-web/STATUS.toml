@@ -1,58 +1,51 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 92
+progress_pct = 93
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (seventh turn): audit view + recipes views.
+2026-05-18 (tenth turn): packages view.
 
-Two new dashboard surfaces, taking the SPA from four views to
-seven:
+Tenth SPA surface: /#packages (list) and /#packages/<name>
+(per-package detail). Backed by a new /local/packages
+endpoint that reads the stage repo's TUF metadata under
+<data-dir>/repo/stage-dev/metadata/ (overridable via
+--stage-repo). The parser anchors on the pkg-meta leaf and
+groups by package -> subpackage -> versions; subpackages
+with extra path components (e.g. lang/<locale>) join the
+middle segments into a multi-segment subpackage atom.
 
-- `#/audit` -- table of audit entries (when / subject / action /
-  target / token hash). Limit picker for 50 / 200 / 500 / 1000.
-  Required downgrading the dispatcher's `/api/v1/audit` from
-  Admin to Viewer role, since the trust bridge's token is
-  Viewer-only and the dashboard's whole purpose is showing what
-  happened. Rationale in the dispatcher commit landing the
-  downgrade.
-- `#/registries/<name>/recipes` (list) and
-  `#/registries/<name>/recipes/<recipe>` (detail). Each backed
-  by a new Viewer-gated dispatcher endpoint that walks the
-  registry's local_path. Detail renders verbatim recipe.toml /
-  sources.toml / overrides.toml plus a patches-series listing.
-  Patch contents are not served in v0; needs a separate endpoint
-  when surfaced. Path-traversal defense rejects empty / `.`/`..`
-  / slash / backslash / NUL in recipe names.
+No signature verification: the catalog view already
+validates the trust root, and a standalone TUF verify pass
+belongs in a future "trust" view alongside root.json /
+snapshot.json. Non-pkgs/* targets are silently skipped and
+counted in the wire shape.
 
-The registries view's name column became a link to the
-per-registry recipes view -- the natural drill-down.
-
-Spec catch-up: docs/components/dispatch-web.md updated to seven
-views in Purpose + acceptance + phase exits.
-docs/components/dispatcher.md HTTP+SSE-API line lists the new
-recipe endpoints and notes audit's Viewer downgrade.
-
-Live smoke against the running dev tree: hello renders as 0
-build deps + no patches; m4 renders as 19 build deps + patches
-yes; audit shows designer's dispatch entries from the dry-runs.
+Against the dev tree: 2 packages (hello, m4), 29 subpackages
+(28 of those are m4 locale slices under lang/<locale>), 29
+total versions.
 
 Tests added:
-- dispatcher: 6 new api tests (50 total, +7 net with last
-  turn's audit role-change test).
-- dispatch-web: smoke now asserts all 7 view function names
-  present in the bundle.
+- dispatch-web: 7 new packages unit tests + smoke marker
+  for viewPackages/viewPackageDetail + 404-when-absent.
+  Total: 30 lib + 17 smoke + 8 proxy.
+
+Spec catch-up: docs/components/dispatch-web.md updated for
+ten views, --stage-repo flag, new data-tree entry, new
+Server::with_local_packages builder, new LocalPackages
+struct, new ResolvedDataDir.stage_repo_metadata_dir field.
 
 Remaining MVP gaps:
   - reproducible-build CI;
   - workspace coverage gate;
   - patch file contents (deferred until a real use case
     materialises for browsing them);
-  - run-detail layer-grid live SSE updates (only job-detail
-    streams today; runs list polls);
-  - designer/closure surfacing (separate design fork; see
-    'Catalog + Designer views' parking-lot note).
+  - run-detail layer-grid live SSE updates;
+  - cross-link "this package was produced by run/job X"
+    needs a dispatcher-side index that does not exist yet;
+  - per-version pkg-meta fetch (license, summary) -- one
+    extra read per row, deferred for now.
 """
 
 [blockers]

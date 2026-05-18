@@ -1311,6 +1311,244 @@
     );
   }
 
+  // -- View: packages (local stage-repo read) ------------------------
+
+  async function fetchPackages() {
+    const r = await fetch("/local/packages", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewPackages() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Packages"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchPackages();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no local packages: ${res.reason}`));
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `packages read failed: ${res.reason}`));
+      return root;
+    }
+    slot.appendChild(renderPackagesList(res.data));
+    return root;
+  }
+
+  function renderPackagesList(d) {
+    const wrap = h("div", { class: "packages-detail" });
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "frame-note" },
+        "What the stage repo has published. Read directly from the on-disk ",
+        "TUF targets.json; no dispatcher round-trip and no signature ",
+        "verification (the catalog view already validates the trust root).",
+      ),
+    );
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("metadata", d.metadata_dir),
+          metaRow("tuf version", String(d.tuf_version)),
+          metaRow("tuf expires", d.tuf_expires || "--"),
+          metaRow("packages", String(d.totals.packages)),
+          metaRow("subpackages", String(d.totals.subpackages)),
+          metaRow("versions", String(d.totals.versions)),
+          metaRow("skipped (non-pkgs/*)", String(d.skipped_targets)),
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h2", null, `packages (${d.packages.length})`));
+    if (!d.packages.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no packages published)"));
+      return wrap;
+    }
+
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "packages" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "name"),
+            h("th", null, "subpackages"),
+            h("th", null, "versions"),
+            h("th", null, "latest"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          d.packages.map((p) => {
+            const latest = pickLatest(p);
+            return h(
+              "tr",
+              null,
+              h(
+                "td",
+                null,
+                h(
+                  "a",
+                  { href: `#/packages/${encodeURIComponent(p.name)}` },
+                  p.name,
+                ),
+              ),
+              h(
+                "td",
+                { class: "subs" },
+                p.subpackages.map((s) => s.name).join(", "),
+              ),
+              h("td", null, String(p.total_versions)),
+              h(
+                "td",
+                null,
+                latest ? `${latest.version}-${latest.release}.${latest.arch}` : "--",
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+    return wrap;
+  }
+
+  function pickLatest(pkg) {
+    for (const sub of pkg.subpackages) {
+      if (sub.name === "main" && sub.versions.length) return sub.versions[0];
+    }
+    for (const sub of pkg.subpackages) {
+      if (sub.versions.length) return sub.versions[0];
+    }
+    return null;
+  }
+
+  async function viewPackageDetail(name) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/packages" }, "packages"),
+        " / ",
+        name,
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchPackages();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no local packages: ${res.reason}`));
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `packages read failed: ${res.reason}`));
+      return root;
+    }
+    const pkg = (res.data.packages || []).find((p) => p.name === name);
+    if (!pkg) {
+      slot.appendChild(h("p", { class: "empty" }, `no package '${name}' in stage repo`));
+      return root;
+    }
+    slot.appendChild(renderPackageDetail(res.data, pkg));
+    return root;
+  }
+
+  function renderPackageDetail(d, pkg) {
+    const wrap = h("div", { class: "packages-detail" });
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("name", pkg.name),
+          metaRow("subpackages", String(pkg.subpackages.length)),
+          metaRow("versions", String(pkg.total_versions)),
+          metaRow("metadata", d.metadata_dir),
+        ),
+      ),
+    );
+    pkg.subpackages.forEach((sub) => {
+      wrap.appendChild(h("h2", null, sub.name));
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "packages" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "version"),
+              h("th", null, "release"),
+              h("th", null, "arch"),
+              h("th", null, "size"),
+              h("th", null, "sha256"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            sub.versions.map((v) =>
+              h(
+                "tr",
+                null,
+                h("td", null, v.version),
+                h("td", null, v.release),
+                h("td", null, v.arch),
+                h("td", null, fmtBytes(v.size)),
+                h(
+                  "td",
+                  { class: "sha", title: v.sha256 || "" },
+                  (v.sha256 || "--").slice(0, 12),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+    return wrap;
+  }
+
+  function fmtBytes(n) {
+    if (typeof n !== "number") return "--";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+
   // -- Router --------------------------------------------------------
 
   async function route() {
@@ -1350,6 +1588,9 @@
         view = await viewCatalog();
       } else if (parts[0] === "designer") {
         view = await viewDesigner();
+      } else if (parts[0] === "packages") {
+        if (parts.length === 1) view = await viewPackages();
+        else view = await viewPackageDetail(decodeURIComponent(parts[1]));
       } else {
         view = h(
           "section",
@@ -1372,6 +1613,8 @@
       h("a", { href: "#/" }, "runs"),
       " | ",
       h("a", { href: "#/registries" }, "registries"),
+      " | ",
+      h("a", { href: "#/packages" }, "packages"),
       " | ",
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",

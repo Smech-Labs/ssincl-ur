@@ -14,6 +14,7 @@ mod data_dir;
 mod designer;
 mod error;
 mod mint;
+mod packages;
 mod proxy;
 mod server;
 
@@ -23,4 +24,5 @@ pub use data_dir::{ResolvedDataDir, TokenSource, resolve_data_dir};
 pub use designer::{DesignerView, LocalDesigner};
 pub use error::Error;
 pub use mint::mint_viewer_token;
+pub use packages::{LocalPackages, PackagesView};
 pub use server::Server;

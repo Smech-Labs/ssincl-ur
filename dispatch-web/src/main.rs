@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, Server, TokenSource, load_config,
-    resolve_data_dir,
+    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, Server, TokenSource,
+    load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <subcommand>\n\
          subcommands:\n  \
-           serve <data-dir> [--listen ADDR] [--designer-dir PATH]\n  \
+           serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n  \
            serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
            check-config PATH\n  \
            version"
@@ -108,6 +108,7 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
 fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let mut listen_override: Option<String> = None;
     let mut designer_dir_override: Option<PathBuf> = None;
+    let mut stage_repo_override: Option<PathBuf> = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -123,9 +124,14 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
                     UsageError::Missing("--designer-dir requires a value".into())
                 })?));
             }
+            "--stage-repo" => {
+                stage_repo_override = Some(PathBuf::from(it.next().ok_or_else(|| {
+                    UsageError::Missing("--stage-repo requires a value".into())
+                })?));
+            }
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir)"
+                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo)"
                 )));
             }
         }
@@ -201,10 +207,30 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             // data tree.
         }
     }
+    // Stage repo metadata: --stage-repo <path> wins over the
+    // conventional `<data-dir>/repo/stage-dev/metadata/`. The
+    // override points at a repo root; we always append `metadata/`.
+    let stage_metadata_dir = match stage_repo_override {
+        Some(root) => Some(root.join("metadata")),
+        None => resolved.stage_repo_metadata_dir,
+    };
+    let local_packages = LocalPackages {
+        metadata_dir: stage_metadata_dir.map(Arc::new),
+    };
+    match local_packages.metadata_dir.as_deref() {
+        Some(p) => {
+            eprintln!("dispatch-web: local stage-repo metadata {}", p.display());
+        }
+        None => {
+            // Silent: no stage repo published yet is the common
+            // case for a fresh data tree.
+        }
+    }
 
     let server = Server::with_token(config, resolved.viewer_token)
         .with_local_catalog(local_catalog)
-        .with_local_designer(local_designer);
+        .with_local_designer(local_designer)
+        .with_local_packages(local_packages);
     server.run()?;
     Ok(())
 }

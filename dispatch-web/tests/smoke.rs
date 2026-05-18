@@ -141,7 +141,7 @@ fn serve_returns_bundle_js() {
         "headers = {head}"
     );
     assert!(body.contains("dispatch-web SPA"), "bundle body marker missing");
-    // Nine views as documented in docs/components/dispatch-web.md.
+    // Ten views as documented in docs/components/dispatch-web.md.
     for marker in [
         "viewRunsList",
         "viewRunDetail",
@@ -152,6 +152,8 @@ fn serve_returns_bundle_js() {
         "viewAudit",
         "viewCatalog",
         "viewDesigner",
+        "viewPackages",
+        "viewPackageDetail",
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }
@@ -262,6 +264,28 @@ fn serve_data_dir_local_designer_404_when_absent() {
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(result.expect("/local/designer"), 404);
+}
+
+#[test]
+fn serve_data_dir_local_packages_404_when_absent() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(&listen, "/local/packages", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/packages"), 404);
 }
 
 #[test]

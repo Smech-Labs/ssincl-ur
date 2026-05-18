@@ -16,6 +16,7 @@ use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::designer::{LocalDesigner, load_view as load_designer_view};
 use crate::error::Error;
+use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
 
 pub struct Server {
@@ -23,6 +24,7 @@ pub struct Server {
     viewer_token: Option<Arc<String>>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
+    local_packages: LocalPackages,
 }
 
 impl Server {
@@ -36,6 +38,7 @@ impl Server {
             viewer_token,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
+            local_packages: LocalPackages::default(),
         })
     }
 
@@ -48,6 +51,7 @@ impl Server {
             viewer_token: viewer_token.map(Arc::new),
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
+            local_packages: LocalPackages::default(),
         }
     }
 
@@ -64,6 +68,14 @@ impl Server {
     /// projects a snapshot. When `None`, the endpoint returns 404.
     pub fn with_local_designer(mut self, ld: LocalDesigner) -> Self {
         self.local_designer = ld;
+        self
+    }
+
+    /// Attach a local stage-repo metadata dir. When `Some`,
+    /// `GET /local/packages` reads `targets.json` and projects a
+    /// grouped wire shape. When `None`, the endpoint returns 404.
+    pub fn with_local_packages(mut self, lp: LocalPackages) -> Self {
+        self.local_packages = lp;
         self
     }
 
@@ -88,7 +100,12 @@ impl Server {
             viewer_token: self.viewer_token,
         };
         let config = Arc::new(self.config);
-        let app = router(target, self.local_catalog, self.local_designer);
+        let app = router(
+            target,
+            self.local_catalog,
+            self.local_designer,
+            self.local_packages,
+        );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
@@ -123,6 +140,7 @@ fn router(
     target: ProxyTarget,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
+    local_packages: LocalPackages,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -133,6 +151,9 @@ fn router(
     let local_des = Router::new()
         .route("/local/designer", get(serve_local_designer))
         .with_state(local_designer);
+    let local_pkg = Router::new()
+        .route("/local/packages", get(serve_local_packages))
+        .with_state(local_packages);
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -140,6 +161,7 @@ fn router(
         .merge(api)
         .merge(local_cat)
         .merge(local_des)
+        .merge(local_pkg)
         .fallback(get(not_found))
 }
 
@@ -168,6 +190,20 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     match load_designer_view(journal) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
+    }
+}
+
+async fn serve_local_packages(State(lp): State<LocalPackages>) -> Response {
+    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local packages not configured",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
+        );
+    };
+    match load_packages_view(metadata_dir) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
     }
 }
 

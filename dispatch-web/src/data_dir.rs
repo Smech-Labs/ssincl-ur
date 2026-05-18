@@ -46,6 +46,11 @@ pub struct ResolvedDataDir {
     /// `<data-dir>/designer/journal.sqlite`. The
     /// `--designer-dir` flag overrides this in main.rs.
     pub designer_journal_path: Option<PathBuf>,
+    /// Stage repo TUF metadata dir under the conventional location
+    /// `<data-dir>/repo/stage-dev/metadata/`. The `--stage-repo`
+    /// flag overrides this in main.rs (it points at the stage repo
+    /// root, and `metadata/` is appended).
+    pub stage_repo_metadata_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +124,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let stage_metadata = data_dir.join("repo").join("stage-dev").join("metadata");
+    let stage_repo_metadata_dir = if stage_metadata.join("targets.json").is_file() {
+        Some(stage_metadata)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -126,6 +138,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         catalog_root,
         owner_key_path,
         designer_journal_path,
+        stage_repo_metadata_dir,
     })
 }
 
