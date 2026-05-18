@@ -98,6 +98,7 @@ See [`design/buildroot.md`](design/buildroot.md) for the full hermetic-build mod
 
 | Component | Depends on |
 |---|---|
+| `autobuilder-abi-symbols` | pkg-format, autobuilder-rebuild, `object` crate |
 | `pkg-cli` | (essentially everything) |
 
 ## High-level shape
@@ -188,7 +189,7 @@ Compressed from [`design/roadmap.md`](design/roadmap.md), filtered through this 
 | 34-40 | Tier 3-5 composition: compose-core, compose-fhs, compose-slice, triggers-core, triggers-runner. |
 | 40-43 | Bootstrap dash: no new components; uses what exists to build a self-hosting OS image. |
 | Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, dispatcher, manifest-diff-ui, autobuilder-rebuild, signing-farm-controller. |
-| Months 12+ | Remaining composition (oci, disk), remaining 7 probes, submission-ui, removal-workflow. |
+| Months 12+ | Remaining composition (oci, disk), remaining 7 probes, submission-ui, removal-workflow, autobuilder-abi-symbols. |
 
 ## Delegation guide
 
