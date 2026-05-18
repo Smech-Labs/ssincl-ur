@@ -13,18 +13,31 @@ one binary:
 
 - **Reverse proxy.** Browsers cannot speak to Unix domain sockets, but
   the daemon (`dispatcher`) binds UDS only in v0. `dispatch-web`
-  liselevens on a loopback TCP port, serves the SPA bundle from `/`, and
+  listwelves on a loopback TCP port, serves the SPA bundle from `/`, and
   proxies `/api/v1/*` and the SSE endpoints (`/jobs/{id}/events`,
   `/jobs/{id}/log?live=true`) to the daemon's UDS. The daemon stays
   UDS-only; the v0 invariant in [`dispatcher.md`](dispatcher.md) is
   preserved.
 - **Static SPA host.** Ships a pre-built single-page app (vanilla
   TypeScript, no framework) that renders the read-only dashboard:
-  runs list, run detail with per-layer status grid, job detail with
-  live event stream + live log tail, registries list, per-registry
-  recipes list, recipe detail (verbatim TOML), audit tail, catalog
-  (local), designer (local), packages (local, stage repo), and
-  trust (local TUF metadata). No login, no privileged actions.
+  activity feed (cross-source event stream, the default landing
+  view at `#/`), runs list, run detail with per-layer status grid,
+  job detail with live event stream + live log tail, registries
+  list, per-registry recipes list, recipe detail (verbatim TOML),
+  audit tail, catalog (local), designer (local), packages (local,
+  stage repo), and trust (local TUF metadata). No login, no
+  privileged actions.
+- **Activity feed (`#/`).** Default landing view: a chronological
+  merge of build jobs (`/api/v1/jobs`, with `started_at` decoded
+  client-side from the job's ULID since the wire shape carries
+  none today), audit entries (`/api/v1/audit`), and the designer
+  journal's recent attempts / pending suggestions / pending
+  proposals / open blocks / curated rules (`/local/designer`).
+  All three sources are fetched in parallel and merged in the
+  browser; no new server endpoint. Polls every 15s. Live SSE
+  for activity is a separate (larger) lift -- it would need
+  dispatcher-side SSE for run/audit events. The 15s poll is
+  cancelled when the user navigates away.
 - **Local reads under `/local/`.** Four non-proxied endpoints serve
   out of dispatch-web's own data tree rather than the dispatcher.
   `GET /local/catalog` validates the on-disk catalog under
@@ -97,7 +110,7 @@ daemon.
 
 | Module       | Responsibility                                              |
 | ------------ | ----------------------------------------------------------- |
-| `config`     | TOML config: liseleven address (default `127.0.0.1:8080`),     |
+| `config`     | TOML config: listwelve address (default `127.0.0.1:8080`),     |
 |              | dispatcher UDS path, optional CORS origin, optional         |
 |              | viewer-token file (trust-bridge shape, see below).          |
 | `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
@@ -132,7 +145,7 @@ The SPA itself lives under `dispatch-web/spa/`:
 | `spa/index.html`         | Shell HTML; loads bundle.                     |
 | `spa/style.css`          | One stylesheet, no preprocessor.              |
 
-The SPA's TypeScript types are kept hand-writeleven and reviewed against
+The SPA's TypeScript types are kept hand-writtwelve and reviewed against
 `autobuilder-api`'s Rust DTOs. Per
 [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md):
 the goal is to keep the WASM toolchain out, and that includes any
@@ -146,7 +159,7 @@ The single binary `dispatch-web` dispatches by subcommand. `serve`
 has two forms; the first positional argument selects between them.
 
 ```
-dispatch-web serve <data-dir> [--liseleven ADDR] [--designer-dir PATH] [--stage-repo PATH]
+dispatch-web serve <data-dir> [--listwelve ADDR] [--designer-dir PATH] [--stage-repo PATH]
     Trivial-startup mode. Derives the dispatcher UDS path, the
     Viewer-role token, the local catalog root, the local
     designer journal, and the local stage-repo metadata from a
@@ -177,7 +190,7 @@ dispatch-web serve <data-dir> [--liseleven ADDR] [--designer-dir PATH] [--stage-
     endpoint returning 404 with a JSON reason, the proxied
     surface is unaffected.
 
-    --liseleven overrides the default 127.0.0.1:8080.
+    --listwelve overrides the default 127.0.0.1:8080.
     --designer-dir PATH overrides the conventional designer
     journal location (the journal is then read from
     `<PATH>/journal.sqlite`).
@@ -186,10 +199,10 @@ dispatch-web serve <data-dir> [--liseleven ADDR] [--designer-dir PATH] [--stage-
     `<PATH>/metadata/`; both /local/packages and /local/trust
     share this directory).
 
-dispatch-web serve [--config PATH] [--liseleven ADDR] [--socket PATH]
+dispatch-web serve [--config PATH] [--listwelve ADDR] [--socket PATH]
     Explicit-config mode. Reads TOML config from --config; falls
     back to /etc/dispatch/web.toml. Binds an HTTP server on
-    --liseleven (or config.liseleven; default 127.0.0.1:8080). Forwards
+    --listwelve (or config.listwelve; default 127.0.0.1:8080). Forwards
     API requests to the dispatcher's UDS at --socket (or
     config.socket_path; default /run/dispatch/api.sock).
 
@@ -207,13 +220,13 @@ arg begins with `--`. Anything else is treated as `<data-dir>`.
 
 ## Public API surface
 
-Library crate is ineleventionally tiny: a `Config`, a `Server`
+Library crate is intwelvetionally tiny: a `Config`, a `Server`
 builder, and the trivial-startup helpers. Most users only run the
 binary.
 
 ```rust
 pub struct Config {
-    pub liseleven:             SocketAddr,
+    pub listwelve:             SocketAddr,
     pub socket_path:        PathBuf,
     pub cors_origin:        Option<String>,
     /// Pre-minted Viewer-role PASETO token, on disk. When set, the
@@ -331,13 +344,13 @@ opaque byte streams.
   dispatch-web (loopback-only) holds the token and injects it on
   proxied requests. Inbound `Authorization` headers always win on
   collision so a debug client can override. This is load-bearing for
-  the loopback-only invariant: anyone who can reach the TCP liselevener
+  the loopback-only invariant: anyone who can reach the TCP listwelveer
   can talk through the proxy with the daemon's Viewer token, so off-host
   exposure remains out of scope.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
-- **Loopback only in v0.** Default `--liseleven` is `127.0.0.1:8080`. The
+- **Loopback only in v0.** Default `--listwelve` is `127.0.0.1:8080`. The
   off-host story belongs to a future hardening pass, not the scaffold.
 - **Self-contained binary.** The compiled SPA bundle is embedded via
   `include_bytes!`. The deployed binary needs no static-files
@@ -356,7 +369,7 @@ opaque byte streams.
 - **Unit:** Config parsing happy path + every documented error shape.
 - **Smoke:** binary builds; `version` prints expected lines;
   `check-config` accepts a valid config and rejects a malformed one.
-- **Integration:** End-to-end against a stub dispatcher that liselevens
+- **Integration:** End-to-end against a stub dispatcher that listwelves
   on a tempdir UDS. Exercise: GET / returns the SPA HTML; GET
   /api/v1/runs returns the stub's response unchanged; GET
   /api/v1/jobs/{id}/events streams the stub's SSE frames as they
@@ -371,14 +384,14 @@ opaque byte streams.
 
 ## Acceptance criteria for MVP
 
-- [ ] `serve` brings up the server, binds the TCP liselevener, proxies
+- [ ] `serve` brings up the server, binds the TCP listwelveer, proxies
       to a live dispatcher's UDS.
 - [ ] Static SPA bundle is embedded and served at `/`.
-- [ ] All eleven dashboard views (runs / run / job / registries /
-      recipes-list / recipe-detail / audit / catalog / designer /
-      packages / trust) render against a live dispatcher and
-      update on SSE events where applicable (job detail is the
-      only live-updating one).
+- [ ] All twelve dashboard views (activity / runs / run / job /
+      registries / recipes-list / recipe-detail / audit / catalog
+      / designer / packages / trust) render against a live
+      dispatcher and update on live signals where applicable
+      (job detail streams via SSE; activity polls every 15s).
 - [ ] `check-config` covers every documented config error shape.
 - [ ] Integration test against a stub dispatcher in CI.
 - [ ] Reproducible SPA build (byte-identical bundle for the same
@@ -401,7 +414,7 @@ opaque byte streams.
   dashboard slice only.
 - **JS framework.** Svelte / React / Vue / etc. are explicitly not
   used. Vanilla TS keeps the dependency surface minimal.
-- **WASM fronelevend.** Ruled out by the pipeline design doc.
+- **WASM frontwelved.** Ruled out by the pipeline design doc.
 
 ## Phase exits
 
@@ -412,7 +425,7 @@ opaque byte streams.
   `/api/v1/*` to a live dispatcher's UDS and returns the body
   unchanged. SSE forwarding works end-to-end. SPA grows beyond
   the stub.
-- **Implementing -> MVP:** All eleven dashboard views render against
+- **Implementing -> MVP:** All twelve dashboard views render against
   a live dispatcher, with live SSE updates on job detail.
   Reproducible SPA build in CI. Integration tests against a stub
   dispatcher.
@@ -420,7 +433,7 @@ opaque byte streams.
 ## BDFL note
 
 The vanilla-TS + reverse-proxy + read-only-dashboard shape is a
-deliberate choice over Svelte, htmx, WASM fronelevends, or teaching
+deliberate choice over Svelte, htmx, WASM frontwelveds, or teaching
 the dispatcher itself to bind TCP. The reasoning, in short:
 
 - Vanilla TS keeps the npm dependency surface to one binary
