@@ -6,11 +6,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 
 use crate::assets;
+use crate::catalog::{LocalCatalog, load_view};
 use crate::config::Config;
 use crate::error::Error;
 use crate::proxy::{self, ProxyTarget};
@@ -18,6 +20,7 @@ use crate::proxy::{self, ProxyTarget};
 pub struct Server {
     config: Config,
     viewer_token: Option<Arc<String>>,
+    local_catalog: LocalCatalog,
 }
 
 impl Server {
@@ -29,6 +32,7 @@ impl Server {
         Ok(Self {
             config,
             viewer_token,
+            local_catalog: LocalCatalog::default(),
         })
     }
 
@@ -39,7 +43,16 @@ impl Server {
         Self {
             config,
             viewer_token: viewer_token.map(Arc::new),
+            local_catalog: LocalCatalog::default(),
         }
+    }
+
+    /// Attach a local catalog root and owner key path. When both are
+    /// `Some`, `GET /local/catalog` reads + validates the on-disk
+    /// catalog. When either is `None`, the endpoint returns 404.
+    pub fn with_local_catalog(mut self, lc: LocalCatalog) -> Self {
+        self.local_catalog = lc;
+        self
     }
 
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
@@ -63,7 +76,7 @@ impl Server {
             viewer_token: self.viewer_token,
         };
         let config = Arc::new(self.config);
-        let app = router(target);
+        let app = router(target, self.local_catalog);
 
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
@@ -94,14 +107,53 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
     Ok(trimmed)
 }
 
-fn router(target: ProxyTarget) -> Router {
+fn router(target: ProxyTarget, local_catalog: LocalCatalog) -> Router {
+    let api = Router::new()
+        .route("/api/v1/{*rest}", any(proxy::handler))
+        .with_state(target);
+    let local = Router::new()
+        .route("/local/catalog", get(serve_local_catalog))
+        .with_state(local_catalog);
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
         .route("/style.css", get(serve_style_css))
-        .route("/api/v1/{*rest}", any(proxy::handler))
-        .with_state(target)
+        .merge(api)
+        .merge(local)
         .fallback(get(not_found))
+}
+
+async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
+    let (Some(root), Some(key)) = (lc.catalog_root.as_deref(), lc.owner_key_path.as_deref()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            r#"{"error":"local catalog not configured","reason":"dispatch-web was launched without a data-dir, or <data-dir>/catalog/catalog.toml is missing, or no owner public key was found under <data-dir>/keys/"}"#,
+        )
+            .into_response();
+    };
+    match load_view(root, key) {
+        Ok(v) => match serde_json::to_vec(&v) {
+            Ok(body) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+                body,
+            )
+                .into_response(),
+            Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("encode: {e}")),
+        },
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &reason),
+    }
+}
+
+fn json_error(status: StatusCode, reason: &str) -> Response {
+    let body = serde_json::json!({ "error": "catalog", "reason": reason }).to_string();
+    (
+        status,
+        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        body,
+    )
+        .into_response()
 }
 
 async fn serve_index() -> Response {

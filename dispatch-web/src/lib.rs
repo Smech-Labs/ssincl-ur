@@ -8,6 +8,7 @@
 //! Spec: `docs/components/dispatch-web.md`.
 
 mod assets;
+mod catalog;
 mod config;
 mod data_dir;
 mod error;
@@ -15,6 +16,7 @@ mod mint;
 mod proxy;
 mod server;
 
+pub use catalog::{CatalogView, LocalCatalog};
 pub use config::{Config, load_config};
 pub use data_dir::{ResolvedDataDir, TokenSource, resolve_data_dir};
 pub use error::Error;

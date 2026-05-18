@@ -34,6 +34,14 @@ pub struct ResolvedDataDir {
     /// Human-readable note for the startup banner -- mode + path
     /// (or in-process mint).
     pub token_source: TokenSource,
+    /// On-disk catalog root, if `<data-dir>/catalog/catalog.toml`
+    /// exists. The `GET /local/catalog` endpoint validates and
+    /// renders this path.
+    pub catalog_root: Option<PathBuf>,
+    /// Owner public key for catalog signature verification, if
+    /// present at `<data-dir>/keys/owner.pub.hex` or the dev
+    /// fallback `<data-dir>/keys/owner-dev.pub.hex`.
+    pub owner_key_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,10 +98,22 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         ..Config::default()
     };
 
+    let catalog_root_candidate = data_dir.join("catalog");
+    let catalog_root = if catalog_root_candidate.join("catalog.toml").is_file() {
+        Some(catalog_root_candidate)
+    } else {
+        None
+    };
+    let prod_owner_key = keys_dir.join("owner.pub.hex");
+    let dev_owner_key = keys_dir.join("owner-dev.pub.hex");
+    let owner_key_path = first_existing(&[prod_owner_key, dev_owner_key]);
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
         token_source,
+        catalog_root,
+        owner_key_path,
     })
 }
 

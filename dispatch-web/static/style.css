@@ -193,3 +193,7 @@ table.recipes td.desc {
   max-height: 36em;
   overflow: auto;
 }
+
+/* Catalog view */
+.catalog-detail table.catalog-list { margin-bottom: 0.8em; }
+.catalog-detail td.url { word-break: break-all; }

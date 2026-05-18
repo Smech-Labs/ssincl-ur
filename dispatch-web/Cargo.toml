@@ -27,6 +27,14 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # skip this.
 autobuilder-api = { path = "../autobuilder-api" }
 dispatch-token = { path = "../dispatch-token" }
+# Used only by the local-catalog endpoint (`GET /local/catalog`):
+# validate + project the on-disk catalog under <data-dir>/catalog.
+# When dispatch-web runs without a data-dir (explicit-config form)
+# the endpoint returns 404 cleanly and these deps are dead weight
+# at runtime -- worth the cost for a one-arg local read.
+catalog = { path = "../catalog" }
+pkg-sign = { path = "../pkg-sign" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

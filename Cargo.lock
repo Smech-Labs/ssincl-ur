@@ -812,10 +812,13 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "axum",
+ "catalog",
  "dispatch-token",
  "hyper",
  "hyper-util",
+ "pkg-sign",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

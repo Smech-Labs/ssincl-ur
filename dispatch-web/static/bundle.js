@@ -614,6 +614,265 @@
     return wrap;
   }
 
+  // -- View: catalog (dispatch-web local read) -----------------------
+
+  async function viewCatalog() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Catalog"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/catalog", {
+        headers: { Accept: "application/json" },
+      });
+      if (r.status === 404) {
+        clear(slot);
+        const detail = await r.json().catch(() => ({ reason: "not configured" }));
+        slot.appendChild(
+          h(
+            "p",
+            { class: "empty" },
+            `no local catalog: ${detail.reason || "not configured"}`,
+          ),
+        );
+        return root;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            `catalog validation failed: ${body && body.reason ? body.reason : r.statusText}`,
+          ),
+        );
+        return root;
+      }
+      const cat = await r.json();
+      clear(slot);
+      slot.appendChild(renderCatalog(cat));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderCatalog(c) {
+    const wrap = h("div", { class: "catalog-detail" });
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("name", c.name),
+          metaRow("schema", String(c.schema)),
+          metaRow("revision", String(c.revision)),
+          metaRow("generated", c.generated_at),
+          metaRow("arches", (c.arches || []).join(", ")),
+          metaRow(
+            "owner key",
+            h(
+              "span",
+              { class: "sha", title: c.owner_key_fingerprint },
+              (c.owner_key_fingerprint || "").slice(0, 24) + "...",
+            ),
+          ),
+          metaRow("signing farm", c.signing ? c.signing.farm_url : "--"),
+        ),
+      ),
+    );
+
+    wrap.appendChild(h("h2", null, "stage repos"));
+    if (!c.stage_repos.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none declared)"));
+    } else {
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "name"),
+              h("th", null, "trust root"),
+              h("th", null, "sha256"),
+              h("th", null, "keep runs"),
+              h("th", null, "keep days"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            c.stage_repos.map((s) =>
+              h(
+                "tr",
+                null,
+                h("td", null, s.name),
+                h("td", null, s.tuf_root_path),
+                h(
+                  "td",
+                  { class: "sha", title: s.tuf_root_sha256 },
+                  (s.tuf_root_sha256 || "").slice(0, 12),
+                ),
+                h("td", null, String(s.retention_runs)),
+                h("td", null, String(s.retention_days)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    wrap.appendChild(h("h2", null, "release repos"));
+    if (!c.release_repos.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none declared)"));
+    } else {
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "name"),
+              h("th", null, "url"),
+              h("th", null, "trust root"),
+              h("th", null, "sha256"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            c.release_repos.map((r) =>
+              h(
+                "tr",
+                null,
+                h("td", null, r.name),
+                h("td", null, r.url),
+                h("td", null, r.tuf_root_path),
+                h(
+                  "td",
+                  { class: "sha", title: r.tuf_root_sha256 },
+                  (r.tuf_root_sha256 || "").slice(0, 12),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    wrap.appendChild(h("h2", null, "recipe registries"));
+    if (!c.recipe_registries.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none declared)"));
+    } else {
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "name"),
+              h("th", null, "git url"),
+              h("th", null, "ref"),
+              h("th", null, "shape"),
+              h("th", null, "publishes to"),
+              h("th", null, "stage max"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            c.recipe_registries.map((r) =>
+              h(
+                "tr",
+                null,
+                h("td", null, r.name),
+                h("td", { class: "url" }, r.git_url),
+                h("td", null, r.git_ref),
+                h("td", null, r.shape),
+                h("td", null, r.publishes_to),
+                h("td", null, r.stage_max),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    wrap.appendChild(h("h2", null, "image registries"));
+    if (!c.image_registries.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none declared)"));
+    } else {
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "name"),
+              h("th", null, "git url"),
+              h("th", null, "ref"),
+              h("th", null, "shape"),
+              h("th", null, "consumes"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            c.image_registries.map((r) =>
+              h(
+                "tr",
+                null,
+                h("td", null, r.name),
+                h("td", { class: "url" }, r.git_url),
+                h("td", null, r.git_ref),
+                h("td", null, r.shape),
+                h("td", null, r.consumes),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    wrap.appendChild(h("h2", null, "source"));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("catalog root", c.source.catalog_root),
+          metaRow("owner key path", c.source.owner_key_path),
+          metaRow("expected schema", String(c.source.expected_schema)),
+        ),
+      ),
+    );
+
+    return wrap;
+  }
+
   // -- View: audit ---------------------------------------------------
 
   async function viewAudit() {
@@ -732,6 +991,8 @@
         }
       } else if (parts[0] === "audit" || parts[0].startsWith("audit?")) {
         view = await viewAudit();
+      } else if (parts[0] === "catalog") {
+        view = await viewCatalog();
       } else {
         view = h(
           "section",
@@ -754,6 +1015,8 @@
       h("a", { href: "#/" }, "runs"),
       " | ",
       h("a", { href: "#/registries" }, "registries"),
+      " | ",
+      h("a", { href: "#/catalog" }, "catalog"),
       " | ",
       h("a", { href: "#/audit" }, "audit"),
     );

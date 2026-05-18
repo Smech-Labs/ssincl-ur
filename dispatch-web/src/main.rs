@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, Server, TokenSource, load_config, resolve_data_dir,
+    Config, Error, LocalCatalog, Server, TokenSource, load_config, resolve_data_dir,
 };
+use std::sync::Arc;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -150,7 +151,31 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
-    let server = Server::with_token(config, resolved.viewer_token);
+    let local_catalog = LocalCatalog {
+        catalog_root: resolved.catalog_root.map(Arc::new),
+        owner_key_path: resolved.owner_key_path.map(Arc::new),
+    };
+    match (&local_catalog.catalog_root, &local_catalog.owner_key_path) {
+        (Some(c), Some(k)) => {
+            eprintln!(
+                "dispatch-web: local catalog {} (owner key {})",
+                c.display(),
+                k.display(),
+            );
+        }
+        (Some(c), None) => {
+            eprintln!(
+                "dispatch-web: local catalog at {} -- no owner public key found, \
+                 /local/catalog disabled",
+                c.display(),
+            );
+        }
+        (None, _) => {
+            // Silent: no catalog under this data tree is the common
+            // case (dev tree without one, or catalog not yet wired).
+        }
+    }
+    let server = Server::with_token(config, resolved.viewer_token).with_local_catalog(local_catalog);
     server.run()?;
     Ok(())
 }

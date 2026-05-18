@@ -141,7 +141,7 @@ fn serve_returns_bundle_js() {
         "headers = {head}"
     );
     assert!(body.contains("dispatch-web SPA"), "bundle body marker missing");
-    // Seven views as documented in docs/components/dispatch-web.md.
+    // Eight views as documented in docs/components/dispatch-web.md.
     for marker in [
         "viewRunsList",
         "viewRunDetail",
@@ -150,6 +150,7 @@ fn serve_returns_bundle_js() {
         "viewRecipesList",
         "viewRecipeDetail",
         "viewAudit",
+        "viewCatalog",
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }
@@ -214,6 +215,48 @@ fn serve_data_dir_rejects_nonexistent_path() {
     assert!(!out.status.success());
     let s = String::from_utf8_lossy(&out.stderr);
     assert!(s.contains("not a directory"), "stderr = {s:?}");
+}
+
+#[test]
+fn serve_data_dir_local_catalog_404_when_absent() {
+    // Data dir with no catalog/ subdirectory -> /local/catalog
+    // declines cleanly with 404.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(&listen, "/local/catalog", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/catalog"), 404);
+}
+
+#[test]
+fn serve_explicit_config_local_catalog_404() {
+    // Explicit-config form has no data-dir -> /local/catalog 404.
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(&listen, "/local/catalog", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/catalog"), 404);
 }
 
 #[test]
