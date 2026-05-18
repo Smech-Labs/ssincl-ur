@@ -22,15 +22,22 @@ one binary:
   TypeScript, no framework) that renders the read-only dashboard:
   runs list, run detail with per-layer status grid, job detail with
   live event stream + live log tail, registries list, per-registry
-  recipes list, recipe detail (verbatim TOML), audit tail, and
-  catalog (local). No login, no privileged actions.
-- **Local catalog reader.** The `GET /local/catalog` endpoint is
-  served by dispatch-web itself (not proxied): when launched in
-  trivial-startup mode, dispatch-web validates the on-disk catalog
-  under `<data-dir>/catalog/` using the `catalog` crate and
-  projects it into a flat JSON shape. Returns 404 with a JSON
-  reason in explicit-config mode or when catalog/owner-key files
-  are missing.
+  recipes list, recipe detail (verbatim TOML), audit tail, catalog
+  (local), and designer (local). No login, no privileged actions.
+- **Local reads under `/local/`.** Two non-proxied endpoints serve
+  out of dispatch-web's own data tree rather than the dispatcher.
+  `GET /local/catalog` validates the on-disk catalog under
+  `<data-dir>/catalog/` using the `catalog` crate and projects
+  it into flat JSON. `GET /local/designer` opens designer's
+  SQLite journal under `<designer-dir>/journal.sqlite` (default:
+  `<data-dir>/designer/journal.sqlite`; overridable via
+  `--designer-dir`) read-only and projects a snapshot of
+  closures + proposals + suggestions + rules + blocks + recent
+  attempts. Both return 404 with a JSON reason when the
+  underlying files are missing or dispatch-web ran without a
+  data-dir. The designer view is deliberately read-only: it
+  shows *what designer has proposed*, and decisions still flow
+  through designer-mcp + an operator-driven commit.
 
 The web UI does not consume the `autobuilder-api` Rust crate from the
 browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
@@ -51,9 +58,10 @@ crates for runtime behavior).
   - `autobuilder-api` for the claim types behind the viewer-token
     trust bridge, `dispatch-token` for in-process Viewer-token
     minting, `catalog` + `pkg-sign` for the `GET /local/catalog`
-    endpoint's validate + project flow. These are all read-only
-    types/parsers; dispatch-web grows no business logic of its
-    own.
+    endpoint's validate + project flow, `rusqlite` (bundled) for
+    `GET /local/designer`'s read-only journal SELECTs. These are
+    all read-only types/parsers; dispatch-web grows no business
+    logic of its own.
   - Build-time only: a Node.js + `esbuild` toolchain to compile the
     SPA's TypeScript into a single `.js` bundle. The compiled bundle
     is checked in (under `dispatch-web/static/`) so `cargo build` on
@@ -124,14 +132,19 @@ The single binary `dispatch-web` dispatches by subcommand. `serve`
 has two forms; the first positional argument selects between them.
 
 ```
-dispatch-web serve <data-dir> [--listen ADDR]
-    Trivial-startup mode. Derives the dispatcher UDS path and the
-    Viewer-role token from a dispatcher data tree:
+dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH]
+    Trivial-startup mode. Derives the dispatcher UDS path, the
+    Viewer-role token, the local catalog root, and the local
+    designer journal from a dispatcher data tree:
 
-      <data-dir>/state/api.sock            -- UDS to proxy to
-      <data-dir>/keys/viewer.token         -- pre-minted token (preferred)
-      <data-dir>/keys/auth.seed.hex        -- production auth seed
-      <data-dir>/keys/auth-dev.seed.hex    -- dev auth seed
+      <data-dir>/state/api.sock                       -- UDS to proxy to
+      <data-dir>/keys/viewer.token                    -- pre-minted token (preferred)
+      <data-dir>/keys/auth.seed.hex                   -- production auth seed
+      <data-dir>/keys/auth-dev.seed.hex               -- dev auth seed
+      <data-dir>/catalog/                             -- local catalog tree
+      <data-dir>/keys/owner.pub.hex                   -- catalog owner key
+      <data-dir>/keys/owner-dev.pub.hex               -- catalog owner key (dev)
+      <data-dir>/designer/journal.sqlite              -- designer journal
 
     Token resolution priority is file > prod seed > dev seed > none.
     If a seed is present and no pre-minted token, dispatch-web mints
@@ -140,7 +153,14 @@ dispatch-web serve <data-dir> [--listen ADDR]
     server still starts but prints one stderr warning that
     dispatcher reads will return 401.
 
+    The local catalog + designer reads are best-effort: missing
+    files leave the corresponding /local/* endpoint returning 404
+    with a JSON reason, the proxied surface is unaffected.
+
     --listen overrides the default 127.0.0.1:8080.
+    --designer-dir PATH overrides the conventional designer
+    journal location (the journal is then read from
+    `<PATH>/journal.sqlite`).
 
 dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
     Explicit-config mode. Reads TOML config from --config; falls
@@ -201,6 +221,12 @@ impl Server {
     /// endpoint returns 404 with a JSON reason.
     pub fn with_local_catalog(self, lc: LocalCatalog) -> Server;
 
+    /// Attach a local designer journal path. When `Some`,
+    /// `GET /local/designer` opens the journal read-only and
+    /// projects a snapshot. When `None`, the endpoint returns 404
+    /// with a JSON reason.
+    pub fn with_local_designer(self, ld: LocalDesigner) -> Server;
+
     pub async fn run(self) -> Result<(), Error>;
 }
 
@@ -210,16 +236,21 @@ impl Server {
 pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error>;
 
 pub struct ResolvedDataDir {
-    pub config:         Config,
-    pub viewer_token:   Option<String>,
-    pub token_source:   TokenSource,
-    pub catalog_root:   Option<PathBuf>,  // <data-dir>/catalog if it exists
-    pub owner_key_path: Option<PathBuf>,  // <data-dir>/keys/owner[-dev].pub.hex
+    pub config:                Config,
+    pub viewer_token:          Option<String>,
+    pub token_source:          TokenSource,
+    pub catalog_root:          Option<PathBuf>,  // <data-dir>/catalog if it exists
+    pub owner_key_path:        Option<PathBuf>,  // <data-dir>/keys/owner[-dev].pub.hex
+    pub designer_journal_path: Option<PathBuf>,  // <data-dir>/designer/journal.sqlite
 }
 
 pub struct LocalCatalog {
     pub catalog_root:   Option<Arc<PathBuf>>,
     pub owner_key_path: Option<Arc<PathBuf>>,
+}
+
+pub struct LocalDesigner {
+    pub journal_path: Option<Arc<PathBuf>>,
 }
 
 pub enum TokenSource {
@@ -297,10 +328,10 @@ opaque byte streams.
 - [ ] `serve` brings up the server, binds the TCP listener, proxies
       to a live dispatcher's UDS.
 - [ ] Static SPA bundle is embedded and served at `/`.
-- [ ] All eight dashboard views (runs / run / job / registries /
-      recipes-list / recipe-detail / audit / catalog) render
-      against a live dispatcher and update on SSE events where
-      applicable (job detail is the only live-updating one).
+- [ ] All nine dashboard views (runs / run / job / registries /
+      recipes-list / recipe-detail / audit / catalog / designer)
+      render against a live dispatcher and update on SSE events
+      where applicable (job detail is the only live-updating one).
 - [ ] `check-config` covers every documented config error shape.
 - [ ] Integration test against a stub dispatcher in CI.
 - [ ] Reproducible SPA build (byte-identical bundle for the same
@@ -334,7 +365,7 @@ opaque byte streams.
   `/api/v1/*` to a live dispatcher's UDS and returns the body
   unchanged. SSE forwarding works end-to-end. SPA grows beyond
   the stub.
-- **Implementing -> MVP:** All eight dashboard views render against
+- **Implementing -> MVP:** All nine dashboard views render against
   a live dispatcher, with live SSE updates on job detail.
   Reproducible SPA build in CI. Integration tests against a stub
   dispatcher.
