@@ -554,6 +554,7 @@ impl Runner {
                     source_attempt_id: Some(attempt_id.clone()),
                     confidence: SuggestionConfidence::High,
                     version: None,
+                    closure_id: Some(target.closure_id.clone()),
                 })?;
                 inserted += 1;
             }

@@ -198,3 +198,94 @@ target/debug/dispatch token-mint \
 This belongs in `data/setup.sh` (or a sibling helper) once
 designer becomes part of the dev tree's setup -- a
 candidate future slice, but not a designer-code one.
+
+## 2026-05-18 (third pass) -- auto-seed + dashboard
+
+### Trigger
+
+The second-pass live build worked, but `closure_status m4`
+showed proposed=1 with no other targets in the closure --
+even though m4's recipe declares 19 build_deps in its
+`[build_deps].needed` list. The operator had no easy way to
+see the transitive surface designer was implicitly assuming.
+
+### Slice 24: auto-seed build_deps on load
+
+Migration 0007 adds `closure_id` to `seed_suggestions` so
+load-time emissions know which closure they belong to. The
+new helper `closure::seed_build_deps_from_recipe(journal,
+closure_id, recipe_dir, parent_name)` reads
+`recipe_dir/recipe.toml`, walks `[build_deps].needed`, and
+inserts a `ClosureExpand` suggestion for each dep that
+isn't already a target in the closure and isn't already a
+pending suggestion. Best-effort: a missing or malformed
+recipe.toml skips the scan without unwinding the load.
+
+Called from both `closure::load_to_journal` (after each
+seed insert) and `designer add-seed` (after a fresh target
+insert with a recipe_path). The add-seed CLI's success line
+now reports the suggestion count:
+
+```
+designer add-seed: ok
+  closure:      stage1
+  target:       m4 (id 01...)
+  build_deps:   19 suggestion(s)
+```
+
+`tool_suggestion_accept`'s auto-seed step grew to read the
+suggestion's `closure_id` first (load-time path) before
+falling back to deriving it from `source_attempt_id`
+(manifest-scan path).
+
+### Slice 25: dashboard CLI
+
+`designer dashboard <data-dir>` prints a one-screen
+snapshot:
+
+```
+== designer dashboard ==
+  closure              state    pend  bld  prop  prom  blk  abnd  total
+  stage1               active      0    0     2     0    0     0      2
+
+  pending proposals  : 1
+  pending suggestions: 19
+  curated rules      : 0
+  open blocks        : 0
+
+  decide via: designer-mcp serve <data-dir> (...)
+  or query : designer status <data-dir>
+```
+
+Journal-only -- no dispatcher token required, so it works
+against an idle data dir. Designed to compose with
+`watch -n 5 designer dashboard data` for a live progress
+view while a long-running `designer run --watch` is in
+flight.
+
+### End-to-end verification
+
+Fresh data dir, live dispatcher, two-seed closure pointing
+at the existing hello + m4 dev recipes:
+
+```
+designer load-closure  -> 2 targets, 19 suggestions emitted
+designer dashboard     -> pending=2, suggestions=19, proposals=0
+designer run           -> idle after 2 iterations, proposed=2
+designer dashboard     -> proposed=2, proposals=2, suggestions=19
+designer-mcp           -> proposal_decide(hello, approve)
+designer dashboard     -> proposed=2, proposals=1, suggestions=19
+```
+
+Approval path through designer-mcp is unchanged. The visible
+delta vs second-pass: instead of an empty suggestions
+column, the operator now sees all 19 dependencies of m4
+ready for review the moment they load the closure.
+
+The 19 names from m4's recipe.toml: gcc, cpp, binutils,
+glibc, glibc-devel, libgcc, libxcrypt, libxcrypt-devel,
+kernel-headers, bash, coreutils, diffutils, findutils,
+grep, sed, make, tar, xz, patch. Each is a candidate for
+operator-driven add-seed or suggestion_accept depending on
+whether the operator wants to design it from scratch or
+absorb from stage0.

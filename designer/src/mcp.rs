@@ -1597,18 +1597,26 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
     // no recipe to mutate yet (operator may add-seed Y's recipe
     // later via --from-url).
     'seed: {
-        let Some(target) = parent_target.as_ref() else {
-            seed_skipped_reason = Some(
-                "no parent target; cannot infer closure for auto-seed"
-            );
-            break 'seed;
+        // The closure can come from either the suggestion's
+        // explicit closure_id (load-time auto-seeds) or from the
+        // parent target via source_attempt_id (manifest-scan
+        // suggestions). Prefer the explicit column when set.
+        let closure_id = match (after.closure_id.as_ref(), parent_target.as_ref()) {
+            (Some(c), _) => c.clone(),
+            (None, Some(t)) => t.closure_id.clone(),
+            (None, None) => {
+                seed_skipped_reason = Some(
+                    "no parent target or closure_id; cannot infer closure for auto-seed"
+                );
+                break 'seed;
+            }
         };
         // Refuse to seed into a terminal closure -- the operator
         // either wants the closure dead or wants it revived first
         // via closure_resume.
         match ctx
             .journal
-            .get_closure(&target.closure_id)
+            .get_closure(&closure_id)
             .map_err(|e| format!("{e}"))?
         {
             Some(c) if matches!(
@@ -1632,7 +1640,7 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         // in the closure (operator-added, prior accept, etc.).
         if ctx
             .journal
-            .target_name_exists_in_closure(&target.closure_id, &after.name)
+            .target_name_exists_in_closure(&closure_id, &after.name)
             .map_err(|e| format!("{e}"))?
         {
             seed_skipped_reason = Some(
@@ -1641,7 +1649,7 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
             break 'seed;
         }
         let new_target = crate::rows::NewTarget {
-            closure_id: target.closure_id.clone(),
+            closure_id,
             name: after.name.clone(),
             upstream: format!(
                 "(auto-seeded from suggestion {}; no upstream URL yet)",
@@ -2889,6 +2897,7 @@ mod tests {
             source_kind: crate::model::SuggestionSource::ClosureExpand,
             source_attempt_id: Some(a.clone()),
             confidence: crate::model::SuggestionConfidence::High,
+            closure_id: None,
             version: None,
         }).unwrap();
         (sid, t, a)
@@ -2982,6 +2991,7 @@ host_only = []
             source_kind: crate::model::SuggestionSource::Operator,
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
+            closure_id: None,
             version: None,
         }).unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -2999,7 +3009,7 @@ host_only = []
         );
         assert_eq!(
             body["seed_skipped_reason"],
-            "no parent target; cannot infer closure for auto-seed"
+            "no parent target or closure_id; cannot infer closure for auto-seed"
         );
     }
 
@@ -3192,6 +3202,7 @@ host_only = []
             source_kind: crate::model::SuggestionSource::Operator,
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
+            closure_id: None,
             version: None,
         }).unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -3638,6 +3649,7 @@ host_only = []
             source_kind: crate::model::SuggestionSource::UpstreamBump,
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
+            closure_id: None,
             version: Some("1.4.20".into()),
         }).unwrap();
         let v = call(&j, "suggestion_list", json!({}));

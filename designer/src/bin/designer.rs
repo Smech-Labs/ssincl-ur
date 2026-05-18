@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         Some("suggest") => suggest(args),
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
+        Some("dashboard") => dashboard(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -75,6 +76,12 @@ usage:
                                                       retire curated rules whose failure
                                                       counter has outpaced their success
                                                       counter beyond the configured ratio
+    designer dashboard    <data-dir>                  print a one-screen progress snapshot
+                                                      (per-closure target counts, pending
+                                                      proposals, open blocks, pending
+                                                      suggestions). journal-only, no
+                                                      dispatcher token needed. Compose with
+                                                      `watch -n 5 designer dashboard data`.
     designer run          <data-dir> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -323,16 +330,32 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
     let new_target = NewTarget {
-        closure_id,
+        closure_id: closure_id.clone(),
         name: seed_name.clone(),
         upstream,
         topo_rank: 0,
-        recipe_path,
+        recipe_path: recipe_path.clone(),
     };
     match journal.insert_target(&new_target) {
         Ok(id) => {
+            // Best-effort: scan the recipe's build_deps and emit
+            // ClosureExpand suggestions so the operator sees the
+            // full transitive surface in one pass instead of having
+            // to read recipe.toml by hand.
+            let auto_seeded = recipe_path
+                .as_deref()
+                .map(|p| {
+                    closure::seed_build_deps_from_recipe(
+                        &journal,
+                        &closure_id,
+                        Path::new(p),
+                        seed_name,
+                    )
+                    .unwrap_or(0)
+                })
+                .unwrap_or(0);
             println!(
-                "designer add-seed: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})"
+                "designer add-seed: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  build_deps:   {auto_seeded} suggestion(s)"
             );
             ExitCode::SUCCESS
         }
@@ -486,6 +509,7 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         source_attempt_id: None,
         confidence,
         version: None,
+    closure_id: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {
@@ -546,6 +570,7 @@ fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
         source_attempt_id: None,
         confidence: SuggestionConfidence::High,
         version: Some(version.clone()),
+        closure_id: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {
@@ -603,6 +628,134 @@ fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer dashboard: missing <data-dir>");
+            return ExitCode::from(2);
+        }
+    };
+    let dirs = DataDirs::at(&data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer dashboard: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Per-closure target counts.
+    let conn = journal.conn();
+    let mut stmt = match conn.prepare(
+        "SELECT c.id, c.name, c.state, \
+                SUM(CASE WHEN t.state = 'pending'   THEN 1 ELSE 0 END), \
+                SUM(CASE WHEN t.state = 'building'  THEN 1 ELSE 0 END), \
+                SUM(CASE WHEN t.state = 'proposed'  THEN 1 ELSE 0 END), \
+                SUM(CASE WHEN t.state = 'promoted'  THEN 1 ELSE 0 END), \
+                SUM(CASE WHEN t.state = 'blocked'   THEN 1 ELSE 0 END), \
+                SUM(CASE WHEN t.state = 'abandoned' THEN 1 ELSE 0 END), \
+                COUNT(t.id) \
+         FROM closures c \
+         LEFT JOIN targets t ON t.closure_id = c.id \
+         GROUP BY c.id ORDER BY c.name ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("designer dashboard: sqlite prepare: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(1)?, // name
+                row.get::<_, String>(2)?, // state
+                row.get::<_, i64>(3)?,    // pending
+                row.get::<_, i64>(4)?,    // building
+                row.get::<_, i64>(5)?,    // proposed
+                row.get::<_, i64>(6)?,    // promoted
+                row.get::<_, i64>(7)?,    // blocked
+                row.get::<_, i64>(8)?,    // abandoned
+                row.get::<_, i64>(9)?,    // total
+            ))
+        })
+        .and_then(|i| i.collect::<Result<Vec<_>, _>>());
+    let closures = match rows {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("designer dashboard: sqlite query: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("== designer dashboard ==");
+    if closures.is_empty() {
+        println!("  (no closures loaded)");
+    } else {
+        println!("  closure                                state    pend  bld  prop  prom  blk  abnd  total");
+        for (name, state, pe, bu, pr, prm, bl, ab, tot) in &closures {
+            println!(
+                "  {name:<38} {state:<8} {pe:>4} {bu:>4} {pr:>5} {prm:>5} {bl:>4} {ab:>5} {tot:>6}"
+            );
+        }
+    }
+
+    // Pending proposals.
+    let pending_proposals: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM proposals WHERE state = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    // Open blocks (split by kind).
+    let mut open_block_stmt = match conn.prepare(
+        "SELECT kind, COUNT(*) FROM blocks WHERE state = 'open' \
+         GROUP BY kind ORDER BY kind",
+    ) {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("designer dashboard: sqlite prepare (blocks): nope");
+            return ExitCode::FAILURE;
+        }
+    };
+    let block_rows: Vec<(String, i64)> = open_block_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .and_then(|i| i.collect())
+        .unwrap_or_default();
+    let pending_suggestions: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM seed_suggestions WHERE state = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let curated_rules: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM knowledge_rules WHERE state = 'curated'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    println!();
+    println!("  pending proposals  : {pending_proposals}");
+    println!("  pending suggestions: {pending_suggestions}");
+    println!("  curated rules      : {curated_rules}");
+    if block_rows.is_empty() {
+        println!("  open blocks        : 0");
+    } else {
+        println!("  open blocks:");
+        for (kind, n) in &block_rows {
+            println!("    {kind:<25} = {n}");
+        }
+    }
+    println!();
+    println!("  decide via: designer-mcp serve <data-dir> (then proposal_decide / block_resolve / suggestion_accept)");
+    println!("  or query : designer status <data-dir>");
+    ExitCode::SUCCESS
 }
 
 fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {

@@ -200,6 +200,11 @@ pub struct SeedSuggestion {
     /// `None` for sources that don't carry one (operator, name-only
     /// closure expansion, etc.).
     pub version: Option<String>,
+    /// Explicit closure binding (independent of source_attempt_id).
+    /// Populated for load-time build_dep emissions; lets the
+    /// suggestion_accept auto-seed step locate the closure even
+    /// when no attempt has run yet.
+    pub closure_id: Option<ClosureId>,
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
@@ -214,4 +219,5 @@ pub struct NewSeedSuggestion {
     pub source_attempt_id: Option<AttemptId>,
     pub confidence: SuggestionConfidence,
     pub version: Option<String>,
+    pub closure_id: Option<ClosureId>,
 }

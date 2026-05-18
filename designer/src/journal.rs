@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -37,6 +37,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_closure_note.sql")),
     (5, include_str!("../migrations/0005_rule_retirement.sql")),
     (6, include_str!("../migrations/0006_rule_budget_class.sql")),
+    (7, include_str!("../migrations/0007_suggestion_closure.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -456,9 +457,9 @@ impl Journal {
         self.conn.execute(
             "INSERT INTO seed_suggestions \
                 (id, name, detail, source_kind, source_attempt_id, \
-                 confidence, state, version, created_at, \
+                 confidence, state, version, closure_id, created_at, \
                  decided_at, decided_by, decision_note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL)",
             params![
                 &id,
                 &new.name,
@@ -468,6 +469,7 @@ impl Journal {
                 new.confidence.as_str(),
                 SuggestionState::Pending.as_str(),
                 new.version.as_deref(),
+                new.closure_id.as_ref(),
                 &now,
             ],
         )?;
@@ -478,7 +480,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                        state, version, created_at, decided_at, decided_by, decision_note \
+                        state, version, closure_id, created_at, decided_at, decided_by, decision_note \
                  FROM seed_suggestions WHERE id = ?1",
                 params![id],
                 row_to_suggestion,
@@ -522,7 +524,7 @@ impl Journal {
     ) -> Result<Vec<SeedSuggestion>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, version, created_at, decided_at, decided_by, decision_note \
+                    state, version, closure_id, created_at, decided_at, decided_by, decision_note \
              FROM seed_suggestions WHERE state = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -1256,10 +1258,11 @@ fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion
         )?,
         state: parse_state_column(row.get::<_, String>(6)?, "seed_suggestions.state")?,
         version: row.get(7)?,
-        created_at: row.get(8)?,
-        decided_at: row.get(9)?,
-        decided_by: row.get(10)?,
-        decision_note: row.get(11)?,
+        closure_id: row.get(8)?,
+        created_at: row.get(9)?,
+        decided_at: row.get(10)?,
+        decided_by: row.get(11)?,
+        decision_note: row.get(12)?,
     })
 }
 
@@ -1838,6 +1841,7 @@ mod tests {
             source_kind: SuggestionSource::ClosureExpand,
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
+            closure_id: None,
             version: None,
         })
         .unwrap()
@@ -1899,6 +1903,7 @@ mod tests {
             source_kind: SuggestionSource::UpstreamBump,
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
+            closure_id: None,
             version: Some("1.4.20".into()),
         }).unwrap();
         let got = j.get_suggestion(&id).unwrap().unwrap();
@@ -1919,12 +1924,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_six() {
+    fn schema_version_is_seven() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(6));
+        assert_eq!(j.schema_version().unwrap(), Some(7));
     }
 
     #[test]

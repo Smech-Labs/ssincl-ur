@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::id::ClosureId;
 use crate::journal::Journal;
-use crate::rows::{NewClosure, NewTarget};
+use crate::model::{SuggestionConfidence, SuggestionSource};
+use crate::rows::{NewClosure, NewSeedSuggestion, NewTarget};
 
 /// The on-disk TOML shape. Free-form `description` and `base_stage`
 /// are advisory metadata for the operator + future planner; designer
@@ -184,8 +185,84 @@ pub fn load_to_journal(
             topo_rank: 0,
             recipe_path: seed.recipe_path.clone(),
         })?;
+        // Auto-seed every recipe build_dep as a ClosureExpand
+        // suggestion. The operator decides via designer-mcp's
+        // suggestion_accept which of those names actually belong
+        // in this closure (vs already covered by stage0 etc).
+        // Best-effort: a missing or malformed recipe.toml skips
+        // the scan without unwinding the load.
+        if let Some(recipe_dir) = seed.recipe_path.as_deref() {
+            let _ = seed_build_deps_from_recipe(
+                journal,
+                &closure_id,
+                Path::new(recipe_dir),
+                &seed.name,
+            );
+        }
     }
     Ok(closure_id)
+}
+
+/// Read `recipe_dir/recipe.toml`, parse its `[build_deps].needed`,
+/// and emit a `ClosureExpand` suggestion for each dep that isn't
+/// already a target in this closure and isn't already a pending
+/// suggestion. Returns the number of new suggestions emitted.
+///
+/// Used by `load_to_journal` and the operator-facing `add-seed`
+/// path so an operator can see the full transitive surface a
+/// recipe wants without having to read recipe.toml by hand.
+pub fn seed_build_deps_from_recipe(
+    journal: &Journal,
+    closure_id: &ClosureId,
+    recipe_dir: &Path,
+    parent_target_name: &str,
+) -> Result<u32, Error> {
+    let recipe_path = recipe_dir.join("recipe.toml");
+    let bytes = match std::fs::read(&recipe_path) {
+        Ok(b) => b,
+        Err(_) => return Ok(0),
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(_) => return Ok(0),
+    };
+    let doc: toml::Value = match toml::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return Ok(0),
+    };
+    let Some(needed) = doc
+        .get("build_deps")
+        .and_then(|bd| bd.get("needed"))
+        .and_then(|n| n.as_array())
+    else {
+        return Ok(0);
+    };
+    let mut emitted: u32 = 0;
+    for entry in needed {
+        let Some(dep) = entry.as_str() else { continue };
+        if dep.is_empty() {
+            continue;
+        }
+        if journal.target_name_exists_in_closure(closure_id, dep)? {
+            continue;
+        }
+        if journal.pending_suggestion_exists_for_name(dep)? {
+            continue;
+        }
+        journal.insert_suggestion(&NewSeedSuggestion {
+            name: dep.to_string(),
+            detail: format!(
+                "auto-seeded from {parent_target_name}'s recipe build_deps.needed"
+            ),
+            source_kind: SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id: Some(closure_id.clone()),
+        })?;
+        emitted += 1;
+    }
+    Ok(emitted)
 }
 
 #[cfg(test)]
@@ -347,6 +424,125 @@ upstream = "u2"
         let next = j.next_pending_target(&cid).unwrap().unwrap();
         // Order is topo_rank ASC, name ASC -- "gnome-shell" < "mutter"
         assert_eq!(next.name, "gnome-shell");
+    }
+
+    #[test]
+    fn load_to_journal_auto_seeds_build_deps_as_suggestions() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = tmp.path().join("m4-recipe");
+        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = "GNU m4"
+
+[build_deps]
+needed = ["gcc", "binutils", "glibc-devel", "make"]
+host_only = []
+"#,
+        ).unwrap();
+
+        let toml = format!(
+            r#"
+[closure]
+name = "stage1"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec = ClosureSpec::parse_str(&toml).unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p")).unwrap();
+
+        let pending = j
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        let names: std::collections::HashSet<&str> =
+            pending.iter().map(|s| s.name.as_str()).collect();
+        // All four build_deps should be suggested.
+        for dep in &["gcc", "binutils", "glibc-devel", "make"] {
+            assert!(names.contains(dep), "missing {dep}; got {names:?}");
+        }
+        // Each suggestion carries the closure id.
+        for s in &pending {
+            assert_eq!(s.closure_id.as_ref(), Some(&cid));
+            assert_eq!(s.source_kind, crate::model::SuggestionSource::ClosureExpand);
+            assert!(s.detail.contains("m4"));
+        }
+    }
+
+    #[test]
+    fn load_to_journal_dedups_build_deps_against_existing_targets() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = tmp.path().join("m4-recipe");
+        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = ""
+
+[build_deps]
+needed = ["gcc", "m4"]
+"#,
+        ).unwrap();
+        let toml = format!(
+            r#"
+[closure]
+name = "stage1"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec = ClosureSpec::parse_str(&toml).unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let _cid = load_to_journal(&j, &spec, Path::new("p")).unwrap();
+        let pending = j
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        let names: std::collections::HashSet<&str> =
+            pending.iter().map(|s| s.name.as_str()).collect();
+        // gcc -> suggested. m4 -> already a target, skipped.
+        assert!(names.contains("gcc"));
+        assert!(!names.contains("m4"));
+    }
+
+    #[test]
+    fn load_to_journal_with_missing_recipe_toml_no_ops_cleanly() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = tmp.path().join("does-not-exist-recipe");
+        let toml = format!(
+            r#"
+[closure]
+name = "stage1"
+[[seeds]]
+name = "ghost"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec = ClosureSpec::parse_str(&toml).unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p")).unwrap();
+        // Closure + target inserted; suggestions empty.
+        assert!(j.get_closure(&cid).unwrap().is_some());
+        assert!(
+            j.list_suggestions_by_state(crate::model::SuggestionState::Pending)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
