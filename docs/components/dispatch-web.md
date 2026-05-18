@@ -49,12 +49,28 @@ one binary:
   has no `mcp` subject. When designer-mcp lands and holds its
   own PASETO, audit rows tagged `mcp` will appear in this feed
   automatically with their own chip colour -- no client change.
-  Each row is single-line: `[when] [chip] [kind] [entity]`,
-  with no second-line detail. Recipe references link to the
-  recipe view; recipe references that have a published n-v-r
-  link to the package view instead (the package shape wins
-  because it's more specific). Designer `target_id` hashes
-  are opaque and only link to `#/designer`.
+  Each row is single-line:
+  `[when] [outcome] [chip] [kind] [entity]`. Outcome is a
+  coloured geometric glyph (`●` ok, `■` fail, `◐` running,
+  `○` waiting, `▲` warn) -- audit rows are informational and
+  leave it blank. Kind is the verb (`build` / `dispatch` /
+  `seed` / `attempt` / `proposal` / `block` / `rule`), with
+  a dotted sub-tag where it carries real type info
+  (`seed.closure_expand`, `block.missing_dep`). Recipe
+  references link to the recipe view; recipe references that
+  have a published n-v-r link to the package view instead
+  (the package shape wins because it's more specific).
+  Designer `target_id` hashes are opaque and only link to
+  `#/designer`.
+- **Activity filters.** A faceted filter strip above the feed
+  toggles values within three groups (source, outcome, kind)
+  plus a free-text match on entity/kind/tooltip. Filters AND
+  together; clicking a chip toggles it. State lives in the
+  URL hash query string (`#/?source=job&outcome=fail`) so
+  views are bookmarkable and survive refresh. Each chip
+  carries a live count of matching events. The full router
+  parses path and query separately, which also cleans up
+  the prior audit-view `?limit=` special-case.
 - **Single-line lists everywhere.** Tables use a fixed layout
   with overflowed cells truncating via ellipsis; the full
   value is reachable through the cell's `title` tooltip.

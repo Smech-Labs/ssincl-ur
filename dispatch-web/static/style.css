@@ -213,6 +213,48 @@ table.recipes td.desc {
   font-size: 0.9em;
   margin: 0 0 0.6em;
 }
+.activity-filters {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.4em 0.6em;
+  margin: 0 0 0.6em;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6em 1.2em;
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+.facet-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25em;
+}
+.facet-label { color: var(--fg-mute); margin-right: 0.2em; }
+.facet-chip {
+  display: inline-block;
+  padding: 0.1em 0.45em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg);
+  background: #fff;
+}
+.facet-chip:hover { text-decoration: none; border-color: var(--link); }
+.facet-chip.active {
+  border-color: var(--link);
+  background: var(--link);
+  color: #fff;
+}
+.facet-q {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  min-width: 18em;
+}
+
 .activity-feed .frame-note {
   color: var(--fg-mute);
   font-style: italic;

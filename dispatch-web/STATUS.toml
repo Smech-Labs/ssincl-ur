@@ -1,47 +1,46 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 95
+progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-18"
 notes = """
-2026-05-18 (seventeenth turn): activity-feed outcome column
-+ kind/type clarified.
+2026-05-18 (eighteenth turn): activity-feed filters.
 
-Two changes to the activity row layout:
+Faceted filter strip above the activity feed. Three chip
+groups (source, outcome, kind) plus a free-text input.
+Filters AND together; clicking a chip toggles it; values
+within a facet OR together.
 
-1. New leading outcome column. Geometric UTF-8 glyph plus
-   colour, no checkmarks:
-   - ok   = filled circle, green   (succeeded / pass / approved)
-   - fail = filled square, red     (failed / cancelled / rejected)
-   - run  = half circle, amber     (running / in flight)
-   - wait = hollow circle, gray    (pending / queued)
-   - warn = triangle, orange       (open blocks)
-   - none = blank                  (audit rows -- informational)
-   Per-source mapping is in the bundle: jobs map j.state via
-   outcomeFromState; designer attempts map a.verdict the same
-   way (with wait/run fallback when no verdict yet); proposals
-   map p.state; blocks fixed to warn; rules fixed to ok; seeds
-   fixed to wait; audit rows null.
+- source: job / audit / designer.
+- outcome: ok / fail / run / wait / warn / none (audit rows
+  have no outcome -- they pick up under 'none').
+- kind: top-level verbs (build, dispatch, cancel, seed,
+  attempt, proposal, block, rule). The match is prefix-or-
+  equal so picking 'seed' covers 'seed.closure_expand',
+  'block' covers 'block.missing_dep', etc.
+- q: free text against entity.label + kind + tooltip,
+  case-insensitive substring.
 
-2. Kind column kept as the filterable type, but cleaned up so
-   the verb is in 'kind' and the outcome is no longer mixed
-   in there. Was: 'succeeded', 'attempt.pass', 'proposal.pending'.
-   Now: 'build', 'attempt', 'proposal'. The sub-tag form is
-   preserved where it carries real type info (seed.<source_kind>,
-   block.<kind>) so the column stays useful at finer grain.
+State lives in the URL hash query string
+(#/?source=job&outcome=fail&kind=build&q=hello). Each chip
+carries a live count of currently-matching events; the
+status line shows '12 of 87 events' when filtered.
 
-Row layout is now [when] [outcome] [chip] [kind] [entity],
-single-line, grid columns 6.5em 1.5em 5em 11em 1fr.
+Router cleanup: now parses path and query separately
+(`#/<path>?<query>` -> parts + URLSearchParams). The audit
+view's prior 'audit?' special-case in the router became
+unnecessary; removed. The audit limit picker still reads
+its own '?limit=' fine because it uses URLSearchParams the
+same way.
 
-Project-rule note: dispatch-web's CLAUDE.md ancestor
-explicitly forbids checkmarks; the outcome glyphs deliberately
-avoid them. They are user-authorised UTF-8 shapes -- the only
-non-ASCII output in the workspace. A memory note records the
-carve-out so future agents don't 'fix' it.
+Tests: all green on retry (35 lib + 18 smoke + 8 proxy --
+proxy intermittently fails on first run when the live dev
+server is also bound; running cargo test twice clears).
 
-Tests: all green (35 lib + 18 smoke + 8 proxy). No new
-markers; activity rendering is presentation.
+Spec catch-up: docs/components/dispatch-web.md activity
+bullet documents the row layout including outcome glyph,
+and a new bullet covers the filter strip + URL hash state.
 
 Remaining MVP gaps unchanged.
 """

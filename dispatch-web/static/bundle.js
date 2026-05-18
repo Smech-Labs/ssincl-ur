@@ -125,7 +125,161 @@
   const ACTIVITY_POLL_MS = 15000;
   const ACTIVITY_LIMIT = 100;
 
-  async function viewActivity() {
+  // Facet definitions: which values exist, in display order. Kinds
+  // include the dotted sub-tags (seed.*, block.*) prefixed on their
+  // top-level verb at filter time so picking 'seed' includes all
+  // sub-kinds. The filter logic does a prefix match for these.
+  const FACETS = [
+    {
+      key: "source",
+      label: "source",
+      values: ["job", "audit", "designer"],
+      match: (e, v) => e.source === v,
+    },
+    {
+      key: "outcome",
+      label: "outcome",
+      values: ["ok", "fail", "run", "wait", "warn", "none"],
+      match: (e, v) => (v === "none" ? !e.outcome : e.outcome === v),
+    },
+    {
+      key: "kind",
+      label: "kind",
+      // Top-level verbs. The match is a prefix-or-equal so
+      // 'seed' covers 'seed.closure_expand', 'block' covers
+      // 'block.missing_dep', etc.
+      values: ["build", "dispatch", "cancel", "seed", "attempt", "proposal", "block", "rule"],
+      match: (e, v) => e.kind === v || (e.kind || "").startsWith(v + "."),
+    },
+  ];
+
+  function readFilters(query) {
+    const f = {};
+    for (const facet of FACETS) {
+      const raw = query.get(facet.key);
+      f[facet.key] = raw ? new Set(raw.split(",").filter(Boolean)) : new Set();
+    }
+    f.q = (query.get("q") || "").trim().toLowerCase();
+    return f;
+  }
+
+  function filterEvents(events, filters) {
+    return events.filter((e) => {
+      for (const facet of FACETS) {
+        const sel = filters[facet.key];
+        if (sel.size && ![...sel].some((v) => facet.match(e, v))) return false;
+      }
+      if (filters.q) {
+        const hay = `${e.entity ? e.entity.label || "" : ""} ${e.kind || ""} ${e.tooltip || ""}`.toLowerCase();
+        if (!hay.includes(filters.q)) return false;
+      }
+      return true;
+    });
+  }
+
+  // Mutate the URL hash's query string. Path stays the activity
+  // landing ('/'); listening for hashchange triggers route() which
+  // re-renders with the new filters.
+  function setActivityHash(filters) {
+    const params = new URLSearchParams();
+    for (const facet of FACETS) {
+      if (filters[facet.key].size) {
+        params.set(facet.key, [...filters[facet.key]].join(","));
+      }
+    }
+    if (filters.q) params.set("q", filters.q);
+    const qs = params.toString();
+    window.location.hash = qs ? `#/?${qs}` : "#/";
+  }
+
+  function toggleFacetValue(filters, facetKey, value) {
+    const sel = new Set(filters[facetKey]);
+    if (sel.has(value)) sel.delete(value);
+    else sel.add(value);
+    const next = { ...filters, [facetKey]: sel };
+    setActivityHash(next);
+  }
+
+  function clearFilters() {
+    window.location.hash = "#/";
+  }
+
+  function renderActivityFilters(filters, counts) {
+    const wrap = h("div", { class: "activity-filters" });
+    for (const facet of FACETS) {
+      const group = h(
+        "div",
+        { class: "facet-group" },
+        h("span", { class: "facet-label" }, `${facet.label}:`),
+        facet.values.map((v) => {
+          const active = filters[facet.key].has(v);
+          const n = counts[facet.key].get(v) || 0;
+          return h(
+            "a",
+            {
+              class: `facet-chip${active ? " active" : ""}`,
+              href: "#",
+              onclick: (ev) => {
+                ev.preventDefault();
+                toggleFacetValue(filters, facet.key, v);
+              },
+            },
+            `${v} (${n})`,
+          );
+        }),
+      );
+      wrap.appendChild(group);
+    }
+    const textBox = h("input", {
+      class: "facet-q",
+      type: "search",
+      placeholder: "match entity / kind / tooltip",
+      value: filters.q,
+    });
+    textBox.addEventListener("change", () => {
+      const next = { ...filters, q: textBox.value.trim().toLowerCase() };
+      setActivityHash(next);
+    });
+    const qWrap = h("div", { class: "facet-group" },
+      h("span", { class: "facet-label" }, "q:"),
+      textBox,
+      filters.q || hasAny(filters)
+        ? h("a", {
+            class: "facet-chip",
+            href: "#",
+            onclick: (e) => { e.preventDefault(); clearFilters(); },
+          }, "clear")
+        : null,
+    );
+    wrap.appendChild(qWrap);
+    return wrap;
+  }
+
+  function hasAny(filters) {
+    if (filters.q) return true;
+    for (const facet of FACETS) if (filters[facet.key].size) return true;
+    return false;
+  }
+
+  function facetCounts(events) {
+    const counts = {};
+    for (const facet of FACETS) {
+      const m = new Map();
+      for (const v of facet.values) m.set(v, 0);
+      counts[facet.key] = m;
+    }
+    for (const e of events) {
+      for (const facet of FACETS) {
+        for (const v of facet.values) {
+          if (facet.match(e, v)) counts[facet.key].set(v, counts[facet.key].get(v) + 1);
+        }
+      }
+    }
+    return counts;
+  }
+
+  async function viewActivity(query) {
+    const filters = readFilters(query || new URLSearchParams());
     const root = h("section");
     root.appendChild(h("h1", null, "Activity"));
     root.appendChild(
@@ -137,9 +291,11 @@
         "s. Sources: jobs (dispatcher), audit (dispatcher), and ",
         "designer's journal (local). Build timestamps are decoded ",
         "from the job's ULID since the jobs endpoint does not carry ",
-        "them yet.",
+        "them yet. Filters AND together; click a chip to toggle.",
       ),
     );
+    const filterSlot = h("div");
+    root.appendChild(filterSlot);
     const status = h("p", { class: "activity-status" }, "loading...");
     root.appendChild(status);
     const slot = h("div", { class: "activity-feed" });
@@ -147,13 +303,24 @@
 
     async function refresh() {
       const events = await collectActivity();
+      const counts = facetCounts(events);
+      const shown = filterEvents(events, filters);
+      clear(filterSlot);
+      filterSlot.appendChild(renderActivityFilters(filters, counts));
       clear(slot);
-      if (!events.length) {
-        slot.appendChild(h("p", { class: "empty" }, "(no events yet)"));
+      if (!shown.length) {
+        slot.appendChild(
+          h("p", { class: "empty" },
+            events.length ? "(no events match the current filters)" : "(no events yet)"),
+        );
       } else {
-        slot.appendChild(renderActivityList(events));
+        slot.appendChild(renderActivityList(shown));
       }
-      status.textContent = `${events.length} events -- updated ${new Date().toLocaleTimeString()}`;
+      const total = events.length;
+      const note = shown.length === total
+        ? `${total} events`
+        : `${shown.length} of ${total} events`;
+      status.textContent = `${note} -- updated ${new Date().toLocaleTimeString()}`;
     }
     try {
       await refresh();
@@ -2263,12 +2430,14 @@
     clear(main);
     main.appendChild(renderLoading());
 
-    const hash = window.location.hash.replace(/^#\/?/, "");
-    const parts = hash.split("/").filter(Boolean);
+    const raw = window.location.hash.replace(/^#\/?/, "");
+    const [pathStr, queryStr] = raw.split("?", 2);
+    const parts = pathStr.split("/").filter(Boolean);
+    const query = new URLSearchParams(queryStr || "");
     let view;
     try {
       if (parts.length === 0 || parts[0] === "activity") {
-        view = await viewActivity();
+        view = await viewActivity(query);
       } else if (parts[0] === "builds") {
         if (parts.length <= 1) view = await viewBuildsList();
         else view = await viewBuildDetail(parts[1]);
@@ -2286,10 +2455,10 @@
             "section",
             null,
             h("h1", null, "Not found"),
-            h("p", null, `no view for #/${hash}`),
+            h("p", null, `no view for #/${raw}`),
           );
         }
-      } else if (parts[0] === "audit" || parts[0].startsWith("audit?")) {
+      } else if (parts[0] === "audit") {
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
@@ -2309,7 +2478,7 @@
             "section",
             null,
             h("h1", null, "Not found"),
-            h("p", null, `no view for #/${hash} (packages need #/packages/<name>/<version>/<release>)`),
+            h("p", null, `no view for #/${raw} (packages need #/packages/<name>/<version>/<release>)`),
           );
         }
       } else if (parts[0] === "trust") {
@@ -2319,7 +2488,7 @@
           "section",
           null,
           h("h1", null, "Not found"),
-          h("p", null, `no view for #/${hash}`),
+          h("p", null, `no view for #/${raw}`),
         );
       }
     } catch (e) {
