@@ -11,6 +11,8 @@ A one-page tour of the design. Each section here is elaborated in [`design/`](de
 - **Layered architecture.** Build layer produces canonical raw artifacts; composition layer turns them into deployable shapes.
 - **Autobuilder authoring.** TOML manifest is the canonical form, but humans don't write it; an autobuilder consumes upstream tarballs and emits the manifest mechanically.
 
+Each of these goals is operationalized as one or more slug-anchored, citable rules in [`design/distribution-principles.md`](design/distribution-principles.md) -- the always-loaded design constitution that recipes, composition decisions, and the designer agent must respect.
+
 ## Non-goals
 
 - Hand-authored specs. The TOML schema optimizes for cheap-to-emit, not pleasant-to-write.
