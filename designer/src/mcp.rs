@@ -2485,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_decide_reject_returns_target_to_building() {
+    fn proposal_decide_reject_returns_target_to_pending() {
         let j = fresh();
         let (p, t) = seed_proposal(&j);
         let v = call(&j, "proposal_decide", json!({
@@ -2496,8 +2496,10 @@ mod tests {
         }));
         let body = payload(&v);
         assert_eq!(body["state"], "rejected");
+        // Target returns to Pending after the reject; the
+        // runner's pickup query expects Pending.
         let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Building);
+        assert_eq!(target.state, TargetState::Pending);
     }
 
     #[test]
@@ -2572,7 +2574,7 @@ mod tests {
     }
 
     #[test]
-    fn block_resolve_retry_returns_target_to_building() {
+    fn block_resolve_retry_returns_target_to_pending() {
         let j = fresh();
         let (b, t) = seed_open_block(&j);
         let v = call(&j, "block_resolve", json!({
@@ -2583,9 +2585,9 @@ mod tests {
         let body = payload(&v);
         assert_eq!(body["state"], "resolved");
         assert_eq!(body["resolution"], "retry");
-        assert_eq!(body["target_snapshot"]["state"], "building");
+        assert_eq!(body["target_snapshot"]["state"], "pending");
         let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Building);
+        assert_eq!(target.state, TargetState::Pending);
     }
 
     #[test]
@@ -2602,7 +2604,7 @@ mod tests {
         assert_eq!(body["state"], "resolved");
         assert!(body["resolution"].as_str().unwrap().starts_with("try_mutation: "));
         assert!(body["resolution"].as_str().unwrap().contains("readline"));
-        assert_eq!(body["target_snapshot"]["state"], "building");
+        assert_eq!(body["target_snapshot"]["state"], "pending");
     }
 
     #[test]
@@ -2667,9 +2669,9 @@ mod tests {
         let rule_id_str = body["proposed_rule_id"].as_str().expect("rule id");
         assert!(body["resolution"].as_str().unwrap().contains("propose_rule"));
         assert!(body["resolution"].as_str().unwrap().contains(rule_id_str));
-        // Target back to building.
+        // Target back to Pending; runner picks it up next iteration.
         let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Building);
+        assert_eq!(target.state, TargetState::Pending);
         // Rule was inserted as a candidate, linked to the block.
         let rule = j.get_rule(&crate::id::RuleId::from(rule_id_str)).unwrap().unwrap();
         assert_eq!(rule.slug, "add-readline-to-build-deps");
@@ -2873,7 +2875,7 @@ mod tests {
     }
 
     #[test]
-    fn target_retry_from_blocked_returns_to_building() {
+    fn target_retry_from_blocked_returns_to_pending() {
         let j = fresh();
         let c = seed_closure(&j, "stage1");
         let t = seed_target(&j, &c, "m4");
@@ -2891,7 +2893,7 @@ mod tests {
             "resolved_by": "auke",
         }));
         let body = payload(&v);
-        assert_eq!(body["target"]["state"], "building");
+        assert_eq!(body["target"]["state"], "pending");
         assert!(body["target"]["blocked_on"].is_null());
     }
 
@@ -3030,7 +3032,9 @@ host_only = []
         );
         j.advance_target_state(&seeded_id, TargetState::Proposed).unwrap();
         let target_after_y_proposed = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target_after_y_proposed.state, TargetState::Building);
+        // WaitingOnTarget auto-resolve drops the parent to
+        // Pending so the runner re-picks it up.
+        assert_eq!(target_after_y_proposed.state, TargetState::Pending);
     }
 
     #[test]
@@ -3576,7 +3580,10 @@ host_only = []
         let recipe_path = target.recipe_path.as_deref().expect("recipe_path set");
         assert!(std::path::Path::new(recipe_path).exists());
         assert_eq!(target.upstream, tarball_url);
-        assert_eq!(target.state, TargetState::Building);
+        // The block resolved -> target returns to Pending; the
+        // runner's --watch loop picks it up next iteration and
+        // advances to Building on its own.
+        assert_eq!(target.state, TargetState::Pending);
 
         // Block was resolved.
         let block = j.get_block(&block_id).unwrap().unwrap();

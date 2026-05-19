@@ -249,10 +249,16 @@ impl Journal {
             self.resolve_block(&block_id, resolved_by, "retry")?;
         } else {
             let now = now_rfc3339();
+            // Pending, not Building: the runner's pick_next_target
+            // only sees Pending targets, and the runner is what
+            // advances Pending -> Building on entry to a new
+            // attempt. Setting Building here would leave the
+            // target stranded (no in-flight attempt + invisible
+            // to the loop).
             self.conn.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
-                params![TargetState::Building.as_str(), &now, id],
+                params![TargetState::Pending.as_str(), &now, id],
             )?;
         }
         self.get_target(id)?.ok_or_else(|| {
@@ -396,7 +402,7 @@ impl Journal {
                 self.conn.execute(
                     "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                      WHERE id = ?3",
-                    params![TargetState::Building.as_str(), &now, &parent],
+                    params![TargetState::Pending.as_str(), &now, &parent],
                 )?;
             }
         }
@@ -1031,7 +1037,7 @@ impl Journal {
         if matches!(state, ProposalState::Rejected) {
             self.conn.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
-                params![TargetState::Building.as_str(), &now, &proposal.target_id],
+                params![TargetState::Pending.as_str(), &now, &proposal.target_id],
             )?;
         }
         Ok(proposal)
@@ -1148,8 +1154,12 @@ impl Journal {
             });
         }
         // If the block was attached to a target, transition that
-        // target back to building. Designer's loop will see the
-        // change and resume.
+        // target back to Pending. The runner's pick_next_target
+        // only sees Pending; setting Building here would strand
+        // the target (no in-flight attempt + invisible to the
+        // loop). The runner advances Pending -> Building on
+        // entry to a new attempt -- that's the right place for
+        // Building to originate.
         let block = self.get_block(id)?.ok_or_else(|| {
             Error::NotImplemented("block disappeared between update and read")
         })?;
@@ -1157,7 +1167,7 @@ impl Journal {
             self.conn.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
-                params![TargetState::Building.as_str(), &now, tid],
+                params![TargetState::Pending.as_str(), &now, tid],
             )?;
         }
         Ok(block)
@@ -1960,7 +1970,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_block_returns_target_to_building() {
+    fn resolve_block_returns_target_to_pending() {
+        // After a block resolves, the target must be Pending so
+        // the runner's pick_next_target sees it. Setting Building
+        // here would strand the target (no in-flight attempt +
+        // invisible to the loop) -- see the doc comment on the
+        // resolve_block side of the same transition.
         let j = open();
         let c = seed_closure(&j);
         let t = seed_target(&j, &c, "m4");
@@ -1977,7 +1992,7 @@ mod tests {
         assert_eq!(after_block.state, BlockState::Resolved);
         assert_eq!(after_block.resolved_by.as_deref(), Some("auke"));
         let after_target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(after_target.state, TargetState::Building);
+        assert_eq!(after_target.state, TargetState::Pending);
         assert!(after_target.blocked_on.is_none());
     }
 
@@ -2479,10 +2494,12 @@ mod tests {
             attempts_ladder: "[]".into(),
             waiting_for_target_id: Some(y.clone()),
         }).unwrap();
-        // y reaches Proposed -- x should auto-return to Building.
+        // y reaches Proposed -- x should auto-return to Pending
+        // so the runner's pick_next_target picks it up on the
+        // next iteration.
         j.advance_target_state(&y, TargetState::Proposed).unwrap();
         let x_after = j.get_target(&x).unwrap().unwrap();
-        assert_eq!(x_after.state, TargetState::Building);
+        assert_eq!(x_after.state, TargetState::Pending);
         assert!(x_after.blocked_on.is_none());
     }
 

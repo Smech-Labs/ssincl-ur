@@ -133,7 +133,10 @@ pub fn apply_accept(
         new_recipe_path = Some(new_path_str);
         if !matches!(target.state, TargetState::Promoted | TargetState::Abandoned) {
             journal.retry_target(&target.id, decided_by)?;
-            new_target_state = Some(TargetState::Building);
+            // retry_target lands Pending now (Building would
+            // strand the target -- the runner's pickup query
+            // only sees Pending).
+            new_target_state = Some(TargetState::Pending);
         } else {
             new_target_state = Some(target.state);
         }
