@@ -165,6 +165,25 @@ fn load_items(journal: &Journal) -> Result<Vec<ReviewItem>, Error> {
     Ok(items)
 }
 
+/// Top-level view of the TUI. The list view is the default; the
+/// recipe view is a full-screen scrollable read-only display of
+/// the winning attempt's recipe directory, entered with `v` on a
+/// proposal row and exited with Esc / q.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    List,
+    Recipe {
+        title: String,
+        /// Body content, already assembled with section
+        /// separators. Owned so the AppState doesn't need to
+        /// re-read on every render frame.
+        content: String,
+        /// Top line currently rendered; clamps in the renderer
+        /// against the body's line count.
+        scroll: u16,
+    },
+}
+
 /// In-memory model the TUI renders from. Re-loaded from the
 /// journal after every committed decision so the selection stays
 /// pinned to a real, still-pending row.
@@ -173,6 +192,7 @@ pub struct AppState {
     selected: usize,
     prompt: Option<Prompt>,
     flash: Option<String>,
+    view: View,
     /// `Some` in production (the `designer review` binary path);
     /// `None` in unit tests that don't need the full flow.
     dirs: Option<DataDirs>,
@@ -186,6 +206,7 @@ impl AppState {
             selected: 0,
             prompt: None,
             flash: None,
+            view: View::List,
             dirs,
         })
     }
@@ -219,6 +240,51 @@ impl AppState {
     }
 }
 
+/// Read the recipe directory of `attempt` and assemble a single
+/// scrollable text body. Missing optional files are surfaced as
+/// inline placeholders -- the goal is "operator sees what's
+/// there", not "the build can read it". Tolerates an empty /
+/// missing `recipe_path` because tests and edge-case journal rows
+/// can carry that shape.
+pub fn build_recipe_view(attempt: &Attempt) -> (String, String) {
+    let path = std::path::Path::new(&attempt.recipe_path);
+    let title = format!("recipe view -- {}", attempt.recipe_path);
+    if attempt.recipe_path.is_empty() {
+        return (title, "(attempt has no recipe_path)".into());
+    }
+    let mut buf = String::new();
+
+    for name in ["recipe.toml", "sources.toml"] {
+        let p = path.join(name);
+        buf.push_str(&format!("=== {name} ===\n"));
+        match std::fs::read_to_string(&p) {
+            Ok(s) => {
+                buf.push_str(&s);
+                if !s.ends_with('\n') {
+                    buf.push('\n');
+                }
+            }
+            Err(e) => buf.push_str(&format!("(read failed: {e})\n")),
+        }
+        buf.push('\n');
+    }
+
+    let series = path.join("patches").join("series");
+    buf.push_str("=== patches/series ===\n");
+    match std::fs::read_to_string(&series) {
+        Ok(s) if s.trim().is_empty() => buf.push_str("(no patches)\n"),
+        Ok(s) => {
+            buf.push_str(&s);
+            if !s.ends_with('\n') {
+                buf.push('\n');
+            }
+        }
+        Err(_) => buf.push_str("(no patches/series file)\n"),
+    }
+
+    (title, buf)
+}
+
 /// Active prompt at the bottom of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
@@ -247,6 +313,10 @@ pub enum Action {
     BeginReject,
     BeginDeny,
     BeginWithdraw,
+    BeginRecipeView,
+    ExitRecipeView,
+    ScrollDown(u16),
+    ScrollUp(u16),
     AppendChar(char),
     Backspace,
     SelectMatchType(CurationMatchType),
@@ -257,6 +327,19 @@ pub enum Action {
 /// Map a keypress to an action given the current state. Pure --
 /// no journal access, no terminal state.
 pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
+    // Recipe view owns its own keymap; the list-view bindings
+    // (decision verbs, quit) are inert while it's open.
+    if matches!(state.view, View::Recipe { .. }) {
+        return match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => Action::ExitRecipeView,
+            KeyCode::Char('j') | KeyCode::Down => Action::ScrollDown(1),
+            KeyCode::Char('k') | KeyCode::Up => Action::ScrollUp(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => Action::ScrollDown(20),
+            KeyCode::PageUp => Action::ScrollUp(20),
+            _ => Action::None,
+        };
+    }
+
     // Esc cancels any active prompt; otherwise it's ignored.
     if key.code == KeyCode::Esc {
         return if state.prompt.is_some() {
@@ -303,6 +386,11 @@ pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
         KeyCode::Char('w') if state.current().is_some_and(ReviewItem::is_proposal) => {
             Action::BeginWithdraw
         }
+        // Open the full-recipe view for the proposal's winning
+        // attempt. Suggestion rows have no recipe to view.
+        KeyCode::Char('v') if state.current().is_some_and(ReviewItem::is_proposal) => {
+            Action::BeginRecipeView
+        }
         _ => Action::None,
     }
 }
@@ -342,6 +430,45 @@ pub fn apply_action(
         Action::BeginWithdraw => {
             state.prompt = Some(Prompt::Withdraw { note: String::new() });
             state.flash = None;
+        }
+        Action::BeginRecipeView => {
+            // Pure mutation: pull the snapshot off the current
+            // ReviewItem (which loaded attempt at refresh-time)
+            // and synthesize the body. Suggestions have no recipe.
+            if let Some(ReviewItem::Proposal(pv)) = state.current() {
+                match &pv.attempt {
+                    Some(a) => {
+                        let (title, content) = build_recipe_view(a);
+                        state.view = View::Recipe {
+                            title,
+                            content,
+                            scroll: 0,
+                        };
+                        state.flash = None;
+                    }
+                    None => {
+                        state.flash = Some(
+                            "recipe view: proposal's winning attempt row is missing".into(),
+                        );
+                    }
+                }
+            }
+        }
+        Action::ExitRecipeView => {
+            state.view = View::List;
+            state.flash = None;
+        }
+        Action::ScrollDown(n) => {
+            if let View::Recipe { content, scroll, .. } = &mut state.view {
+                let lines = content.lines().count() as u16;
+                let max = lines.saturating_sub(1);
+                *scroll = scroll.saturating_add(n).min(max);
+            }
+        }
+        Action::ScrollUp(n) => {
+            if let View::Recipe { scroll, .. } = &mut state.view {
+                *scroll = scroll.saturating_sub(n);
+            }
         }
         Action::SelectMatchType(mt) => {
             // Pre-fill the pattern with the current suggestion's
@@ -616,15 +743,23 @@ fn render(f: &mut ratatui::Frame<'_>, state: &AppState) {
         ])
         .split(area);
 
-    let sug_n = state.suggestion_count();
-    let prop_n = state.proposal_count();
-    let header_text = format!(
-        "designer review -- {} pending ({} sug / {} prop)",
-        state.items.len(),
-        sug_n,
-        prop_n,
-    );
+    let header_text = header_text(state);
     f.render_widget(Paragraph::new(header_text), chunks[0]);
+
+    if let View::Recipe { content, scroll, .. } = &state.view {
+        f.render_widget(
+            Paragraph::new(content.as_str())
+                .scroll((*scroll, 0))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title("recipe view  (j/k scroll  PgUp/PgDn page  Esc back)"),
+                ),
+            chunks[1],
+        );
+        f.render_widget(Paragraph::new(footer_text(state)), chunks[2]);
+        return;
+    }
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
@@ -761,11 +896,23 @@ fn proposal_detail(p: &ProposalView) -> String {
     )
 }
 
+fn header_text(state: &AppState) -> String {
+    if let View::Recipe { title, .. } = &state.view {
+        return title.clone();
+    }
+    format!(
+        "designer review -- {} pending ({} sug / {} prop)",
+        state.items.len(),
+        state.suggestion_count(),
+        state.proposal_count(),
+    )
+}
+
 fn footer_text(state: &AppState) -> String {
     if let Some(p) = &state.prompt {
         return prompt_footer(p);
     }
-    let hints = hints_for(state.current());
+    let hints = hints_for(state);
     match &state.flash {
         Some(flash) => format!("[{flash}]  {hints}"),
         None => hints,
@@ -775,14 +922,17 @@ fn footer_text(state: &AppState) -> String {
 /// Build the footer hint string. The action verbs adapt to the
 /// current row's kind so operators see only the bindings that
 /// actually fire.
-fn hints_for(item: Option<&ReviewItem>) -> String {
-    match item {
+fn hints_for(state: &AppState) -> String {
+    if matches!(state.view, View::Recipe { .. }) {
+        return "j/k scroll  PgUp/PgDn page  Esc back  q back".into();
+    }
+    match state.current() {
         None => "j/k move  q quit".into(),
         Some(ReviewItem::Suggestion(_)) => {
             "j/k move  a accept  r reject  d deny-rule  q quit".into()
         }
         Some(ReviewItem::Proposal(_)) => {
-            "j/k move  a approve  r reject  w withdraw  q quit".into()
+            "j/k move  a approve  r reject  w withdraw  v view recipe  q quit".into()
         }
     }
 }
@@ -1519,6 +1669,239 @@ mod tests {
         assert!(footer.contains("r reject"));
         assert!(footer.contains("w withdraw"));
         assert!(!footer.contains("deny-rule"));
+    }
+
+    #[test]
+    fn build_recipe_view_dumps_recipe_sources_and_patches() {
+        use crate::id::AttemptId;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = write_minimal_recipe(tmp.path(), "m4");
+        // Sprinkle a patch into the series file to prove patches/series
+        // shows up verbatim.
+        std::fs::write(dir.join("patches/series"), "fix-glibc.patch\n").unwrap();
+
+        let a = Attempt {
+            id: AttemptId::from("x"),
+            target_id: crate::id::TargetId::from("t"),
+            parent_id: None,
+            recipe_path: dir.to_str().unwrap().into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            run_id: None,
+            started_at: None,
+            finished_at: None,
+            verdict: None,
+            error_excerpt: None,
+            log_path: None,
+            budget_class: None,
+            created_at: "".into(),
+        };
+        let (title, body) = build_recipe_view(&a);
+        assert!(title.contains("recipe view"));
+        assert!(body.contains("=== recipe.toml ==="));
+        assert!(body.contains("name = \"m4\""));
+        assert!(body.contains("=== sources.toml ==="));
+        assert!(body.contains("sources = []"));
+        assert!(body.contains("=== patches/series ==="));
+        assert!(body.contains("fix-glibc.patch"));
+    }
+
+    #[test]
+    fn build_recipe_view_tolerates_missing_files() {
+        use crate::id::AttemptId;
+        let tmp = tempfile::tempdir().unwrap();
+        // Empty directory -- no recipe.toml, no sources.toml, no patches/.
+        let a = Attempt {
+            id: AttemptId::from("x"),
+            target_id: crate::id::TargetId::from("t"),
+            parent_id: None,
+            recipe_path: tmp.path().to_str().unwrap().into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            run_id: None,
+            started_at: None,
+            finished_at: None,
+            verdict: None,
+            error_excerpt: None,
+            log_path: None,
+            budget_class: None,
+            created_at: "".into(),
+        };
+        let (_, body) = build_recipe_view(&a);
+        assert!(body.contains("=== recipe.toml ==="));
+        assert!(body.contains("(read failed"));
+        assert!(body.contains("(no patches/series file)"));
+    }
+
+    #[test]
+    fn dispatch_v_on_proposal_opens_recipe_view() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(
+            dispatch_key(&state, key(KeyCode::Char('v'))),
+            Action::BeginRecipeView
+        );
+    }
+
+    #[test]
+    fn dispatch_v_on_suggestion_is_inert() {
+        let j = open();
+        add_pending(&j, "readline");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('v'))), Action::None);
+    }
+
+    #[test]
+    fn recipe_view_keymap_owns_input() {
+        // While the recipe view is open the list-view bindings
+        // must not fire: q exits the view (does not quit the app),
+        // a/r/d/w are inert, j/k scrolls.
+        let mut state = AppState {
+            items: vec![],
+            selected: 0,
+            prompt: None,
+            flash: None,
+            view: View::Recipe {
+                title: "t".into(),
+                content: "line1\nline2\nline3\n".into(),
+                scroll: 0,
+            },
+            dirs: None,
+        };
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitRecipeView);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitRecipeView);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('j'))), Action::ScrollDown(1));
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('k'))), Action::ScrollUp(1));
+        assert_eq!(dispatch_key(&state, key(KeyCode::PageDown)), Action::ScrollDown(20));
+        assert_eq!(dispatch_key(&state, key(KeyCode::PageUp)), Action::ScrollUp(20));
+        // Decision verbs inert.
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('a'))), Action::None);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('r'))), Action::None);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('d'))), Action::None);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('w'))), Action::None);
+        // Touch state to silence the unused-mut lint via use of the field.
+        state.flash = None;
+    }
+
+    #[test]
+    fn scroll_actions_clamp_at_zero_and_end() {
+        let mut state = AppState {
+            items: vec![],
+            selected: 0,
+            prompt: None,
+            flash: None,
+            view: View::Recipe {
+                title: "t".into(),
+                content: "a\nb\nc\n".into(),
+                scroll: 0,
+            },
+            dirs: None,
+        };
+        // Sqlite-less journal -- apply_action only touches state.
+        let j = open();
+
+        // Up at zero stays zero.
+        apply_action(&mut state, Action::ScrollUp(5), &j).unwrap();
+        if let View::Recipe { scroll, .. } = &state.view {
+            assert_eq!(*scroll, 0);
+        } else {
+            panic!("recipe view evicted");
+        }
+
+        // Down past end clamps to (lines - 1).
+        apply_action(&mut state, Action::ScrollDown(100), &j).unwrap();
+        if let View::Recipe { scroll, .. } = &state.view {
+            // 4 lines of content (a, b, c, "") -- max == 3.
+            assert!(*scroll <= 3, "scroll = {scroll}");
+            assert!(*scroll >= 2, "scroll = {scroll}");
+        } else {
+            panic!("recipe view evicted");
+        }
+    }
+
+    #[test]
+    fn begin_recipe_view_reads_files_and_exit_returns_to_list() {
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let j = open();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = write_minimal_recipe(tmp.path(), "m4");
+
+        let c = j.insert_closure(&NewClosure {
+            name: "s1".into(),
+            spec_path: "/tmp/s1.toml".into(),
+        }).unwrap();
+        let t = j.insert_target(&NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some(dir.to_str().unwrap().into()),
+        }).unwrap();
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: dir.to_str().unwrap().into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "ok".into(),
+        }).unwrap();
+
+        let mut state = AppState::load(&j, None).unwrap();
+        apply_action(&mut state, Action::BeginRecipeView, &j).unwrap();
+        match &state.view {
+            View::Recipe { content, title, .. } => {
+                assert!(title.contains("recipe view"));
+                assert!(content.contains("=== recipe.toml ==="));
+                assert!(content.contains("name = \"m4\""));
+            }
+            View::List => panic!("expected recipe view"),
+        }
+        // Header reflects the view.
+        let h = header_text(&state);
+        assert!(h.contains("recipe view"), "header was {h}");
+
+        apply_action(&mut state, Action::ExitRecipeView, &j).unwrap();
+        assert!(matches!(state.view, View::List));
+        let h = header_text(&state);
+        assert!(h.contains("designer review"));
+    }
+
+    #[test]
+    fn footer_in_recipe_view_shows_scroll_hints() {
+        let state = AppState {
+            items: vec![],
+            selected: 0,
+            prompt: None,
+            flash: None,
+            view: View::Recipe {
+                title: "t".into(),
+                content: "x".into(),
+                scroll: 0,
+            },
+            dirs: None,
+        };
+        let f = footer_text(&state);
+        assert!(f.contains("scroll"));
+        assert!(f.contains("Esc back"));
+        // No list-view verbs leak into the footer.
+        assert!(!f.contains("approve"));
+        assert!(!f.contains("deny-rule"));
+    }
+
+    #[test]
+    fn footer_on_proposal_row_shows_view_recipe_hint() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        let f = footer_text(&state);
+        assert!(f.contains("v view recipe"), "footer was: {f}");
     }
 
     #[test]

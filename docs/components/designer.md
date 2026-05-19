@@ -665,6 +665,11 @@ d        add deny-rule from current suggestion (prompts for
          in the same transaction). Suggestion-only.
 w        withdraw the current proposal (soft revoke; target
          state untouched). Proposal-only.
+v        open the full recipe view (recipe.toml + sources.toml +
+         patches/series) for the proposal's winning attempt.
+         j/k or PgUp/PgDn scroll; Esc / q return to the list.
+         Read-only; the file content is read from disk at the
+         moment v is pressed. Proposal-only.
 q        quit
 ```
 
