@@ -228,6 +228,7 @@ fn dtos_round_trip() {
         finished_at: Some("2026-05-15T12:30:00Z".into()),
         duration_s: Some(1800),
         artifacts: vec![aref.clone()],
+            log_path: None,
     };
     roundtrip(&job);
 

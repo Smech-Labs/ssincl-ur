@@ -287,7 +287,10 @@ async fn list_jobs(
         state,
         registry: q.registry.map(RegistryName::from),
     };
-    let jobs = app.store.list_jobs(&filter).map_err(ApiErr::from)?;
+    let mut jobs = app.store.list_jobs(&filter).map_err(ApiErr::from)?;
+    for job in jobs.iter_mut() {
+        annotate_log_path(&app, job);
+    }
     Ok(Json(jobs))
 }
 
@@ -298,12 +301,22 @@ async fn get_job(
 ) -> Result<Json<Job>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let job_id = autobuilder_api::JobId::from(id.as_str());
-    let job = app
+    let mut job = app
         .store
         .get_job(&job_id)
         .map_err(ApiErr::from)?
         .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
+    annotate_log_path(&app, &mut job);
     Ok(Json(job))
+}
+
+/// Fill `job.log_path` with the on-disk path the worker
+/// subprocess writes its combined stdout+stderr to. The store
+/// layer doesn't know the dispatcher's `state_dir`, so the API
+/// handler is the right place for this synthesis.
+fn annotate_log_path(app: &AppState, job: &mut Job) {
+    let path = crate::worker_subprocess::log_path_for_job(&app.state_dir, &job.id);
+    job.log_path = Some(path.to_string_lossy().into_owned());
 }
 
 /// DELETE /api/v1/jobs/{id} -- cancel the job's parent run.

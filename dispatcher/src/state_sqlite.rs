@@ -306,6 +306,9 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             finished_at,
             duration_s,
             artifacts,
+            // Populated by the API handler from <state_dir>; the
+            // store layer doesn't know its own state_dir.
+            log_path: None,
         })
     })())
 }

@@ -55,6 +55,7 @@ fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState)
         finished_at: None,
         duration_s: None,
         artifacts: Vec::new(),
+            log_path: None,
     }
 }
 

@@ -319,6 +319,29 @@ async fn get_job_unknown_returns_404() {
 }
 
 #[tokio::test]
+async fn get_job_returns_log_path_under_state_dir() {
+    // The API synthesizes Job.log_path from the dispatcher's
+    // state_dir + the worker-subprocess convention so consumers
+    // (designer's runner) can store it as attempt.log_path
+    // without knowing the path layout. Asserted here to lock
+    // the contract.
+    let fx = build_fixture();
+    let job_id = make_job_with_events(&fx.state, "m4", &[]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/jobs/{}", job_id.as_str()))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let job: Job = serde_json::from_slice(&body).unwrap();
+    let log_path = job.log_path.expect("log_path populated");
+    assert!(log_path.ends_with(&format!("logs/{}.log", job_id.as_str())), "{log_path}");
+    assert!(std::path::Path::new(&log_path).is_absolute(), "{log_path}");
+}
+
+#[tokio::test]
 async fn list_registries_returns_configured() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Viewer);
@@ -588,6 +611,7 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
         finished_at: None,
         duration_s: None,
         artifacts: Vec::new(),
+            log_path: None,
     };
     state.create_job(&job).unwrap();
     for e in events {

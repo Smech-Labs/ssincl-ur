@@ -152,6 +152,7 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
         finished_at: None,
         duration_s: None,
         artifacts: Vec::new(),
+            log_path: None,
     };
     state.create_job(&job).unwrap();
 }
@@ -316,6 +317,7 @@ fn demo_worker_unknown_stage_repo_errors() {
         finished_at: None,
         duration_s: None,
         artifacts: Vec::new(),
+            log_path: None,
     };
     fx.state.create_job(&job).unwrap();
 
@@ -750,6 +752,7 @@ fn demo_worker_unknown_registry_errors() {
         finished_at: None,
         duration_s: None,
         artifacts: Vec::new(),
+            log_path: None,
     };
     fx.state.create_job(&job).unwrap();
 

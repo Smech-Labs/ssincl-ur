@@ -328,6 +328,7 @@ fn write_run_record_persists_toml_under_runs() {
             finished_at: Some("t2".into()),
             duration_s: Some(42),
             artifacts: vec![],
+            log_path: None,
         }],
     };
     p.write_run_record(&StageRepoName::from("test"), &record)

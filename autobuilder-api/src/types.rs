@@ -178,6 +178,16 @@ pub struct Job {
     pub duration_s: Option<u64>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactRef>,
+    /// Absolute path to the worker subprocess's combined
+    /// stdout+stderr log on the dispatcher host -- the file the
+    /// `GET /api/v1/jobs/{id}/log` SSE stream tails. Populated
+    /// by the dispatcher on every Job it returns; consumers
+    /// (e.g. designer's runner storing it as `attempt.log_path`)
+    /// resolve it directly on disk when they share a filesystem.
+    /// `None` only when the dispatcher hasn't allocated a log
+    /// path yet -- not expected on jobs that have ever run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
 }
 
 /// Aggregate counts for a run.
