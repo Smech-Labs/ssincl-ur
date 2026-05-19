@@ -4,62 +4,86 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
-2026-05-19: accept-flow extracted into a shared library helper
-so designer-mcp and `designer review` (TUI) drive identical
-downstream side effects. Follow-up to the curation slice (steps
-1-3 in 7d32ab0 / 2246215 / 6d8501b).
+2026-05-19: close the loop on auto-seeded targets via the
+new `seed_attach_upstream` MCP tool.
 
-The gap this fixes: the initial TUI accept arm called
-journal.accept_suggestion directly, which only flipped state.
-The recipe-mutation + auto-seed + wait-block choreography that
-the MCP tool's body did was unreachable from the TUI, so an
-operator accepting via `designer review` saw no downstream
-work happen.
+Background: when an operator accepts a suggestion via TUI or
+MCP, designer's flow::apply_accept seeds a fresh pending
+target row but leaves recipe_path = NULL (the suggestion
+only carried a name, not an upstream URL). Designer's runner
+already handled this case by opening a block and pausing the
+target -- but no MCP tool existed to *resolve* the block by
+attaching a recipe. Operators had no path from "tar appeared
+as a target" to "designer is building tar".
 
 What landed:
-  - new designer/src/flow.rs with AcceptOutcome + apply_accept.
-    The helper takes (journal, Option<&DataDirs>, suggestion_id,
-    decided_by, note, force) and returns the full outcome
-    struct (target_mutated_id, new_recipe_path,
-    new_target_state, seeded_target_id, waiting_block_id, plus
-    all four skip-reason strings).
-  - tool_suggestion_accept's body shrinks from ~250 lines to
-    a thin call into apply_accept + JSON serialization. The
-    JSON wire shape is unchanged (back-compat alias 'skipped_reason'
-    preserved); the mutation-skipped reason wording moved from
-    "designer-mcp not configured ..." to the more neutral
-    "caller did not supply a data dir ..." now that two surfaces
-    can call it.
-  - run_review signature grew an Option<DataDirs> arg; the binary
-    passes the production DataDirs through; the TUI accept arm
-    calls apply_accept then wakes designer via wake_designer on
-    success. AppState carries the data-dir reference so the
-    side-effect machinery is available on every Action::ConfirmPrompt.
-  - new flash_for_accept formatter summarises which side effects
-    ran (e.g. "accepted readline; recipe mutated; seeded new
-    target; wait-block opened"), shown in the TUI footer flash.
-  - Tests: 6 new flow-layer tests covering each branch
-    (no-dirs, with-dirs, no-parent-attempt, terminal-closure,
-    dedup, force-accept-override). 3 new review-layer tests
-    (full TUI flow with real recipe + dirs, no-dirs path, flash
-    formatter shape). 294 designer tests total, workspace green.
 
-Knock-on changes:
-  - layout/dirs is now load-bearing for the accept path; the
-    binary's `review` subcommand creates DataDirs::at(data_dir)
-    and passes it through.
-  - One MCP test (suggestion_accept_without_data_dirs_skips_mutation)
-    updated to match the new wording.
+- new BlockKind::UpstreamUrlMissing variant. Replaces the
+  generic DepInferenceUncertain kind that
+  surface_missing_recipe_path used to emit. Block detail now
+  reads "Resolve via the `seed_attach_upstream` MCP tool with
+  target_id=..." -- self-explaining for operators reading the
+  open-blocks view in dispatch-web.
 
-Architectural shape: with apply_accept as the canonical post-accept
-choreography, the next surface (a future web UI, a future
-auto-accept-on-high-confidence policy, anything that needs to
-land a suggestion-acceptance side effect) plugs in without
-re-deriving the logic.
+- recipe_gen::fetch_and_write_stub: library-level helper
+  extracted from the binary's add-seed. Bundles pkg-fetch +
+  write_stub behind a FetchSpec struct (name, url, sha256,
+  verify, version, description) and returns
+  FetchAndWriteOutcome (candidate_dir, sha256, size). Both
+  `designer add-seed --from-url` (binary) and the new MCP tool
+  call into it; the binary still owns the "name mismatch"
+  courtesy warning since that's surface-specific UX.
 
-The remaining post-MVP item (closure-load transitive preview)
-stays deferred until the canonical recipe tree has multi-hop
-depth.
+- MCP tool seed_attach_upstream: takes (target_id,
+  upstream_url, decided_by, optional sha256/verify/version/
+  description). Refuses if target is missing, in a terminal
+  state, or already has a recipe_path. On success:
+  fetches+verifies via pkg-fetch, writes a stub recipe under
+  data/designer/candidates/<name>/<ulid>/, updates
+  targets.recipe_path + targets.upstream, resolves the open
+  block on the target (which returns it to Building), wakes
+  designer. Returns the verified sha256+size + the resolved
+  block id.
+
+- lib.rs picks up #![recursion_limit = "256"]. mcp.rs's
+  tools/list literal is a single serde_json::json!{} over the
+  whole tool surface; with seed_attach_upstream added it
+  crossed serde_json's default 128-frame expansion budget.
+
+Tests: 6 new MCP-layer tests covering happy path
+(synthetic file:// tarball + verify=none, asserts recipe
+attached + block resolved + target -> Building), and each
+refusal path (already-recipe-attached, terminal target, no
+data dir, invalid verify mode, unknown target). 300
+designer tests total (was 294). Runner test renamed and
+strengthened: seed_without_recipe_path_opens_upstream_url_missing_block
+now asserts the kind + that the block detail embeds the
+target id for operator copy-paste.
+
+End-to-end flow now works without any out-of-band shell
+commands:
+
+  1. Operator accepts "tar" via designer review (TUI).
+  2. apply_accept seeds a tar target in stage1 (recipe_path
+     = NULL).
+  3. `designer run data/designer` (or --watch) picks up tar,
+     surfaces an UpstreamUrlMissing block, returns the target
+     to Blocked.
+  4. dispatch-web shows the open block; operator pulls up a
+     Claude Code session against designer-mcp.
+  5. Claude looks up tar's canonical upstream URL and calls
+     seed_attach_upstream(target_id, "https://ftp.gnu.org/.../
+     tar-1.35.tar.xz", sha256=..., decided_by="auke").
+  6. Tool fetches+verifies, writes the stub recipe, points
+     target.recipe_path at it, resolves the block, returns
+     the target to Building, wakes designer.
+  7. Designer's next loop iteration dispatches the build.
+
+The block-detail field intentionally embeds the target id;
+no other context is provided yet, by design (defer the
+optional "Block carries package name + closure + URL hints"
+enrichment until the flow has been used a few times and
+real friction shows up).
 """
 
 [blockers]

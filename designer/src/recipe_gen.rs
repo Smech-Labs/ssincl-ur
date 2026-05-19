@@ -36,6 +36,105 @@ pub struct StubRecipe<'a> {
     pub description: &'a str,
 }
 
+/// Verification policy for [`fetch_and_write_stub`]: matches the
+/// `--verify` flag on `designer add-seed --from-url` and the
+/// equivalent `verify` field on `seed_attach_upstream`. When the
+/// caller supplied an explicit sha256, that always takes
+/// precedence and this enum is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyMode {
+    /// Try sibling SHA256SUMS / .sha256 / GPG; reject if no
+    /// verification source can be established. Default.
+    Auto,
+    /// Operator opted out; the fetched bytes' hash is recorded
+    /// but no comparison is made.
+    None,
+}
+
+/// Parameters for [`fetch_and_write_stub`]. Bundled into a struct
+/// so the binary's `add-seed --from-url` and the MCP tool
+/// `seed_attach_upstream` can share the helper without growing a
+/// long argument list at the call site.
+#[derive(Debug, Clone)]
+pub struct FetchSpec<'a> {
+    pub name: &'a str,
+    pub url: &'a str,
+    /// Operator-supplied sha256 hex. When `Some`, takes
+    /// precedence over `verify`.
+    pub sha256: Option<&'a str>,
+    pub verify: VerifyMode,
+    /// Override the version inferred from the URL. `None` falls
+    /// back to [`parse_name_version_from_url`].
+    pub version: Option<&'a str>,
+    /// Free-form one-liner. Empty string when absent.
+    pub description: &'a str,
+}
+
+/// Result of [`fetch_and_write_stub`]: the absolute candidate
+/// directory path (write to `targets.recipe_path`), the verified
+/// sha256, and the verified size in bytes.
+#[derive(Debug, Clone)]
+pub struct FetchAndWriteOutcome {
+    pub candidate_dir: PathBuf,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Fetch + verify a tarball via pkg-fetch, then write a stub
+/// recipe under `<dirs.candidates>/<name>/<ulid>/`. The tarball
+/// itself lives temporarily under `<dirs.work>/<ulid>.bin` and is
+/// removed once the sha256 + size have been recorded (designer
+/// doesn't need the bytes on disk after that point; the build
+/// runner re-fetches via the recipe's sources.toml).
+///
+/// Shared between `designer add-seed --from-url` and the
+/// `seed_attach_upstream` MCP tool.
+pub fn fetch_and_write_stub(
+    dirs: &DataDirs,
+    spec: &FetchSpec<'_>,
+) -> Result<FetchAndWriteOutcome, Error> {
+    let verification = match (spec.sha256, spec.verify) {
+        (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
+        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
+        (None, VerifyMode::None) => pkg_fetch::Verification::None,
+    };
+
+    std::fs::create_dir_all(&dirs.work)?;
+    let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
+    let result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
+        url: spec.url,
+        verification,
+        destination: &work_path,
+        max_bytes: None,
+    });
+    let _ = std::fs::remove_file(&work_path);
+    let fetched = result.map_err(|e| Error::ConfigInvalid {
+        field: "fetch",
+        reason: format!("{e}"),
+    })?;
+
+    let (parsed_name, parsed_version) = parse_name_version_from_url(spec.url)
+        .unwrap_or_else(|| (spec.name.to_string(), "0.0.0".into()));
+    let version_str = spec.version.unwrap_or(&parsed_version);
+    let _ = parsed_name; // courtesy "name mismatch" warning lives in the binary
+
+    let stub = StubRecipe {
+        name: spec.name,
+        version: version_str,
+        release: 1,
+        url: spec.url,
+        sha256: &fetched.sha256,
+        size: fetched.size,
+        description: spec.description,
+    };
+    let candidate_dir = write_stub(dirs, &stub)?;
+    Ok(FetchAndWriteOutcome {
+        candidate_dir,
+        sha256: fetched.sha256,
+        size: fetched.size,
+    })
+}
+
 /// Write a stub recipe into a fresh candidate directory under
 /// `<dirs.candidates>/<name>/<ulid>/`. Returns the absolute path
 /// to the candidate directory; designer writes that into the

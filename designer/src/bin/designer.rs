@@ -10,15 +10,11 @@ use std::process::ExitCode;
 
 use std::path::Path;
 
-use ulid::Ulid;
-
 use designer::{
-    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step, StubRecipe,
+    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step,
     SuggestionConfidence, SuggestionSource, closure, init_data_dir, parse_name_version_from_url,
-    write_stub,
 };
 use designer::rows::{NewClosure, NewTarget};
-use pkg_fetch::{FetchRequest, Verification};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -374,8 +370,10 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
 }
 
 /// Fetch the URL via pkg-fetch, verify, and write a stub recipe
-/// under `<data-dir>/candidates/<name>/<ulid>/`. Returns the
-/// candidate dir path + the verified sha256 + size for printing.
+/// under `<data-dir>/candidates/<name>/<ulid>/`. Thin wrapper
+/// around `designer::fetch_and_write_stub` that maps library
+/// errors to operator-facing eprintln + ExitCode and prints the
+/// courtesy name-mismatch warning when --version was inferred.
 fn fetch_and_write_stub(
     dirs: &DataDirs,
     name: &str,
@@ -385,10 +383,9 @@ fn fetch_and_write_stub(
     version_cli: Option<&str>,
     description: &str,
 ) -> Result<(std::path::PathBuf, String, u64), ExitCode> {
-    let verification = match (sha256, verify_mode) {
-        (Some(sha), _) => Verification::KnownSha256 { sha256: sha },
-        (None, "auto") => Verification::Auto,
-        (None, "none") => Verification::None,
+    let verify = match (sha256, verify_mode) {
+        (Some(_), _) | (None, "auto") => designer::VerifyMode::Auto,
+        (None, "none") => designer::VerifyMode::None,
         (None, other) => {
             eprintln!(
                 "designer add-seed: --verify {other:?} not recognized (expected auto|none) and no --sha256 given"
@@ -397,59 +394,38 @@ fn fetch_and_write_stub(
         }
     };
 
-    // We don't actually need the tarball bytes -- only the sha256 +
-    // size -- so we fetch into a tmp file under
-    // data/designer/work/<ulid>.bin and delete after.
-    if let Err(e) = std::fs::create_dir_all(&dirs.work) {
-        eprintln!("designer add-seed: mkdir work: {e}");
-        return Err(ExitCode::FAILURE);
+    // Courtesy: warn when the operator's --name doesn't match the
+    // name parse_name_version_from_url sees in the URL and the
+    // operator didn't override --version. The library helper
+    // doesn't print -- it's surface-agnostic.
+    if version_cli.is_none() {
+        if let Some((parsed_name, parsed_version)) = parse_name_version_from_url(url) {
+            if parsed_name != name {
+                eprintln!(
+                    "designer add-seed: note -- URL filename suggests name={parsed_name:?}, version={parsed_version:?}; using operator's name={name:?}"
+                );
+            }
+        }
     }
-    let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
-    let result = pkg_fetch::fetch(&FetchRequest {
-        url,
-        verification,
-        destination: &work_path,
-        max_bytes: None,
-    });
-    // Always clean up the tmp tarball; designer doesn't need it
-    // on disk after recording sha256+size.
-    let _ = std::fs::remove_file(&work_path);
-    let result = match result {
-        Ok(r) => r,
+
+    let outcome = match designer::fetch_and_write_stub(
+        dirs,
+        &designer::FetchSpec {
+            name,
+            url,
+            sha256,
+            verify,
+            version: version_cli,
+            description,
+        },
+    ) {
+        Ok(o) => o,
         Err(e) => {
-            eprintln!("designer add-seed: fetch+verify: {e}");
+            eprintln!("designer add-seed: {e}");
             return Err(ExitCode::FAILURE);
         }
     };
-
-    let (parsed_name, parsed_version) =
-        parse_name_version_from_url(url).unwrap_or_else(|| (name.to_string(), "0.0.0".into()));
-    let version = version_cli.unwrap_or(&parsed_version);
-    // Useful courtesy: warn when the operator's --name doesn't match
-    // what parse_name_version saw in the URL -- usually a typo.
-    if parsed_name != name && version_cli.is_none() {
-        eprintln!(
-            "designer add-seed: note -- URL filename suggests name={parsed_name:?}, version={parsed_version:?}; using operator's name={name:?} and version={version:?}"
-        );
-    }
-
-    let stub = StubRecipe {
-        name,
-        version,
-        release: 1,
-        url,
-        sha256: &result.sha256,
-        size: result.size,
-        description,
-    };
-    let candidate_dir = match write_stub(dirs, &stub) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("designer add-seed: write stub: {e}");
-            return Err(ExitCode::FAILURE);
-        }
-    };
-    Ok((candidate_dir, result.sha256, result.size))
+    Ok((outcome.candidate_dir, outcome.sha256, outcome.size))
 }
 
 fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {

@@ -552,6 +552,25 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "seed_attach_upstream",
+                "description":
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. verify is 'auto' (default; sibling SHA256SUMS / .sha256 / Auto path in pkg-fetch) or 'none'; when sha256 is supplied it takes precedence. Designer-mcp must be started with a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_id":    { "type": "string" },
+                        "upstream_url": { "type": "string" },
+                        "decided_by":   { "type": "string" },
+                        "sha256":       { "type": "string" },
+                        "verify":       { "type": "string" },
+                        "version":      { "type": "string" },
+                        "description":  { "type": "string" }
+                    },
+                    "required": ["target_id", "upstream_url", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "attempt_replay",
                 "description":
                     "Re-dispatch the same recipe as an existing attempt. Inserts a fresh child attempt (parent_id = the original), submits a scratch build to the dispatcher, and returns the new run_id. Does not change the target's state -- the runner's main loop isn't aware of the replayed dispatch's verdict (operator inspects via the dispatcher's own audit surface). Returns a tool error when the dispatcher isn't configured.",
@@ -615,6 +634,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "curation_rule_list" => tool_curation_rule_list(journal, &args),
         "curation_rule_inspect" => tool_curation_rule_inspect(journal, &args),
         "curation_rule_retire" => tool_curation_rule_retire(ctx, &args),
+        "seed_attach_upstream" => tool_seed_attach_upstream(ctx, &args),
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         other => {
@@ -1548,6 +1568,111 @@ fn tool_curation_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     }))
 }
 
+/// Resolve an UpstreamUrlMissing block by attaching a recipe to
+/// the target: fetch + verify the source via pkg-fetch, write a
+/// stub recipe, point `targets.recipe_path` at it, and resolve
+/// the open block (which the journal's resolve_block transitions
+/// the target back to Building).
+fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let target_id_str = arg_string(args, "target_id")?;
+    let upstream_url = arg_string(args, "upstream_url")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let sha256 = opt_arg_string(args, "sha256");
+    let verify_str = opt_arg_string(args, "verify").unwrap_or_else(|| "auto".into());
+    let version = opt_arg_string(args, "version");
+    let description = opt_arg_string(args, "description").unwrap_or_default();
+
+    let verify = match verify_str.as_str() {
+        "auto" => crate::recipe_gen::VerifyMode::Auto,
+        "none" => crate::recipe_gen::VerifyMode::None,
+        other => {
+            return Err(format!(
+                "verify must be 'auto' or 'none'; got {other:?}"
+            ));
+        }
+    };
+
+    let target_id = crate::id::TargetId::from(target_id_str.as_str());
+    let target = ctx
+        .journal
+        .get_target(&target_id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("target {target_id_str:?} not found"))?;
+
+    if matches!(
+        target.state,
+        TargetState::Promoted | TargetState::Abandoned
+    ) {
+        return Err(format!(
+            "target is in terminal state {:?}; refusing to attach",
+            target.state.as_str()
+        ));
+    }
+    if let Some(p) = target.recipe_path.as_deref() {
+        return Err(format!(
+            "target already has a recipe_path ({p}); refusing to overwrite. Withdraw or abandon first if you want to replace it."
+        ));
+    }
+
+    let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
+        "designer-mcp was not configured with a data dir; cannot attach recipe".to_string()
+    })?;
+
+    let outcome = crate::recipe_gen::fetch_and_write_stub(
+        dirs,
+        &crate::recipe_gen::FetchSpec {
+            name: &target.name,
+            url: &upstream_url,
+            sha256: sha256.as_deref(),
+            verify,
+            version: version.as_deref(),
+            description: &description,
+        },
+    )
+    .map_err(|e| format!("fetch+write: {e}"))?;
+
+    let recipe_path_str = outcome.candidate_dir.display().to_string();
+    let now = crate::journal::now_rfc3339_public();
+    ctx.journal
+        .conn()
+        .execute(
+            "UPDATE targets SET recipe_path = ?1, upstream = ?2, updated_at = ?3 WHERE id = ?4",
+            rusqlite::params![&recipe_path_str, &upstream_url, &now, &target_id],
+        )
+        .map_err(|e| format!("update target: {e}"))?;
+
+    // Resolve any open block on this target -- typically the
+    // UpstreamUrlMissing one opened by surface_missing_recipe_path.
+    // resolve_block returns the target to Building.
+    let mut resolved_block_id: Option<crate::id::BlockId> = None;
+    if let Some(bid) = target.blocked_on.as_ref() {
+        if let Ok(Some(block)) = ctx.journal.get_block(bid) {
+            if matches!(block.state, crate::model::BlockState::Open) {
+                ctx.journal
+                    .resolve_block(
+                        bid,
+                        &decided_by,
+                        "upstream URL attached via seed_attach_upstream",
+                    )
+                    .map_err(|e| format!("resolve_block: {e}"))?;
+                resolved_block_id = Some(bid.clone());
+            }
+        }
+    }
+
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "target_id": target_id,
+        "target_name": target.name,
+        "recipe_path": recipe_path_str,
+        "upstream_url": upstream_url,
+        "sha256": outcome.sha256,
+        "size": outcome.size,
+        "resolved_block_id": resolved_block_id,
+        "designer_woken": woken,
+    }))
+}
+
 fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let id = crate::id::AttemptId::from(id_str.as_str());
@@ -2059,6 +2184,7 @@ mod tests {
                 "curation_rule_list",
                 "curation_rule_inspect",
                 "curation_rule_retire",
+                "seed_attach_upstream",
                 "attempt_replay",
                 "journal_query",
             ]
@@ -3354,6 +3480,190 @@ host_only = []
         let body = payload(&v_force);
         assert_eq!(body["state"], "accepted");
         assert_eq!(body["decision_note"], "exception");
+    }
+
+    // ---- seed_attach_upstream ----
+
+    /// Plant a synthetic tarball under a tempdir and return a
+    /// `file://` URL pointing at it; lets seed_attach_upstream
+    /// drive pkg-fetch without needing network.
+    fn synthetic_tarball(tmp: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
+        let path = tmp.join(format!("{name}.tar.gz"));
+        // Real bytes don't matter for verify=none; pkg-fetch only
+        // sha256s them and reports the size.
+        std::fs::write(&path, b"synthetic tarball bytes for testing").unwrap();
+        let url = format!("file://{}", path.display());
+        (url, path)
+    }
+
+    fn ctx_with_data_dirs<'a>(j: &'a Journal, dirs: crate::layout::DataDirs) -> Context<'a> {
+        // Test-only helper: thread DataDirs into a read-only ctx.
+        // `with_data_dirs_inline` is defined in the same test
+        // module's suggestion_accept fixtures; we reuse it here.
+        Context::read_only(j).with_data_dirs_inline(dirs)
+    }
+
+    fn seed_target_blocked_on_upstream(
+        j: &Journal,
+        name: &str,
+    ) -> (crate::id::TargetId, crate::id::BlockId) {
+        let c = j.insert_closure(&crate::rows::NewClosure {
+            name: "stage1".into(),
+            spec_path: "/tmp/stage1.toml".into(),
+        }).unwrap();
+        let t = j.insert_target(&crate::rows::NewTarget {
+            closure_id: c,
+            name: name.into(),
+            upstream: "(auto-seeded; no upstream URL yet)".into(),
+            topo_rank: 0,
+            recipe_path: None,
+        }).unwrap();
+        let b = j.open_block(&crate::rows::NewBlock {
+            target_id: Some(t.clone()),
+            closure_id: None,
+            kind: BlockKind::UpstreamUrlMissing,
+            summary: format!("seed {name} has no recipe_path"),
+            detail: format!("Resolve via seed_attach_upstream with target_id={}", t.as_str()),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        }).unwrap();
+        (t, b)
+    }
+
+    #[test]
+    fn seed_attach_upstream_happy_path_sets_recipe_resolves_block() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (tarball_url, _) = synthetic_tarball(tmp.path(), "tar-1.35");
+        let (target_id, block_id) = seed_target_blocked_on_upstream(&j, "tar");
+
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": tarball_url,
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        let body = payload(&v);
+
+        // The tool reports the fetched bytes' hash + size and the
+        // resolved block id.
+        assert!(body["sha256"].as_str().unwrap().len() == 64);
+        assert!(body["size"].as_u64().unwrap() > 0);
+        assert_eq!(body["resolved_block_id"], serde_json::to_value(&block_id).unwrap());
+
+        // Target row is now recipe-attached + back to Building.
+        let target = j.get_target(&target_id).unwrap().unwrap();
+        let recipe_path = target.recipe_path.as_deref().expect("recipe_path set");
+        assert!(std::path::Path::new(recipe_path).exists());
+        assert_eq!(target.upstream, tarball_url);
+        assert_eq!(target.state, TargetState::Building);
+
+        // Block was resolved.
+        let block = j.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.state, crate::model::BlockState::Resolved);
+        assert_eq!(block.resolved_by.as_deref(), Some("auke"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_refuses_when_target_already_has_recipe_path() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (tarball_url, _) = synthetic_tarball(tmp.path(), "tar-1.35");
+        let c = j.insert_closure(&crate::rows::NewClosure {
+            name: "stage1".into(),
+            spec_path: "x".into(),
+        }).unwrap();
+        let t = j.insert_target(&crate::rows::NewTarget {
+            closure_id: c,
+            name: "tar".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some("/abs/tar".into()),
+        }).unwrap();
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": tarball_url,
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("already has a recipe_path"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_refuses_when_target_terminal() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (tarball_url, _) = synthetic_tarball(tmp.path(), "tar-1.35");
+        let (t, _) = seed_target_blocked_on_upstream(&j, "tar");
+        // Force terminal state.
+        j.abandon_target(&t, "auke", "no longer needed").unwrap();
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": tarball_url,
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("terminal state"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_refuses_when_no_data_dir() {
+        let j = fresh();
+        let (t, _) = seed_target_blocked_on_upstream(&j, "tar");
+        let v = call(&j, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("data dir"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_rejects_invalid_verify_mode() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (t, _) = seed_target_blocked_on_upstream(&j, "tar");
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "verify":       "yolo",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("verify"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_unknown_target_is_tool_error() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    "01NOPE00000000000000000000",
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("not found"));
     }
 
     // ---- knowledge_rules ----

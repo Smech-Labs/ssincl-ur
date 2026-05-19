@@ -14,6 +14,10 @@
 // can scope a narrow `#![allow(unsafe_code)]` around its libc::
 // signal/kill calls. Every other module remains unsafe-free.
 #![deny(unsafe_code)]
+// mcp.rs's tools/list literal is a single serde_json::json!{}
+// over the full tool surface; with seed_attach_upstream added
+// it crosses serde_json's default 128-frame expansion budget.
+#![recursion_limit = "256"]
 
 pub mod closure;
 pub mod config;
@@ -38,7 +42,10 @@ pub use config::{Config, ExploreBudget, TokenSource};
 pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use flow::{AcceptOutcome, apply_accept};
-pub use recipe_gen::{StubRecipe, parse_name_version_from_url, write_stub};
+pub use recipe_gen::{
+    FetchAndWriteOutcome, FetchSpec, StubRecipe, VerifyMode, fetch_and_write_stub,
+    parse_name_version_from_url, write_stub,
+};
 pub use review::run_review;
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;

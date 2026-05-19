@@ -775,16 +775,18 @@ impl Runner {
         let block_id = self.journal.open_block(&NewBlock {
             target_id: Some(target.id.clone()),
             closure_id: None,
-            kind: BlockKind::DepInferenceUncertain,
+            kind: BlockKind::UpstreamUrlMissing,
             summary: format!(
-                "seed {:?} has no recipe_path and designer cannot generate recipes yet",
+                "seed {:?} has no recipe_path; needs an upstream URL",
                 target.name
             ),
             detail: format!(
-                "Add `recipe_path = \"/abs/path/to/recipe/dir\"` to this seed in the closure \
-                 spec, or wait for the designer recipe generator to land. Upstream URL on file: \
-                 {}",
-                target.upstream
+                "Designer doesn't know where to fetch the source for {:?}. Resolve via the \
+                 `seed_attach_upstream` MCP tool with target_id={} and the canonical upstream URL \
+                 (sha256 recommended). Upstream URL on file (may be a placeholder): {}",
+                target.name,
+                target.id.as_str(),
+                target.upstream,
             ),
             attempts_ladder: "[]".into(),
             waiting_for_target_id: None,
@@ -1208,7 +1210,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
     }
 
     #[test]
-    fn seed_without_recipe_path_opens_dep_inference_block() {
+    fn seed_without_recipe_path_opens_upstream_url_missing_block() {
         let tmp = tempdir().unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITHOUT_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
@@ -1220,7 +1222,11 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
         match step {
             Step::NeedRecipePath { target_id, block_id } => {
                 let block = runner.journal.get_block(&block_id).unwrap().unwrap();
-                assert_eq!(block.kind, BlockKind::DepInferenceUncertain);
+                assert_eq!(block.kind, BlockKind::UpstreamUrlMissing);
+                assert!(block.detail.contains("seed_attach_upstream"),
+                    "block detail should point at the resolution tool: {}", block.detail);
+                assert!(block.detail.contains(target_id.as_str()),
+                    "block detail should embed the target id for easy operator copy-paste");
                 let target = runner.journal.get_target(&target_id).unwrap().unwrap();
                 assert_eq!(target.state, TargetState::Blocked);
                 let attempts = runner.journal.list_attempts_for_target(&target_id).unwrap();

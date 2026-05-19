@@ -111,6 +111,12 @@ string_enum!(
         WaitingOnTarget      = "waiting_on_target",
         /// Detected cycle in the wait-graph; operator must break it.
         DepCycle             = "dep_cycle",
+        /// Target row exists but has `recipe_path = NULL` -- designer
+        /// knows the package name but not where to fetch the source.
+        /// Resolved via the `seed_attach_upstream` MCP tool, which
+        /// fetches + verifies + writes a stub recipe and points the
+        /// target at it.
+        UpstreamUrlMissing   = "upstream_url_missing",
     }
 );
 
