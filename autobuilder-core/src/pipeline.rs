@@ -608,13 +608,77 @@ fn execute_build_plans(
             path: staging.clone(),
             source,
         })?;
-        let output = pkg_build::run(plan, &staging).map_err(|e| Error::BuildFailed {
-            probe: probe.clone(),
-            message: e.to_string(),
+        let output = pkg_build::run(plan, &staging).map_err(|e| {
+            // pkg_build::Error::PhaseFailed carries the failed
+            // phase's captured stdout/stderr as `Vec<u8>`, but
+            // `to_string()` drops it. Without this dump, the
+            // dispatcher's worker log shows three useless
+            // orchestrator lines and operators have to ssh in
+            // and tail data/state/work/<job>/build-N/*.log by
+            // hand. Surface the last LOG_TAIL_BYTES of the
+            // phase log on stderr -- the dispatcher worker's
+            // log stream catches that and dispatch-web's
+            // `/api/v1/jobs/<id>/log` SSE then carries the
+            // failure context end-to-end. A per-phase artifact
+            // endpoint is the proper long-term fix; this is
+            // the cheap unblock.
+            if let pkg_build::Error::PhaseFailed { phase, status, log } = &e {
+                emit_phase_failure_tail(&probe, phase, status, log);
+            }
+            Error::BuildFailed {
+                probe: probe.clone(),
+                message: e.to_string(),
+            }
         })?;
         outputs.push((probe, output));
     }
     Ok(outputs)
+}
+
+/// Maximum bytes of phase-log tail to dump on a failed phase.
+/// Picked to comfortably hold the last ~200 lines of autoconf
+/// chatter (autoconf lines run ~80-200 bytes each); larger phase
+/// logs get truncated from the front.
+const LOG_TAIL_BYTES: usize = 32 * 1024;
+
+/// Write the failing phase's captured stdout/stderr to this
+/// process's stderr so the dispatcher worker's log stream catches
+/// it. Truncates from the front when the log exceeds
+/// [`LOG_TAIL_BYTES`] and adds a clearly-marked banner so the
+/// dump is greppable in dispatch-web's job log view.
+fn emit_phase_failure_tail(
+    probe: &str,
+    phase: &str,
+    status: &impl std::fmt::Debug,
+    log: &[u8],
+) {
+    let (tail, truncated) = if log.len() > LOG_TAIL_BYTES {
+        (&log[log.len() - LOG_TAIL_BYTES..], true)
+    } else {
+        (log, false)
+    };
+    eprintln!(
+        "---- autobuilder-core: probe {probe:?} phase {phase:?} FAILED ({status:?}) ----"
+    );
+    if truncated {
+        eprintln!(
+            "(log truncated; showing last {} bytes of {} total)",
+            tail.len(),
+            log.len()
+        );
+    }
+    // Write as bytes to preserve whatever encoding the build
+    // tools produced. stderr line-buffering on most platforms
+    // makes this safe even for huge dumps.
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(tail);
+    if !tail.ends_with(b"\n") {
+        let _ = stderr.write_all(b"\n");
+    }
+    let _ = stderr.write_all(
+        format!("---- end {probe:?} phase {phase:?} log ----\n").as_bytes(),
+    );
 }
 
 /// Fail if two applying probes claim ownership of the same
