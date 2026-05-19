@@ -757,7 +757,15 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = designer::run_review(&journal, Some(dirs)) {
+    // Optional: read config to discover canonical_recipes_root.
+    // Failing to read config is not fatal -- TUI still works,
+    // approve just stays at decide_proposal(Approved) without
+    // promotion.
+    let canonical_recipes_root = Config::read(&dirs.config_path)
+        .ok()
+        .and_then(|c| c.canonical_recipes_root)
+        .map(std::path::PathBuf::from);
+    if let Err(e) = designer::run_review(&journal, Some(dirs), canonical_recipes_root) {
         eprintln!("designer review: {e}");
         return ExitCode::FAILURE;
     }

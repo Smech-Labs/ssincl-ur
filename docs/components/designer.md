@@ -673,6 +673,20 @@ v        open the full recipe view (recipe.toml + sources.toml +
 q        quit
 ```
 
+On a proposal row, `a` (approve) drives the full promotion
+ceremony when `config.canonical_recipes_root` is configured:
+the winning candidate directory is copied to
+`<root>/recipes/<target.name>/` (replacing any existing
+directory wholesale), a `[[recipe]] path = "recipes/<name>"`
+entry is appended to `<root>/registry.toml` if not already
+listed, the proposal is marked `approved`, and the target
+advances to `promoted` in the same flow. No `git` calls -- the
+canonical tree may or may not be a git working tree, and
+staging / committing remains the operator's job. With the
+config unset the TUI falls back to a bare
+`decide_proposal(Approved)` write (target stays at `proposed`).
+See [`src/promote.rs`](../../designer/src/promote.rs).
+
 Stack: `ratatui` over `crossterm`. No background threads, no
 async runtime; the TUI is synchronous over a single sqlite
 connection. Decisions persist on keypress, so quitting abruptly

@@ -1087,6 +1087,7 @@ mod tests {
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -1132,6 +1133,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "x".into(),
                 scratch_stage_repo_root: None,
+                canonical_recipes_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -1300,6 +1302,7 @@ recipe_path = "/abs/b"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -1342,6 +1345,7 @@ recipe_path = "/abs/b"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -2131,6 +2135,7 @@ recipe_path = "{}"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -2186,6 +2191,7 @@ recipe_path = "{}"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -2216,6 +2222,7 @@ recipe_path = "{}"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -2252,6 +2259,7 @@ recipe_path = "{}"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -2287,6 +2295,7 @@ recipe_path = "{}"
             config: Config {
                 dispatcher_socket: socket.to_string_lossy().into(),
                 scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,

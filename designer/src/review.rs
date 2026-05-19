@@ -25,6 +25,7 @@
 //! input.
 
 use std::io;
+use std::path::PathBuf;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::execute;
@@ -43,6 +44,7 @@ use crate::flow::{AcceptOutcome, apply_accept};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::model::{CurationMatchType, CurationRuleKind, ProposalState, SuggestionState};
+use crate::promote::{PromoteOutcome, promote_proposal};
 use crate::rows::{Attempt, NewCurationRule, Proposal, SeedSuggestion, Target};
 use crate::wake;
 
@@ -58,13 +60,17 @@ pub const DECIDED_BY: &str = "tui";
 /// + wait-block) via [`crate::flow::apply_accept`]. Pass `None`
 /// in unit tests; production callers (the `designer review`
 /// subcommand) always pass `Some`.
-pub fn run_review(journal: &Journal, dirs: Option<DataDirs>) -> Result<(), Error> {
+pub fn run_review(
+    journal: &Journal,
+    dirs: Option<DataDirs>,
+    canonical_recipes_root: Option<PathBuf>,
+) -> Result<(), Error> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = event_loop(&mut terminal, journal, dirs);
+    let result = event_loop(&mut terminal, journal, dirs, canonical_recipes_root);
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = terminal.show_cursor();
@@ -75,8 +81,9 @@ fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     journal: &Journal,
     dirs: Option<DataDirs>,
+    canonical_recipes_root: Option<PathBuf>,
 ) -> Result<(), Error> {
-    let mut state = AppState::load(journal, dirs)?;
+    let mut state = AppState::load_with(journal, dirs, canonical_recipes_root)?;
     loop {
         terminal.draw(|f| render(f, &state))?;
         let evt = event::read()?;
@@ -196,10 +203,22 @@ pub struct AppState {
     /// `Some` in production (the `designer review` binary path);
     /// `None` in unit tests that don't need the full flow.
     dirs: Option<DataDirs>,
+    /// Canonical registry root for promote-on-approve. `None`
+    /// drops back to the legacy `decide_proposal(Approved)`
+    /// behavior (no filesystem copy, target stays at `proposed`).
+    canonical_recipes_root: Option<PathBuf>,
 }
 
 impl AppState {
     pub fn load(journal: &Journal, dirs: Option<DataDirs>) -> Result<Self, Error> {
+        Self::load_with(journal, dirs, None)
+    }
+
+    pub fn load_with(
+        journal: &Journal,
+        dirs: Option<DataDirs>,
+        canonical_recipes_root: Option<PathBuf>,
+    ) -> Result<Self, Error> {
         let items = load_items(journal)?;
         Ok(Self {
             items,
@@ -208,6 +227,7 @@ impl AppState {
             flash: None,
             view: View::List,
             dirs,
+            canonical_recipes_root,
         })
     }
 
@@ -550,21 +570,14 @@ pub fn apply_action(
                             .as_ref()
                             .map(|t| t.name.clone())
                             .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
-                        let r = journal.decide_proposal(
+                        state.flash = Some(approve_proposal(
+                            journal,
+                            state.canonical_recipes_root.as_deref(),
+                            state.dirs.as_ref(),
                             &pv.proposal.id,
-                            ProposalState::Approved,
-                            DECIDED_BY,
+                            &label,
                             note_opt,
-                        );
-                        state.flash = Some(match r {
-                            Ok(_) => {
-                                if let Some(d) = state.dirs.as_ref() {
-                                    let _ = wake::wake_designer(&d.pid_path);
-                                }
-                                format!("approved proposal for {label}")
-                            }
-                            Err(e) => format!("approve failed: {e}"),
-                        });
+                        ));
                         state.refresh(journal)?;
                     }
                     None => {}
@@ -676,6 +689,57 @@ pub fn apply_action(
         },
     }
     Ok(())
+}
+
+/// Decide on a pending proposal. With `canonical_recipes_root`
+/// configured, runs the full promotion ceremony (filesystem copy
+/// + registry append + journal decide + target advance to
+/// promoted). Without one, falls back to the legacy bare
+/// `decide_proposal(Approved)` write so the TUI keeps working
+/// against deployments that haven't configured a canonical tree.
+fn approve_proposal(
+    journal: &Journal,
+    canonical_root: Option<&std::path::Path>,
+    dirs: Option<&DataDirs>,
+    proposal_id: &crate::id::ProposalId,
+    label: &str,
+    note: Option<&str>,
+) -> String {
+    let wake = || {
+        if let Some(d) = dirs {
+            let _ = wake::wake_designer(&d.pid_path);
+        }
+    };
+    match canonical_root {
+        Some(root) => match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
+            Ok(outcome) => {
+                wake();
+                flash_for_promote(label, &outcome)
+            }
+            Err(e) => format!("promote failed: {e}"),
+        },
+        None => match journal.decide_proposal(
+            proposal_id,
+            ProposalState::Approved,
+            DECIDED_BY,
+            note,
+        ) {
+            Ok(_) => {
+                wake();
+                format!("approved proposal for {label} (no canonical_recipes_root configured)")
+            }
+            Err(e) => format!("approve failed: {e}"),
+        },
+    }
+}
+
+fn flash_for_promote(label: &str, outcome: &PromoteOutcome) -> String {
+    let mut bits = vec![format!("approved + promoted {label}")];
+    bits.push(format!("{} files -> {}", outcome.files_copied, outcome.dest_dir.display()));
+    if outcome.registry_updated {
+        bits.push("registry.toml updated".into());
+    }
+    bits.join("; ")
 }
 
 /// Build a one-line operator-facing summary of an accept outcome.
@@ -1587,6 +1651,90 @@ mod tests {
     }
 
     #[test]
+    fn confirm_accept_on_proposal_with_canonical_root_promotes_to_filesystem() {
+        // With canonical_recipes_root configured, TUI approve runs
+        // the full promotion ceremony: copy candidate -> canonical,
+        // update registry, mark proposal Approved, target Promoted.
+        let j = open();
+        let tmp = tempfile::tempdir().unwrap();
+        // Build a candidate the proposal can point at.
+        let candidate = tmp.path().join("candidates/hello/01ZZZ");
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::write(
+            candidate.join("recipe.toml"),
+            "[recipe]\nname = \"hello\"\nversion = \"1.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+        std::fs::write(candidate.join("sources.toml"), "sources = []\n").unwrap();
+
+        // Canonical tree the operator promotes into.
+        let canon = tmp.path().join("recipes/dev");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(canon.join("registry.toml"), "[registry]\nname = \"dev\"\n").unwrap();
+
+        // Seed a closure/target/attempt/proposal -- mirrors what
+        // designer's runner builds during a successful build.
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let c = j
+            .insert_closure(&NewClosure {
+                name: "stage1".into(),
+                spec_path: "/tmp/s.toml".into(),
+            })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: "hello".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(candidate.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: candidate.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None)
+            .unwrap();
+        let pid = j
+            .propose_promotion(&NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: "ok".into(),
+            })
+            .unwrap();
+
+        let mut state = AppState::load_with(&j, None, Some(canon.clone())).unwrap();
+        apply_action(&mut state, Action::BeginAccept, &j).unwrap();
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+
+        // Journal: proposal approved, target promoted.
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Approved
+        );
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            crate::model::TargetState::Promoted
+        );
+        // Filesystem: canonical tree now has the recipe.
+        assert!(canon.join("recipes/hello/recipe.toml").is_file());
+        let reg = std::fs::read_to_string(canon.join("registry.toml")).unwrap();
+        assert!(reg.contains("path = \"recipes/hello\""));
+        // Flash mentions the side effects.
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.contains("approved + promoted hello"), "{flash}");
+        assert!(flash.contains("files ->"), "{flash}");
+        assert!(flash.contains("registry.toml updated"), "{flash}");
+    }
+
+    #[test]
     fn confirm_accept_on_proposal_approves_and_wakes_off() {
         // No DataDirs -> no wake attempt, but the journal flip
         // must still happen. Approve does not mutate the target.
@@ -1768,6 +1916,7 @@ mod tests {
                 scroll: 0,
             },
             dirs: None,
+            canonical_recipes_root: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitRecipeView);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitRecipeView);
@@ -1797,6 +1946,7 @@ mod tests {
                 scroll: 0,
             },
             dirs: None,
+            canonical_recipes_root: None,
         };
         // Sqlite-less journal -- apply_action only touches state.
         let j = open();
@@ -1886,6 +2036,7 @@ mod tests {
                 scroll: 0,
             },
             dirs: None,
+            canonical_recipes_root: None,
         };
         let f = footer_text(&state);
         assert!(f.contains("scroll"));

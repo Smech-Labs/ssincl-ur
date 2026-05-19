@@ -51,6 +51,19 @@ pub struct Config {
     /// trigger.
     #[serde(default)]
     pub rule_retirement: RuleRetirement,
+
+    /// Root of the canonical recipe registry the TUI's approve
+    /// flow promotes winning candidates into. Must contain a
+    /// `registry.toml` and a `recipes/` subdirectory; the
+    /// promotion helper writes a recipe directory at
+    /// `<root>/recipes/<target.name>` and appends a registry
+    /// entry if it isn't already listed. Relative paths resolve
+    /// against the caller's cwd, matching the other paths above.
+    /// When unset, the TUI falls back to the bare
+    /// `decide_proposal(Approved)` write -- target stays at
+    /// `proposed`, nothing is copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_recipes_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -158,6 +171,7 @@ impl Config {
             dispatcher_socket: "data/state/api.sock".to_string(),
             scratch_stage_repo: "stage-dev".to_string(),
             scratch_stage_repo_root: None,
+            canonical_recipes_root: None,
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },
@@ -237,6 +251,17 @@ scratch_stage_repo = "stage-dev"
 # suggestion emission. Typical value: same dispatcher tree,
 # e.g. /home/auke/git/urlinux/data/repo/stage-dev
 # scratch_stage_repo_root = "data/repo/stage-dev"
+
+# Root of the canonical recipe registry the TUI's approve flow
+# promotes winning candidates into. The directory must contain a
+# `registry.toml` and a `recipes/` subdirectory; promotion writes
+# `<root>/recipes/<target.name>/` and appends a `[[recipe]]` entry
+# to `<root>/registry.toml` if missing. Leave commented out to
+# disable promote-on-approve -- `designer review` falls back to a
+# bare `decide_proposal(Approved)` and the target stays at
+# `proposed`. No `git` calls; staging / committing the canonical
+# tree remains the operator's job.
+# canonical_recipes_root = "data/recipes/dev"
 
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer
