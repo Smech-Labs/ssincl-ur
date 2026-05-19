@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::output::{BuildOutput, EnvHash};
 use crate::plan::{BuildPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
-use crate::uid::current_user_to_root;
+use crate::uid::{current_user_identity, current_user_to_root};
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -90,11 +90,29 @@ fn phase_spec(
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
         syscall_allow: SyscallProfile::Build,
         net: effective_net_for_phase(phase, plan_net),
-        uid_map: current_user_to_root(),
+        uid_map: uid_map_for_phase(phase),
         working_dir: source_tree.to_path_buf(),
         env,
         timeout: PHASE_TIMEOUT,
         sysroot: None,
+    }
+}
+
+/// Per-phase user-namespace identity policy.
+///
+/// `Install` runs as namespace-root because DESTDIR-style installs
+/// frequently set setuid bits and non-default ownership (e.g.
+/// `install -o root -g root -m 4755 ...`), which only succeed when
+/// the caller is uid 0. Every other phase runs as the operator's
+/// real uid (identity-mapped into the namespace), so build tools
+/// that refuse to run as root (npm, yarn) and autotools macros
+/// that switch behavior under uid 0 both see a normal user.
+pub(crate) fn uid_map_for_phase(phase: &Phase) -> pkg_sandbox::UidMap {
+    match phase {
+        Phase::Install(_) => current_user_to_root(),
+        Phase::Configure(_) | Phase::Build(_) | Phase::Check(_) | Phase::Lua(_) => {
+            current_user_identity()
+        }
     }
 }
 
@@ -417,5 +435,54 @@ mod tests {
     #[test]
     fn lua_instruction_cap_is_one_hundred_million() {
         assert_eq!(LUA_INSTRUCTION_CAP, 100_000_000);
+    }
+
+    #[test]
+    fn install_phase_maps_to_namespace_root() {
+        // DESTDIR install needs uid 0 inside for chown / setuid
+        // mode bits to take effect. Inside == 0 -> outside ==
+        // operator's real uid (no real-root escalation).
+        let map = uid_map_for_phase(&Phase::Install(c()));
+        assert_eq!(map.uid_ranges.len(), 1);
+        assert_eq!(map.uid_ranges[0].inside, 0);
+        assert_eq!(map.uid_ranges[0].count, 1);
+    }
+
+    #[test]
+    fn configure_build_check_lua_map_to_non_root() {
+        // Identity-mapped: inside-uid == outside-uid (operator's
+        // real uid). configure / make / check / lua see a normal
+        // user, not uid 0. Tools that refuse uid 0 (npm, yarn)
+        // behave normally; autotools macros don't switch into
+        // root-special-case branches. We don't probe getuid here
+        // (would need a local `#![allow(unsafe_code)]`); the
+        // contract we're locking in is "inside == outside",
+        // which holds regardless of value.
+        for ctor in [
+            Phase::Configure as fn(pkg_sandbox::Command) -> Phase,
+            Phase::Build,
+            Phase::Check,
+        ] {
+            let map = uid_map_for_phase(&ctor(c()));
+            assert_eq!(map.uid_ranges.len(), 1);
+            assert_eq!(
+                map.uid_ranges[0].inside, map.uid_ranges[0].outside,
+                "non-install phase must be identity-mapped (inside == outside)"
+            );
+            assert_ne!(
+                map.uid_ranges[0].inside, 0,
+                "non-install phase must not run as namespace-root (test must be \
+                 run by a non-root user; otherwise identity-mapping IS root)"
+            );
+        }
+        // Lua phase too.
+        let lua_map = uid_map_for_phase(&Phase::Lua(LuaScript {
+            name: "test".into(),
+            source: "-- noop".into(),
+        }));
+        assert_eq!(
+            lua_map.uid_ranges[0].inside, lua_map.uid_ranges[0].outside,
+            "lua phase must be identity-mapped"
+        );
     }
 }
