@@ -37,9 +37,12 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use ulid::Ulid;
 
 use crate::error::Error;
+use crate::flow::{AcceptOutcome, apply_accept};
 use crate::journal::Journal;
+use crate::layout::DataDirs;
 use crate::model::{CurationMatchType, CurationRuleKind, SuggestionState};
 use crate::rows::{NewCurationRule, SeedSuggestion};
+use crate::wake;
 
 /// `decided_by` attribution recorded against every TUI-driven
 /// accept/reject. Stable so journal_query can pivot on it.
@@ -47,21 +50,31 @@ pub const DECIDED_BY: &str = "tui";
 
 /// Top-level entry. Sets up the terminal, runs the event loop,
 /// always restores the terminal afterwards (even on error).
-pub fn run_review(journal: &Journal) -> Result<(), Error> {
+///
+/// `dirs` is plumbed through so accept-class decisions can drive
+/// the full side-effect choreography (recipe mutation + auto-seed
+/// + wait-block) via [`crate::flow::apply_accept`]. Pass `None`
+/// in unit tests; production callers (the `designer review`
+/// subcommand) always pass `Some`.
+pub fn run_review(journal: &Journal, dirs: Option<DataDirs>) -> Result<(), Error> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = event_loop(&mut terminal, journal);
+    let result = event_loop(&mut terminal, journal, dirs);
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = terminal.show_cursor();
     result
 }
 
-fn event_loop<B: Backend>(terminal: &mut Terminal<B>, journal: &Journal) -> Result<(), Error> {
-    let mut state = AppState::load(journal)?;
+fn event_loop<B: Backend>(
+    terminal: &mut Terminal<B>,
+    journal: &Journal,
+    dirs: Option<DataDirs>,
+) -> Result<(), Error> {
+    let mut state = AppState::load(journal, dirs)?;
     loop {
         terminal.draw(|f| render(f, &state))?;
         let evt = event::read()?;
@@ -86,16 +99,20 @@ pub struct AppState {
     selected: usize,
     prompt: Option<Prompt>,
     flash: Option<String>,
+    /// `Some` in production (the `designer review` binary path);
+    /// `None` in unit tests that don't need the full flow.
+    dirs: Option<DataDirs>,
 }
 
 impl AppState {
-    pub fn load(journal: &Journal) -> Result<Self, Error> {
+    pub fn load(journal: &Journal, dirs: Option<DataDirs>) -> Result<Self, Error> {
         let pending = journal.list_suggestions_by_state(SuggestionState::Pending)?;
         Ok(Self {
             pending,
             selected: 0,
             prompt: None,
             flash: None,
+            dirs,
         })
     }
 
@@ -272,9 +289,17 @@ pub fn apply_action(
             Some(Prompt::Accept { note }) => {
                 if let Some(sug) = state.current().cloned() {
                     let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
-                    let r = journal.accept_suggestion(&sug.id, DECIDED_BY, note_opt);
+                    let dirs_ref = state.dirs.as_ref();
+                    let r = apply_accept(journal, dirs_ref, &sug.id, DECIDED_BY, note_opt, false);
                     state.flash = Some(match r {
-                        Ok(_) => format!("accepted {}", sug.name),
+                        Ok(outcome) => {
+                            // Best-effort wake; failure is silent
+                            // because designer's loop polls anyway.
+                            if let Some(d) = state.dirs.as_ref() {
+                                let _ = wake::wake_designer(&d.pid_path);
+                            }
+                            flash_for_accept(&sug.name, &outcome)
+                        }
                         Err(e) => format!("accept failed: {e}"),
                     });
                     state.refresh(journal)?;
@@ -334,6 +359,27 @@ pub fn apply_action(
         },
     }
     Ok(())
+}
+
+/// Build a one-line operator-facing summary of an accept outcome.
+/// Shown in the footer flash slot so operators see the side
+/// effects (recipe mutation, auto-seed, wait-block) at a glance.
+fn flash_for_accept(name: &str, outcome: &AcceptOutcome) -> String {
+    let mut bits: Vec<String> = vec![format!("accepted {}", name)];
+    if outcome.target_mutated_id.is_some() {
+        bits.push("recipe mutated".into());
+    } else if let Some(reason) = outcome.mutation_skipped_reason {
+        bits.push(format!("no recipe mutation ({reason})"));
+    }
+    if outcome.seeded_target_id.is_some() {
+        bits.push("seeded new target".into());
+    } else if let Some(reason) = outcome.seed_skipped_reason {
+        bits.push(format!("no seed ({reason})"));
+    }
+    if outcome.waiting_block_id.is_some() {
+        bits.push("wait-block opened".into());
+    }
+    bits.join("; ")
 }
 
 /// Build a unique-per-session deny-rule slug from a match_type +
@@ -551,7 +597,7 @@ mod tests {
     #[test]
     fn dispatch_q_quits_when_no_prompt() {
         let j = open();
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::Quit);
     }
 
@@ -560,7 +606,7 @@ mod tests {
         let j = open();
         add_pending(&j, "a");
         add_pending(&j, "b");
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('j'))), Action::MoveDown);
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('k'))), Action::MoveUp);
     }
@@ -568,7 +614,7 @@ mod tests {
     #[test]
     fn dispatch_arrow_keys_alias_j_k() {
         let j = open();
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         assert_eq!(dispatch_key(&state, key(KeyCode::Up)),   Action::MoveUp);
         assert_eq!(dispatch_key(&state, key(KeyCode::Down)), Action::MoveDown);
     }
@@ -576,7 +622,7 @@ mod tests {
     #[test]
     fn dispatch_a_r_d_inert_when_empty_list() {
         let j = open();
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         for k in ['a', 'r', 'd'] {
             assert_eq!(dispatch_key(&state, key(KeyCode::Char(k))), Action::None,
                 "key {k:?} should be inert with no current suggestion");
@@ -587,7 +633,7 @@ mod tests {
     fn dispatch_a_r_d_begin_prompts_when_current_present() {
         let j = open();
         add_pending(&j, "qtbase");
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('a'))), Action::BeginAccept);
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('r'))), Action::BeginReject);
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('d'))), Action::BeginDeny);
@@ -597,7 +643,7 @@ mod tests {
     fn dispatch_in_accept_prompt_routes_chars_to_append() {
         let j = open();
         add_pending(&j, "qtbase");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         state.prompt = Some(Prompt::Accept { note: String::new() });
         assert_eq!(
             dispatch_key(&state, key(KeyCode::Char('y'))),
@@ -613,7 +659,7 @@ mod tests {
     fn dispatch_deny_match_type_prompt_only_takes_e_p_s() {
         let j = open();
         add_pending(&j, "qtbase");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         state.prompt = Some(Prompt::DenyMatchType);
         assert_eq!(
             dispatch_key(&state, key(KeyCode::Char('e'))),
@@ -638,7 +684,7 @@ mod tests {
     fn confirm_accept_promotes_suggestion_and_refreshes() {
         let j = open();
         let id = add_pending(&j, "readline");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         // Begin accept, append a note, confirm.
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
         for c in "looks ok".chars() {
@@ -660,7 +706,7 @@ mod tests {
     fn confirm_accept_without_note_uses_none() {
         let j = open();
         let id = add_pending(&j, "readline");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
         apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
         let got = j.get_suggestion(&id).unwrap().unwrap();
@@ -674,7 +720,7 @@ mod tests {
         // prompt (dispatch_key returns None); apply_action on a
         // None action does nothing.
         let j = open();
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::None, &j).unwrap();
         assert!(state.prompt.is_none());
     }
@@ -683,7 +729,7 @@ mod tests {
     fn confirm_deny_rule_commits_after_match_type_pattern_reason() {
         let j = open();
         let _ = add_pending(&j, "qtbase");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
 
         apply_action(&mut state, Action::BeginDeny, &j).unwrap();
         assert_eq!(state.prompt, Some(Prompt::DenyMatchType));
@@ -721,7 +767,7 @@ mod tests {
     fn deny_rule_empty_pattern_cancels_gracefully() {
         let j = open();
         let _ = add_pending(&j, "qtbase");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::BeginDeny, &j).unwrap();
         apply_action(&mut state, Action::SelectMatchType(CurationMatchType::Exact), &j).unwrap();
         // Backspace through the pre-filled pattern, leaving it empty.
@@ -738,7 +784,7 @@ mod tests {
     fn cancel_prompt_clears_prompt_and_does_not_commit() {
         let j = open();
         let id = add_pending(&j, "qtbase");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
         for c in "wait no".chars() {
             apply_action(&mut state, Action::AppendChar(c), &j).unwrap();
@@ -754,7 +800,7 @@ mod tests {
         let j = open();
         add_pending(&j, "a");
         add_pending(&j, "b");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::MoveUp, &j).unwrap();
         assert_eq!(state.selected, 0);
     }
@@ -764,7 +810,7 @@ mod tests {
         let j = open();
         add_pending(&j, "a");
         add_pending(&j, "b");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::MoveDown, &j).unwrap(); // 0 -> 1
         apply_action(&mut state, Action::MoveDown, &j).unwrap(); // 1 -> 1 (clamped)
         assert_eq!(state.selected, 1);
@@ -775,7 +821,7 @@ mod tests {
         let j = open();
         add_pending(&j, "a");
         let id_b = add_pending(&j, "b");
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         apply_action(&mut state, Action::MoveDown, &j).unwrap();
         assert_eq!(state.selected, 1);
         // Reject b out-of-band; refresh should clamp.
@@ -791,7 +837,7 @@ mod tests {
     #[test]
     fn footer_default_lists_keybindings() {
         let j = open();
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         let footer = footer_text(&state);
         assert!(footer.contains("a accept"));
         assert!(footer.contains("r reject"));
@@ -802,7 +848,7 @@ mod tests {
     #[test]
     fn footer_under_prompt_shows_prompt_text() {
         let j = open();
-        let mut state = AppState::load(&j).unwrap();
+        let mut state = AppState::load(&j, None).unwrap();
         state.prompt = Some(Prompt::DenyMatchType);
         let f = footer_text(&state);
         assert!(f.contains("[e]xact"));
@@ -819,10 +865,184 @@ mod tests {
     fn detail_lines_render_all_fields() {
         let j = open();
         let _id = add_pending(&j, "readline");
-        let state = AppState::load(&j).unwrap();
+        let state = AppState::load(&j, None).unwrap();
         let d = detail_lines(state.current());
         assert!(d.contains("name:       readline"));
         assert!(d.contains("source:     closure_expand"));
         assert!(d.contains("confidence: high"));
+    }
+
+    // ---- accept-via-TUI drives the full flow ----
+
+    fn write_minimal_recipe(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"1.0\"\n\n\
+                 [source]\nupstream = \"https://example.com/{name}.tar.gz\"\n\n\
+                 [build_deps]\nneeded = []\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("sources.toml"), "sources = []\n").unwrap();
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(dir.join("patches/series"), "").unwrap();
+        dir
+    }
+
+    #[test]
+    fn accept_via_tui_with_dirs_mutates_recipe_and_opens_wait_block() {
+        // The whole point of the refactor: an accept driven by
+        // the TUI must trigger the same downstream choreography
+        // as an accept driven by the MCP tool. This test asserts
+        // recipe-mutation + auto-seed + wait-block all happen in
+        // a single Action::ConfirmPrompt cycle.
+        use crate::layout::{DataDirs, init_data_dir};
+        use crate::rows::{NewAttempt, NewClosure, NewTarget};
+
+        let j = open();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path());
+        init_data_dir(&dirs).unwrap();
+        let recipe_root = tmp.path().join("src");
+        std::fs::create_dir_all(&recipe_root).unwrap();
+        let m4_dir = write_minimal_recipe(&recipe_root, "m4");
+
+        let c = j.insert_closure(&NewClosure {
+            name: "stage1".into(),
+            spec_path: "/tmp/stage1.toml".into(),
+        }).unwrap();
+        let m4_target = j.insert_target(&NewTarget {
+            closure_id: c.clone(),
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some(m4_dir.to_str().unwrap().into()),
+        }).unwrap();
+        let attempt = j.insert_attempt(&NewAttempt {
+            target_id: m4_target.clone(),
+            parent_id: None,
+            recipe_path: m4_dir.to_str().unwrap().into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: Some("default".into()),
+        }).unwrap();
+        j.attempt_finish(
+            &attempt,
+            crate::model::AttemptVerdict::FailCompile,
+            None,
+            None,
+        ).unwrap();
+
+        // Suggestion with a real source_attempt_id so the parent
+        // resolution path activates.
+        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "readline".into(),
+            detail: "manifest-scan".into(),
+            source_kind: crate::model::SuggestionSource::ClosureExpand,
+            source_attempt_id: Some(attempt),
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+        }).unwrap();
+
+        let mut state = AppState::load(&j, Some(dirs)).unwrap();
+        apply_action(&mut state, Action::BeginAccept, &j).unwrap();
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+
+        // The accept itself is durable.
+        let got = j.get_suggestion(&sid).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Accepted);
+        assert_eq!(got.decided_by.as_deref(), Some(DECIDED_BY));
+
+        // m4's target now points at a freshly-cloned candidate dir
+        // (recipe mutation step).
+        let m4_after = j.get_target(&m4_target).unwrap().unwrap();
+        let new_path = m4_after.recipe_path.as_deref().expect("mutated path");
+        assert_ne!(new_path, m4_dir.to_str().unwrap(),
+            "target.recipe_path should have been re-pointed");
+        let toml_text = std::fs::read_to_string(
+            std::path::Path::new(new_path).join("recipe.toml"),
+        ).unwrap();
+        assert!(toml_text.contains("readline"),
+            "new recipe should list readline in build_deps");
+
+        // readline is now a seeded pending target in the same closure.
+        let readline_targets = j
+            .conn()
+            .prepare("SELECT id FROM targets WHERE closure_id = ?1 AND name = 'readline'")
+            .unwrap()
+            .query_map(rusqlite::params![&c], |row| row.get::<_, crate::id::TargetId>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(readline_targets.len(), 1);
+
+        // m4 ended up Blocked (waiting on readline).
+        assert_eq!(m4_after.state, crate::model::TargetState::Blocked);
+
+        // Flash mentions the side effects.
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.contains("recipe mutated"), "flash was {flash:?}");
+        assert!(flash.contains("seeded new target"), "flash was {flash:?}");
+        assert!(flash.contains("wait-block opened"), "flash was {flash:?}");
+    }
+
+    #[test]
+    fn accept_via_tui_without_dirs_only_flips_state() {
+        // The unit-test path: AppState::load(&j, None) -- the TUI
+        // tests that don't care about side effects continue to
+        // exercise only the accept. flow::apply_accept's
+        // mutation-skipped path produces a graceful flash.
+        let j = open();
+        let id = add_pending(&j, "readline");
+        let mut state = AppState::load(&j, None).unwrap();
+        apply_action(&mut state, Action::BeginAccept, &j).unwrap();
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Accepted);
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.starts_with("accepted readline"), "{flash}");
+        // No data dir, no parent attempt -> nothing else fires.
+        assert!(flash.contains("no recipe mutation"), "{flash}");
+    }
+
+    #[test]
+    fn flash_for_accept_summarises_full_outcome() {
+        // Direct test of the formatter: the helper composes a
+        // semicolon-separated breadcrumb of which side effects
+        // actually ran.
+        let outcome = AcceptOutcome {
+            suggestion: crate::rows::SeedSuggestion {
+                id: crate::id::SuggestionId::from("x"),
+                name: "readline".into(),
+                detail: "".into(),
+                source_kind: crate::model::SuggestionSource::ClosureExpand,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                state: SuggestionState::Accepted,
+                version: None,
+                closure_id: None,
+                created_at: "".into(),
+                decided_at: None,
+                decided_by: None,
+                decision_note: None,
+            },
+            target_mutated_id: Some(crate::id::TargetId::from("t")),
+            new_recipe_path: Some("/p".into()),
+            new_target_state: Some(crate::model::TargetState::Blocked),
+            mutation_skipped_reason: None,
+            seeded_target_id: Some(crate::id::TargetId::from("y")),
+            seed_skipped_reason: None,
+            waiting_block_id: Some(crate::id::BlockId::from("b")),
+            wait_skipped_reason: None,
+        };
+        let s = flash_for_accept("readline", &outcome);
+        assert!(s.contains("accepted readline"));
+        assert!(s.contains("recipe mutated"));
+        assert!(s.contains("seeded new target"));
+        assert!(s.contains("wait-block opened"));
     }
 }

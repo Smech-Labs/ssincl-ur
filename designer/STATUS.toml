@@ -4,53 +4,62 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
-2026-05-19: `designer review` TUI -- step 3 of 3 in the
-curation slice (steps 1 + 2 in 7d32ab0 and 2246215).
+2026-05-19: accept-flow extracted into a shared library helper
+so designer-mcp and `designer review` (TUI) drive identical
+downstream side effects. Follow-up to the curation slice (steps
+1-3 in 7d32ab0 / 2246215 / 6d8501b).
 
-The slice is complete: operators now have a curation policy
-mechanism (durable deny-rules with auto-rejection at insert
-time + retroactive application) plus a low-friction TUI to
-drive accept/reject/derive-rule decisions over the
-seed_suggestions pending queue.
+The gap this fixes: the initial TUI accept arm called
+journal.accept_suggestion directly, which only flipped state.
+The recipe-mutation + auto-seed + wait-block choreography that
+the MCP tool's body did was unreachable from the TUI, so an
+operator accepting via `designer review` saw no downstream
+work happen.
 
-What landed this step:
-  - designer/src/review.rs: ratatui + crossterm-based TUI.
-    Single-screen layout (header + pending list + detail pane
-    + footer). Synchronous event loop over one sqlite
-    connection. Decisions persist on Enter.
-  - Keybindings: j/k navigate, a accept, r reject, d derive a
-    deny-rule from the current row, q quit, Esc cancels a
-    prompt. accept/reject prompt for an optional note; deny
-    walks operator through match_type (e/p/s) -> pattern ->
-    reason, with the pattern pre-filled from the current
-    suggestion name.
-  - Pure state-machine: dispatch_key + apply_action are
-    separated from rendering so the keymap + the side-effects
-    are unit-testable. 24 review-module tests; render
-    intentionally untested (ratatui output isn't worth
-    asserting at this scope).
-  - Slug auto-generation: deny-<kind_word>-<sanitized_pat>-
-    <4-char ULID suffix>. Suffix keeps repeated denies of the
-    same family from tripping the slug UNIQUE constraint.
-  - 'designer review <data-dir>' subcommand in the binary;
-    USAGE updated.
-  - Crate-level deps: ratatui 0.29 + crossterm 0.28 (only
-    needed by this module).
+What landed:
+  - new designer/src/flow.rs with AcceptOutcome + apply_accept.
+    The helper takes (journal, Option<&DataDirs>, suggestion_id,
+    decided_by, note, force) and returns the full outcome
+    struct (target_mutated_id, new_recipe_path,
+    new_target_state, seeded_target_id, waiting_block_id, plus
+    all four skip-reason strings).
+  - tool_suggestion_accept's body shrinks from ~250 lines to
+    a thin call into apply_accept + JSON serialization. The
+    JSON wire shape is unchanged (back-compat alias 'skipped_reason'
+    preserved); the mutation-skipped reason wording moved from
+    "designer-mcp not configured ..." to the more neutral
+    "caller did not supply a data dir ..." now that two surfaces
+    can call it.
+  - run_review signature grew an Option<DataDirs> arg; the binary
+    passes the production DataDirs through; the TUI accept arm
+    calls apply_accept then wakes designer via wake_designer on
+    success. AppState carries the data-dir reference so the
+    side-effect machinery is available on every Action::ConfirmPrompt.
+  - new flash_for_accept formatter summarises which side effects
+    ran (e.g. "accepted readline; recipe mutated; seeded new
+    target; wait-block opened"), shown in the TUI footer flash.
+  - Tests: 6 new flow-layer tests covering each branch
+    (no-dirs, with-dirs, no-parent-attempt, terminal-closure,
+    dedup, force-accept-override). 3 new review-layer tests
+    (full TUI flow with real recipe + dirs, no-dirs path, flash
+    formatter shape). 294 designer tests total, workspace green.
 
-decided_by attribution: TUI-driven decisions land with
-decided_by = 'tui' so journal_query can pivot on operator
-channel ('auke' vs 'auto-curation:<slug>' vs 'tui').
+Knock-on changes:
+  - layout/dirs is now load-bearing for the accept path; the
+    binary's `review` subcommand creates DataDirs::at(data_dir)
+    and passes it through.
+  - One MCP test (suggestion_accept_without_data_dirs_skips_mutation)
+    updated to match the new wording.
 
-Deferred (still in docs/components/designer.md Post-MVP):
-  - Closure-load transitive preview. Earns its keep only
-    once the canonical recipe tree has multi-hop depth;
-    same code path, larger budget, no schema change.
+Architectural shape: with apply_accept as the canonical post-accept
+choreography, the next surface (a future web UI, a future
+auto-accept-on-high-confidence policy, anything that needs to
+land a suggestion-acceptance side effect) plugs in without
+re-deriving the logic.
 
-Tests: 285 designer-lib tests green (was 281); workspace
-build green.
-
-Designer V1 acceptance criteria remain met. This slice was
-infrastructure-on-top, not blocking.
+The remaining post-MVP item (closure-load transitive preview)
+stays deferred until the canonical recipe tree has multi-hop
+depth.
 """
 
 [blockers]

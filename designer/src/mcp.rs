@@ -1661,275 +1661,17 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let id = crate::id::SuggestionId::from(id_str.as_str());
-
-    // Accept first so the operator's decision is durable even if
-    // the recipe mutation hits an I/O error mid-way. force=true
-    // permits overriding an auto-curation rejection; the strict
-    // path refuses to silently bypass the curation gate.
-    let after = if force {
-        ctx.journal
-            .accept_suggestion_force(&id, &decided_by, note.as_deref())
-            .map_err(|e| format!("{e}"))?
-    } else {
-        ctx.journal
-            .accept_suggestion(&id, &decided_by, note.as_deref())
-            .map_err(|e| format!("{e}"))?
-    };
-
-    // Locate the "X" target via the suggestion's source attempt,
-    // if any. This is the precondition for both recipe mutation
-    // and the auto-seeded Y target; we resolve it once so the two
-    // side effects share a consistent view of the journal.
-    let parent_target = match after.source_attempt_id.as_ref() {
-        Some(attempt_id) => match ctx
-            .journal
-            .get_attempt(attempt_id)
-            .map_err(|e| format!("{e}"))?
-        {
-            Some(attempt) => ctx
-                .journal
-                .get_target(&attempt.target_id)
-                .map_err(|e| format!("{e}"))?,
-            None => None,
-        },
-        None => None,
-    };
-
-    let mut target_mutated_id: Option<crate::id::TargetId> = None;
-    let mut new_recipe_path: Option<String> = None;
-    let mut new_target_state: Option<&'static str> = None;
-    let mut mutation_skipped_reason: Option<&'static str> = None;
-
-    let mut seeded_target_id: Option<crate::id::TargetId> = None;
-    let mut seed_skipped_reason: Option<&'static str> = None;
-
-    // ---- recipe mutation on X (if possible) ----
-    'mutate: {
-        let Some(target) = parent_target.as_ref() else {
-            mutation_skipped_reason = Some(
-                "suggestion has no resolvable source target; nothing to mutate"
-            );
-            break 'mutate;
-        };
-        let Some(current_recipe_path) = target.recipe_path.clone() else {
-            mutation_skipped_reason = Some("target has no recipe_path; cannot mutate");
-            break 'mutate;
-        };
-        let Some(dirs) = ctx.data_dirs.as_ref() else {
-            mutation_skipped_reason =
-                Some("designer-mcp not configured with a data dir; cannot mutate");
-            break 'mutate;
-        };
-        let new_dir = crate::recipe_gen::add_build_dep(
-            dirs,
-            std::path::Path::new(&current_recipe_path),
-            &target.name,
-            &after.name,
-        )
-        .map_err(|e| format!("recipe mutation: {e}"))?;
-        let new_path_str = new_dir.display().to_string();
-        ctx.journal
-            .conn()
-            .execute(
-                "UPDATE targets SET recipe_path = ?1, updated_at = ?2 WHERE id = ?3",
-                rusqlite::params![&new_path_str, &crate::journal::now_rfc3339_public(), &target.id],
-            )
-            .map_err(|e| format!("update target.recipe_path: {e}"))?;
-        target_mutated_id = Some(target.id.clone());
-        new_recipe_path = Some(new_path_str);
-        // If the target was non-terminal, return it to Building so
-        // designer picks up the mutated recipe on the next loop.
-        if !matches!(
-            target.state,
-            TargetState::Promoted | TargetState::Abandoned
-        ) {
-            let _ = ctx
-                .journal
-                .retry_target(&target.id, &decided_by)
-                .map_err(|e| format!("retry_target: {e}"))?;
-            new_target_state = Some("building");
-        } else {
-            new_target_state = Some(target.state.as_str());
-        }
-    }
-
-    // ---- auto-seed Y as a fresh pending target in X's closure ----
-    // Independent of recipe mutation: the closure expansion is the
-    // primary purpose of ClosureExpand suggestions even when there's
-    // no recipe to mutate yet (operator may add-seed Y's recipe
-    // later via --from-url).
-    'seed: {
-        // The closure can come from either the suggestion's
-        // explicit closure_id (load-time auto-seeds) or from the
-        // parent target via source_attempt_id (manifest-scan
-        // suggestions). Prefer the explicit column when set.
-        let closure_id = match (after.closure_id.as_ref(), parent_target.as_ref()) {
-            (Some(c), _) => c.clone(),
-            (None, Some(t)) => t.closure_id.clone(),
-            (None, None) => {
-                seed_skipped_reason = Some(
-                    "no parent target or closure_id; cannot infer closure for auto-seed"
-                );
-                break 'seed;
-            }
-        };
-        // Refuse to seed into a terminal closure -- the operator
-        // either wants the closure dead or wants it revived first
-        // via closure_resume.
-        match ctx
-            .journal
-            .get_closure(&closure_id)
-            .map_err(|e| format!("{e}"))?
-        {
-            Some(c) if matches!(
-                c.state,
-                ClosureState::Abandoned | ClosureState::Completed
-            ) => {
-                seed_skipped_reason = Some(
-                    "parent closure is in terminal state; refusing to auto-seed"
-                );
-                break 'seed;
-            }
-            None => {
-                seed_skipped_reason = Some(
-                    "parent target's closure no longer exists"
-                );
-                break 'seed;
-            }
-            Some(_) => {}
-        };
-        // Dedup: don't seed if a target by this name already exists
-        // in the closure (operator-added, prior accept, etc.).
-        if ctx
-            .journal
-            .target_name_exists_in_closure(&closure_id, &after.name)
-            .map_err(|e| format!("{e}"))?
-        {
-            seed_skipped_reason = Some(
-                "target by this name already exists in the closure"
-            );
-            break 'seed;
-        }
-        let new_target = crate::rows::NewTarget {
-            closure_id,
-            name: after.name.clone(),
-            upstream: format!(
-                "(auto-seeded from suggestion {}; no upstream URL yet)",
-                after.id.as_str()
-            ),
-            topo_rank: 0,
-            recipe_path: None,
-        };
-        let new_id = ctx
-            .journal
-            .insert_target(&new_target)
-            .map_err(|e| format!("{e}"))?;
-        seeded_target_id = Some(new_id);
-    }
-
-    // ---- open a WaitingOnTarget block from X to Y ----
-    // X depends on the freshly-seeded Y; without this block, the
-    // runner would re-dispatch X (now in Building thanks to
-    // retry_target above) before Y has been built, and the
-    // attempt would fail for the same missing-dep reason that
-    // produced the suggestion in the first place.
-    let mut waiting_block_id: Option<BlockId> = None;
-    let mut wait_skipped_reason: Option<String> = None;
-    'wait: {
-        let Some(seeded_id) = seeded_target_id.as_ref() else {
-            wait_skipped_reason =
-                Some("no auto-seeded target; nothing to wait on".to_string());
-            break 'wait;
-        };
-        let Some(parent) = parent_target.as_ref() else {
-            wait_skipped_reason = Some("no parent target".to_string());
-            break 'wait;
-        };
-        // Re-fetch X -- the mutation path may have moved it.
-        let x_now = match ctx
-            .journal
-            .get_target(&parent.id)
-            .map_err(|e| format!("{e}"))?
-        {
-            Some(x) => x,
-            None => {
-                wait_skipped_reason = Some("parent target disappeared".to_string());
-                break 'wait;
-            }
-        };
-        if matches!(
-            x_now.state,
-            TargetState::Promoted | TargetState::Abandoned
-        ) {
-            wait_skipped_reason = Some(format!(
-                "parent target is in terminal state {:?}; no point waiting",
-                x_now.state.as_str()
-            ));
-            break 'wait;
-        }
-        // Re-fetch Y too: if dedup landed on a pre-existing
-        // already-built Y, there's nothing to wait on.
-        if let Some(y_row) = ctx
-            .journal
-            .get_target(seeded_id)
-            .map_err(|e| format!("{e}"))?
-        {
-            if matches!(
-                y_row.state,
-                TargetState::Proposed | TargetState::Promoted | TargetState::Abandoned
-            ) {
-                wait_skipped_reason = Some(format!(
-                    "dep target already in state {:?}; no point waiting",
-                    y_row.state.as_str()
-                ));
-                break 'wait;
-            }
-        }
-        // If X is already blocked on something else, don't pile
-        // on a second block -- the operator must resolve the
-        // existing one first. (The common path after recipe
-        // mutation puts X in Building, so this guard mostly
-        // protects the mutation-skipped case.)
-        if x_now.state == TargetState::Blocked {
-            wait_skipped_reason = Some(
-                "parent target already has an open block; resolve it before re-accepting"
-                    .to_string(),
-            );
-            break 'wait;
-        }
-        // open_block already does cycle detection. Surfacing the
-        // error here as a non-fatal skip preserves the accept +
-        // mutate + seed work that already committed.
-        match ctx.journal.open_block(&crate::rows::NewBlock {
-            target_id: Some(x_now.id.clone()),
-            closure_id: None,
-            kind: crate::model::BlockKind::WaitingOnTarget,
-            summary: format!(
-                "auto-waiting on freshly-seeded target {:?}",
-                after.name
-            ),
-            detail: format!(
-                "suggestion {} accepted by {}; recipe was mutated to add {} to build_deps.needed",
-                after.id.as_str(),
-                decided_by,
-                after.name,
-            ),
-            attempts_ladder: "[]".into(),
-            waiting_for_target_id: Some(seeded_id.clone()),
-        }) {
-            Ok(bid) => {
-                waiting_block_id = Some(bid);
-                // After open_block X is in Blocked; correct the
-                // value we reported earlier from retry_target.
-                new_target_state = Some("blocked");
-            }
-            Err(e) => {
-                wait_skipped_reason = Some(format!("open WaitingOnTarget: {e}"));
-            }
-        }
-    }
-
+    let outcome = crate::flow::apply_accept(
+        ctx.journal,
+        ctx.data_dirs.as_ref(),
+        &id,
+        &decided_by,
+        note.as_deref(),
+        force,
+    )
+    .map_err(|e| format!("{e}"))?;
     let woken = wake_designer_if_configured(ctx);
+    let after = &outcome.suggestion;
     Ok(json!({
         "id": after.id,
         "state": after.state.as_str(),
@@ -1937,17 +1679,17 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
         "decided_at": after.decided_at,
         "decided_by": after.decided_by,
         "decision_note": after.decision_note,
-        "target_mutated_id": target_mutated_id,
-        "new_recipe_path": new_recipe_path,
-        "new_target_state": new_target_state,
-        "mutation_skipped_reason": mutation_skipped_reason,
-        "seeded_target_id": seeded_target_id,
-        "seed_skipped_reason": seed_skipped_reason,
-        "waiting_block_id": waiting_block_id,
-        "wait_skipped_reason": wait_skipped_reason,
+        "target_mutated_id": outcome.target_mutated_id,
+        "new_recipe_path": outcome.new_recipe_path,
+        "new_target_state": outcome.new_target_state.map(|s| s.as_str()),
+        "mutation_skipped_reason": outcome.mutation_skipped_reason,
+        "seeded_target_id": outcome.seeded_target_id,
+        "seed_skipped_reason": outcome.seed_skipped_reason,
+        "waiting_block_id": outcome.waiting_block_id,
+        "wait_skipped_reason": outcome.wait_skipped_reason,
         // Back-compat alias: prior to the auto-seed slice, the
         // only skip reason was the mutation one.
-        "skipped_reason": mutation_skipped_reason,
+        "skipped_reason": outcome.mutation_skipped_reason,
         "designer_woken": woken,
     }))
 }
@@ -3213,7 +2955,7 @@ host_only = []
         }));
         let body = payload(&v);
         assert_eq!(body["state"], "accepted");
-        assert_eq!(body["skipped_reason"], "designer-mcp not configured with a data dir; cannot mutate");
+        assert_eq!(body["skipped_reason"], "caller did not supply a data dir; cannot mutate");
     }
 
     #[test]

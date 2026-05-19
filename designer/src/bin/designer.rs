@@ -781,7 +781,7 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = designer::run_review(&journal) {
+    if let Err(e) = designer::run_review(&journal, Some(dirs)) {
         eprintln!("designer review: {e}");
         return ExitCode::FAILURE;
     }
