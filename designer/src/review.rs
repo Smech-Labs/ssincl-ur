@@ -1,18 +1,20 @@
 //! Operator review TUI -- the `designer review` subcommand.
 //!
 //! Scope (see docs/components/designer.md "Operator review TUI"):
-//! pending seed suggestions only. Accept, reject, derive a deny-
-//! rule from the current row, navigate, quit. Block / proposal /
-//! rule-list inspection stays on `designer-mcp`.
+//! pending seed suggestions and pending promotion proposals,
+//! merged into one chronological list. Accept / reject act on
+//! either kind; deny-rule derivation is suggestion-only; withdraw
+//! is proposal-only. Block / rule-list inspection stays on
+//! `designer-mcp`.
 //!
 //! Layout
 //! ------
 //!
 //! ```text
-//! designer review -- N pending suggestions               (header)
+//! designer review -- N pending (S sug / P prop)          (header)
 //! +-------------------+ +-------------------------------+
-//! | list of names     | | detail of selected row        |
-//! |                   | |                               |
+//! | [sug]  name       | | detail of selected row        |
+//! | [prop] target     | | (shape depends on row kind)   |
 //! +-------------------+ +-------------------------------+
 //! [hint line, or prompt when one is active]              (footer)
 //! ```
@@ -40,8 +42,8 @@ use crate::error::Error;
 use crate::flow::{AcceptOutcome, apply_accept};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{CurationMatchType, CurationRuleKind, SuggestionState};
-use crate::rows::{NewCurationRule, SeedSuggestion};
+use crate::model::{CurationMatchType, CurationRuleKind, ProposalState, SuggestionState};
+use crate::rows::{Attempt, NewCurationRule, Proposal, SeedSuggestion, Target};
 use crate::wake;
 
 /// `decided_by` attribution recorded against every TUI-driven
@@ -91,11 +93,83 @@ fn event_loop<B: Backend>(
     }
 }
 
+/// Unified review-feed item. Suggestions and proposals are merged
+/// into one chronologically-ordered list; the row kind dictates
+/// which decisions apply.
+#[derive(Debug, Clone)]
+pub enum ReviewItem {
+    Suggestion(SeedSuggestion),
+    Proposal(ProposalView),
+}
+
+/// Pending proposal plus the snapshots the detail view needs.
+/// Target / attempt rows may legitimately be missing from a
+/// healthy journal (e.g. mid-test fixtures); the TUI tolerates
+/// that and surfaces it in the detail panel.
+#[derive(Debug, Clone)]
+pub struct ProposalView {
+    pub proposal: Proposal,
+    pub target: Option<Target>,
+    pub attempt: Option<Attempt>,
+}
+
+impl ReviewItem {
+    pub fn created_at(&self) -> &str {
+        match self {
+            ReviewItem::Suggestion(s) => &s.created_at,
+            ReviewItem::Proposal(p) => &p.proposal.created_at,
+        }
+    }
+
+    /// Display label used in the left-hand list. The `[sug]` /
+    /// `[prop]` tag is the at-a-glance hint operators use to
+    /// predict which keybindings apply to the current row.
+    pub fn label(&self) -> String {
+        match self {
+            ReviewItem::Suggestion(s) => format!("[sug]  {}", s.name),
+            ReviewItem::Proposal(p) => {
+                let name = p
+                    .target
+                    .as_ref()
+                    .map(|t| t.name.as_str())
+                    .unwrap_or("(unknown target)");
+                format!("[prop] {}", name)
+            }
+        }
+    }
+
+    pub fn is_suggestion(&self) -> bool {
+        matches!(self, ReviewItem::Suggestion(_))
+    }
+
+    pub fn is_proposal(&self) -> bool {
+        matches!(self, ReviewItem::Proposal(_))
+    }
+}
+
+fn load_items(journal: &Journal) -> Result<Vec<ReviewItem>, Error> {
+    let mut items: Vec<ReviewItem> = Vec::new();
+    for s in journal.list_suggestions_by_state(SuggestionState::Pending)? {
+        items.push(ReviewItem::Suggestion(s));
+    }
+    for p in journal.list_proposals_by_state(ProposalState::Pending)? {
+        let target = journal.get_target(&p.target_id)?;
+        let attempt = journal.get_attempt(&p.winning_attempt_id)?;
+        items.push(ReviewItem::Proposal(ProposalView {
+            proposal: p,
+            target,
+            attempt,
+        }));
+    }
+    items.sort_by(|a, b| a.created_at().cmp(b.created_at()));
+    Ok(items)
+}
+
 /// In-memory model the TUI renders from. Re-loaded from the
 /// journal after every committed decision so the selection stays
 /// pinned to a real, still-pending row.
 pub struct AppState {
-    pending: Vec<SeedSuggestion>,
+    items: Vec<ReviewItem>,
     selected: usize,
     prompt: Option<Prompt>,
     flash: Option<String>,
@@ -106,9 +180,9 @@ pub struct AppState {
 
 impl AppState {
     pub fn load(journal: &Journal, dirs: Option<DataDirs>) -> Result<Self, Error> {
-        let pending = journal.list_suggestions_by_state(SuggestionState::Pending)?;
+        let items = load_items(journal)?;
         Ok(Self {
-            pending,
+            items,
             selected: 0,
             prompt: None,
             flash: None,
@@ -118,22 +192,30 @@ impl AppState {
 
     fn refresh(&mut self, journal: &Journal) -> Result<(), Error> {
         let prev_idx = self.selected;
-        self.pending = journal.list_suggestions_by_state(SuggestionState::Pending)?;
+        self.items = load_items(journal)?;
         // Keep the cursor on the same ordinal position (or the
         // last row if the previous selection was removed by the
         // commit).
-        self.selected = if self.pending.is_empty() {
+        self.selected = if self.items.is_empty() {
             0
-        } else if prev_idx >= self.pending.len() {
-            self.pending.len() - 1
+        } else if prev_idx >= self.items.len() {
+            self.items.len() - 1
         } else {
             prev_idx
         };
         Ok(())
     }
 
-    pub fn current(&self) -> Option<&SeedSuggestion> {
-        self.pending.get(self.selected)
+    pub fn current(&self) -> Option<&ReviewItem> {
+        self.items.get(self.selected)
+    }
+
+    fn suggestion_count(&self) -> usize {
+        self.items.iter().filter(|i| i.is_suggestion()).count()
+    }
+
+    fn proposal_count(&self) -> usize {
+        self.items.iter().filter(|i| i.is_proposal()).count()
     }
 }
 
@@ -142,6 +224,7 @@ impl AppState {
 pub enum Prompt {
     Accept { note: String },
     Reject { note: String },
+    Withdraw { note: String },
     DenyMatchType,
     DenyPattern { match_type: CurationMatchType, input: String },
     DenyReason {
@@ -163,6 +246,7 @@ pub enum Action {
     BeginAccept,
     BeginReject,
     BeginDeny,
+    BeginWithdraw,
     AppendChar(char),
     Backspace,
     SelectMatchType(CurationMatchType),
@@ -208,7 +292,17 @@ pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
         KeyCode::Char('k') | KeyCode::Up => Action::MoveUp,
         KeyCode::Char('a') if state.current().is_some() => Action::BeginAccept,
         KeyCode::Char('r') if state.current().is_some() => Action::BeginReject,
-        KeyCode::Char('d') if state.current().is_some() => Action::BeginDeny,
+        // Deny-rule curation is suggestion-only; the rule scope is
+        // names emitted by the manifest-scan / closure-expand
+        // pipeline, not promotion outcomes.
+        KeyCode::Char('d') if state.current().is_some_and(ReviewItem::is_suggestion) => {
+            Action::BeginDeny
+        }
+        // Withdraw is proposal-only; it's the soft-revoke verb
+        // (Approved/Rejected are the strong ones).
+        KeyCode::Char('w') if state.current().is_some_and(ReviewItem::is_proposal) => {
+            Action::BeginWithdraw
+        }
         _ => Action::None,
     }
 }
@@ -229,7 +323,7 @@ pub fn apply_action(
             }
         }
         Action::MoveDown => {
-            if state.selected + 1 < state.pending.len() {
+            if state.selected + 1 < state.items.len() {
                 state.selected += 1;
             }
         }
@@ -245,11 +339,23 @@ pub fn apply_action(
             state.prompt = Some(Prompt::DenyMatchType);
             state.flash = None;
         }
+        Action::BeginWithdraw => {
+            state.prompt = Some(Prompt::Withdraw { note: String::new() });
+            state.flash = None;
+        }
         Action::SelectMatchType(mt) => {
             // Pre-fill the pattern with the current suggestion's
             // name -- operator typically just hits Enter when the
-            // exact-match form is what they want.
-            let default = state.current().map(|s| s.name.clone()).unwrap_or_default();
+            // exact-match form is what they want. (BeginDeny is
+            // gated to suggestion rows, so this only triggers on
+            // ReviewItem::Suggestion.)
+            let default = state
+                .current()
+                .and_then(|i| match i {
+                    ReviewItem::Suggestion(s) => Some(s.name.clone()),
+                    ReviewItem::Proposal(_) => None,
+                })
+                .unwrap_or_default();
             state.prompt = Some(Prompt::DenyPattern {
                 match_type: mt,
                 input: default,
@@ -258,7 +364,9 @@ pub fn apply_action(
         Action::AppendChar(c) => {
             if let Some(p) = state.prompt.as_mut() {
                 match p {
-                    Prompt::Accept { note } | Prompt::Reject { note } => note.push(c),
+                    Prompt::Accept { note }
+                    | Prompt::Reject { note }
+                    | Prompt::Withdraw { note } => note.push(c),
                     Prompt::DenyPattern { input, .. } => input.push(c),
                     Prompt::DenyReason { input, .. } => input.push(c),
                     Prompt::DenyMatchType => {}
@@ -268,7 +376,9 @@ pub fn apply_action(
         Action::Backspace => {
             if let Some(p) = state.prompt.as_mut() {
                 match p {
-                    Prompt::Accept { note } | Prompt::Reject { note } => {
+                    Prompt::Accept { note }
+                    | Prompt::Reject { note }
+                    | Prompt::Withdraw { note } => {
                         note.pop();
                     }
                     Prompt::DenyPattern { input, .. } => {
@@ -287,31 +397,111 @@ pub fn apply_action(
         }
         Action::ConfirmPrompt => match state.prompt.take() {
             Some(Prompt::Accept { note }) => {
-                if let Some(sug) = state.current().cloned() {
-                    let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
-                    let dirs_ref = state.dirs.as_ref();
-                    let r = apply_accept(journal, dirs_ref, &sug.id, DECIDED_BY, note_opt, false);
-                    state.flash = Some(match r {
-                        Ok(outcome) => {
-                            // Best-effort wake; failure is silent
-                            // because designer's loop polls anyway.
-                            if let Some(d) = state.dirs.as_ref() {
-                                let _ = wake::wake_designer(&d.pid_path);
+                let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
+                match state.current().cloned() {
+                    Some(ReviewItem::Suggestion(sug)) => {
+                        let dirs_ref = state.dirs.as_ref();
+                        let r = apply_accept(
+                            journal, dirs_ref, &sug.id, DECIDED_BY, note_opt, false,
+                        );
+                        state.flash = Some(match r {
+                            Ok(outcome) => {
+                                // Best-effort wake; failure is silent
+                                // because designer's loop polls anyway.
+                                if let Some(d) = state.dirs.as_ref() {
+                                    let _ = wake::wake_designer(&d.pid_path);
+                                }
+                                flash_for_accept(&sug.name, &outcome)
                             }
-                            flash_for_accept(&sug.name, &outcome)
-                        }
-                        Err(e) => format!("accept failed: {e}"),
-                    });
-                    state.refresh(journal)?;
+                            Err(e) => format!("accept failed: {e}"),
+                        });
+                        state.refresh(journal)?;
+                    }
+                    Some(ReviewItem::Proposal(pv)) => {
+                        let label = pv
+                            .target
+                            .as_ref()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
+                        let r = journal.decide_proposal(
+                            &pv.proposal.id,
+                            ProposalState::Approved,
+                            DECIDED_BY,
+                            note_opt,
+                        );
+                        state.flash = Some(match r {
+                            Ok(_) => {
+                                if let Some(d) = state.dirs.as_ref() {
+                                    let _ = wake::wake_designer(&d.pid_path);
+                                }
+                                format!("approved proposal for {label}")
+                            }
+                            Err(e) => format!("approve failed: {e}"),
+                        });
+                        state.refresh(journal)?;
+                    }
+                    None => {}
                 }
             }
             Some(Prompt::Reject { note }) => {
-                if let Some(sug) = state.current().cloned() {
-                    let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
-                    let r = journal.reject_suggestion(&sug.id, DECIDED_BY, note_opt);
+                let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
+                match state.current().cloned() {
+                    Some(ReviewItem::Suggestion(sug)) => {
+                        let r = journal.reject_suggestion(&sug.id, DECIDED_BY, note_opt);
+                        state.flash = Some(match r {
+                            Ok(_) => format!("rejected {}", sug.name),
+                            Err(e) => format!("reject failed: {e}"),
+                        });
+                        state.refresh(journal)?;
+                    }
+                    Some(ReviewItem::Proposal(pv)) => {
+                        let label = pv
+                            .target
+                            .as_ref()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
+                        let r = journal.decide_proposal(
+                            &pv.proposal.id,
+                            ProposalState::Rejected,
+                            DECIDED_BY,
+                            note_opt,
+                        );
+                        state.flash = Some(match r {
+                            Ok(_) => {
+                                if let Some(d) = state.dirs.as_ref() {
+                                    let _ = wake::wake_designer(&d.pid_path);
+                                }
+                                format!("rejected proposal for {label}")
+                            }
+                            Err(e) => format!("reject failed: {e}"),
+                        });
+                        state.refresh(journal)?;
+                    }
+                    None => {}
+                }
+            }
+            Some(Prompt::Withdraw { note }) => {
+                let note_opt = if note.is_empty() { None } else { Some(note.as_str()) };
+                if let Some(ReviewItem::Proposal(pv)) = state.current().cloned() {
+                    let label = pv
+                        .target
+                        .as_ref()
+                        .map(|t| t.name.clone())
+                        .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
+                    let r = journal.decide_proposal(
+                        &pv.proposal.id,
+                        ProposalState::Withdrawn,
+                        DECIDED_BY,
+                        note_opt,
+                    );
                     state.flash = Some(match r {
-                        Ok(_) => format!("rejected {}", sug.name),
-                        Err(e) => format!("reject failed: {e}"),
+                        Ok(_) => {
+                            if let Some(d) = state.dirs.as_ref() {
+                                let _ = wake::wake_designer(&d.pid_path);
+                            }
+                            format!("withdrew proposal for {label}")
+                        }
+                        Err(e) => format!("withdraw failed: {e}"),
                     });
                     state.refresh(journal)?;
                 }
@@ -426,10 +616,13 @@ fn render(f: &mut ratatui::Frame<'_>, state: &AppState) {
         ])
         .split(area);
 
+    let sug_n = state.suggestion_count();
+    let prop_n = state.proposal_count();
     let header_text = format!(
-        "designer review -- {} pending suggestion{}",
-        state.pending.len(),
-        if state.pending.len() == 1 { "" } else { "s" }
+        "designer review -- {} pending ({} sug / {} prop)",
+        state.items.len(),
+        sug_n,
+        prop_n,
     );
     f.render_widget(Paragraph::new(header_text), chunks[0]);
 
@@ -439,16 +632,16 @@ fn render(f: &mut ratatui::Frame<'_>, state: &AppState) {
         .split(chunks[1]);
 
     let items: Vec<ListItem> = state
-        .pending
+        .items
         .iter()
-        .map(|s| ListItem::new(s.name.clone()))
+        .map(|i| ListItem::new(i.label()))
         .collect();
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL).title("pending"))
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("> ");
     let mut list_state = ListState::default();
-    if !state.pending.is_empty() {
+    if !state.items.is_empty() {
         list_state.select(Some(state.selected));
     }
     f.render_stateful_widget(list, body[0], &mut list_state);
@@ -464,8 +657,15 @@ fn render(f: &mut ratatui::Frame<'_>, state: &AppState) {
     f.render_widget(Paragraph::new(footer_text(state)), chunks[2]);
 }
 
-fn detail_lines(sug: Option<&SeedSuggestion>) -> String {
-    let Some(s) = sug else { return "(no pending suggestions)".into() };
+fn detail_lines(item: Option<&ReviewItem>) -> String {
+    match item {
+        None => "(no pending suggestions or proposals)".into(),
+        Some(ReviewItem::Suggestion(s)) => suggestion_detail(s),
+        Some(ReviewItem::Proposal(p)) => proposal_detail(p),
+    }
+}
+
+fn suggestion_detail(s: &SeedSuggestion) -> String {
     let attempt = s
         .source_attempt_id
         .as_ref()
@@ -478,7 +678,8 @@ fn detail_lines(sug: Option<&SeedSuggestion>) -> String {
         .unwrap_or_else(|| "(none)".into());
     let version = s.version.as_deref().unwrap_or("(none)");
     format!(
-        "name:       {name}\n\
+        "kind:       suggestion\n\
+         name:       {name}\n\
          confidence: {conf}\n\
          source:     {src}\n\
          version:    {ver}\n\
@@ -498,20 +699,103 @@ fn detail_lines(sug: Option<&SeedSuggestion>) -> String {
     )
 }
 
+fn proposal_detail(p: &ProposalView) -> String {
+    let target_name = p
+        .target
+        .as_ref()
+        .map(|t| t.name.as_str())
+        .unwrap_or("(target missing)");
+    let target_state = p
+        .target
+        .as_ref()
+        .map(|t| t.state.as_str())
+        .unwrap_or("(none)");
+    let upstream = p
+        .target
+        .as_ref()
+        .map(|t| t.upstream.as_str())
+        .unwrap_or("(none)");
+    let verdict = p
+        .attempt
+        .as_ref()
+        .and_then(|a| a.verdict.as_ref())
+        .map(|v| v.as_str())
+        .unwrap_or("(none)");
+    let recipe_path = p
+        .attempt
+        .as_ref()
+        .map(|a| a.recipe_path.as_str())
+        .unwrap_or("(none)");
+    let run_id = p
+        .attempt
+        .as_ref()
+        .and_then(|a| a.run_id.as_deref())
+        .unwrap_or("(none)");
+    let finished = p
+        .attempt
+        .as_ref()
+        .and_then(|a| a.finished_at.as_deref())
+        .unwrap_or("(none)");
+    format!(
+        "kind:       proposal\n\
+         target:     {tname}  ({tstate})\n\
+         upstream:   {up}\n\
+         attempt:    {aid}\n\
+         verdict:    {ver}\n\
+         recipe:     {rp}\n\
+         run:        {run}\n\
+         finished:   {fin}\n\
+         created:    {created}\n\
+         \n\
+         rationale:\n  {rat}",
+        tname = target_name,
+        tstate = target_state,
+        up = upstream,
+        aid = p.proposal.winning_attempt_id.as_str(),
+        ver = verdict,
+        rp = recipe_path,
+        run = run_id,
+        fin = finished,
+        created = p.proposal.created_at,
+        rat = p.proposal.rationale,
+    )
+}
+
 fn footer_text(state: &AppState) -> String {
     if let Some(p) = &state.prompt {
         return prompt_footer(p);
     }
-    if let Some(flash) = &state.flash {
-        return format!("[{}]  j/k move  a accept  r reject  d deny-rule  q quit", flash);
+    let hints = hints_for(state.current());
+    match &state.flash {
+        Some(flash) => format!("[{flash}]  {hints}"),
+        None => hints,
     }
-    "j/k move  a accept  r reject  d deny-rule  q quit".into()
+}
+
+/// Build the footer hint string. The action verbs adapt to the
+/// current row's kind so operators see only the bindings that
+/// actually fire.
+fn hints_for(item: Option<&ReviewItem>) -> String {
+    match item {
+        None => "j/k move  q quit".into(),
+        Some(ReviewItem::Suggestion(_)) => {
+            "j/k move  a accept  r reject  d deny-rule  q quit".into()
+        }
+        Some(ReviewItem::Proposal(_)) => {
+            "j/k move  a approve  r reject  w withdraw  q quit".into()
+        }
+    }
 }
 
 fn prompt_footer(p: &Prompt) -> String {
     match p {
-        Prompt::Accept { note } => format!("accept note (Enter to confirm, Esc cancel): {note}_"),
+        Prompt::Accept { note } => {
+            format!("accept/approve note (Enter to confirm, Esc cancel): {note}_")
+        }
         Prompt::Reject { note } => format!("reject note (Enter to confirm, Esc cancel): {note}_"),
+        Prompt::Withdraw { note } => {
+            format!("withdraw note (Enter to confirm, Esc cancel): {note}_")
+        }
         Prompt::DenyMatchType => {
             "deny-rule match type:  [e]xact  [p]refix  [s]ubstring  (Esc cancel)".into()
         }
@@ -697,7 +981,7 @@ mod tests {
         assert_eq!(got.decided_by.as_deref(), Some(DECIDED_BY));
         assert_eq!(got.decision_note.as_deref(), Some("looks ok"));
         // State: pending list now empty.
-        assert!(state.pending.is_empty());
+        assert!(state.items.is_empty());
         assert!(state.prompt.is_none());
         assert!(state.flash.as_deref().unwrap().starts_with("accepted"));
     }
@@ -760,7 +1044,7 @@ mod tests {
         assert_eq!(rules[0].reason, "no qt");
         assert_eq!(rules[0].created_by, DECIDED_BY);
         assert!(state.flash.as_deref().unwrap().contains("retroactively rejected 1"));
-        assert!(state.pending.is_empty(), "qtbase moved to rejected");
+        assert!(state.items.is_empty(), "qtbase moved to rejected");
     }
 
     #[test]
@@ -828,20 +1112,32 @@ mod tests {
         j.reject_suggestion(&id_b, "test", None).unwrap();
         state.refresh(&j).unwrap();
         // Only "a" left.
-        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.items.len(), 1);
         assert_eq!(state.selected, 0);
     }
 
     // ---- footer/render helpers (string-shape sanity) ----
 
     #[test]
-    fn footer_default_lists_keybindings() {
+    fn footer_default_lists_keybindings_when_suggestion_focused() {
         let j = open();
+        add_pending(&j, "readline");
         let state = AppState::load(&j, None).unwrap();
         let footer = footer_text(&state);
         assert!(footer.contains("a accept"));
         assert!(footer.contains("r reject"));
         assert!(footer.contains("d deny-rule"));
+        assert!(footer.contains("q quit"));
+    }
+
+    #[test]
+    fn footer_with_empty_list_only_shows_movement_and_quit() {
+        let j = open();
+        let state = AppState::load(&j, None).unwrap();
+        let footer = footer_text(&state);
+        // No row, no decision verbs.
+        assert!(!footer.contains("a accept"));
+        assert!(!footer.contains("a approve"));
         assert!(footer.contains("q quit"));
     }
 
@@ -858,7 +1154,7 @@ mod tests {
 
     #[test]
     fn detail_lines_empty_message_when_no_current() {
-        assert_eq!(detail_lines(None), "(no pending suggestions)");
+        assert_eq!(detail_lines(None), "(no pending suggestions or proposals)");
     }
 
     #[test]
@@ -1044,5 +1340,197 @@ mod tests {
         assert!(s.contains("recipe mutated"));
         assert!(s.contains("seeded new target"));
         assert!(s.contains("wait-block opened"));
+    }
+
+    // ---- proposal-side TUI flow ----
+
+    /// Build a journal with one pending proposal for a target
+    /// named `target_name`. Returns (proposal_id, target_id).
+    fn seed_pending_proposal(
+        j: &Journal,
+        target_name: &str,
+    ) -> (crate::id::ProposalId, crate::id::TargetId) {
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let c = j
+            .insert_closure(&NewClosure {
+                name: "stage1".into(),
+                spec_path: "/tmp/stage1.toml".into(),
+            })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: target_name.into(),
+                upstream: format!("https://example.com/{target_name}.tar.gz"),
+                topo_rank: 0,
+                recipe_path: Some(format!("/tmp/{target_name}")),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: format!("/tmp/{target_name}"),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None)
+            .unwrap();
+        let p = j
+            .propose_promotion(&NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: format!("clean pass for {target_name}"),
+            })
+            .unwrap();
+        (p, t)
+    }
+
+    #[test]
+    fn load_merges_suggestions_and_proposals_by_created_at() {
+        let j = open();
+        add_pending(&j, "readline");
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(state.items.len(), 2);
+        assert_eq!(state.suggestion_count(), 1);
+        assert_eq!(state.proposal_count(), 1);
+    }
+
+    #[test]
+    fn label_prefixes_distinguish_kinds() {
+        let j = open();
+        add_pending(&j, "readline");
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        let labels: Vec<String> = state.items.iter().map(|i| i.label()).collect();
+        assert!(labels.iter().any(|l| l == "[sug]  readline"));
+        assert!(labels.iter().any(|l| l == "[prop] m4"));
+    }
+
+    #[test]
+    fn dispatch_d_inert_on_proposal_row_w_active() {
+        // 'd' (deny-rule) is suggestion-only; 'w' (withdraw) is
+        // proposal-only. The keymap must gate strictly on row kind
+        // so muscle-memory never fires the wrong verb.
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('d'))), Action::None);
+        assert_eq!(
+            dispatch_key(&state, key(KeyCode::Char('w'))),
+            Action::BeginWithdraw
+        );
+        // a/r still active.
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('a'))), Action::BeginAccept);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('r'))), Action::BeginReject);
+    }
+
+    #[test]
+    fn dispatch_w_inert_on_suggestion_row() {
+        let j = open();
+        add_pending(&j, "readline");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('w'))), Action::None);
+    }
+
+    #[test]
+    fn confirm_accept_on_proposal_approves_and_wakes_off() {
+        // No DataDirs -> no wake attempt, but the journal flip
+        // must still happen. Approve does not mutate the target.
+        let j = open();
+        let (pid, tid) = seed_pending_proposal(&j, "m4");
+        let mut state = AppState::load(&j, None).unwrap();
+        apply_action(&mut state, Action::BeginAccept, &j).unwrap();
+        for c in "lgtm".chars() {
+            apply_action(&mut state, Action::AppendChar(c), &j).unwrap();
+        }
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+
+        let got = j.get_proposal(&pid).unwrap().unwrap();
+        assert_eq!(got.state, ProposalState::Approved);
+        assert_eq!(got.decided_by.as_deref(), Some(DECIDED_BY));
+        assert_eq!(got.decision_note.as_deref(), Some("lgtm"));
+        // Approve leaves the target alone; promotion is the dispatch
+        // UI's job, not the TUI's.
+        let t = j.get_target(&tid).unwrap().unwrap();
+        // The target was constructed in TargetState::Pending and
+        // never advanced -- so it's still Pending. The key assertion
+        // is that approve didn't *reset* it to anything weird.
+        assert_eq!(t.state, crate::model::TargetState::Pending);
+        assert!(state.items.is_empty(), "proposal moved out of pending");
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.starts_with("approved proposal for m4"), "{flash}");
+    }
+
+    #[test]
+    fn confirm_reject_on_proposal_returns_target_to_building() {
+        // decide_proposal(Rejected) flips the parent target back
+        // to Pending so designer's loop tries another mutation.
+        let j = open();
+        let (pid, tid) = seed_pending_proposal(&j, "m4");
+        // Bump the target into Proposed manually so the reset path
+        // has somewhere to come *from* (mirrors the production state
+        // after a successful attempt is promoted to proposal).
+        j.advance_target_state(&tid, crate::model::TargetState::Proposed)
+            .unwrap();
+
+        let mut state = AppState::load(&j, None).unwrap();
+        apply_action(&mut state, Action::BeginReject, &j).unwrap();
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+
+        let got = j.get_proposal(&pid).unwrap().unwrap();
+        assert_eq!(got.state, ProposalState::Rejected);
+        let t = j.get_target(&tid).unwrap().unwrap();
+        assert_eq!(t.state, crate::model::TargetState::Pending);
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.starts_with("rejected proposal for m4"), "{flash}");
+    }
+
+    #[test]
+    fn confirm_withdraw_on_proposal_marks_withdrawn_and_leaves_target() {
+        let j = open();
+        let (pid, tid) = seed_pending_proposal(&j, "m4");
+        j.advance_target_state(&tid, crate::model::TargetState::Proposed)
+            .unwrap();
+
+        let mut state = AppState::load(&j, None).unwrap();
+        apply_action(&mut state, Action::BeginWithdraw, &j).unwrap();
+        apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
+
+        let got = j.get_proposal(&pid).unwrap().unwrap();
+        assert_eq!(got.state, ProposalState::Withdrawn);
+        // Withdraw is a soft revoke -- target state unchanged.
+        let t = j.get_target(&tid).unwrap().unwrap();
+        assert_eq!(t.state, crate::model::TargetState::Proposed);
+        let flash = state.flash.as_deref().unwrap();
+        assert!(flash.starts_with("withdrew proposal for m4"), "{flash}");
+    }
+
+    #[test]
+    fn footer_on_proposal_row_shows_approve_and_withdraw() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        let footer = footer_text(&state);
+        assert!(footer.contains("a approve"));
+        assert!(footer.contains("r reject"));
+        assert!(footer.contains("w withdraw"));
+        assert!(!footer.contains("deny-rule"));
+    }
+
+    #[test]
+    fn proposal_detail_renders_target_and_attempt_fields() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        let d = detail_lines(state.current());
+        assert!(d.contains("kind:       proposal"));
+        assert!(d.contains("target:     m4"));
+        assert!(d.contains("verdict:    pass"));
+        assert!(d.contains("rationale:"));
+        assert!(d.contains("clean pass for m4"));
     }
 }

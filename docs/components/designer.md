@@ -641,37 +641,54 @@ designer review            # interactive TUI over the local journal
 ```
 
 `designer review` opens a read-write handle on `journal.sqlite`
-and walks pending suggestions one at a time, with relevant
-context inline (source kind, parent target, closure, detail
-string, creation time). Keybindings:
+and walks pending operator-decidable items one at a time. Two
+row kinds share the same feed, merged in chronological order:
+
+- **Seed suggestions** -- shown as `[sug]  <name>`. Detail panel
+  surfaces source kind, parent attempt, closure, confidence,
+  detail string.
+- **Promotion proposals** -- shown as `[prop] <target>`. Detail
+  panel surfaces target name + state, upstream, winning
+  attempt + verdict, recipe path, run id, rationale.
+
+Keybindings adapt to the current row's kind:
 
 ```
-j / k    next / prev pending suggestion
-a        accept (prompts for optional note)
-r        reject (prompts for optional note)
+j / k    next / prev pending item
+a        accept (suggestion) / approve (proposal); prompts for
+         optional note
+r        reject; prompts for optional note. On a proposal this
+         also returns the parent target to `Pending` so the
+         design loop tries another mutation.
 d        add deny-rule from current suggestion (prompts for
          match_type / pattern / reason; applies retroactively
-         in the same transaction)
+         in the same transaction). Suggestion-only.
+w        withdraw the current proposal (soft revoke; target
+         state untouched). Proposal-only.
 q        quit
 ```
 
 Stack: `ratatui` over `crossterm`. No background threads, no
 async runtime; the TUI is synchronous over a single sqlite
 connection. Decisions persist on keypress, so quitting abruptly
-never loses operator input.
+never loses operator input. Each successful decide-class write
+best-effort wakes designer via the pidfile signal, matching the
+MCP `proposal_decide` / `suggestion_accept` paths.
 
-Scope is intentionally minimal for v0: pending suggestions only.
-Block review, proposal review, rules-list inspection, journal
-queries -- all stay on MCP. The TUI is the path of least
-friction for the suggestion-curation step specifically, because
-that's the highest-volume operator workflow in a steady-state
-closure.
+Scope: pending suggestions and pending proposals. Block review,
+rules-list inspection, journal queries -- all stay on MCP. The
+TUI is the path of least friction for the high-volume
+operator-decision workflows; the MCP surface remains the
+machine-readable contract and the place for everything outside
+that hot path.
 
 The TUI does **not** open the dispatcher socket, mutate
-recipes, or touch the candidates tree; it only writes to
-`seed_suggestions` and `curation_rules`. Everything else is
-`designer-mcp`'s job, and the TUI binary is a strict subset of
-designer's existing filesystem permissions.
+recipes, or touch the candidates tree; it writes only to
+`seed_suggestions`, `curation_rules`, and `proposals` (and the
+parent-target reset that `decide_proposal(Rejected)` carries
+out). Everything else is `designer-mcp`'s job, and the TUI
+binary is a strict subset of designer's existing filesystem
+permissions.
 
 ## designer-mcp <-> designer interaction
 
