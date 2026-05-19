@@ -37,6 +37,43 @@ issues tracking; this is a holding area.
   every other deep-tree rule in the file.
 - **Severity:** bug -- silently breaks the kernel-module trigger path.
 
+### dispatcher: job timestamps (started_at / finished_at / duration_s) are never written
+
+- **Files:** `dispatcher/src/state_sqlite.rs` (`update_job_state`),
+  `dispatcher/src/executor.rs` (`update_job_state` call site),
+  `dispatcher/src/scheduler_local.rs` (initial Job construction at
+  lines 128-130 and 223-225).
+- **Today:** `Job.started_at`, `Job.finished_at`, `Job.duration_s` are
+  defined in the wire shape (`autobuilder-api/src/types.rs:173-178`,
+  all `Option`, `skip_serializing_if = Option::is_none`) and the
+  matching columns exist in the SQLite schema (`state_sqlite.rs:78-80`).
+  Jobs are inserted with all three set to `None` and the only post-
+  insert mutator is `update_job_state`, which writes the `state`
+  column and nothing else. The wire fields therefore never appear on
+  any job, fresh or historical, in either `/api/v1/jobs` (the list
+  endpoint) or `/api/v1/jobs/{id}` (the detail endpoint).
+  Verified against a running dispatcher with succeeded jobs: every
+  payload is `{id, run_id, recipe, layer, state, artifacts}` -- no
+  timestamp keys.
+- **Downstream effect:** dispatch-web's #/builds list duration column,
+  the job-detail "started / finished / duration" meta rows, and any
+  other consumer that wants per-job timing all render `--`
+  permanently. `Run.started_at` *is* populated, so wall-clock per
+  invocation is recoverable from `/api/v1/runs`, but per-job timing is
+  unavailable.
+- **Fix shape:** extend `update_job_state` (or thread it through the
+  executor's transition call site) so that pending->running stamps
+  `started_at` and any terminal transition (succeeded / failed /
+  cancelled / skipped) stamps `finished_at` plus `duration_s =
+  finished_at - started_at`. The SQL changes are additive
+  (`UPDATE jobs SET state = ?1, started_at = COALESCE(started_at, ?2)
+  WHERE ...` and a symmetric finished-side update); no schema or wire
+  change.
+- **Severity:** bug -- the wire shape advertises these fields as
+  optional, so a consumer can't distinguish "dispatcher hasn't
+  populated it yet" from "in-flight, not started yet". Every consumer
+  silently degrades to `--`.
+
 ### pkg-tar: write_bundle accepts uppercase hex in manifest payload.sha256
 
 - **File:** `pkg-tar/src/write.rs`, fn `decode_payload_sha256`
