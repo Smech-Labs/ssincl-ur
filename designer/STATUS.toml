@@ -4,6 +4,44 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
+2026-05-19 (later): verify="auto" now uses the configured
+keyring as a fallback automatically -- agents calling
+seed_attach_upstream with no `verify` argument get GPG
+verification for free when [upstream_trust] is configured.
+
+The previous slice required `verify="gpg"` to be explicit,
+which meant the agent had to know in advance which projects
+ship sha256 sidecars (most) vs detached signatures (GNU,
+several others). Now Auto probes `.sha256` -> `SHA256SUMS`
+-> `.sig` (against the operator-configured keyring) -> fail.
+First successful source wins. The agent says "auto" and the
+right thing happens.
+
+What changed:
+  - recipe_gen::FetchSpec grows `gpg_keyring: Option<&Path>`.
+    Threaded from the MCP layer whenever `ctx.upstream_trust`
+    is set, regardless of which verify mode the caller asked
+    for.
+  - VerifyMode::Gpg simplifies to `Gpg { sig_url }`; the
+    keyring moved to FetchSpec since both Auto (when present)
+    and Gpg (required) consume it.
+  - VerifyMode::Auto is unchanged at the designer-side enum
+    level but at the pkg-fetch boundary it now passes through
+    FetchSpec.gpg_keyring, so Auto picks up the GPG fallback
+    automatically.
+  - Strict-only verify="gpg" path stays as an opt-in for
+    cases where the operator wants to refuse anything but
+    signature verification.
+
+Tests: 1 new MCP-layer integration test
+(seed_attach_upstream_verify_auto_uses_gpg_fallback_when_trust_configured)
+generates a fresh keypair at test setup, plants a signed
+tarball, calls seed_attach_upstream with verify omitted,
+asserts the attach succeeds and the block resolves -- proving
+the auto-fallback wires correctly end-to-end through the MCP
+boundary. Existing GPG tests adapted to the new FetchSpec
+shape. 306 designer tests total (was 305).
+
 2026-05-19: designer-side wiring for pkg-fetch's GpgSig
 verification. `seed_attach_upstream verify="gpg"` now works
 end-to-end.

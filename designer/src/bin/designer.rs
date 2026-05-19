@@ -415,6 +415,7 @@ fn fetch_and_write_stub(
             url,
             sha256,
             verify,
+            gpg_keyring: None,
             version: version_cli,
             description,
         },

@@ -1599,24 +1599,28 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let version = opt_arg_string(args, "version");
     let description = opt_arg_string(args, "description").unwrap_or_default();
 
-    // `Gpg` borrows the keyring + sig_url; keep the owning
-    // strings/paths alive for the duration of the call by binding
-    // them outside the match.
-    let gpg_keyring_path: std::path::PathBuf;
+    // The keyring path is threaded into FetchSpec.gpg_keyring
+    // whenever the operator has configured [upstream_trust] --
+    // regardless of which verify mode the caller asked for.
+    // That's the whole "auto auto" point: an agent calling with
+    // verify="auto" (or no verify) gets GPG fallback for free
+    // when the trust source is configured.
+    let gpg_keyring_path: Option<std::path::PathBuf> = ctx
+        .upstream_trust
+        .as_ref()
+        .map(|t| std::path::PathBuf::from(&t.keyring_dir));
     let verify = match verify_str.as_str() {
         "auto" => crate::recipe_gen::VerifyMode::Auto,
         "none" => crate::recipe_gen::VerifyMode::None,
         "gpg" => {
-            let trust = ctx.upstream_trust.as_ref().ok_or_else(|| {
-                "verify='gpg' requires designer-mcp to be started with an \
-                 [upstream_trust] section in config.toml; add `keyring_dir = \
-                 \"data/keys/upstream\"` (or similar) and drop ASCII-armored \
-                 .asc files into that dir"
-                    .to_string()
-            })?;
-            gpg_keyring_path = std::path::PathBuf::from(&trust.keyring_dir);
+            if gpg_keyring_path.is_none() {
+                return Err("verify='gpg' requires designer-mcp to be started with an \
+                            [upstream_trust] section in config.toml; add `keyring_dir = \
+                            \"data/keys/upstream\"` (or similar) and drop ASCII-armored \
+                            .asc files into that dir"
+                    .to_string());
+            }
             crate::recipe_gen::VerifyMode::Gpg {
-                keyring: &gpg_keyring_path,
                 sig_url: sig_url_arg.as_deref(),
             }
         }
@@ -1660,6 +1664,7 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
             url: &upstream_url,
             sha256: sha256.as_deref(),
             verify,
+            gpg_keyring: gpg_keyring_path.as_deref(),
             version: version.as_deref(),
             description: &description,
         },
@@ -3724,6 +3729,101 @@ host_only = []
         let msg = tool_text(&v);
         assert!(msg.contains("upstream_trust"), "{msg}");
         assert!(msg.contains("keyring_dir"), "{msg}");
+    }
+
+    #[test]
+    fn seed_attach_upstream_verify_auto_uses_gpg_fallback_when_trust_configured() {
+        // The point of this whole slice: an agent calling
+        // verify="auto" (or omitting verify) gets GPG verification
+        // for free when the operator has configured a keyring.
+        // No mention of "gpg" from the caller's side.
+        use pgp::composed::{ArmorOptions, KeyType, SecretKeyParamsBuilder};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+        use pgp::types::{CompressionAlgorithm, PublicKeyTrait, SecretKeyTrait};
+        use pgp::composed::StandaloneSignature;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use smallvec::smallvec;
+
+        // Mint a fresh keypair at test time -- mirrors pkg-fetch's
+        // and recipe_gen's pattern.
+        let mut rng = rand::thread_rng();
+        let params = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::EdDSALegacy)
+            .can_sign(true)
+            .primary_user_id("mcp auto-fallback test <t@example.invalid>".into())
+            .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES256])
+            .preferred_hash_algorithms(smallvec![HashAlgorithm::SHA2_256])
+            .preferred_compression_algorithms(smallvec![CompressionAlgorithm::Uncompressed])
+            .build()
+            .unwrap();
+        let secret = params.generate(&mut rng).unwrap();
+        let signed_secret = secret.sign(&mut rng, String::new).unwrap();
+        let signed_public = signed_secret.public_key();
+        let signed_public = signed_public
+            .sign(&mut rng, &signed_secret, String::new)
+            .unwrap();
+        let armored_pub = signed_public
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+
+        // Tempdir setup: data dir + keyring + signed tarball.
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let keyring_dir = tmp.path().join("upstream-keys");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        std::fs::write(keyring_dir.join("t.asc"), armored_pub).unwrap();
+
+        let body = b"GNU-style upstream tarball bytes\n";
+        let src = tmp.path().join("foo-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        // Sign the body, plant the sig at <url>.sig -- pkg-fetch's
+        // Auto chain probes that location after sha256 sidecars.
+        let mut cfg = SignatureConfig::v4(
+            SignatureType::Binary,
+            signed_secret.algorithm(),
+            HashAlgorithm::SHA2_256,
+        );
+        cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
+            std::time::SystemTime::now().into(),
+        ))];
+        cfg.unhashed_subpackets =
+            vec![Subpacket::regular(SubpacketData::Issuer(signed_secret.key_id()))];
+        let sig = cfg
+            .sign(&signed_secret, String::new, std::io::Cursor::new(&body[..]))
+            .unwrap();
+        let sig_armored = StandaloneSignature::new(sig)
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        std::fs::write(tmp.path().join("foo-1.0.tar.gz.sig"), sig_armored).unwrap();
+
+        // Seed an UpstreamUrlMissing block so seed_attach_upstream
+        // has something to attach to.
+        let j = fresh();
+        let (target_id, block_id) = seed_target_blocked_on_upstream(&j, "foo");
+
+        // Ctx with upstream_trust configured. Note: NO `verify`
+        // arg in the call -- the tool defaults to "auto".
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_upstream_trust(crate::config::UpstreamTrust {
+                keyring_dir: keyring_dir.display().to_string(),
+            });
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": format!("file://{}", src.display()),
+            "decided_by":   "auke",
+            // verify arg deliberately omitted -- this IS the test:
+            // the default ("auto") + configured trust should
+            // automatically pull GPG in via the fallback path.
+        }));
+        let body_json = payload(&v);
+        // The attach succeeded -- target is now recipe-attached
+        // and the original block was resolved.
+        assert!(body_json["recipe_path"].is_string(), "got {v:?}");
+        let block = j.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.state, crate::model::BlockState::Resolved);
     }
 
     #[test]

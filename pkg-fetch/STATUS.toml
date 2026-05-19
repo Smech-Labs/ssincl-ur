@@ -1,9 +1,30 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
-progress_pct = 35
+progress_pct = 38
 last_updated = "2026-05-19"
 notes = """
+2026-05-19 (later): Auto.gpg_keyring lets verify=auto fall
+through to GPG without callers having to know in advance
+which projects use sha256 sidecars vs detached signatures.
+
+`Verification::Auto` is now parameterized:
+`Auto { gpg_keyring: Option<&Path> }`. When `gpg_keyring` is
+`Some`, the probe chain becomes `.sha256` -> `SHA256SUMS` ->
+`.sig` (verified against the keyring) -> fail. When `None`,
+the chain stays sha256-only (existing behavior). The keyring
+is opt-in: callers without an upstream-trust config get the
+old Auto and the .sig path is simply not probed.
+
+`Verification::GpgSig` is unchanged (strict mode -- refuses
+if sig is absent or no key matches). Callers explicitly pick
+strict via the dedicated variant.
+
+Tests: 3 new (auto-falls-through-to-gpg, auto-prefers-sha256-
+when-both-present, auto-without-keyring-does-not-probe-sig).
+26 pkg-fetch tests total. Existing Auto callers updated to
+`Auto { gpg_keyring: None }`.
+
 2026-05-19: GpgSig moves from NotImplemented to working.
 
 Triggered by an upstream-resolver agent finding while

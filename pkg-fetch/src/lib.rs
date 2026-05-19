@@ -75,10 +75,15 @@ pub struct FetchRequest<'a> {
 pub enum Verification<'a> {
     /// Operator (or upstream-watcher) provided the expected sha256.
     KnownSha256 { sha256: &'a str },
-    /// Probe `<url>.sha256` and sibling `SHA256SUMS` for our file's
-    /// hash; use whichever returns a usable hex.
-    Auto,
-    /// GPG signature verification. Not implemented in v0.
+    /// Probe in order: `<url>.sha256`, sibling `SHA256SUMS`, then
+    /// (when `gpg_keyring` is `Some`) a detached `<url>.sig`
+    /// verified against the keyring. First successful source
+    /// wins; if all probes fail the caller gets a
+    /// `VerificationFailed` explaining what was tried.
+    Auto { gpg_keyring: Option<&'a Path> },
+    /// Strict GPG signature verification. Refuses if the sig is
+    /// absent or no key in the keyring matches; never falls
+    /// through to sha256 siblings.
     GpgSig { sig_url: &'a str, keyring: &'a Path },
     /// Fetch + hash, no verification. Returns
     /// [`VerificationOutcome::NotVerified`]; designer refuses to
@@ -122,7 +127,9 @@ pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
         Verification::KnownSha256 { sha256: expected } => {
             verify_known(expected, &sha256, "operator")
         }
-        Verification::Auto => verify_auto(req.url, &sha256, max_bytes),
+        Verification::Auto { gpg_keyring } => {
+            verify_auto(req.url, &sha256, max_bytes, &tmp_path, *gpg_keyring)
+        }
         Verification::GpgSig { sig_url, keyring } => {
             verify_gpg_sig(sig_url, keyring, &tmp_path, max_bytes)
         }
@@ -268,10 +275,11 @@ fn verify_auto(
     url: &str,
     actual: &str,
     max_bytes: u64,
+    data_path: &Path,
+    gpg_keyring: Option<&Path>,
 ) -> Result<VerificationOutcome, Error> {
-    // Try `<url>.sha256` first -- some upstreams ship a single-line
-    // hex of just our file. Then fall back to a sibling `SHA256SUMS`
-    // (or `sha256sums`) listing many files; we look up our filename.
+    // Probe 1: `<url>.sha256` -- some upstreams ship a single-line
+    // hex of just our file.
     let sha256_url = format!("{url}.sha256");
     if let Some(hex) = try_fetch_text(&sha256_url, max_bytes)? {
         // Accept either `<hex>` or `<hex>  <filename>` (GNU coreutils
@@ -282,26 +290,53 @@ fn verify_auto(
         }
     }
 
-    let (parent_url, filename) = match split_url_filename(url) {
-        Some(v) => v,
-        None => {
-            return Err(Error::VerificationFailed {
-                reason: "Auto mode could not derive sibling URL from input".into(),
-            });
-        }
-    };
-    for sums_name in &["SHA256SUMS", "sha256sums"] {
-        let sums_url = format!("{parent_url}/{sums_name}");
-        if let Some(body) = try_fetch_text(&sums_url, max_bytes)? {
-            if let Some(hex) = lookup_in_sha256sums(&body, &filename) {
-                return verify_known(&hex, actual, "sha256sums");
+    // Probe 2: sibling SHA256SUMS (or sha256sums) listing.
+    let split = split_url_filename(url);
+    if let Some((parent_url, filename)) = split.as_ref() {
+        for sums_name in &["SHA256SUMS", "sha256sums"] {
+            let sums_url = format!("{parent_url}/{sums_name}");
+            if let Some(body) = try_fetch_text(&sums_url, max_bytes)? {
+                if let Some(hex) = lookup_in_sha256sums(&body, filename) {
+                    return verify_known(&hex, actual, "sha256sums");
+                }
             }
         }
     }
+
+    // Probe 3 (when caller supplied a keyring): detached
+    // `<url>.sig` against that keyring. The keyring is opt-in;
+    // callers without an upstream-trust config don't get this
+    // probe and pkg-fetch's Auto chain stays sha256-only.
+    if let Some(keyring) = gpg_keyring {
+        let sig_url = format!("{url}.sig");
+        // verify_gpg_sig already handles 404 of sig_url as
+        // GpgSignatureInvalid; we want to fall through to the
+        // final VerificationFailed in that case instead of
+        // surfacing the GPG error to the operator (the .sig
+        // simply wasn't there, which is normal for non-signed
+        // upstreams). Swallow GpgSignatureInvalid; keep real
+        // errors.
+        match verify_gpg_sig(&sig_url, keyring, data_path, max_bytes) {
+            Ok(outcome) => return Ok(outcome),
+            Err(Error::GpgSignatureInvalid { .. }) => {}  // probe miss
+            Err(e) => return Err(e),
+        }
+    }
+
+    if split.is_none() {
+        return Err(Error::VerificationFailed {
+            reason: "Auto mode could not derive sibling URL from input".into(),
+        });
+    }
+    let gpg_hint = match gpg_keyring {
+        Some(_) => " or .sig",
+        None => "",
+    };
     Err(Error::VerificationFailed {
         reason: format!(
-            "no sibling .sha256 or SHA256SUMS for {url}; \
-             pass --sha256 <hex> explicitly or wait for GPG verification support"
+            "no sibling .sha256, SHA256SUMS{gpg_hint} for {url}; \
+             pass --sha256 <hex> explicitly or configure [upstream_trust] \
+             with a keyring containing the upstream maintainer's key"
         ),
     })
 }
@@ -660,7 +695,7 @@ mod tests {
 
         let req = FetchRequest {
             url: &file_url(&src),
-            verification: Verification::Auto,
+            verification: Verification::Auto { gpg_keyring: None },
             destination: &dest,
             max_bytes: None,
         };
@@ -689,7 +724,7 @@ mod tests {
 
         let req = FetchRequest {
             url: &file_url(&src),
-            verification: Verification::Auto,
+            verification: Verification::Auto { gpg_keyring: None },
             destination: &dest,
             max_bytes: None,
         };
@@ -709,7 +744,7 @@ mod tests {
 
         let req = FetchRequest {
             url: &file_url(&src),
-            verification: Verification::Auto,
+            verification: Verification::Auto { gpg_keyring: None },
             destination: &dest,
             max_bytes: None,
         };
@@ -938,6 +973,109 @@ mod tests {
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::GpgKeyringEmpty { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn auto_falls_through_to_gpg_when_keyring_supplied() {
+        // The whole point of the parameterised Auto: when sha256
+        // siblings are absent (GNU's case), but the operator has
+        // configured a keyring and the upstream ships a .sig,
+        // verification still succeeds. The agent calling
+        // seed_attach_upstream doesn't have to know in advance
+        // which projects use sha256 vs GPG.
+        let tmp = tempdir().unwrap();
+        let body = b"only signed, no sha256 sibling\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+
+        let (signing_key, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        // Plant the .sig at <url>.sig -- the default Auto probe path.
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sign_detached(&signing_key, body)).unwrap();
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::Auto {
+                gpg_keyring: Some(&keyring),
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let r = fetch(&req).unwrap();
+        match &r.verification {
+            VerificationOutcome::Verified { method, .. } => assert_eq!(*method, "gpg_sig"),
+            other => panic!("expected Verified via gpg_sig, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn auto_prefers_sha256_when_both_paths_exist() {
+        // If both sibling sha256 AND .sig are present, sha256
+        // wins (cheaper probe; established in pkg-fetch's existing
+        // chain order). The keyring path is the fallback, not
+        // the preferred source.
+        let tmp = tempdir().unwrap();
+        let body = b"both verification paths\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        write_payload(tmp.path(), "src.bin.sha256", sha256_hex(body).as_bytes());
+
+        let (signing_key, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        std::fs::write(
+            tmp.path().join("src.bin.sig"),
+            sign_detached(&signing_key, body),
+        )
+        .unwrap();
+
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::Auto {
+                gpg_keyring: Some(&keyring),
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let r = fetch(&req).unwrap();
+        match &r.verification {
+            VerificationOutcome::Verified { method, .. } => {
+                assert_eq!(*method, "sibling_sha256", "sha256 should win");
+            }
+            other => panic!("expected sibling_sha256, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_without_keyring_does_not_probe_sig() {
+        // The keyring is opt-in. When None, Auto stays sha256-
+        // only -- a .sig sitting next to the file doesn't get
+        // probed.
+        let tmp = tempdir().unwrap();
+        let body = b"unsigned-looking\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        // Plant a sig that would verify if we DID probe it.
+        let (signing_key, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        std::fs::write(
+            tmp.path().join("src.bin.sig"),
+            sign_detached(&signing_key, body),
+        )
+        .unwrap();
+
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::Auto { gpg_keyring: None },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::VerificationFailed { .. }), "got {err:?}");
     }
 
     #[test]

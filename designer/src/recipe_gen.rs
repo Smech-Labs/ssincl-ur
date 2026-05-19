@@ -41,21 +41,26 @@ pub struct StubRecipe<'a> {
 /// equivalent `verify` field on `seed_attach_upstream`. When the
 /// caller supplied an explicit sha256, that always takes
 /// precedence and this enum is ignored.
+///
+/// The keyring (when present) lives on [`FetchSpec::gpg_keyring`]
+/// rather than inside this enum, so an `Auto` call can transparently
+/// fall through to GPG verification without the caller having to
+/// know in advance whether the upstream uses sha256 sidecars or
+/// detached signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyMode<'a> {
-    /// Try sibling SHA256SUMS / .sha256 / GPG; reject if no
-    /// verification source can be established. Default.
+    /// Probe `.sha256`, then `SHA256SUMS`, then (when
+    /// `FetchSpec::gpg_keyring` is `Some`) `.sig`. First successful
+    /// source wins. Default + the path the agent should take.
     Auto,
     /// Operator opted out; the fetched bytes' hash is recorded
     /// but no comparison is made.
     None,
-    /// Verify a detached PGP signature against any key in the
-    /// keyring directory. `sig_url` defaults to `<url>.sig` if
-    /// `None`. After verification, the tarball's sha256 (now
-    /// trusted) is embedded in the stub recipe -- every future
-    /// rebuild verifies against the sha256, not the signature.
+    /// **Strict** detached PGP signature verification. Refuses if
+    /// the sig is absent or no key in the keyring matches; never
+    /// falls through to sha256 siblings. Requires
+    /// `FetchSpec::gpg_keyring`. `sig_url` defaults to `<url>.sig`.
     Gpg {
-        keyring: &'a std::path::Path,
         sig_url: Option<&'a str>,
     },
 }
@@ -72,6 +77,15 @@ pub struct FetchSpec<'a> {
     /// precedence over `verify`.
     pub sha256: Option<&'a str>,
     pub verify: VerifyMode<'a>,
+    /// Path to an operator-curated keyring directory (or single
+    /// keyring file). When `Some`, used by both `Auto` (as the
+    /// fallback after sha256 probes) and `Gpg` (as the strict
+    /// keyring). When `None`, `Auto` stays sha256-only and `Gpg`
+    /// errors. Threaded from the MCP layer's `ctx.upstream_trust`
+    /// so an agent calling with no `verify` argument still gets
+    /// GPG verification when the operator has configured a trust
+    /// source.
+    pub gpg_keyring: Option<&'a std::path::Path>,
     /// Override the version inferred from the URL. `None` falls
     /// back to [`parse_name_version_from_url`].
     pub version: Option<&'a str>,
@@ -102,14 +116,21 @@ pub fn fetch_and_write_stub(
     dirs: &DataDirs,
     spec: &FetchSpec<'_>,
 ) -> Result<FetchAndWriteOutcome, Error> {
-    // `sig_url` is owned because we may derive it from `spec.url`
-    // by appending ".sig"; pkg-fetch's Verification borrows it.
+    // `sig_url` may be derived from `spec.url` by appending ".sig";
+    // pkg-fetch's Verification borrows it, so keep the owned String
+    // alive for the duration of the call.
     let derived_sig_url: String;
     let verification = match (spec.sha256, spec.verify) {
         (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
-        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
+        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto {
+            gpg_keyring: spec.gpg_keyring,
+        },
         (None, VerifyMode::None) => pkg_fetch::Verification::None,
-        (None, VerifyMode::Gpg { keyring, sig_url }) => {
+        (None, VerifyMode::Gpg { sig_url }) => {
+            let keyring = spec.gpg_keyring.ok_or_else(|| Error::ConfigInvalid {
+                field: "gpg_keyring",
+                reason: "verify=gpg requires gpg_keyring on FetchSpec".into(),
+            })?;
             let sig_url_ref = match sig_url {
                 Some(u) => u,
                 None => {
@@ -765,9 +786,9 @@ needed = "not an array"
                 url: &url,
                 sha256: None,
                 verify: VerifyMode::Gpg {
-                    keyring: &keyring_dir,
                     sig_url: Some(&sig_url),
                 },
+                gpg_keyring: Some(&keyring_dir),
                 version: Some("1.0"),
                 description: "test stub",
             },
@@ -812,10 +833,8 @@ needed = "not an array"
                 name: "bar",
                 url: &url,
                 sha256: None,
-                verify: VerifyMode::Gpg {
-                    keyring: &keyring_dir,
-                    sig_url: None, // derive from url
-                },
+                verify: VerifyMode::Gpg { sig_url: None }, // derive from url
+                gpg_keyring: Some(&keyring_dir),
                 version: Some("2.0"),
                 description: "",
             },
@@ -850,10 +869,8 @@ needed = "not an array"
                 name: "foo",
                 url: &url,
                 sha256: None,
-                verify: VerifyMode::Gpg {
-                    keyring: &keyring_dir,
-                    sig_url: None,
-                },
+                verify: VerifyMode::Gpg { sig_url: None },
+                gpg_keyring: Some(&keyring_dir),
                 version: Some("1.0"),
                 description: "",
             },
