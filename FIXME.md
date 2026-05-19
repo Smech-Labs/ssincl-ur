@@ -23,6 +23,32 @@ issues tracking; this is a holding area.
   navigated past a couple of pending proposals / open blocks by hand and
   wished for a "show me this target" shortcut.
 
+### dispatch-web: builds page ordering, column shape, missing job summary
+
+- **Files:** `dispatch-web/static/bundle.js` (`viewBuildsList` +
+  `renderBuildsTable`), possibly `dispatch-web/src/server.rs` /
+  dispatcher's `/api/v1/jobs` shape if a richer projection is needed.
+- **Today:**
+  - Builds are not ordered newest-first; operators end up scrolling to
+    find the latest run.
+  - Each per-state column (ok / fail / running / pending / ...) eats a
+    column of its own. Compresses badly on narrow screens and most
+    columns are zero for most builds.
+  - No summary of included packages or job time, so an operator
+    inspecting the list can't tell at a glance what a build was for or
+    how long it ran.
+- **Fix shape:**
+  - Sort by `started_at` DESC at the projection layer (matches every
+    other list view in the SPA).
+  - Collapse the per-state counts into a single compact glyph strip
+    (e.g. `8 ok / 1 fail / 2 wait`) or a stacked-bar cell -- one
+    column, same information.
+  - Add at minimum: per-build start time + duration, and a brief
+    "packages" hint (top 3 recipe names + count, or just the seed
+    recipe if the run is single-package).
+- **Severity:** UX gap. Bites hardest when the build cadence picks up
+  and you're scanning for the most recent attempt of package X.
+
 ## Bugs
 
 ### triggers-core: depmod watch glob is too shallow
