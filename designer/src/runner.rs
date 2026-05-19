@@ -33,6 +33,22 @@ use crate::error::Error;
 use crate::id::{BlockId, ClosureId, ProposalId, RuleId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
+
+/// Result of a single scratch dispatch. Carries everything the
+/// runner needs to write the attempt's terminal state into the
+/// journal: classifier verdict, the dispatcher's run id (for the
+/// rationale string + audit trail), an excerpt suitable for the
+/// `attempts.error_excerpt` column on failure, the published
+/// artefact list (manifest-scan reads these), and the absolute
+/// path to the worker subprocess's combined stdout+stderr log.
+#[derive(Debug, Clone)]
+struct DispatchOutcome {
+    verdict: AttemptVerdict,
+    run_id: String,
+    error_excerpt: Option<String>,
+    artifacts: Vec<ArtifactRef>,
+    log_path: Option<String>,
+}
 use crate::manifest_scan;
 use crate::model::{
     AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleState, SuggestionConfidence,
@@ -315,13 +331,19 @@ impl Runner {
         let dispatch_result = self.dispatch_and_wait(&recipe_path);
 
         match dispatch_result {
-            Ok((verdict, run_id_str, error_excerpt, artifacts)) => {
+            Ok(DispatchOutcome {
+                verdict,
+                run_id: run_id_str,
+                error_excerpt,
+                artifacts,
+                log_path,
+            }) => {
                 self.journal.attempt_set_run_id(&attempt_id, &run_id_str)?;
                 self.journal.attempt_finish(
                     &attempt_id,
                     verdict,
                     error_excerpt.as_deref(),
-                    None,
+                    log_path.as_deref(),
                 )?;
                 // If a curated rule fired on the previous attempt
                 // for this target, refine its outcome now that we
@@ -463,10 +485,7 @@ impl Runner {
         }
     }
 
-    fn dispatch_and_wait(
-        &self,
-        recipe_path: &Path,
-    ) -> Result<(AttemptVerdict, String, Option<String>, Vec<ArtifactRef>), Error> {
+    fn dispatch_and_wait(&self, recipe_path: &Path) -> Result<DispatchOutcome, Error> {
         let run = self.dispatcher.submit_scratch(
             recipe_path,
             &self.config.scratch_stage_repo,
@@ -491,12 +510,13 @@ impl Runner {
                 final_job.state
             ))
         };
-        Ok((
+        Ok(DispatchOutcome {
             verdict,
-            run.id.as_str().to_string(),
-            excerpt,
-            final_job.artifacts,
-        ))
+            run_id: run.id.as_str().to_string(),
+            error_excerpt: excerpt,
+            artifacts: final_job.artifacts,
+            log_path: final_job.log_path,
+        })
     }
 
     /// Scan each artifact's published `pkg-meta` for `[deps.requires]`
@@ -1180,6 +1200,46 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             }
             other => panic!("expected Proposed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn success_path_records_log_path_on_the_attempt() {
+        // The dispatcher's Job carries log_path now; designer's
+        // runner should thread it through to attempt.log_path so
+        // the review TUI can read it back later.
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let job_single_with_log = br#"{
+            "id": "01KJB000000000000000000000",
+            "run_id": "01KAB000000000000000000000",
+            "recipe": "m4",
+            "layer": 0,
+            "state": "succeeded",
+            "artifacts": [],
+            "log_path": "/var/log/dispatcher/01KJB000000000000000000000.log"
+        }"#;
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(std::str::from_utf8(job_single_with_log).unwrap()),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let step = runner.run_once().unwrap();
+        let target_id = match step {
+            Step::Proposed { target_id, .. } => target_id,
+            other => panic!("expected Proposed, got {other:?}"),
+        };
+        let attempts = runner.journal.list_attempts_for_target(&target_id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].log_path.as_deref(),
+            Some("/var/log/dispatcher/01KJB000000000000000000000.log")
+        );
     }
 
     #[test]
