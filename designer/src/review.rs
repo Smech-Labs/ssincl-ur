@@ -64,13 +64,20 @@ pub fn run_review(
     journal: &Journal,
     dirs: Option<DataDirs>,
     canonical_recipes_root: Option<PathBuf>,
+    scratch_stage_repo_root: Option<PathBuf>,
 ) -> Result<(), Error> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = event_loop(&mut terminal, journal, dirs, canonical_recipes_root);
+    let result = event_loop(
+        &mut terminal,
+        journal,
+        dirs,
+        canonical_recipes_root,
+        scratch_stage_repo_root,
+    );
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = terminal.show_cursor();
@@ -89,8 +96,14 @@ fn event_loop<B: Backend>(
     journal: &Journal,
     dirs: Option<DataDirs>,
     canonical_recipes_root: Option<PathBuf>,
+    scratch_stage_repo_root: Option<PathBuf>,
 ) -> Result<(), Error> {
-    let mut state = AppState::load_with(journal, dirs, canonical_recipes_root)?;
+    let mut state = AppState::load_with(
+        journal,
+        dirs,
+        canonical_recipes_root,
+        scratch_stage_repo_root,
+    )?;
     loop {
         terminal.draw(|f| render(f, &state))?;
         // Background refresh: if no keypress arrives within the
@@ -192,9 +205,9 @@ fn load_items(journal: &Journal) -> Result<Vec<ReviewItem>, Error> {
 }
 
 /// Top-level view of the TUI. The list view is the default;
-/// `Recipe` and `Log` are full-screen scrollable read-only
-/// overlays opened from a proposal row with `v` and `l`
-/// respectively, and exited with Esc / q.
+/// `Recipe`, `Log`, and `Contents` are full-screen scrollable
+/// read-only overlays opened from a proposal row with `v`, `l`,
+/// and `c` respectively, and exited with Esc / q.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     List,
@@ -213,11 +226,19 @@ pub enum View {
         content: String,
         scroll: u16,
     },
+    Contents {
+        title: String,
+        content: String,
+        scroll: u16,
+    },
 }
 
 impl View {
     fn is_overlay(&self) -> bool {
-        matches!(self, View::Recipe { .. } | View::Log { .. })
+        matches!(
+            self,
+            View::Recipe { .. } | View::Log { .. } | View::Contents { .. }
+        )
     }
 }
 
@@ -227,9 +248,9 @@ impl View {
 /// without duplicating per-variant match arms.
 fn overlay_scroll_mut(view: &mut View) -> Option<(&str, &mut u16)> {
     match view {
-        View::Recipe { content, scroll, .. } | View::Log { content, scroll, .. } => {
-            Some((content.as_str(), scroll))
-        }
+        View::Recipe { content, scroll, .. }
+        | View::Log { content, scroll, .. }
+        | View::Contents { content, scroll, .. } => Some((content.as_str(), scroll)),
         View::List => None,
     }
 }
@@ -250,17 +271,24 @@ pub struct AppState {
     /// drops back to the legacy `decide_proposal(Approved)`
     /// behavior (no filesystem copy, target stays at `proposed`).
     canonical_recipes_root: Option<PathBuf>,
+    /// Root of the dispatcher's scratch stage repo
+    /// (`<scratch_stage_repo_root>/pkgs/<name>/...`). Pressing
+    /// `c` on a proposal row walks this tree for the target's
+    /// published `pkg-meta` files. `None` makes the contents
+    /// overlay show a placeholder.
+    scratch_stage_repo_root: Option<PathBuf>,
 }
 
 impl AppState {
     pub fn load(journal: &Journal, dirs: Option<DataDirs>) -> Result<Self, Error> {
-        Self::load_with(journal, dirs, None)
+        Self::load_with(journal, dirs, None, None)
     }
 
     pub fn load_with(
         journal: &Journal,
         dirs: Option<DataDirs>,
         canonical_recipes_root: Option<PathBuf>,
+        scratch_stage_repo_root: Option<PathBuf>,
     ) -> Result<Self, Error> {
         let items = load_items(journal)?;
         Ok(Self {
@@ -271,6 +299,7 @@ impl AppState {
             view: View::List,
             dirs,
             canonical_recipes_root,
+            scratch_stage_repo_root,
         })
     }
 
@@ -401,6 +430,7 @@ pub enum Action {
     BeginWithdraw,
     BeginRecipeView,
     BeginLogView,
+    BeginContentsView,
     ExitOverlay,
     ScrollDown(u16),
     ScrollUp(u16),
@@ -490,6 +520,14 @@ pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
         KeyCode::Char('l') if state.current().is_some_and(ReviewItem::is_proposal) => {
             Action::BeginLogView
         }
+        // Open the published-artifact file listing: every pkg-meta
+        // under <scratch_stage_repo_root>/pkgs/<target.name>/ is
+        // parsed and rendered with mode / size / path[ -> target]
+        // per subpackage. Proposal-only; needs the stage repo root
+        // to be configured for the listing to find anything.
+        KeyCode::Char('c') if state.current().is_some_and(ReviewItem::is_proposal) => {
+            Action::BeginContentsView
+        }
         _ => Action::None,
     }
 }
@@ -571,6 +609,34 @@ pub fn apply_action(
                         );
                     }
                 }
+            }
+        }
+        Action::BeginContentsView => {
+            // Identifying the target name comes from the loaded
+            // ProposalView snapshot (or its target row). The
+            // listing function tolerates a missing stage-repo
+            // root by emitting a placeholder body.
+            if let Some(ReviewItem::Proposal(pv)) = state.current() {
+                let target_name = pv
+                    .target
+                    .as_ref()
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| pv.proposal.target_id.as_str().to_string());
+                let (title, content) = match state.scratch_stage_repo_root.as_deref() {
+                    Some(root) => crate::contents::build_contents_view(root, &target_name),
+                    None => (
+                        format!("contents view -- {target_name}"),
+                        "(no scratch_stage_repo_root configured -- set it in \
+                         data/designer/config.toml to enable the contents view)"
+                            .into(),
+                    ),
+                };
+                state.view = View::Contents {
+                    title,
+                    content,
+                    scroll: 0,
+                };
+                state.flash = None;
             }
         }
         Action::ExitOverlay => {
@@ -1070,7 +1136,9 @@ fn proposal_detail(p: &ProposalView) -> String {
 
 fn header_text(state: &AppState) -> String {
     match &state.view {
-        View::Recipe { title, .. } | View::Log { title, .. } => title.clone(),
+        View::Recipe { title, .. }
+        | View::Log { title, .. }
+        | View::Contents { title, .. } => title.clone(),
         View::List => format!(
             "designer review -- {} pending ({} sug / {} prop)",
             state.items.len(),
@@ -1082,12 +1150,15 @@ fn header_text(state: &AppState) -> String {
 
 /// Return the (content, scroll, kind-label) tuple for the
 /// active overlay so the renderer can draw it without caring
-/// which variant it is. Kind is "recipe" or "log" -- used in
-/// the surrounding box's title line.
+/// which variant it is. Kind labels appear in the surrounding
+/// box's title line.
 fn overlay_render_payload(view: &View) -> Option<(&str, u16, &'static str)> {
     match view {
         View::Recipe { content, scroll, .. } => Some((content.as_str(), *scroll, "recipe")),
         View::Log { content, scroll, .. } => Some((content.as_str(), *scroll, "log")),
+        View::Contents { content, scroll, .. } => {
+            Some((content.as_str(), *scroll, "contents"))
+        }
         View::List => None,
     }
 }
@@ -1116,7 +1187,8 @@ fn hints_for(state: &AppState) -> String {
             "j/k move  a accept  r reject  d deny-rule  q quit".into()
         }
         Some(ReviewItem::Proposal(_)) => {
-            "j/k move  a approve  r reject  w withdraw  v recipe  l log  q quit".into()
+            "j/k move  a approve  r reject  w withdraw  v recipe  l log  c contents  q quit"
+                .into()
         }
     }
 }
@@ -1878,7 +1950,7 @@ mod tests {
             })
             .unwrap();
 
-        let mut state = AppState::load_with(&j, None, Some(canon.clone())).unwrap();
+        let mut state = AppState::load_with(&j, None, Some(canon.clone()), None).unwrap();
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
         apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
 
@@ -2125,6 +2197,124 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_c_on_proposal_opens_contents_view() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(
+            dispatch_key(&state, key(KeyCode::Char('c'))),
+            Action::BeginContentsView
+        );
+    }
+
+    #[test]
+    fn dispatch_c_on_suggestion_is_inert() {
+        let j = open();
+        add_pending(&j, "readline");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('c'))), Action::None);
+    }
+
+    #[test]
+    fn contents_view_without_stage_root_shows_placeholder() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let mut state =
+            AppState::load_with(&j, None, None, None).unwrap();
+        apply_action(&mut state, Action::BeginContentsView, &j).unwrap();
+        match &state.view {
+            View::Contents { content, .. } => {
+                assert!(
+                    content.contains("no scratch_stage_repo_root configured"),
+                    "got: {content}"
+                );
+            }
+            other => panic!("expected Contents view, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn contents_view_with_stage_root_reads_published_pkg_meta() {
+        // End-to-end: seed a proposal for "hello", write a real
+        // pkg-meta into a fake stage repo, press `c`, verify the
+        // overlay body reflects the file listing.
+        let j = open();
+        seed_pending_proposal(&j, "hello");
+        let tmp = tempfile::tempdir().unwrap();
+        let meta_dir = tmp
+            .path()
+            .join("pkgs/hello/main/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&meta_dir).unwrap();
+        std::fs::write(meta_dir.join("pkg-meta"), MINIMAL_HELLO_META).unwrap();
+
+        let mut state = AppState::load_with(
+            &j,
+            None,
+            None,
+            Some(tmp.path().to_path_buf()),
+        )
+        .unwrap();
+        apply_action(&mut state, Action::BeginContentsView, &j).unwrap();
+        match &state.view {
+            View::Contents { title, content, .. } => {
+                assert!(title.contains("hello"), "{title}");
+                assert!(content.contains("[main]"), "{content}");
+                assert!(content.contains("/usr/bin/hello"), "{content}");
+                assert!(content.contains("1 subpackage"), "{content}");
+            }
+            other => panic!("expected Contents view, got {other:?}"),
+        }
+    }
+
+    /// Inline minimal pkg-meta used by the TUI contents test
+    /// above. Shape mirrors the per-build manifests in
+    /// data/repo/stage-dev/pkgs/<name>/.
+    const MINIMAL_HELLO_META: &str = r#"[package]
+name    = "hello"
+subpkg  = "main"
+version = "1.0.0"
+release = 1
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 2907
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "NOASSERTION"
+files = []
+
+[[files]]
+type = "directory"
+mode = "0755"
+path = "/usr/bin"
+
+[[files]]
+type = "regular"
+mode = "0755"
+path = "/usr/bin/hello"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 13768
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#;
+
+    #[test]
     fn dispatch_l_on_proposal_opens_log_view() {
         let j = open();
         seed_pending_proposal(&j, "m4");
@@ -2159,6 +2349,7 @@ mod tests {
             },
             dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2186,6 +2377,7 @@ mod tests {
             },
             dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         let j = open();
         apply_action(&mut state, Action::ScrollToStart, &j).unwrap();
@@ -2239,6 +2431,7 @@ mod tests {
             },
             dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2269,6 +2462,7 @@ mod tests {
             },
             dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         // Sqlite-less journal -- apply_action only touches state.
         let j = open();
@@ -2359,6 +2553,7 @@ mod tests {
             },
             dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         let f = footer_text(&state);
         assert!(f.contains("scroll"));
@@ -2369,13 +2564,14 @@ mod tests {
     }
 
     #[test]
-    fn footer_on_proposal_row_shows_view_recipe_and_log_hints() {
+    fn footer_on_proposal_row_shows_overlay_hints() {
         let j = open();
         seed_pending_proposal(&j, "m4");
         let state = AppState::load(&j, None).unwrap();
         let f = footer_text(&state);
         assert!(f.contains("v recipe"), "footer was: {f}");
         assert!(f.contains("l log"), "footer was: {f}");
+        assert!(f.contains("c contents"), "footer was: {f}");
     }
 
     #[test]

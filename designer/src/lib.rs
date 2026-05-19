@@ -21,6 +21,7 @@
 
 pub mod closure;
 pub mod config;
+pub mod contents;
 pub mod dispatcher;
 pub mod error;
 pub mod flow;

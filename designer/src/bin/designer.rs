@@ -757,15 +757,26 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Optional: read config to discover canonical_recipes_root.
-    // Failing to read config is not fatal -- TUI still works,
-    // approve just stays at decide_proposal(Approved) without
-    // promotion.
-    let canonical_recipes_root = Config::read(&dirs.config_path)
-        .ok()
-        .and_then(|c| c.canonical_recipes_root)
+    // Optional: read config to discover canonical_recipes_root
+    // (drives promote-on-approve) and scratch_stage_repo_root
+    // (drives the `c` contents overlay). Failing to read config
+    // is not fatal -- the TUI still works, the optional features
+    // just degrade to their not-configured placeholders.
+    let cfg = Config::read(&dirs.config_path).ok();
+    let canonical_recipes_root = cfg
+        .as_ref()
+        .and_then(|c| c.canonical_recipes_root.clone())
         .map(std::path::PathBuf::from);
-    if let Err(e) = designer::run_review(&journal, Some(dirs), canonical_recipes_root) {
+    let scratch_stage_repo_root = cfg
+        .as_ref()
+        .and_then(|c| c.scratch_stage_repo_root.clone())
+        .map(std::path::PathBuf::from);
+    if let Err(e) = designer::run_review(
+        &journal,
+        Some(dirs),
+        canonical_recipes_root,
+        scratch_stage_repo_root,
+    ) {
         eprintln!("designer review: {e}");
         return ExitCode::FAILURE;
     }

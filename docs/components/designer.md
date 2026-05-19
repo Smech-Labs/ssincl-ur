@@ -678,6 +678,13 @@ l        open the worker's combined stdout/stderr log for the
          `Job.log_path`). Same scroll keymap as the recipe
          view. Attempts captured before log_path wire-through
          show a placeholder. Proposal-only.
+c        open the contents view: every `pkg-meta` published under
+         `<scratch_stage_repo_root>/pkgs/<target.name>/` is parsed
+         and rendered as a unified file listing, grouped per
+         subpackage with mode / size / path / symlink target.
+         Same scroll keymap as the other overlays. Needs
+         `scratch_stage_repo_root` in `config.toml`; otherwise
+         shows a placeholder. Proposal-only.
 q        quit
 ```
 
