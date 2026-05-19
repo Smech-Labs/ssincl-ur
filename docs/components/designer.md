@@ -180,6 +180,112 @@ A closure ends in one of:
 - **paused** -- temporary halt (you're working elsewhere). Resume
   with `closure_resume(name)`.
 
+## Seed suggestions and curation
+
+Closures grow. When a seed's recipe declares `build_deps.needed`,
+or when a successful attempt's `pkg-meta` reveals runtime
+`requires`, designer doesn't silently append those names as new
+targets. Each candidate dep is recorded as a **seed suggestion**
+-- a row in `seed_suggestions` with `state = pending`, awaiting an
+operator decision. Approved suggestions become real `targets`
+rows; rejected ones stay as durable journal entries with
+attribution.
+
+### Suggestion lifecycle
+
+```
+pending -> accepted (operator approves; targets row created)
+pending -> rejected (operator declines OR an active curation
+                     rule auto-rejects at insert time)
+```
+
+Insertion points:
+
+- **Closure load.** `seed_build_deps_from_recipe` reads each
+  seed's `recipe.toml`, parses `[build_deps].needed`, and emits
+  one suggestion per dep that isn't already a target.
+- **Attempt success.** After a passing attempt, designer scans
+  the resulting artifacts' `pkg-meta` files and emits one
+  suggestion per unique `Requires` entry not already represented.
+
+Duplicates are squashed at insert: a name already a target in the
+same closure, or already pending as a suggestion, short-circuits.
+
+### Curation rules
+
+Per-suggestion accept/reject works for a handful of decisions per
+closure; it doesn't scale once designer is wandering deep into
+the transitive surface. A **curation rule** is a durable
+operator-authored policy that **auto-rejects** suggestions
+matching a pattern, so future iterations don't repeatedly
+re-surface the same families (Qt, sysvinit, Python 2 ports,
+deprecated libcrypto forks).
+
+Without curation rules, declining a family means rejecting every
+member by hand, every time it resurfaces. Designer can burn
+hundreds of attempts deep in a Qt-rooted subtree before the
+operator notices. A persistent deny-rule is the policy artifact
+that captures "we will not build anything based on X" once, and
+keeps applying it across closures.
+
+Rule shape:
+
+```
+kind        = 'deny'                    -- only kind in v0
+match_type  = 'exact' | 'prefix' | 'substring'
+pattern     = literal string            -- no regex
+reason      = operator-supplied rationale
+state       = 'active' | 'retired'
+```
+
+Matching is intentionally limited to three literal-pattern forms;
+regex is excluded as a footgun. The three forms cover the
+overwhelming case: exact for a specific package name, prefix for
+a family (`qt`, `kf6-`), substring for a stylistic ban
+(`-systemd`).
+
+Evaluation at insert:
+
+1. Before inserting a pending suggestion, designer evaluates
+   every active deny-rule against the candidate name.
+2. First match wins. The row lands as `state = rejected`,
+   `decided_by = 'auto-curation:<rule_slug>'`, `decision_note`
+   carrying the rule's `reason`.
+3. The operator can override an auto-rejection one-off via
+   `suggestion_accept` with a `force` flag (or the equivalent
+   TUI key). The override is recorded as a normal accept; the
+   rule itself stays active.
+
+Retroactive application: when a new rule lands, designer runs it
+over all currently-pending suggestions in the same transaction
+and rejects matches identically. Retiring a rule
+(`curation_rule_retire`) stops future applications but does
+**not** un-reject prior matches; the operator can manually
+accept any specific row if needed.
+
+Audit: the `decided_by` and `decision_note` fields surface in
+both MCP and the TUI, so an operator can always trace why a
+suggestion got rejected and which rule was responsible.
+
+### Transitive preview (deferred)
+
+Today closure-load expansion is one hop: designer emits
+suggestions only for the seed's immediate `build_deps.needed`.
+Going deeper means walking each candidate dep's recipe
+recursively (if one exists in the canonical tree), capped at a
+depth budget, and emitting the whole implied surface at
+closure-load time -- so an operator can gate the entire family
+*before* designer spends cycles iterating into it.
+
+Deferred until the canonical recipe tree has enough nodes that
+recursion isn't single-hop in practice. The mechanism is
+straightforward (a recursive variant of
+`seed_build_deps_from_recipe` plus a depth budget); the value
+appears only once recipes exist transitively to walk. Curation
+rules apply identically to whatever surface the preview emits,
+so the rule infrastructure built for the one-hop case is exactly
+the infrastructure the preview needs.
+
 ## Attempt budget
 
 Designer's per-target attempt budget is a config knob, not a
@@ -355,13 +461,47 @@ CREATE TABLE rule_applications (
     created_at  TEXT NOT NULL
 );
 
+CREATE TABLE seed_suggestions (
+    id                TEXT PRIMARY KEY,    -- ULID
+    name              TEXT NOT NULL,
+    detail            TEXT NOT NULL,
+    source_kind       TEXT NOT NULL,       -- ClosureExpand | ...
+    source_attempt_id TEXT REFERENCES attempts(id),
+    closure_id        TEXT REFERENCES closures(id),
+    version           TEXT,
+    confidence        TEXT NOT NULL,       -- low | medium | high
+    state             TEXT NOT NULL,       -- pending | accepted | rejected
+    created_at        TEXT NOT NULL,
+    decided_at        TEXT,
+    decided_by        TEXT,                -- "auke" | "claude-session-<id>"
+                                           -- | "auto-curation:<rule_slug>"
+    decision_note     TEXT
+);
+
+CREATE TABLE curation_rules (
+    id           TEXT PRIMARY KEY,         -- ULID
+    slug         TEXT NOT NULL UNIQUE,     -- "deny-qt", "deny-python2"
+    kind         TEXT NOT NULL,            -- 'deny' (only kind in v0)
+    match_type   TEXT NOT NULL,            -- 'exact' | 'prefix' | 'substring'
+    pattern      TEXT NOT NULL,
+    reason       TEXT NOT NULL,
+    state        TEXT NOT NULL,            -- 'active' | 'retired'
+    created_at   TEXT NOT NULL,
+    created_by   TEXT NOT NULL,
+    retired_at   TEXT,
+    retired_by   TEXT,
+    retired_note TEXT
+);
+
 -- Indexes (hot paths only)
-CREATE INDEX idx_targets_blocked ON targets(state) WHERE state='blocked';
-CREATE INDEX idx_targets_building ON targets(state) WHERE state='building';
-CREATE INDEX idx_attempts_target_time ON attempts(target_id, created_at);
-CREATE INDEX idx_proposals_pending ON proposals(state) WHERE state='pending';
-CREATE INDEX idx_blocks_open ON blocks(state) WHERE state='open';
-CREATE INDEX idx_rules_candidate ON knowledge_rules(state) WHERE state='candidate';
+CREATE INDEX idx_targets_blocked       ON targets(state)         WHERE state='blocked';
+CREATE INDEX idx_targets_building      ON targets(state)         WHERE state='building';
+CREATE INDEX idx_attempts_target_time  ON attempts(target_id, created_at);
+CREATE INDEX idx_proposals_pending     ON proposals(state)       WHERE state='pending';
+CREATE INDEX idx_blocks_open           ON blocks(state)          WHERE state='open';
+CREATE INDEX idx_rules_candidate       ON knowledge_rules(state) WHERE state='candidate';
+CREATE INDEX idx_suggestions_pending   ON seed_suggestions(state) WHERE state='pending';
+CREATE INDEX idx_curation_rules_active ON curation_rules(state)   WHERE state='active';
 ```
 
 Two intentional design choices:
@@ -428,6 +568,10 @@ block_list(state: BlockState)               -> Vec<BlockSummary>
 block_inspect(id: &BlockId)                 -> BlockDetail         // ladder + log + tried
 rule_list(state: RuleState)                 -> Vec<RuleSummary>
 rule_inspect(id: &RuleId)                   -> RuleDetail          // pattern + firing history
+suggestion_list(state: SuggestionState)     -> Vec<SuggestionSummary>
+suggestion_inspect(id: &SuggestionId)       -> SuggestionDetail
+curation_rule_list(state: CurationRuleState) -> Vec<CurationRuleSummary>
+curation_rule_inspect(id: &CurationRuleId)  -> CurationRuleDetail
 
 // ---- decide (writes to journal + signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
@@ -447,6 +591,20 @@ block_resolve(id: &BlockId, instruction: BlockInstruction) -> ()
 
 rule_promote(id: &RuleId, edits: Option<RuleEdits>) -> ()
 rule_retire(id: &RuleId, reason: String) -> ()
+
+suggestion_accept(id: &SuggestionId, note: Option<String>, force: bool) -> ()
+//   `force = true` flips an auto-curation rejection back to
+//   accepted as a one-off override. The triggering rule stays
+//   active; the override is recorded as a normal accept with
+//   the operator (or claude-session) as `decided_by`.
+suggestion_reject(id: &SuggestionId, note: Option<String>) -> ()
+
+curation_rule_add(spec: CurationRuleSpec)         -> CurationRuleId
+//   Inserts an active rule and applies it retroactively to all
+//   currently-pending suggestions in one transaction. Returns
+//   the new rule id; the count of retroactive rejections is
+//   visible via journal_query.
+curation_rule_retire(id: &CurationRuleId, note: String) -> ()
 
 // ---- control (rare; for operator) ----
 closure_pause(name: &str)                   -> ()
@@ -469,6 +627,51 @@ commit through normal git, then `block_resolve(id, Retry)`. The
 journal records *that* a Rust-change-needed block was resolved
 with Retry, but not *what* was changed -- the git log already
 captures that.
+
+## Operator review TUI
+
+`designer-mcp` is the right surface for an operator driving a
+Claude Code session; for direct, eyes-on review of pending
+suggestions, threading every decision through MCP is tedious.
+A second operator-facing surface ships as a TUI subcommand of
+the `designer` binary itself:
+
+```
+designer review            # interactive TUI over the local journal
+```
+
+`designer review` opens a read-write handle on `journal.sqlite`
+and walks pending suggestions one at a time, with relevant
+context inline (source kind, parent target, closure, detail
+string, creation time). Keybindings:
+
+```
+j / k    next / prev pending suggestion
+a        accept (prompts for optional note)
+r        reject (prompts for optional note)
+d        add deny-rule from current suggestion (prompts for
+         match_type / pattern / reason; applies retroactively
+         in the same transaction)
+q        quit
+```
+
+Stack: `ratatui` over `crossterm`. No background threads, no
+async runtime; the TUI is synchronous over a single sqlite
+connection. Decisions persist on keypress, so quitting abruptly
+never loses operator input.
+
+Scope is intentionally minimal for v0: pending suggestions only.
+Block review, proposal review, rules-list inspection, journal
+queries -- all stay on MCP. The TUI is the path of least
+friction for the suggestion-curation step specifically, because
+that's the highest-volume operator workflow in a steady-state
+closure.
+
+The TUI does **not** open the dispatcher socket, mutate
+recipes, or touch the candidates tree; it only writes to
+`seed_suggestions` and `curation_rules`. Everything else is
+`designer-mcp`'s job, and the TUI binary is a strict subset of
+designer's existing filesystem permissions.
 
 ## designer-mcp <-> designer interaction
 
@@ -591,6 +794,21 @@ Post-MVP slices:
   block's resolution would benefit from a specific probe
   extension, it writes a draft probe-extension proposal as
   prose context in the block's `detail` (not as code).
+- **Seed-suggestion curation rules**: durable operator-authored
+  deny-rules with auto-rejection at insert time, retroactive
+  application to pending rows, and one-off override via the
+  `force` flag on accept (see [Curation rules](#curation-rules)).
+- **`designer review` TUI**: ratatui surface for accepting,
+  rejecting, and deriving deny-rules from pending suggestions,
+  scoped to the highest-volume operator workflow (see
+  [Operator review TUI](#operator-review-tui)).
+- **Closure-load transitive preview**: recursive expansion of
+  `build_deps.needed` at seed-acceptance time, budget-capped,
+  so the operator can gate whole families before designer
+  iterates into them (see
+  [Transitive preview (deferred)](#transitive-preview-deferred)).
+  Deferred until the canonical recipe tree is deep enough that
+  recursion isn't single-hop.
 
 ## Out of scope (v0)
 
