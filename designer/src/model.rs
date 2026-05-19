@@ -182,6 +182,37 @@ string_enum!(
     }
 );
 
+string_enum!(
+    /// `curation_rules.kind` -- which side of the curation gate a
+    /// rule sits on. Only `Deny` is accepted in v0; the column
+    /// exists for future extensibility (e.g. operator-curated
+    /// allow-lists).
+    CurationRuleKind {
+        Deny = "deny",
+    }
+);
+
+string_enum!(
+    /// `curation_rules.match_type` -- how the literal `pattern`
+    /// column matches a candidate suggestion name. No regex by
+    /// design (see docs/components/designer.md "Curation rules").
+    CurationMatchType {
+        Exact     = "exact",
+        Prefix    = "prefix",
+        Substring = "substring",
+    }
+);
+
+string_enum!(
+    /// `curation_rules.state` -- whether a rule is in force.
+    /// Retirement stops future applications but does not
+    /// un-reject prior matches.
+    CurationRuleState {
+        Active  = "active",
+        Retired = "retired",
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

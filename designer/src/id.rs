@@ -118,6 +118,10 @@ id_type!(
     /// `seed_suggestions.id`
     SuggestionId
 );
+id_type!(
+    /// `curation_rules.id`
+    CurationRuleId
+);
 
 #[cfg(test)]
 mod tests {

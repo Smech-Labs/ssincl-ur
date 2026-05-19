@@ -2,73 +2,59 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-18"
+last_updated = "2026-05-19"
 notes = """
-2026-05-18: real-corpus dry-run + recipe-clone bug fix.
+2026-05-19: seed-suggestion curation rules (step 2 of 3 in
+the curation-+-TUI slice; design doc was step 1 in 7d32ab0).
 
-Drove designer end-to-end against the live data/recipes/dev/m4
-recipe (operator-authored, with patches + overrides.toml). The
-synthetic test suite had been using simplified recipes that
-didn't exercise the full file set.
+What landed:
+  - Migration 0008_curation_rules.sql adds the curation_rules
+    table (id, slug UNIQUE, kind, match_type, pattern, reason,
+    state, created/retired audit). schema_version bumped to 8.
+  - Journal CRUD: insert_curation_rule (txn: insert +
+    retroactively reject pending matches in one shot),
+    list_curation_rules(Option<state>), get_curation_rule,
+    retire_curation_rule, find_first_curation_match.
+  - insert_suggestion now consults active deny-rules first;
+    a match lands the row as state=rejected with decided_by=
+    'auto-curation:<slug>' and decision_note=<rule.reason>.
+  - accept_suggestion_force allows operator override of an
+    auto-curation rejection (rejected -> accepted). The strict
+    accept_suggestion still refuses rejected rows so callers
+    must opt in to the override explicitly.
+  - MCP tools: curation_rule_add, curation_rule_list,
+    curation_rule_inspect, curation_rule_retire; plus a new
+    optional 'force' boolean on suggestion_accept that routes
+    to accept_suggestion_force.
+  - 18 new journal-layer tests (matcher semantics, retroactive
+    application, first-match-wins, retired rules ignored,
+    force-accept paths, audit fields). 7 new MCP-layer tests
+    covering add/list/inspect/retire/force end-to-end.
 
-Bug found: recipe_gen::add_build_dep was hand-copying
-sources.toml + patches/series, dropping every other file in
-the recipe directory. Against a real recipe this silently lost
-overrides.toml (the per-recipe probe configuration the
-autobuilder reads) and any patches beyond the series file
-itself.
+Match semantics intentionally limited to exact / prefix /
+substring; regex excluded as a footgun. 'kind' column accepts
+only 'deny' for v0 (allow-rules deferred until they earn a
+real use case).
 
-Fix: clone the source recipe directory verbatim first
-(recursive, file-at-a-time, atomic per file), then overwrite
-recipe.toml with the mutated TOML. Patches dir + empty series
-are still ensured for shape uniformity, but every other file
-the autobuilder might consume now lands in the candidate
-without designer having to know about it by name.
+281 designer tests (was 261 at last status); workspace build
+green. The remaining piece of the curation slice is step 3
+(designer review TUI), which is its own commit.
 
-New test in recipe_gen: add_build_dep_clones_unknown_recipe_artifacts
-plants overrides.toml + arch/x86_64/extra.toml in the source
-and asserts both survive into the candidate. Locks in the
-verbatim-clone invariant against future regressions.
+Not changed:
+  - The recipe-mutation + auto-seed paths inside the
+    suggestion_accept tool body still run on the strict
+    accept (not on force). Override flips the suggestion's
+    state cleanly but doesn't re-trigger downstream
+    side effects -- intentional, since force is used for
+    rejecting auto-curation, not for replaying a build.
+  - Closure-load transitive preview is still deferred (see
+    docs/components/designer.md Post-MVP); recursion only
+    earns its keep once the canonical recipe tree has more
+    than one-hop depth.
 
-Dry-run results:
-  - designer init produces a working config; comments could
-    clarify the dispatcher_socket / dispatcher_token paths are
-    external (papercut, not fixed this slice -- non-blocking)
-  - load-closure parses a real closure.toml + populates targets
-    cleanly
-  - designer-mcp serve gracefully degrades attempt_replay
-    when no dispatcher token exists (stderr message, rest of
-    surface stays usable)
-  - block_resolve(propose_rule) -> rule_list -> journal_query
-    flow round-trips through the real journal against a real
-    recipe
-  - suggestion_accept against m4 + new readline dep correctly
-    mutated the recipe (after the bug fix), auto-seeded
-    readline, opened the wait block, all in one MCP call
-
-230 designer tests; 2187 workspace-wide. (+1: the verbatim-
-clone regression test.)
-
-Not fixed this slice (papercuts, none blocking):
-  - init's generated config has no comments hinting that
-    dispatcher_socket / dispatcher_token paths likely point
-    OUTSIDE the designer data dir. A first-time operator may
-    not realize.
-  - The closure spec we loaded didn't have a budget_class hint
-    or a 'expensive_build' flag for kernel-sized targets; the
-    explore_budget matrix is global. Per-target overrides land
-    when there's a concrete kernel-or-similar example to test
-    against.
-  - No telemetry/log line when retire_underperforming_rules
-    actually fires. The retired_by='auto-retire' audit field is
-    there but a structured log line on each pass would help
-    operators watching the rule lifecycle.
-
-Designer V1 is feature-complete. The dry-run surfaced one
-real bug (worth fixing now) and no broken surfaces. The next
-real validation is running designer against a live dispatcher
-+ building the m4 sysroot end-to-end -- that's a setup/
-operations slice, not designer-code.
+Designer V1 remains feature-complete on the original MVP
+acceptance criteria. This slice is curation infrastructure
+on top.
 """
 
 [blockers]

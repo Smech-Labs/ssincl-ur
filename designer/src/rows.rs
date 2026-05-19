@@ -221,3 +221,49 @@ pub struct NewSeedSuggestion {
     pub version: Option<String>,
     pub closure_id: Option<ClosureId>,
 }
+
+/// `curation_rules` row -- a durable operator-authored policy
+/// that auto-rejects matching seed suggestions at insert time
+/// (and retroactively when the rule is first added). See
+/// `docs/components/designer.md` "Curation rules".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurationRule {
+    pub id: CurationRuleId,
+    /// Short slug, unique across the rule table. Used as the
+    /// stable identifier in audit fields
+    /// (`auto-curation:<slug>`).
+    pub slug: String,
+    pub kind: CurationRuleKind,
+    pub match_type: CurationMatchType,
+    pub pattern: String,
+    pub reason: String,
+    pub state: CurationRuleState,
+    pub created_at: String,
+    pub created_by: String,
+    pub retired_at: Option<String>,
+    pub retired_by: Option<String>,
+    pub retired_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCurationRule {
+    pub slug: String,
+    pub kind: CurationRuleKind,
+    pub match_type: CurationMatchType,
+    pub pattern: String,
+    pub reason: String,
+    pub created_by: String,
+}
+
+impl CurationRule {
+    /// True when this rule's pattern matches `name` under its
+    /// `match_type`. `state` is **not** consulted here; callers
+    /// filter for `state = Active` before invoking.
+    pub fn matches(&self, name: &str) -> bool {
+        match self.match_type {
+            CurationMatchType::Exact => self.pattern == name,
+            CurationMatchType::Prefix => name.starts_with(&self.pattern),
+            CurationMatchType::Substring => name.contains(&self.pattern),
+        }
+    }
+}

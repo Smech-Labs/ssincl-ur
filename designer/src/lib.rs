@@ -39,16 +39,17 @@ pub use recipe_gen::{StubRecipe, parse_name_version_from_url, write_stub};
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
 pub use id::{
-    AttemptId, BlockId, ClosureId, ProposalId, RuleApplicationId, RuleId, SuggestionId, TargetId,
+    AttemptId, BlockId, ClosureId, CurationRuleId, ProposalId, RuleApplicationId, RuleId,
+    SuggestionId, TargetId,
 };
 pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
-    AttemptVerdict, BlockKind, BlockState, ClosureState, ProposalState,
-    RuleApplicationOutcome, RuleState, SuggestionConfidence, SuggestionSource, SuggestionState,
-    TargetState,
+    AttemptVerdict, BlockKind, BlockState, ClosureState, CurationMatchType, CurationRuleKind,
+    CurationRuleState, ProposalState, RuleApplicationOutcome, RuleState, SuggestionConfidence,
+    SuggestionSource, SuggestionState, TargetState,
 };
 pub use rows::{
-    Attempt, Block, Closure, KnowledgeRule, NewAttempt, NewBlock, NewClosure,
-    NewKnowledgeRule, NewProposal, NewTarget, Proposal, Target,
+    Attempt, Block, Closure, CurationRule, KnowledgeRule, NewAttempt, NewBlock, NewClosure,
+    NewCurationRule, NewKnowledgeRule, NewProposal, NewTarget, Proposal, Target,
 };

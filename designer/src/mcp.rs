@@ -419,13 +419,14 @@ fn tools_list_result() -> Value {
             {
                 "name": "suggestion_accept",
                 "description":
-                    "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer.",
+                    "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer. Set force=true to override an auto-curation rejection (state=rejected, decided_by='auto-curation:<rule>'); the rule itself stays active.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id":         { "type": "string" },
                         "decided_by": { "type": "string" },
-                        "note":       { "type": "string" }
+                        "note":       { "type": "string" },
+                        "force":      { "type": "boolean" }
                     },
                     "required": ["id", "decided_by"],
                     "additionalProperties": false
@@ -497,6 +498,60 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "curation_rule_add",
+                "description":
+                    "Insert an active deny-rule that auto-rejects matching seed suggestions at insert time, and apply it retroactively to all currently-pending suggestions in the same transaction. Returns the new rule plus retroactive_rejected_count. match_type is 'exact', 'prefix', or 'substring'; pattern is a literal string (no regex). kind defaults to 'deny' (only kind in v0).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "slug":       { "type": "string" },
+                        "match_type": { "type": "string" },
+                        "pattern":    { "type": "string" },
+                        "reason":     { "type": "string" },
+                        "created_by": { "type": "string" },
+                        "kind":       { "type": "string" }
+                    },
+                    "required": ["slug", "match_type", "pattern", "reason", "created_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "curation_rule_list",
+                "description":
+                    "List curation rules filtered by state ('active', 'retired', or 'all'). Defaults to 'active'.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "state": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "curation_rule_inspect",
+                "description":
+                    "Inspect a curation rule by ULID; returns the full row including audit fields.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "curation_rule_retire",
+                "description":
+                    "Retire an active curation rule. Records retired_by, retired_at, retired_note. Does NOT un-reject prior matches -- use suggestion_accept(force=true) on individual rows if needed.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":         { "type": "string" },
+                        "retired_by": { "type": "string" },
+                        "note":       { "type": "string" }
+                    },
+                    "required": ["id", "retired_by", "note"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "attempt_replay",
                 "description":
                     "Re-dispatch the same recipe as an existing attempt. Inserts a fresh child attempt (parent_id = the original), submits a scratch build to the dispatcher, and returns the new run_id. Does not change the target's state -- the runner's main loop isn't aware of the replayed dispatch's verdict (operator inspects via the dispatcher's own audit surface). Returns a tool error when the dispatcher isn't configured.",
@@ -556,6 +611,10 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "rule_inspect" => tool_rule_inspect(journal, &args),
         "rule_promote" => tool_rule_promote(ctx, &args),
         "rule_retire" => tool_rule_retire(ctx, &args),
+        "curation_rule_add" => tool_curation_rule_add(ctx, &args),
+        "curation_rule_list" => tool_curation_rule_list(journal, &args),
+        "curation_rule_inspect" => tool_curation_rule_inspect(journal, &args),
+        "curation_rule_retire" => tool_curation_rule_retire(ctx, &args),
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         other => {
@@ -1397,6 +1456,98 @@ fn tool_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
+fn curation_rule_json(r: &crate::rows::CurationRule) -> Value {
+    json!({
+        "id": r.id,
+        "slug": r.slug,
+        "kind": r.kind.as_str(),
+        "match_type": r.match_type.as_str(),
+        "pattern": r.pattern,
+        "reason": r.reason,
+        "state": r.state.as_str(),
+        "created_at": r.created_at,
+        "created_by": r.created_by,
+        "retired_at": r.retired_at,
+        "retired_by": r.retired_by,
+        "retired_note": r.retired_note,
+    })
+}
+
+fn tool_curation_rule_add(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let slug = arg_string(args, "slug")?;
+    let match_type_str = arg_string(args, "match_type")?;
+    let pattern = arg_string(args, "pattern")?;
+    let reason = arg_string(args, "reason")?;
+    let created_by = arg_string(args, "created_by")?;
+    let kind_str = opt_arg_string(args, "kind").unwrap_or_else(|| "deny".into());
+    let match_type = match_type_str
+        .parse::<crate::model::CurationMatchType>()
+        .map_err(|msg| format!("match_type: {msg}"))?;
+    let kind = kind_str
+        .parse::<crate::model::CurationRuleKind>()
+        .map_err(|msg| format!("kind: {msg}"))?;
+    let (id, retroactive) = ctx
+        .journal
+        .insert_curation_rule(&crate::rows::NewCurationRule {
+            slug,
+            kind,
+            match_type,
+            pattern,
+            reason,
+            created_by,
+        })
+        .map_err(|e| format!("{e}"))?;
+    let rule = ctx
+        .journal
+        .get_curation_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| "rule disappeared between insert and read".to_string())?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "rule": curation_rule_json(&rule),
+        "retroactive_rejected_count": retroactive,
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_curation_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let filter = resolve_state_filter::<crate::model::CurationRuleState>(
+        args,
+        crate::model::CurationRuleState::Active,
+    )?;
+    let rows = journal
+        .list_curation_rules(filter)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    let rules: Vec<Value> = rows.iter().map(curation_rule_json).collect();
+    Ok(json!({ "rules": rules }))
+}
+
+fn tool_curation_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let id = crate::id::CurationRuleId::from(id_str.as_str());
+    let rule = journal
+        .get_curation_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("curation_rule {id_str:?} not found"))?;
+    Ok(curation_rule_json(&rule))
+}
+
+fn tool_curation_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let retired_by = arg_string(args, "retired_by")?;
+    let note = arg_string(args, "note")?;
+    let id = crate::id::CurationRuleId::from(id_str.as_str());
+    let after = ctx
+        .journal
+        .retire_curation_rule(&id, &retired_by, &note)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "rule": curation_rule_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
 fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let id = crate::id::AttemptId::from(id_str.as_str());
@@ -1505,14 +1656,25 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
     let id_str = arg_string(args, "id")?;
     let decided_by = arg_string(args, "decided_by")?;
     let note = opt_arg_string(args, "note");
+    let force = args
+        .get("force")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let id = crate::id::SuggestionId::from(id_str.as_str());
 
     // Accept first so the operator's decision is durable even if
-    // the recipe mutation hits an I/O error mid-way.
-    let after = ctx
-        .journal
-        .accept_suggestion(&id, &decided_by, note.as_deref())
-        .map_err(|e| format!("{e}"))?;
+    // the recipe mutation hits an I/O error mid-way. force=true
+    // permits overriding an auto-curation rejection; the strict
+    // path refuses to silently bypass the curation gate.
+    let after = if force {
+        ctx.journal
+            .accept_suggestion_force(&id, &decided_by, note.as_deref())
+            .map_err(|e| format!("{e}"))?
+    } else {
+        ctx.journal
+            .accept_suggestion(&id, &decided_by, note.as_deref())
+            .map_err(|e| format!("{e}"))?
+    };
 
     // Locate the "X" target via the suggestion's source attempt,
     // if any. This is the precondition for both recipe mutation
@@ -2151,6 +2313,10 @@ mod tests {
                 "rule_inspect",
                 "rule_promote",
                 "rule_retire",
+                "curation_rule_add",
+                "curation_rule_list",
+                "curation_rule_inspect",
+                "curation_rule_retire",
                 "attempt_replay",
                 "journal_query",
             ]
@@ -3277,6 +3443,175 @@ host_only = []
         // Target untouched -- still blocked from the seed setup.
         let target = j.get_target(&t).unwrap().unwrap();
         assert_eq!(target.state, TargetState::Blocked);
+    }
+
+    // ---- curation_rules ----
+
+    #[test]
+    fn curation_rule_add_inserts_active_rule() {
+        let j = fresh();
+        let v = call(&j, "curation_rule_add", json!({
+            "slug": "deny-qt",
+            "match_type": "prefix",
+            "pattern": "qt",
+            "reason": "no qt-rooted stack for now",
+            "created_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["slug"], "deny-qt");
+        assert_eq!(body["rule"]["state"], "active");
+        assert_eq!(body["rule"]["match_type"], "prefix");
+        assert_eq!(body["retroactive_rejected_count"], 0);
+    }
+
+    #[test]
+    fn curation_rule_add_retroactively_rejects_existing_pending() {
+        let j = fresh();
+        // Insert two pending suggestions first.
+        let qt = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "qtbase".into(),
+            detail: "from m4".into(),
+            source_kind: crate::model::SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+        }).unwrap();
+        let _rl = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "readline".into(),
+            detail: "from m4".into(),
+            source_kind: crate::model::SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+        }).unwrap();
+        let v = call(&j, "curation_rule_add", json!({
+            "slug": "deny-qt",
+            "match_type": "prefix",
+            "pattern": "qt",
+            "reason": "no qt",
+            "created_by": "auke",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["retroactive_rejected_count"], 1);
+        let got_qt = j.get_suggestion(&qt).unwrap().unwrap();
+        assert_eq!(got_qt.state, SuggestionState::Rejected);
+        assert_eq!(got_qt.decided_by.as_deref(), Some("auto-curation:deny-qt"));
+    }
+
+    #[test]
+    fn curation_rule_add_rejects_unknown_match_type() {
+        let j = fresh();
+        let v = call(&j, "curation_rule_add", json!({
+            "slug": "x",
+            "match_type": "regex",
+            "pattern": "qt.*",
+            "reason": "nope",
+            "created_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("match_type"));
+    }
+
+    #[test]
+    fn curation_rule_list_defaults_to_active() {
+        let j = fresh();
+        // active
+        let _ = call(&j, "curation_rule_add", json!({
+            "slug": "a", "match_type": "exact", "pattern": "a",
+            "reason": "x", "created_by": "auke",
+        }));
+        // active then retired
+        let _ = call(&j, "curation_rule_add", json!({
+            "slug": "b", "match_type": "exact", "pattern": "b",
+            "reason": "x", "created_by": "auke",
+        }));
+        let b_id = j
+            .list_curation_rules(None).unwrap()
+            .into_iter().find(|r| r.slug == "b").unwrap().id;
+        j.retire_curation_rule(&b_id, "auke", "later").unwrap();
+
+        let v = call(&j, "curation_rule_list", json!({}));
+        let body = payload(&v);
+        let slugs: Vec<&str> = body["rules"].as_array().unwrap()
+            .iter().map(|r| r["slug"].as_str().unwrap()).collect();
+        assert_eq!(slugs, vec!["a"]);
+
+        let v_all = call(&j, "curation_rule_list", json!({ "state": "all" }));
+        let body_all = payload(&v_all);
+        let slugs_all: Vec<&str> = body_all["rules"].as_array().unwrap()
+            .iter().map(|r| r["slug"].as_str().unwrap()).collect();
+        assert_eq!(slugs_all, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn curation_rule_inspect_returns_full_row() {
+        let j = fresh();
+        let _ = call(&j, "curation_rule_add", json!({
+            "slug": "deny-qt", "match_type": "prefix", "pattern": "qt",
+            "reason": "no qt", "created_by": "auke",
+        }));
+        let rules = j.list_curation_rules(None).unwrap();
+        let id = &rules[0].id;
+        let v = call(&j, "curation_rule_inspect", json!({ "id": id.as_str() }));
+        let body = payload(&v);
+        assert_eq!(body["slug"], "deny-qt");
+        assert_eq!(body["pattern"], "qt");
+    }
+
+    #[test]
+    fn curation_rule_retire_via_mcp_sets_retired_state() {
+        let j = fresh();
+        let _ = call(&j, "curation_rule_add", json!({
+            "slug": "x", "match_type": "exact", "pattern": "x",
+            "reason": "x", "created_by": "auke",
+        }));
+        let id = j.list_curation_rules(None).unwrap().into_iter().next().unwrap().id;
+        let v = call(&j, "curation_rule_retire", json!({
+            "id": id.as_str(),
+            "retired_by": "auke",
+            "note": "reconsidered",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "retired");
+        assert_eq!(body["rule"]["retired_note"], "reconsidered");
+    }
+
+    #[test]
+    fn suggestion_accept_force_overrides_auto_rejection_via_mcp() {
+        let j = fresh();
+        // Active rule that will auto-reject "qtbase".
+        let _ = call(&j, "curation_rule_add", json!({
+            "slug": "deny-qt", "match_type": "prefix", "pattern": "qt",
+            "reason": "no qt", "created_by": "auke",
+        }));
+        // Inserting a suggestion now lands as rejected.
+        let sid = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
+            name: "qtbase".into(),
+            detail: "from m4".into(),
+            source_kind: crate::model::SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: crate::model::SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+        }).unwrap();
+        // Strict accept refuses.
+        let v_strict = call(&j, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+        }));
+        assert_eq!(v_strict["result"]["isError"], true);
+        // force=true flips it.
+        let v_force = call(&j, "suggestion_accept", json!({
+            "id": sid.as_str(),
+            "decided_by": "auke",
+            "force": true,
+            "note": "exception",
+        }));
+        let body = payload(&v_force);
+        assert_eq!(body["state"], "accepted");
+        assert_eq!(body["decision_note"], "exception");
     }
 
     // ---- knowledge_rules ----

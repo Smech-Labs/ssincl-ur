@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -38,6 +38,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_rule_retirement.sql")),
     (6, include_str!("../migrations/0006_rule_budget_class.sql")),
     (7, include_str!("../migrations/0007_suggestion_closure.sql")),
+    (8, include_str!("../migrations/0008_curation_rules.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -451,15 +452,35 @@ impl Journal {
 
     // ---- seed_suggestions ----
 
+    /// Insert a new seed suggestion, consulting active curation
+    /// rules first. If any active deny-rule matches the candidate
+    /// `name`, the row lands as `state=rejected` with `decided_by`
+    /// encoding the matching rule's slug and `decision_note`
+    /// carrying the rule's reason. Otherwise it lands as
+    /// `state=pending`, the historical behavior.
     pub fn insert_suggestion(&self, new: &NewSeedSuggestion) -> Result<SuggestionId, Error> {
         let id = SuggestionId::new();
         let now = now_rfc3339();
+        let auto_rejection = self.find_first_curation_match(&new.name)?;
+        let (state, decided_by, decision_note) = match auto_rejection.as_ref() {
+            Some(rule) => (
+                SuggestionState::Rejected,
+                Some(format!("auto-curation:{}", rule.slug)),
+                Some(rule.reason.clone()),
+            ),
+            None => (SuggestionState::Pending, None, None),
+        };
+        let decided_at: Option<&str> = if auto_rejection.is_some() {
+            Some(now.as_str())
+        } else {
+            None
+        };
         self.conn.execute(
             "INSERT INTO seed_suggestions \
                 (id, name, detail, source_kind, source_attempt_id, \
                  confidence, state, version, closure_id, created_at, \
                  decided_at, decided_by, decision_note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 &id,
                 &new.name,
@@ -467,10 +488,13 @@ impl Journal {
                 new.source_kind.as_str(),
                 new.source_attempt_id.as_ref(),
                 new.confidence.as_str(),
-                SuggestionState::Pending.as_str(),
+                state.as_str(),
                 new.version.as_deref(),
                 new.closure_id.as_ref(),
                 &now,
+                decided_at,
+                decided_by.as_deref(),
+                decision_note.as_deref(),
             ],
         )?;
         Ok(id)
@@ -1139,6 +1163,208 @@ impl Journal {
         Ok(block)
     }
 
+    // ---- suggestion override (auto-curation reversal) ----
+
+    /// Accept a suggestion that may already be in `rejected` state,
+    /// typically because an auto-curation rule rejected it at insert
+    /// time. The override is recorded as a normal accept (the
+    /// supplied `decided_by` takes the audit slot, replacing the
+    /// previous `auto-curation:<slug>` attribution). The matching
+    /// rule itself stays active; callers wanting to disable it
+    /// should also call `retire_curation_rule`.
+    ///
+    /// Strict accept_suggestion remains for the common case so that
+    /// callers can't accidentally bypass curation -- they have to
+    /// opt in to the override explicitly via this method.
+    pub fn accept_suggestion_force(
+        &self,
+        id: &SuggestionId,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<SeedSuggestion, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE seed_suggestions \
+             SET state = ?1, decided_at = ?2, decided_by = ?3, decision_note = ?4 \
+             WHERE id = ?5 AND state IN ('pending', 'rejected')",
+            params![
+                SuggestionState::Accepted.as_str(),
+                &now,
+                decided_by,
+                note,
+                id,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "suggestion.id",
+                reason: "suggestion not found or already in a terminal-accepted state".into(),
+            });
+        }
+        self.get_suggestion(id)?.ok_or_else(|| {
+            Error::NotImplemented("suggestion disappeared between update and read")
+        })
+    }
+
+    // ---- curation_rules ----
+
+    /// Insert a new curation rule (always `state=active`) and
+    /// retroactively apply it to all currently-pending suggestions
+    /// in one transaction. Returns `(rule_id, retroactive_reject_count)`.
+    ///
+    /// Slug must be unique; the table's UNIQUE constraint surfaces
+    /// duplicates as a sqlite error.
+    pub fn insert_curation_rule(
+        &self,
+        new: &NewCurationRule,
+    ) -> Result<(CurationRuleId, u64), Error> {
+        let id = CurationRuleId::new();
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO curation_rules \
+                (id, slug, kind, match_type, pattern, reason, state, created_at, created_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                &id,
+                &new.slug,
+                new.kind.as_str(),
+                new.match_type.as_str(),
+                &new.pattern,
+                &new.reason,
+                CurationRuleState::Active.as_str(),
+                &now,
+                &new.created_by,
+            ],
+        )?;
+        // Walk every currently-pending suggestion; reject matches.
+        // The match logic is duplicated from `CurationRule::matches`
+        // so we don't need to round-trip back through the rule row.
+        let pending: Vec<(SuggestionId, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, name FROM seed_suggestions WHERE state = 'pending'",
+            )?;
+            stmt.query_map([], |row| Ok((row.get::<_, SuggestionId>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let decided_by = format!("auto-curation:{}", new.slug);
+        let mut rejected: u64 = 0;
+        for (sid, name) in pending {
+            let does_match = match new.match_type {
+                CurationMatchType::Exact => new.pattern == name,
+                CurationMatchType::Prefix => name.starts_with(&new.pattern),
+                CurationMatchType::Substring => name.contains(&new.pattern),
+            };
+            if !does_match {
+                continue;
+            }
+            tx.execute(
+                "UPDATE seed_suggestions \
+                 SET state = 'rejected', decided_at = ?1, decided_by = ?2, decision_note = ?3 \
+                 WHERE id = ?4 AND state = 'pending'",
+                params![&now, &decided_by, &new.reason, &sid],
+            )?;
+            rejected += 1;
+        }
+        tx.commit()?;
+        Ok((id, rejected))
+    }
+
+    pub fn get_curation_rule(
+        &self,
+        id: &CurationRuleId,
+    ) -> Result<Option<CurationRule>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, slug, kind, match_type, pattern, reason, state, \
+                        created_at, created_by, retired_at, retired_by, retired_note \
+                 FROM curation_rules WHERE id = ?1",
+                params![id],
+                row_to_curation_rule,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// List curation rules ordered by `created_at ASC` (insertion
+    /// order, ULID-tied). `state=None` returns all rules; otherwise
+    /// the filter applies.
+    pub fn list_curation_rules(
+        &self,
+        state: Option<CurationRuleState>,
+    ) -> Result<Vec<CurationRule>, Error> {
+        let rows = match state {
+            Some(s) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, slug, kind, match_type, pattern, reason, state, \
+                            created_at, created_by, retired_at, retired_by, retired_note \
+                     FROM curation_rules WHERE state = ?1 ORDER BY created_at ASC",
+                )?;
+                stmt.query_map(params![s.as_str()], row_to_curation_rule)?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, slug, kind, match_type, pattern, reason, state, \
+                            created_at, created_by, retired_at, retired_by, retired_note \
+                     FROM curation_rules ORDER BY created_at ASC",
+                )?;
+                stmt.query_map([], row_to_curation_rule)?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(rows)
+    }
+
+    /// Retire an active curation rule. Records retired_at,
+    /// retired_by, retired_note. Does not un-reject prior matches;
+    /// operators wanting to revisit specific rejected suggestions
+    /// should call `accept_suggestion_force` per row.
+    pub fn retire_curation_rule(
+        &self,
+        id: &CurationRuleId,
+        retired_by: &str,
+        note: &str,
+    ) -> Result<CurationRule, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE curation_rules \
+             SET state = ?1, retired_at = ?2, retired_by = ?3, retired_note = ?4 \
+             WHERE id = ?5 AND state = 'active'",
+            params![
+                CurationRuleState::Retired.as_str(),
+                &now,
+                retired_by,
+                note,
+                id,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "curation_rule.id",
+                reason: "rule not found or already retired".into(),
+            });
+        }
+        self.get_curation_rule(id)?.ok_or_else(|| {
+            Error::NotImplemented("curation_rule disappeared between update and read")
+        })
+    }
+
+    /// Return the first active curation rule (ordered by
+    /// created_at ASC) whose pattern matches `name`, or None. Used
+    /// by `insert_suggestion` at the curation gate.
+    pub fn find_first_curation_match(
+        &self,
+        name: &str,
+    ) -> Result<Option<CurationRule>, Error> {
+        for rule in self.list_curation_rules(Some(CurationRuleState::Active))? {
+            if rule.matches(name) {
+                return Ok(Some(rule));
+            }
+        }
+        Ok(None)
+    }
+
     /// `block_resolve(Abandon, ...)`: mark the block resolved AND
     /// move its target to abandoned (rather than back to building).
     pub fn abandon_target_for_block(
@@ -1239,6 +1465,26 @@ fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         decided_at: row.get(6)?,
         decided_by: row.get(7)?,
         decision_note: row.get(8)?,
+    })
+}
+
+fn row_to_curation_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<CurationRule> {
+    Ok(CurationRule {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        kind: parse_state_column(row.get::<_, String>(2)?, "curation_rules.kind")?,
+        match_type: parse_state_column(
+            row.get::<_, String>(3)?,
+            "curation_rules.match_type",
+        )?,
+        pattern: row.get(4)?,
+        reason: row.get(5)?,
+        state: parse_state_column(row.get::<_, String>(6)?, "curation_rules.state")?,
+        created_at: row.get(7)?,
+        created_by: row.get(8)?,
+        retired_at: row.get(9)?,
+        retired_by: row.get(10)?,
+        retired_note: row.get(11)?,
     })
 }
 
@@ -1924,12 +2170,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_seven() {
+    fn schema_version_is_eight() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(7));
+        assert_eq!(j.schema_version().unwrap(), Some(8));
     }
 
     #[test]
@@ -1944,6 +2190,254 @@ mod tests {
         let accepted = j.list_suggestions_by_state(SuggestionState::Accepted).unwrap();
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].name, "a");
+    }
+
+    // ---- curation_rules ----
+
+    fn add_deny_rule(
+        j: &Journal,
+        slug: &str,
+        match_type: CurationMatchType,
+        pattern: &str,
+    ) -> (CurationRuleId, u64) {
+        j.insert_curation_rule(&NewCurationRule {
+            slug: slug.into(),
+            kind: CurationRuleKind::Deny,
+            match_type,
+            pattern: pattern.into(),
+            reason: format!("test reason for {slug}"),
+            created_by: "auke".into(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn curation_rule_round_trips() {
+        let j = open();
+        let (id, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        assert_eq!(retro, 0);
+        let got = j.get_curation_rule(&id).unwrap().unwrap();
+        assert_eq!(got.slug, "deny-qt");
+        assert_eq!(got.kind, CurationRuleKind::Deny);
+        assert_eq!(got.match_type, CurationMatchType::Prefix);
+        assert_eq!(got.state, CurationRuleState::Active);
+        assert_eq!(got.created_by, "auke");
+    }
+
+    #[test]
+    fn curation_rule_unique_slug_rejects_duplicate() {
+        let j = open();
+        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        let err = j.insert_curation_rule(&NewCurationRule {
+            slug: "deny-qt".into(),
+            kind: CurationRuleKind::Deny,
+            match_type: CurationMatchType::Prefix,
+            pattern: "qt".into(),
+            reason: "dup".into(),
+            created_by: "auke".into(),
+        }).unwrap_err();
+        // UNIQUE violation surfaces as the rusqlite error variant.
+        assert!(format!("{err:?}").contains("UNIQUE") || format!("{err}").contains("UNIQUE"));
+    }
+
+    #[test]
+    fn list_curation_rules_orders_by_creation() {
+        let j = open();
+        let _ = add_deny_rule(&j, "first",  CurationMatchType::Exact, "a");
+        let _ = add_deny_rule(&j, "second", CurationMatchType::Exact, "b");
+        let all = j.list_curation_rules(None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].slug, "first");
+        assert_eq!(all[1].slug, "second");
+    }
+
+    #[test]
+    fn list_curation_rules_filters_by_state() {
+        let j = open();
+        let (id_a, _) = add_deny_rule(&j, "a", CurationMatchType::Exact, "a");
+        let _        = add_deny_rule(&j, "b", CurationMatchType::Exact, "b");
+        j.retire_curation_rule(&id_a, "auke", "not needed").unwrap();
+        let active  = j.list_curation_rules(Some(CurationRuleState::Active)).unwrap();
+        let retired = j.list_curation_rules(Some(CurationRuleState::Retired)).unwrap();
+        assert_eq!(active.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        assert_eq!(retired.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(), vec!["a"]);
+    }
+
+    #[test]
+    fn retire_curation_rule_records_audit() {
+        let j = open();
+        let (id, _) = add_deny_rule(&j, "x", CurationMatchType::Exact, "y");
+        let after = j.retire_curation_rule(&id, "auke", "decided otherwise").unwrap();
+        assert_eq!(after.state, CurationRuleState::Retired);
+        assert_eq!(after.retired_by.as_deref(), Some("auke"));
+        assert_eq!(after.retired_note.as_deref(), Some("decided otherwise"));
+        assert!(after.retired_at.is_some());
+    }
+
+    #[test]
+    fn retire_curation_rule_refuses_re_retire() {
+        let j = open();
+        let (id, _) = add_deny_rule(&j, "x", CurationMatchType::Exact, "y");
+        j.retire_curation_rule(&id, "auke", "once").unwrap();
+        let err = j.retire_curation_rule(&id, "auke", "twice").unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn curation_rule_matches_for_each_match_type() {
+        let exact = CurationRule {
+            id: "x".into(),
+            slug: "s".into(),
+            kind: CurationRuleKind::Deny,
+            match_type: CurationMatchType::Exact,
+            pattern: "qtbase".into(),
+            reason: String::new(),
+            state: CurationRuleState::Active,
+            created_at: String::new(),
+            created_by: String::new(),
+            retired_at: None,
+            retired_by: None,
+            retired_note: None,
+        };
+        assert!( exact.matches("qtbase"));
+        assert!(!exact.matches("qtbase-dev"));
+        assert!(!exact.matches("libqtbase"));
+
+        let prefix = CurationRule { match_type: CurationMatchType::Prefix, pattern: "qt".into(), ..exact.clone() };
+        assert!( prefix.matches("qtbase"));
+        assert!( prefix.matches("qt6"));
+        assert!(!prefix.matches("libqt"));
+
+        let sub = CurationRule { match_type: CurationMatchType::Substring, pattern: "-systemd".into(), ..exact };
+        assert!( sub.matches("foo-systemd-shim"));
+        assert!( sub.matches("-systemd"));
+        assert!(!sub.matches("systemd"));      // missing dash, no match
+        assert!(!sub.matches("foosystemd"));
+    }
+
+    // ---- curation auto-rejection at insert ----
+
+    #[test]
+    fn insert_suggestion_auto_rejects_on_deny_match() {
+        let j = open();
+        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        let id = insert_basic_suggestion(&j, "qtbase");
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Rejected);
+        assert_eq!(got.decided_by.as_deref(), Some("auto-curation:deny-qt"));
+        assert_eq!(got.decision_note.as_deref(), Some("test reason for deny-qt"));
+        assert!(got.decided_at.is_some());
+    }
+
+    #[test]
+    fn insert_suggestion_no_rule_keeps_pending() {
+        let j = open();
+        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        let id = insert_basic_suggestion(&j, "readline");
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Pending);
+        assert!(got.decided_at.is_none());
+        assert!(got.decided_by.is_none());
+    }
+
+    #[test]
+    fn insert_suggestion_retired_rule_does_not_match() {
+        let j = open();
+        let (id, _) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        j.retire_curation_rule(&id, "auke", "reconsidered").unwrap();
+        let sid = insert_basic_suggestion(&j, "qtbase");
+        let got = j.get_suggestion(&sid).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Pending,
+            "retired rule should not gate insert");
+    }
+
+    #[test]
+    fn insert_suggestion_first_match_wins() {
+        let j = open();
+        let _ = add_deny_rule(&j, "first",  CurationMatchType::Substring, "qt");
+        let _ = add_deny_rule(&j, "second", CurationMatchType::Prefix,    "qtbase");
+        let id = insert_basic_suggestion(&j, "qtbase");
+        let got = j.get_suggestion(&id).unwrap().unwrap();
+        // "first" was created earlier so it wins -- ordering by
+        // created_at ASC is the rule of record.
+        assert_eq!(got.decided_by.as_deref(), Some("auto-curation:first"));
+    }
+
+    // ---- retroactive application ----
+
+    #[test]
+    fn new_rule_retroactively_rejects_existing_pending() {
+        let j = open();
+        let qtbase = insert_basic_suggestion(&j, "qtbase");
+        let readline = insert_basic_suggestion(&j, "readline");
+        let qt6 = insert_basic_suggestion(&j, "qt6");
+        let (_, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        assert_eq!(retro, 2, "should have rejected qtbase and qt6");
+        assert_eq!(j.get_suggestion(&qtbase).unwrap().unwrap().state,   SuggestionState::Rejected);
+        assert_eq!(j.get_suggestion(&qt6).unwrap().unwrap().state,      SuggestionState::Rejected);
+        assert_eq!(j.get_suggestion(&readline).unwrap().unwrap().state, SuggestionState::Pending);
+    }
+
+    #[test]
+    fn retroactive_skips_already_decided_rows() {
+        let j = open();
+        let s = insert_basic_suggestion(&j, "qtbase");
+        j.accept_suggestion(&s, "auke", Some("explicit accept")).unwrap();
+        let (_, retro) = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        assert_eq!(retro, 0);
+        let got = j.get_suggestion(&s).unwrap().unwrap();
+        assert_eq!(got.state, SuggestionState::Accepted,
+            "explicit accept must not be reverted by retroactive curation");
+    }
+
+    // ---- force-accept (override of auto-rejection) ----
+
+    #[test]
+    fn accept_suggestion_force_overrides_auto_rejection() {
+        let j = open();
+        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        let id = insert_basic_suggestion(&j, "qtbase");
+        // Insert lands as rejected; force flips it to accepted.
+        let after = j.accept_suggestion_force(&id, "auke", Some("one-off exception")).unwrap();
+        assert_eq!(after.state, SuggestionState::Accepted);
+        assert_eq!(after.decided_by.as_deref(), Some("auke"),
+            "operator attribution replaces auto-curation:<slug>");
+        assert_eq!(after.decision_note.as_deref(), Some("one-off exception"));
+    }
+
+    #[test]
+    fn accept_suggestion_force_also_works_on_pending() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        let after = j.accept_suggestion_force(&id, "auke", None).unwrap();
+        assert_eq!(after.state, SuggestionState::Accepted);
+    }
+
+    #[test]
+    fn accept_suggestion_force_refuses_already_accepted() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "readline");
+        j.accept_suggestion(&id, "auke", None).unwrap();
+        let err = j.accept_suggestion_force(&id, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn accept_suggestion_strict_refuses_auto_rejected_row() {
+        // The non-force accept_suggestion must NOT silently override
+        // an auto-curation rejection -- that's the whole point of
+        // requiring callers to opt into force.
+        let j = open();
+        let _ = add_deny_rule(&j, "deny-qt", CurationMatchType::Prefix, "qt");
+        let id = insert_basic_suggestion(&j, "qtbase");
+        let err = j.accept_suggestion(&id, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+
+    #[test]
+    fn find_first_curation_match_no_rules_returns_none() {
+        let j = open();
+        assert!(j.find_first_curation_match("qtbase").unwrap().is_none());
     }
 
     // ---- wait-graph ----
