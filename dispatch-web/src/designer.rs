@@ -39,6 +39,15 @@ pub struct DesignerView {
     pub closures: Vec<ClosureView>,
     pub pending_proposals: Vec<ProposalView>,
     pub pending_suggestions: Vec<SuggestionView>,
+    /// Proposals whose state is no longer `pending` -- approved,
+    /// rejected, or withdrawn. Ordered by `decided_at` descending,
+    /// capped at `RECENT_LIMIT`. Drives the "filed + decided" pair
+    /// of rows the SPA's activity feed renders per decision.
+    pub recent_proposal_decisions: Vec<ProposalView>,
+    /// Suggestions whose state is no longer `pending` -- accepted,
+    /// rejected, or snoozed. Same shape and rationale as
+    /// `recent_proposal_decisions`.
+    pub recent_suggestion_decisions: Vec<SuggestionView>,
     pub curated_rules: Vec<RuleView>,
     pub open_blocks: Vec<BlockView>,
     pub recent_attempts: Vec<AttemptView>,
@@ -104,6 +113,12 @@ pub struct ProposalView {
     pub rationale: String,
     pub state: String,
     pub created_at: String,
+    /// `decided_at` / `decided_by` / `decision_note` are populated
+    /// only for decided rows -- approved / rejected / withdrawn.
+    /// Pending rows leave them all `None`.
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -118,6 +133,12 @@ pub struct SuggestionView {
     pub confidence: String,
     pub state: String,
     pub created_at: String,
+    /// `decided_at` / `decided_by` / `decision_note` are populated
+    /// only for decided rows -- accepted / rejected / snoozed.
+    /// Pending rows leave them all `None`.
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -183,6 +204,10 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         load_pending_proposals(&conn).map_err(|e| format!("proposals: {e}"))?;
     let pending_suggestions =
         load_pending_suggestions(&conn).map_err(|e| format!("suggestions: {e}"))?;
+    let recent_proposal_decisions = load_recent_proposal_decisions(&conn)
+        .map_err(|e| format!("decided proposals: {e}"))?;
+    let recent_suggestion_decisions = load_recent_suggestion_decisions(&conn)
+        .map_err(|e| format!("decided suggestions: {e}"))?;
     let curated_rules = load_curated_rules(&conn).map_err(|e| format!("rules: {e}"))?;
     let open_blocks = load_open_blocks(&conn).map_err(|e| format!("blocks: {e}"))?;
     let recent_attempts =
@@ -203,6 +228,8 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         closures,
         pending_proposals,
         pending_suggestions,
+        recent_proposal_decisions,
+        recent_suggestion_decisions,
         curated_rules,
         open_blocks,
         recent_attempts,
@@ -315,6 +342,38 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
             rationale: row.get(2)?,
             state: row.get(3)?,
             created_at: row.get(4)?,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_recent_proposal_decisions(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<ProposalView>> {
+    // `decided_at IS NOT NULL` belt-and-braces against any rows
+    // that somehow advanced state without recording the timestamp;
+    // we sort on `decided_at` and the SPA dereferences it.
+    let mut stmt = conn.prepare(
+        "SELECT id, target_id, rationale, state, created_at,
+                decided_at, decided_by, decision_note
+         FROM proposals
+         WHERE state != 'pending' AND decided_at IS NOT NULL
+         ORDER BY decided_at DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+        Ok(ProposalView {
+            id: row.get(0)?,
+            target_id: row.get(1)?,
+            rationale: row.get(2)?,
+            state: row.get(3)?,
+            created_at: row.get(4)?,
+            decided_at: row.get(5)?,
+            decided_by: row.get(6)?,
+            decision_note: row.get(7)?,
         })
     })?;
     rows.collect()
@@ -337,6 +396,37 @@ fn load_pending_suggestions(conn: &Connection) -> rusqlite::Result<Vec<Suggestio
             confidence: row.get(4)?,
             state: row.get(5)?,
             created_at: row.get(6)?,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_recent_suggestion_decisions(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<SuggestionView>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, source_kind, detail, confidence, state, created_at,
+                decided_at, decided_by, decision_note
+         FROM seed_suggestions
+         WHERE state != 'pending' AND decided_at IS NOT NULL
+         ORDER BY decided_at DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+        Ok(SuggestionView {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            source_kind: row.get(2)?,
+            detail: row.get(3)?,
+            confidence: row.get(4)?,
+            state: row.get(5)?,
+            created_at: row.get(6)?,
+            decided_at: row.get(7)?,
+            decided_by: row.get(8)?,
+            decision_note: row.get(9)?,
         })
     })?;
     rows.collect()
@@ -439,8 +529,8 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);",
@@ -475,8 +565,8 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
@@ -522,8 +612,8 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
@@ -567,8 +657,8 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
@@ -607,19 +697,70 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
-                 INSERT INTO proposals VALUES ('p1', 't1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z');
-                 INSERT INTO proposals VALUES ('p2', 't2', 'm4 passed',    'approved', '2026-05-18T00:00:01Z');
-                 INSERT INTO proposals VALUES ('p3', 't3', 'x failed',     'rejected', '2026-05-18T00:00:02Z');",
+                 INSERT INTO proposals VALUES ('p1', 't1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
+                 INSERT INTO proposals VALUES ('p2', 't2', 'm4 passed',    'approved', '2026-05-18T00:00:01Z', '2026-05-19T10:00:00Z', 'auke', 'LGTM');
+                 INSERT INTO proposals VALUES ('p3', 't3', 'x failed',     'rejected', '2026-05-18T00:00:02Z', '2026-05-19T11:00:00Z', 'auke', NULL);
+                 INSERT INTO proposals VALUES ('p4', 't4', 'taken back',   'withdrawn', '2026-05-18T00:00:03Z', '2026-05-19T12:00:00Z', 'auke', NULL);",
             )
             .unwrap();
         }
         let v = load_view(&p).unwrap();
         assert_eq!(v.pending_proposals.len(), 1);
         assert_eq!(v.pending_proposals[0].id, "p1");
+        // decided proposals show up in their own bucket, sorted
+        // newest-first.
+        assert_eq!(v.recent_proposal_decisions.len(), 3);
+        assert_eq!(v.recent_proposal_decisions[0].id, "p4");
+        assert_eq!(v.recent_proposal_decisions[0].state, "withdrawn");
+        assert_eq!(v.recent_proposal_decisions[0].decided_by.as_deref(), Some("auke"));
+        assert_eq!(v.recent_proposal_decisions[1].id, "p3");
+        assert_eq!(v.recent_proposal_decisions[2].id, "p2");
+        assert_eq!(v.recent_proposal_decisions[2].decision_note.as_deref(), Some("LGTM"));
+    }
+
+    #[test]
+    fn load_view_buckets_decided_suggestions_separately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (1);
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets   (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                         topo_rank INTEGER NOT NULL DEFAULT 0,
+                                         recipe_path TEXT,
+                                         attempts_used INTEGER NOT NULL DEFAULT 0,
+                                         blocked_on TEXT,
+                                         updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO seed_suggestions VALUES ('s1', 'readline', 'closure_expand', 'd', 'high', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
+                 INSERT INTO seed_suggestions VALUES ('s2', 'qtbase',   'closure_expand', 'd', 'high', 'accepted', '2026-05-18T00:00:01Z', '2026-05-19T09:00:00Z', 'auke', 'sure');
+                 INSERT INTO seed_suggestions VALUES ('s3', 'shim',     'manifest_scan',  'd', 'low',  'rejected', '2026-05-18T00:00:02Z', '2026-05-19T10:00:00Z', 'tui', NULL);
+                 INSERT INTO seed_suggestions VALUES ('s4', 'curl',     'operator',       'd', 'high', 'snoozed',  '2026-05-18T00:00:03Z', '2026-05-19T11:00:00Z', 'auke', 'later');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        assert_eq!(v.pending_suggestions.len(), 1);
+        assert_eq!(v.pending_suggestions[0].id, "s1");
+        // Decisions ordered newest decided_at first.
+        assert_eq!(v.recent_suggestion_decisions.len(), 3);
+        assert_eq!(v.recent_suggestion_decisions[0].state, "snoozed");
+        assert_eq!(v.recent_suggestion_decisions[1].state, "rejected");
+        assert_eq!(v.recent_suggestion_decisions[2].state, "accepted");
+        // Pending row leaves decision fields None even when surfaced.
+        assert!(v.pending_suggestions[0].decided_at.is_none());
+        assert!(v.pending_suggestions[0].decided_by.is_none());
     }
 }

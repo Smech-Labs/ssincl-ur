@@ -44,6 +44,13 @@ one binary:
   dispatcher-side SSE for run/audit events. Audit rows show
   the token-holder subject on a per-subject coloured chip
   (today: `dev` = operator/CLI, `designer` = autonomous loop).
+  Designer suggestions and proposals contribute two events
+  each: a `wait`-outcome "filed" row at `created_at` plus a
+  decision row at `decided_at` once an operator accepts /
+  rejects / withdraws (kinds `seed.{accepted|rejected|snoozed}`
+  and `proposal.{approved|rejected|withdrawn}`; outcome
+  `ok` / `fail` / `warn` respectively). The kind facet still
+  filters by the top-level verb -- `seed` / `proposal`.
   MCP interactions are *not* surfaced as a distinct source:
   there is no `designer-mcp` crate yet, and audit currently
   has no `mcp` subject. When designer-mcp lands and holds its

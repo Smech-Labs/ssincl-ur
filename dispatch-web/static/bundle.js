@@ -528,7 +528,13 @@
         tooltip: `target ${a.target_id || "?"} verdict=${a.verdict || "(none)"} budget=${a.budget_class || "?"}`,
       });
     }
-    for (const s of d.pending_suggestions || []) {
+    // Suggestions: every row -- pending or decided -- emits a
+    // "filed" event at created_at. Decided rows additionally emit
+    // a decision event at decided_at so the feed records the
+    // accept/reject/snooze action separately from the original
+    // sighting.
+    for (const s of [...(d.pending_suggestions || []),
+                     ...(d.recent_suggestion_decisions || [])]) {
       if (!s.created_at) continue;
       out.push({
         ts: s.created_at,
@@ -543,19 +549,53 @@
         tooltip: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
       });
     }
-    for (const p of d.pending_proposals || []) {
+    for (const s of d.recent_suggestion_decisions || []) {
+      if (!s.decided_at) continue;
+      const outcome = s.state === "accepted" ? "ok"
+        : s.state === "rejected" ? "fail"
+        : "warn"; // snoozed -- operator deferred, not a verdict
+      out.push({
+        ts: s.decided_at,
+        source: "designer",
+        outcome,
+        kind: `seed.${s.state || "?"}`,
+        entity: recipeOrPackageEntity(s.name, ctx),
+        href: "#/designer",
+        tooltip: s.decision_note
+          ? `${s.state} by ${s.decided_by || "?"}: ${s.decision_note}`
+          : `${s.state} by ${s.decided_by || "?"}`,
+      });
+    }
+    // Proposals: same shape -- file at created_at, decide at
+    // decided_at. Pending rows only produce the filed event.
+    for (const p of [...(d.pending_proposals || []),
+                     ...(d.recent_proposal_decisions || [])]) {
       if (!p.created_at) continue;
-      const outcome = p.state === "approved" ? "ok"
-        : p.state === "rejected" ? "fail"
-        : "wait";
       out.push({
         ts: p.created_at,
         source: "designer",
-        outcome,
+        outcome: "wait",
         kind: "proposal",
         entity: { kind: "opaque", label: shortHash(p.target_id) },
         href: "#/designer",
         tooltip: p.rationale || "",
+      });
+    }
+    for (const p of d.recent_proposal_decisions || []) {
+      if (!p.decided_at) continue;
+      const outcome = p.state === "approved" ? "ok"
+        : p.state === "rejected" ? "fail"
+        : "warn"; // withdrawn -- soft revoke
+      out.push({
+        ts: p.decided_at,
+        source: "designer",
+        outcome,
+        kind: `proposal.${p.state || "?"}`,
+        entity: { kind: "opaque", label: shortHash(p.target_id) },
+        href: "#/designer",
+        tooltip: p.decision_note
+          ? `${p.state} by ${p.decided_by || "?"}: ${p.decision_note}`
+          : `${p.state} by ${p.decided_by || "?"}`,
       });
     }
     for (const b of d.open_blocks || []) {
