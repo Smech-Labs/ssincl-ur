@@ -1491,6 +1491,19 @@
       wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
     } else {
       wrap.appendChild(renderClosuresTable(d.closures));
+      // Per-closure target list: collapsed by default so the
+      // matrix above remains the at-a-glance summary; expand any
+      // single closure to see what's actually in it (e.g. find a
+      // freshly-seeded "tar" target after suggestion_accept).
+      const closuresWithTargets = d.closures.filter(
+        (c) => c.targets && c.targets.length > 0,
+      );
+      if (closuresWithTargets.length) {
+        wrap.appendChild(h("h2", null, "targets by closure"));
+        for (const c of closuresWithTargets) {
+          wrap.appendChild(renderClosureTargets(c));
+        }
+      }
     }
 
     wrap.appendChild(h("h2", null, `pending proposals (${d.pending_proposals.length})`));
@@ -1577,6 +1590,59 @@
         }),
       ),
     );
+  }
+
+  function renderClosureTargets(closure) {
+    // <details> with a summary line so each closure collapses
+    // to a single row; the per-target table renders on expand.
+    const summary = h(
+      "summary",
+      null,
+      h("strong", null, closure.name),
+      " (",
+      String(closure.targets.length),
+      " target",
+      closure.targets.length === 1 ? "" : "s",
+      ")",
+    );
+    const table = h(
+      "table",
+      { class: "designer-targets" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "name"),
+          h("th", null, "state"),
+          h("th", null, "rank"),
+          h("th", null, "recipe"),
+          h("th", null, "attempts"),
+          h("th", null, "updated"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        closure.targets.map((t) => {
+          const recipeCell = t.has_recipe_path
+            ? h("td", null, "yes")
+            : h("td", { class: "empty", title: "no recipe_path -- auto-seeded stub" }, "stub");
+          return h(
+            "tr",
+            null,
+            h("td", null, t.name),
+            h("td", { class: stateClass(t.state) }, t.state),
+            h("td", null, String(t.topo_rank)),
+            recipeCell,
+            h("td", null, String(t.attempts_used)),
+            h("td", null, fmtAgo(t.updated_at)),
+          );
+        }),
+      ),
+    );
+    return h("details", { class: "designer-closure-targets" }, summary, table);
   }
 
   function renderProposalsTable(proposals) {

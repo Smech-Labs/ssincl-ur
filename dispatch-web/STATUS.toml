@@ -3,46 +3,43 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-18"
+last_updated = "2026-05-19"
 notes = """
-2026-05-18 (eighteenth turn): activity-feed filters.
+2026-05-19: per-target list on the designer view.
 
-Faceted filter strip above the activity feed. Three chip
-groups (source, outcome, kind) plus a free-text input.
-Filters AND together; clicking a chip toggles it; values
-within a facet OR together.
+Until now the designer page surfaced closures as a counts-only
+matrix (pend/bld/prop/...). When designer's suggestion_accept
+auto-seeded a new target (e.g. an operator approves "tar" via
+the TUI), the count went up by 1 but the operator had no way
+to see which target it was -- the row was effectively
+"invisible" in dispatch-web.
 
-- source: job / audit / designer.
-- outcome: ok / fail / run / wait / warn / none (audit rows
-  have no outcome -- they pick up under 'none').
-- kind: top-level verbs (build, dispatch, cancel, seed,
-  attempt, proposal, block, rule). The match is prefix-or-
-  equal so picking 'seed' covers 'seed.closure_expand',
-  'block' covers 'block.missing_dep', etc.
-- q: free text against entity.label + kind + tooltip,
-  case-insensitive substring.
+What landed:
+  - new TargetView struct in src/designer.rs (id, name, state,
+    topo_rank, has_recipe_path, attempts_used, blocked_on,
+    updated_at).
+  - ClosureView gains targets: Vec<TargetView>; a single SQL
+    pass loads all targets with state-priority ordering
+    (pending / building / blocked / proposed / promoted /
+    abandoned, alphabetical within each band) and groups them
+    by closure_id in Rust before attaching to ClosureView.
+  - has_recipe_path is a bool surfaced directly so the SPA can
+    flag "stub" rows (auto-seeded by suggestion_accept,
+    awaiting `designer add-seed --from-url` before designer
+    can dispatch).
+  - SPA: new "targets by closure" section under the closures
+    matrix. Each non-empty closure renders as a collapsible
+    <details>; expanding shows a six-column mini-table (name /
+    state / rank / recipe / attempts / updated).
 
-State lives in the URL hash query string
-(#/?source=job&outcome=fail&kind=build&q=hello). Each chip
-carries a live count of currently-matching events; the
-status line shows '12 of 87 events' when filtered.
+Tests: 2 new unit tests (state-priority ordering + has_recipe_path
+flag, per-closure grouping). 39 dispatch-web lib tests total
+(was 37); 18 smoke + 8 proxy unchanged. Full workspace build
+green.
 
-Router cleanup: now parses path and query separately
-(`#/<path>?<query>` -> parts + URLSearchParams). The audit
-view's prior 'audit?' special-case in the router became
-unnecessary; removed. The audit limit picker still reads
-its own '?limit=' fine because it uses URLSearchParams the
-same way.
-
-Tests: all green on retry (35 lib + 18 smoke + 8 proxy --
-proxy intermittently fails on first run when the live dev
-server is also bound; running cargo test twice clears).
-
-Spec catch-up: docs/components/dispatch-web.md activity
-bullet documents the row layout including outcome glyph,
-and a new bullet covers the filter strip + URL hash state.
-
-Remaining MVP gaps unchanged.
+The matrix above the per-closure section stays as the
+at-a-glance summary -- nothing changes there for operators
+who only want totals.
 """
 
 [blockers]

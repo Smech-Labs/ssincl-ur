@@ -63,6 +63,10 @@ pub struct ClosureView {
     pub created_at: String,
     pub updated_at: String,
     pub target_counts: TargetCounts,
+    /// Per-target rows belonging to this closure. Ordered by
+    /// state-priority (pending / building first, terminal last)
+    /// then name. Empty when the closure has no targets yet.
+    pub targets: Vec<TargetView>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq, Default)]
@@ -74,6 +78,23 @@ pub struct TargetCounts {
     pub blocked: i64,
     pub abandoned: i64,
     pub total: i64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TargetView {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub topo_rank: i64,
+    /// True when `targets.recipe_path` is set. Auto-seeded
+    /// rows surfaced by `suggestion_accept` start with this
+    /// false; an operator needs to land a recipe via
+    /// `designer add-seed --from-url` before designer can
+    /// dispatch a build.
+    pub has_recipe_path: bool,
+    pub attempts_used: i64,
+    pub blocked_on: Option<String>,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -203,25 +224,80 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
          LEFT JOIN targets t ON t.closure_id = c.id
          GROUP BY c.id ORDER BY c.name ASC",
     )?;
+    let mut closures: Vec<ClosureView> = stmt
+        .query_map([], |row| {
+            Ok(ClosureView {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                state: row.get(2)?,
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
+                target_counts: TargetCounts {
+                    pending: row.get(5)?,
+                    building: row.get(6)?,
+                    proposed: row.get(7)?,
+                    promoted: row.get(8)?,
+                    blocked: row.get(9)?,
+                    abandoned: row.get(10)?,
+                    total: row.get(11)?,
+                },
+                targets: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    // Single pass over targets, grouped into the matching closure.
+    // Order: state-priority asc (actionable first), then name.
+    let mut grouped = load_targets_grouped(conn)?;
+    for c in closures.iter_mut() {
+        if let Some(rows) = grouped.remove(&c.id) {
+            c.targets = rows;
+        }
+    }
+    Ok(closures)
+}
+
+fn load_targets_grouped(
+    conn: &Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, Vec<TargetView>>> {
+    let mut stmt = conn.prepare(
+        "SELECT closure_id, id, name, state, topo_rank,
+                recipe_path IS NOT NULL,
+                attempts_used, blocked_on, updated_at
+         FROM targets
+         ORDER BY closure_id ASC,
+                  CASE state
+                      WHEN 'pending'   THEN 0
+                      WHEN 'building'  THEN 1
+                      WHEN 'blocked'   THEN 2
+                      WHEN 'proposed'  THEN 3
+                      WHEN 'promoted'  THEN 4
+                      WHEN 'abandoned' THEN 5
+                      ELSE 6
+                  END ASC,
+                  name ASC",
+    )?;
     let rows = stmt.query_map([], |row| {
-        Ok(ClosureView {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            state: row.get(2)?,
-            created_at: row.get(3)?,
-            updated_at: row.get(4)?,
-            target_counts: TargetCounts {
-                pending: row.get(5)?,
-                building: row.get(6)?,
-                proposed: row.get(7)?,
-                promoted: row.get(8)?,
-                blocked: row.get(9)?,
-                abandoned: row.get(10)?,
-                total: row.get(11)?,
-            },
-        })
+        let closure_id: String = row.get(0)?;
+        let target = TargetView {
+            id: row.get(1)?,
+            name: row.get(2)?,
+            state: row.get(3)?,
+            topo_rank: row.get(4)?,
+            has_recipe_path: row.get(5)?,
+            attempts_used: row.get(6)?,
+            blocked_on: row.get(7)?,
+            updated_at: row.get(8)?,
+        };
+        Ok((closure_id, target))
     })?;
-    rows.collect()
+    let mut grouped: std::collections::HashMap<String, Vec<TargetView>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let (cid, t) = row?;
+        grouped.entry(cid).or_default().push(t);
+    }
+    Ok(grouped)
 }
 
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
@@ -357,7 +433,12 @@ mod tests {
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, '2026-05-18T00:00:00Z');
                  CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
-                 CREATE TABLE targets (id TEXT, closure_id TEXT, state TEXT);
+                 CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
@@ -388,17 +469,22 @@ mod tests {
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, 'x');
                  CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
-                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, state TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
-                 INSERT INTO targets VALUES ('t1', 'c1', 'proposed');
-                 INSERT INTO targets VALUES ('t2', 'c1', 'proposed');
-                 INSERT INTO targets VALUES ('t3', 'c1', 'pending');
-                 INSERT INTO targets VALUES ('t4', 'c1', 'blocked');",
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'm4', 'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t2', 'c1', 'readline', 'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t3', 'c1', 'tar', 'pending');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t4', 'c1', 'libfoo', 'blocked');",
             )
             .unwrap();
         }
@@ -411,6 +497,98 @@ mod tests {
         assert_eq!(c.target_counts.blocked, 1);
         assert_eq!(c.target_counts.total, 4);
         assert_eq!(v.totals.targets, 4);
+        // Per-target rows surface, ordered by state-priority then name.
+        assert_eq!(c.targets.len(), 4);
+        let names: Vec<&str> = c.targets.iter().map(|t| t.name.as_str()).collect();
+        // pending (tar) -> blocked (libfoo) -> proposed (m4, readline alphabetical).
+        assert_eq!(names, vec!["tar", "libfoo", "m4", "readline"]);
+        // has_recipe_path is false for the bare-state fixture rows.
+        assert!(c.targets.iter().all(|t| !t.has_recipe_path));
+    }
+
+    #[test]
+    fn target_view_carries_recipe_path_flag_and_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (8, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path, attempts_used, topo_rank)
+                     VALUES ('m4',  'c1', 'm4',  'building', '/abs/recipes/m4', 3, 0);
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('tar', 'c1', 'tar', 'pending');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let c = &v.closures[0];
+        assert_eq!(c.targets.len(), 2);
+
+        // Order: pending first (tar), then building (m4).
+        assert_eq!(c.targets[0].name, "tar");
+        assert!(!c.targets[0].has_recipe_path,
+            "auto-seeded row without recipe_path");
+        assert_eq!(c.targets[0].attempts_used, 0);
+
+        assert_eq!(c.targets[1].name, "m4");
+        assert!(c.targets[1].has_recipe_path,
+            "row with explicit recipe_path");
+        assert_eq!(c.targets[1].attempts_used, 3);
+    }
+
+    #[test]
+    fn targets_grouped_per_closure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (8, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('cB', 'beta',  'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('1', 'cA', 'a1', 'pending');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('2', 'cB', 'b1', 'pending');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('3', 'cB', 'b2', 'pending');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let by_name: std::collections::HashMap<&str, &ClosureView> =
+            v.closures.iter().map(|c| (c.name.as_str(), c)).collect();
+        assert_eq!(by_name["alpha"].targets.len(), 1);
+        assert_eq!(by_name["alpha"].targets[0].name, "a1");
+        assert_eq!(by_name["beta"].targets.len(), 2);
+        let beta_names: Vec<&str> =
+            by_name["beta"].targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(beta_names, vec!["b1", "b2"]);
     }
 
     #[test]
@@ -423,7 +601,12 @@ mod tests {
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, 'x');
                  CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
-                 CREATE TABLE targets (id TEXT, closure_id TEXT, state TEXT);
+                 CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
                  CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
