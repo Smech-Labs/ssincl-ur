@@ -4,57 +4,53 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
-2026-05-19: seed-suggestion curation rules (step 2 of 3 in
-the curation-+-TUI slice; design doc was step 1 in 7d32ab0).
+2026-05-19: `designer review` TUI -- step 3 of 3 in the
+curation slice (steps 1 + 2 in 7d32ab0 and 2246215).
 
-What landed:
-  - Migration 0008_curation_rules.sql adds the curation_rules
-    table (id, slug UNIQUE, kind, match_type, pattern, reason,
-    state, created/retired audit). schema_version bumped to 8.
-  - Journal CRUD: insert_curation_rule (txn: insert +
-    retroactively reject pending matches in one shot),
-    list_curation_rules(Option<state>), get_curation_rule,
-    retire_curation_rule, find_first_curation_match.
-  - insert_suggestion now consults active deny-rules first;
-    a match lands the row as state=rejected with decided_by=
-    'auto-curation:<slug>' and decision_note=<rule.reason>.
-  - accept_suggestion_force allows operator override of an
-    auto-curation rejection (rejected -> accepted). The strict
-    accept_suggestion still refuses rejected rows so callers
-    must opt in to the override explicitly.
-  - MCP tools: curation_rule_add, curation_rule_list,
-    curation_rule_inspect, curation_rule_retire; plus a new
-    optional 'force' boolean on suggestion_accept that routes
-    to accept_suggestion_force.
-  - 18 new journal-layer tests (matcher semantics, retroactive
-    application, first-match-wins, retired rules ignored,
-    force-accept paths, audit fields). 7 new MCP-layer tests
-    covering add/list/inspect/retire/force end-to-end.
+The slice is complete: operators now have a curation policy
+mechanism (durable deny-rules with auto-rejection at insert
+time + retroactive application) plus a low-friction TUI to
+drive accept/reject/derive-rule decisions over the
+seed_suggestions pending queue.
 
-Match semantics intentionally limited to exact / prefix /
-substring; regex excluded as a footgun. 'kind' column accepts
-only 'deny' for v0 (allow-rules deferred until they earn a
-real use case).
+What landed this step:
+  - designer/src/review.rs: ratatui + crossterm-based TUI.
+    Single-screen layout (header + pending list + detail pane
+    + footer). Synchronous event loop over one sqlite
+    connection. Decisions persist on Enter.
+  - Keybindings: j/k navigate, a accept, r reject, d derive a
+    deny-rule from the current row, q quit, Esc cancels a
+    prompt. accept/reject prompt for an optional note; deny
+    walks operator through match_type (e/p/s) -> pattern ->
+    reason, with the pattern pre-filled from the current
+    suggestion name.
+  - Pure state-machine: dispatch_key + apply_action are
+    separated from rendering so the keymap + the side-effects
+    are unit-testable. 24 review-module tests; render
+    intentionally untested (ratatui output isn't worth
+    asserting at this scope).
+  - Slug auto-generation: deny-<kind_word>-<sanitized_pat>-
+    <4-char ULID suffix>. Suffix keeps repeated denies of the
+    same family from tripping the slug UNIQUE constraint.
+  - 'designer review <data-dir>' subcommand in the binary;
+    USAGE updated.
+  - Crate-level deps: ratatui 0.29 + crossterm 0.28 (only
+    needed by this module).
 
-281 designer tests (was 261 at last status); workspace build
-green. The remaining piece of the curation slice is step 3
-(designer review TUI), which is its own commit.
+decided_by attribution: TUI-driven decisions land with
+decided_by = 'tui' so journal_query can pivot on operator
+channel ('auke' vs 'auto-curation:<slug>' vs 'tui').
 
-Not changed:
-  - The recipe-mutation + auto-seed paths inside the
-    suggestion_accept tool body still run on the strict
-    accept (not on force). Override flips the suggestion's
-    state cleanly but doesn't re-trigger downstream
-    side effects -- intentional, since force is used for
-    rejecting auto-curation, not for replaying a build.
-  - Closure-load transitive preview is still deferred (see
-    docs/components/designer.md Post-MVP); recursion only
-    earns its keep once the canonical recipe tree has more
-    than one-hop depth.
+Deferred (still in docs/components/designer.md Post-MVP):
+  - Closure-load transitive preview. Earns its keep only
+    once the canonical recipe tree has multi-hop depth;
+    same code path, larger budget, no schema change.
 
-Designer V1 remains feature-complete on the original MVP
-acceptance criteria. This slice is curation infrastructure
-on top.
+Tests: 285 designer-lib tests green (was 281); workspace
+build green.
+
+Designer V1 acceptance criteria remain met. This slice was
+infrastructure-on-top, not blocking.
 """
 
 [blockers]

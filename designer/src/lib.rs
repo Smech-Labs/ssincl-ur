@@ -26,6 +26,7 @@ pub mod manifest_scan;
 pub mod mcp;
 pub mod model;
 pub mod recipe_gen;
+pub mod review;
 pub mod rows;
 pub mod runner;
 pub(crate) mod transport;
@@ -36,6 +37,7 @@ pub use config::{Config, ExploreBudget, TokenSource};
 pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use recipe_gen::{StubRecipe, parse_name_version_from_url, write_stub};
+pub use review::run_review;
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
 pub use id::{

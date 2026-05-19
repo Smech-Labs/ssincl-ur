@@ -32,6 +32,7 @@ fn main() -> ExitCode {
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
         Some("dashboard") => dashboard(args),
+        Some("review") => review(args),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -82,6 +83,12 @@ usage:
                                                       suggestions). journal-only, no
                                                       dispatcher token needed. Compose with
                                                       `watch -n 5 designer dashboard data`.
+    designer review       <data-dir>                  interactive TUI over pending seed
+                                                      suggestions. j/k navigate, a accept,
+                                                      r reject, d derive a deny-rule from
+                                                      the current row, q quit. ratatui +
+                                                      crossterm; writes seed_suggestions +
+                                                      curation_rules only.
     designer run          <data-dir> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -755,6 +762,29 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     println!();
     println!("  decide via: designer-mcp serve <data-dir> (then proposal_decide / block_resolve / suggestion_accept)");
     println!("  or query : designer status <data-dir>");
+    ExitCode::SUCCESS
+}
+
+fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer review: missing <data-dir> argument");
+            return ExitCode::from(2);
+        }
+    };
+    let dirs = DataDirs::at(&data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer review: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = designer::run_review(&journal) {
+        eprintln!("designer review: {e}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
