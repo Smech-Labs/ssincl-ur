@@ -5,6 +5,23 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-19"
 notes = """
+2026-05-19 (latest): drop the top "metrics" key/value block from
+the Packages and Designer views.
+
+On both views the leading table.meta strip (journal / schema /
+totals on Designer; metadata dir / tuf version / totals on
+Packages) duplicated information the operator already gets from
+the per-section headings ("pending proposals (N)" etc.) and from
+the section contents themselves, and pushed the actual tables
+below the fold. Removed entirely from renderDesigner and
+renderPackagesList -- no replacement. If any of those fields turn
+out to be load-bearing, they come back as a footer or as a
+metaRow in the relevant section, not a header strip.
+
+Backend projections (`/local/designer`, `/local/packages`) still
+return the totals / metadata fields; nothing on the wire shape
+changed -- the SPA just stops rendering them at the top.
+
 2026-05-19 (even later): builds list -- ordering, column shape,
 job summary.
 

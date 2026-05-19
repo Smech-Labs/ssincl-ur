@@ -1544,24 +1544,6 @@
 
   function renderDesigner(d) {
     const wrap = h("div", { class: "designer-detail" });
-    wrap.appendChild(
-      h(
-        "table",
-        { class: "meta" },
-        h(
-          "tbody",
-          null,
-          metaRow("journal", d.journal_path),
-          metaRow("schema", String(d.schema_version)),
-          metaRow("closures", String(d.totals.closures)),
-          metaRow("targets", String(d.totals.targets)),
-          metaRow("pending proposals", String(d.totals.pending_proposals)),
-          metaRow("pending suggestions", String(d.totals.pending_suggestions)),
-          metaRow("curated rules", String(d.totals.curated_rules)),
-          metaRow("open blocks", String(d.totals.open_blocks)),
-        ),
-      ),
-    );
 
     wrap.appendChild(h("h2", null, "closures"));
     if (!d.closures.length) {
@@ -2041,23 +2023,6 @@
 
   function renderPackagesList(d) {
     const wrap = h("div", { class: "packages-detail" });
-    wrap.appendChild(
-      h(
-        "table",
-        { class: "meta" },
-        h(
-          "tbody",
-          null,
-          metaRow("metadata", d.metadata_dir),
-          metaRow("tuf version", String(d.tuf_version)),
-          metaRow("tuf expires", d.tuf_expires || "--"),
-          metaRow("packages", String(d.totals.packages)),
-          metaRow("subpackages", String(d.totals.subpackages)),
-          metaRow("versions", String(d.totals.versions)),
-          metaRow("skipped (non-pkgs/*)", String(d.skipped_targets)),
-        ),
-      ),
-    );
 
     // Flatten the server's name -> subpackage -> versions tree
     // into one row per (name, version, release). That's the
