@@ -689,10 +689,17 @@ See [`src/promote.rs`](../../designer/src/promote.rs).
 
 Stack: `ratatui` over `crossterm`. No background threads, no
 async runtime; the TUI is synchronous over a single sqlite
-connection. Decisions persist on keypress, so quitting abruptly
-never loses operator input. Each successful decide-class write
-best-effort wakes designer via the pidfile signal, matching the
-MCP `proposal_decide` / `suggestion_accept` paths.
+connection. The event loop polls for input on a 2-second
+timeout and re-reads the journal each time the timeout fires --
+so rows designer writes in the background (new suggestions,
+fresh proposals) appear without operator input. The background
+refresh is suppressed while a prompt is open or the recipe view
+is up, so the refresh tick never clamps the selection out from
+under an in-flight decision. Decisions persist on keypress, so
+quitting abruptly never loses operator input. Each successful
+decide-class write best-effort wakes designer via the pidfile
+signal, matching the MCP `proposal_decide` /
+`suggestion_accept` paths.
 
 Scope: pending suggestions and pending proposals. Block review,
 rules-list inspection, journal queries -- all stay on MCP. The

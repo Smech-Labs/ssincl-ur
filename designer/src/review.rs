@@ -77,6 +77,13 @@ pub fn run_review(
     result
 }
 
+/// How often the event loop wakes up when there's no input, to
+/// re-read the journal and pick up rows designer has written in
+/// the background. Short enough that fresh suggestions appear
+/// without a keypress; long enough that we're not hammering
+/// sqlite while the operator stares at a row.
+const BACKGROUND_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     journal: &Journal,
@@ -86,6 +93,18 @@ fn event_loop<B: Backend>(
     let mut state = AppState::load_with(journal, dirs, canonical_recipes_root)?;
     loop {
         terminal.draw(|f| render(f, &state))?;
+        // Background refresh: if no keypress arrives within the
+        // poll interval, re-read pending items so designer's loop
+        // can surface new work without the operator typing.
+        // Skip the refresh while a prompt is open -- refreshing
+        // would clamp `selected` and could yank the row out from
+        // under the operator's confirmation.
+        if !event::poll(BACKGROUND_REFRESH)? {
+            if state.prompt.is_none() && matches!(state.view, View::List) {
+                state.refresh(journal)?;
+            }
+            continue;
+        }
         let evt = event::read()?;
         let Event::Key(key) = evt else { continue };
         if key.kind != KeyEventKind::Press {
@@ -1312,6 +1331,54 @@ mod tests {
         apply_action(&mut state, Action::MoveDown, &j).unwrap(); // 0 -> 1
         apply_action(&mut state, Action::MoveDown, &j).unwrap(); // 1 -> 1 (clamped)
         assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn refresh_preserves_prompt_and_view() {
+        // The background-refresh tick re-runs `state.refresh()`
+        // periodically. Prompt and view must survive so a refresh
+        // never yanks the operator out of an in-flight decision
+        // or the recipe view.
+        let j = open();
+        add_pending(&j, "a");
+        let mut state = AppState::load(&j, None).unwrap();
+        state.prompt = Some(Prompt::Accept { note: "wip".into() });
+        state.view = View::List;
+        state.refresh(&j).unwrap();
+        assert_eq!(state.prompt, Some(Prompt::Accept { note: "wip".into() }));
+        assert!(matches!(state.view, View::List));
+
+        state.prompt = None;
+        state.view = View::Recipe {
+            title: "t".into(),
+            content: "x\ny\n".into(),
+            scroll: 1,
+        };
+        state.refresh(&j).unwrap();
+        match &state.view {
+            View::Recipe { title, content, scroll } => {
+                assert_eq!(title, "t");
+                assert_eq!(content, "x\ny\n");
+                assert_eq!(*scroll, 1);
+            }
+            View::List => panic!("refresh evicted the recipe view"),
+        }
+    }
+
+    #[test]
+    fn refresh_picks_up_newly_inserted_pending_rows() {
+        // A new suggestion landing while the TUI is open should
+        // appear on the next refresh tick without operator input.
+        let j = open();
+        add_pending(&j, "readline");
+        let mut state = AppState::load(&j, None).unwrap();
+        assert_eq!(state.items.len(), 1);
+        // Designer writes a new suggestion out-of-band.
+        add_pending(&j, "ncurses");
+        // Operator hasn't pressed anything; simulate a background
+        // refresh tick.
+        state.refresh(&j).unwrap();
+        assert_eq!(state.items.len(), 2);
     }
 
     #[test]
