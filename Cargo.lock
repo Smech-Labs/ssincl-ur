@@ -1191,6 +1191,7 @@ name = "designer"
 version = "0.0.0"
 dependencies = [
  "autobuilder-api",
+ "autobuilder-core",
  "crossterm",
  "libc",
  "pgp",
