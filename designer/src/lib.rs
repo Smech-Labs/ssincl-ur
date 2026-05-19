@@ -38,7 +38,7 @@ pub(crate) mod transport;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
-pub use config::{Config, ExploreBudget, TokenSource, UpstreamTrust};
+pub use config::{Config, ExploreBudget, TokenSource};
 pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use flow::{AcceptOutcome, apply_accept};

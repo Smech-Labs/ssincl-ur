@@ -41,26 +41,25 @@ pub struct StubRecipe<'a> {
 /// equivalent `verify` field on `seed_attach_upstream`. When the
 /// caller supplied an explicit sha256, that always takes
 /// precedence and this enum is ignored.
-///
-/// The keyring (when present) lives on [`FetchSpec::gpg_keyring`]
-/// rather than inside this enum, so an `Auto` call can transparently
-/// fall through to GPG verification without the caller having to
-/// know in advance whether the upstream uses sha256 sidecars or
-/// detached signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyMode<'a> {
-    /// Probe `.sha256`, then `SHA256SUMS`, then (when
-    /// `FetchSpec::gpg_keyring` is `Some`) `.sig`. First successful
-    /// source wins. Default + the path the agent should take.
+    /// Probe `.sha256` and sibling `SHA256SUMS`. Sha256-only --
+    /// GPG verification is per-recipe and always explicit via
+    /// the `Gpg` variant.
     Auto,
     /// Operator opted out; the fetched bytes' hash is recorded
     /// but no comparison is made.
     None,
-    /// **Strict** detached PGP signature verification. Refuses if
-    /// the sig is absent or no key in the keyring matches; never
-    /// falls through to sha256 siblings. Requires
-    /// `FetchSpec::gpg_keyring`. `sig_url` defaults to `<url>.sig`.
+    /// Detached PGP signature verification. The pubkey travels
+    /// with the recipe (it lands at
+    /// `<candidate_dir>/upstream-key.asc`) so re-verification at
+    /// any later point is self-contained. `sig_url` defaults to
+    /// `<url>.sig` when `None`.
     Gpg {
+        /// ASCII-armored public key as a string. Designer stages
+        /// it to a tempfile for the pkg-fetch call, then copies
+        /// it into the candidate directory on success.
+        pubkey_armored: &'a str,
         sig_url: Option<&'a str>,
     },
 }
@@ -77,15 +76,6 @@ pub struct FetchSpec<'a> {
     /// precedence over `verify`.
     pub sha256: Option<&'a str>,
     pub verify: VerifyMode<'a>,
-    /// Path to an operator-curated keyring directory (or single
-    /// keyring file). When `Some`, used by both `Auto` (as the
-    /// fallback after sha256 probes) and `Gpg` (as the strict
-    /// keyring). When `None`, `Auto` stays sha256-only and `Gpg`
-    /// errors. Threaded from the MCP layer's `ctx.upstream_trust`
-    /// so an agent calling with no `verify` argument still gets
-    /// GPG verification when the operator has configured a trust
-    /// source.
-    pub gpg_keyring: Option<&'a std::path::Path>,
     /// Override the version inferred from the URL. `None` falls
     /// back to [`parse_name_version_from_url`].
     pub version: Option<&'a str>,
@@ -116,21 +106,26 @@ pub fn fetch_and_write_stub(
     dirs: &DataDirs,
     spec: &FetchSpec<'_>,
 ) -> Result<FetchAndWriteOutcome, Error> {
-    // `sig_url` may be derived from `spec.url` by appending ".sig";
-    // pkg-fetch's Verification borrows it, so keep the owned String
-    // alive for the duration of the call.
+    std::fs::create_dir_all(&dirs.work)?;
+
+    // Per-recipe trust path: the pubkey is supplied inline by the
+    // caller (the MCP agent looked it up from a keyserver / project
+    // release page). Stage it to a tempfile so pkg-fetch's
+    // path-based GpgSig API has a key to read; after a successful
+    // verify we'll copy the same bytes into the candidate
+    // directory so the recipe carries its own trust artifact.
+    let mut staged_pubkey_path: Option<std::path::PathBuf> = None;
+    let mut staged_pubkey_armored: Option<&str> = None;
     let derived_sig_url: String;
     let verification = match (spec.sha256, spec.verify) {
         (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
-        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto {
-            gpg_keyring: spec.gpg_keyring,
-        },
+        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
         (None, VerifyMode::None) => pkg_fetch::Verification::None,
-        (None, VerifyMode::Gpg { sig_url }) => {
-            let keyring = spec.gpg_keyring.ok_or_else(|| Error::ConfigInvalid {
-                field: "gpg_keyring",
-                reason: "verify=gpg requires gpg_keyring on FetchSpec".into(),
-            })?;
+        (None, VerifyMode::Gpg { pubkey_armored, sig_url }) => {
+            let key_path = dirs.work.join(format!("{}-key.asc", Ulid::new()));
+            std::fs::write(&key_path, pubkey_armored)?;
+            staged_pubkey_path = Some(key_path);
+            staged_pubkey_armored = Some(pubkey_armored);
             let sig_url_ref = match sig_url {
                 Some(u) => u,
                 None => {
@@ -140,12 +135,11 @@ pub fn fetch_and_write_stub(
             };
             pkg_fetch::Verification::GpgSig {
                 sig_url: sig_url_ref,
-                keyring,
+                keyring: staged_pubkey_path.as_ref().unwrap(),
             }
         }
     };
 
-    std::fs::create_dir_all(&dirs.work)?;
     let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
     let result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
         url: spec.url,
@@ -154,6 +148,12 @@ pub fn fetch_and_write_stub(
         max_bytes: None,
     });
     let _ = std::fs::remove_file(&work_path);
+    // Clean up the staged key in either outcome; on success the
+    // armored bytes are independently re-written into the
+    // candidate dir below.
+    if let Some(p) = staged_pubkey_path.as_ref() {
+        let _ = std::fs::remove_file(p);
+    }
     let fetched = result.map_err(|e| Error::ConfigInvalid {
         field: "fetch",
         reason: format!("{e}"),
@@ -174,6 +174,13 @@ pub fn fetch_and_write_stub(
         description: spec.description,
     };
     let candidate_dir = write_stub(dirs, &stub)?;
+
+    // Trust artifact lives in the recipe: future re-verification
+    // doesn't need a keyserver round-trip or a central keystore.
+    if let Some(armored) = staged_pubkey_armored {
+        std::fs::write(candidate_dir.join("upstream-key.asc"), armored)?;
+    }
+
     Ok(FetchAndWriteOutcome {
         candidate_dir,
         sha256: fetched.sha256,
@@ -757,10 +764,12 @@ needed = "not an array"
     }
 
     #[test]
-    fn fetch_and_write_stub_gpg_happy_path() {
-        // End-to-end: mint key, plant signed tarball, configure
-        // FetchSpec with VerifyMode::Gpg, expect a candidate dir
-        // with recipe.toml carrying the verified sha256.
+    fn fetch_and_write_stub_gpg_happy_path_writes_pubkey_into_candidate() {
+        // End-to-end: mint key, plant signed tarball, pass the
+        // pubkey inline via VerifyMode::Gpg. Expect a candidate
+        // dir with recipe.toml + sources.toml carrying the
+        // verified sha256, AND upstream-key.asc carrying the
+        // pubkey that vouched for the bytes.
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         crate::init_data_dir(&dirs).unwrap();
@@ -771,10 +780,6 @@ needed = "not an array"
         let url = format!("file://{}", src.display());
 
         let (signer, armored_pubkey) = make_test_key();
-        let keyring_dir = tmp.path().join("keys/upstream");
-        std::fs::create_dir_all(&keyring_dir).unwrap();
-        std::fs::write(keyring_dir.join("test.asc"), armored_pubkey).unwrap();
-
         let sig_path = tmp.path().join("foo-1.0.tar.gz.sig");
         std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
         let sig_url = format!("file://{}", sig_path.display());
@@ -786,16 +791,15 @@ needed = "not an array"
                 url: &url,
                 sha256: None,
                 verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey,
                     sig_url: Some(&sig_url),
                 },
-                gpg_keyring: Some(&keyring_dir),
                 version: Some("1.0"),
                 description: "test stub",
             },
         )
         .unwrap();
-        // The verified sha256 was recorded; future rebuilds verify
-        // against this hash, not the signature.
+        // Sha256 is the load-bearing future-rebuild gate.
         assert_eq!(outcome.sha256.len(), 64);
         let recipe_toml = std::fs::read_to_string(outcome.candidate_dir.join("recipe.toml"))
             .unwrap();
@@ -803,12 +807,19 @@ needed = "not an array"
         let sources_toml =
             std::fs::read_to_string(outcome.candidate_dir.join("sources.toml")).unwrap();
         assert!(sources_toml.contains(&outcome.sha256), "{sources_toml}");
+        // Per-recipe trust artifact lands inside the candidate.
+        let stored_key = std::fs::read_to_string(
+            outcome.candidate_dir.join("upstream-key.asc"),
+        )
+        .expect("upstream-key.asc must be present in the candidate dir");
+        assert!(
+            stored_key.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----"),
+            "stored pubkey looks malformed: {stored_key:.80}..."
+        );
     }
 
     #[test]
     fn fetch_and_write_stub_gpg_default_sig_url_appends_dot_sig() {
-        // No explicit sig_url -- the function should derive
-        // <url>.sig automatically.
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         crate::init_data_dir(&dirs).unwrap();
@@ -819,11 +830,6 @@ needed = "not an array"
         let url = format!("file://{}", src.display());
 
         let (signer, armored_pubkey) = make_test_key();
-        let keyring_dir = tmp.path().join("ring");
-        std::fs::create_dir_all(&keyring_dir).unwrap();
-        std::fs::write(keyring_dir.join("k.asc"), armored_pubkey).unwrap();
-
-        // Plant the sig at the URL-derived location: <src>.sig.
         let sig_path = tmp.path().join("bar-2.0.tar.gz.sig");
         std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
 
@@ -833,18 +839,24 @@ needed = "not an array"
                 name: "bar",
                 url: &url,
                 sha256: None,
-                verify: VerifyMode::Gpg { sig_url: None }, // derive from url
-                gpg_keyring: Some(&keyring_dir),
+                verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey,
+                    sig_url: None, // derive from url
+                },
                 version: Some("2.0"),
                 description: "",
             },
         )
         .unwrap();
         assert_eq!(outcome.sha256.len(), 64);
+        assert!(outcome.candidate_dir.join("upstream-key.asc").exists());
     }
 
     #[test]
     fn fetch_and_write_stub_gpg_wrong_key_surfaces_error() {
+        // The pubkey supplied inline doesn't match the signing
+        // key -- verification must fail and nothing must land in
+        // the candidates tree.
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         crate::init_data_dir(&dirs).unwrap();
@@ -856,10 +868,6 @@ needed = "not an array"
 
         let (_unrelated_signer, armored_pubkey_a) = make_test_key();
         let (signer_b, _) = make_test_key();
-        let keyring_dir = tmp.path().join("ring");
-        std::fs::create_dir_all(&keyring_dir).unwrap();
-        std::fs::write(keyring_dir.join("a.asc"), armored_pubkey_a).unwrap();
-
         let sig_path = tmp.path().join("foo-1.0.tar.gz.sig");
         std::fs::write(&sig_path, sign_detached(&signer_b, body)).unwrap();
 
@@ -869,8 +877,10 @@ needed = "not an array"
                 name: "foo",
                 url: &url,
                 sha256: None,
-                verify: VerifyMode::Gpg { sig_url: None },
-                gpg_keyring: Some(&keyring_dir),
+                verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey_a,
+                    sig_url: None,
+                },
                 version: Some("1.0"),
                 description: "",
             },

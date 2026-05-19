@@ -4,43 +4,81 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
-2026-05-19 (later): verify="auto" now uses the configured
-keyring as a fallback automatically -- agents calling
-seed_attach_upstream with no `verify` argument get GPG
-verification for free when [upstream_trust] is configured.
+2026-05-19 (correction): per-recipe trust, no central
+keyring. Walk back [upstream_trust] config + the keyring-
+fallback wiring.
 
-The previous slice required `verify="gpg"` to be explicit,
-which meant the agent had to know in advance which projects
-ship sha256 sidecars (most) vs detached signatures (GNU,
-several others). Now Auto probes `.sha256` -> `SHA256SUMS`
--> `.sig` (against the operator-configured keyring) -> fail.
-First successful source wins. The agent says "auto" and the
-right thing happens.
+The previous iteration introduced an operator-curated
+keyring at `data/keys/upstream/` referenced via an
+`[upstream_trust]` config section. That model -- which
+Debian / Fedora use -- is the wrong shape for urlinux.
+Operator pushed back: do NOT require manually importing
+gpg keys into a central key store. If you need a key for
+verification, the agent looks it up and the key lands IN
+the recipe directory designer creates.
 
-What changed:
-  - recipe_gen::FetchSpec grows `gpg_keyring: Option<&Path>`.
-    Threaded from the MCP layer whenever `ctx.upstream_trust`
-    is set, regardless of which verify mode the caller asked
-    for.
-  - VerifyMode::Gpg simplifies to `Gpg { sig_url }`; the
-    keyring moved to FetchSpec since both Auto (when present)
-    and Gpg (required) consume it.
-  - VerifyMode::Auto is unchanged at the designer-side enum
-    level but at the pkg-fetch boundary it now passes through
-    FetchSpec.gpg_keyring, so Auto picks up the GPG fallback
-    automatically.
-  - Strict-only verify="gpg" path stays as an opt-in for
-    cases where the operator wants to refuse anything but
-    signature verification.
+What this revision does:
 
-Tests: 1 new MCP-layer integration test
-(seed_attach_upstream_verify_auto_uses_gpg_fallback_when_trust_configured)
-generates a fresh keypair at test setup, plants a signed
-tarball, calls seed_attach_upstream with verify omitted,
-asserts the attach succeeds and the block resolves -- proving
-the auto-fallback wires correctly end-to-end through the MCP
-boundary. Existing GPG tests adapted to the new FetchSpec
-shape. 306 designer tests total (was 305).
+  - Drops `UpstreamTrust` struct from Config; drops the
+    `[upstream_trust]` block from the init template.
+  - Drops `with_upstream_trust` + the `upstream_trust`
+    field from MCP Context.
+  - `VerifyMode::Gpg` now carries `pubkey_armored: &str`
+    (ASCII-armored public key supplied inline by the
+    caller) plus the existing `sig_url` override.
+  - `FetchSpec` loses its `gpg_keyring` field; the key is
+    inside `VerifyMode::Gpg` now.
+  - `fetch_and_write_stub` for `Gpg`:
+      1. Stages the pubkey to a tmpfile under dirs.work
+         (pkg-fetch's GpgSig API is path-based).
+      2. Calls pkg-fetch's verification.
+      3. On success, copies the SAME armored bytes into
+         `<candidate_dir>/upstream-key.asc` so the recipe
+         carries its own trust artifact.
+      4. Cleans up the tmpfile in either outcome.
+  - MCP `seed_attach_upstream` grows a `pubkey` arg (ASCII-
+    armored string). `verify="gpg"` without `pubkey` errors
+    with a clearly-actionable message pointing at the per-
+    recipe trust model.
+  - upstream-resolver subagent updated: when a project
+    ships a .sig, look up the maintainer's pubkey from a
+    keyserver / project release page, sanity-check the
+    fingerprint against an independent source, pass it
+    via the `pubkey` arg. Skip-and-report if not
+    confidently establishable.
+
+Memory: `feedback_trust_per_recipe_not_keyring` saved so
+future sessions don't propose central keyrings again.
+
+Tests:
+  - recipe_gen GPG tests now generate the keypair inline,
+    pass `pubkey_armored` via the enum, assert
+    `upstream-key.asc` ends up in the candidate dir.
+  - MCP tests: `seed_attach_upstream_verify_gpg_without_pubkey_refuses`
+    asserts the new refusal path; new happy-path test
+    asserts the pubkey lands in the candidate dir as
+    expected.
+  - Removed: `seed_attach_upstream_verify_auto_uses_gpg_fallback_when_trust_configured`
+    (the behaviour it tested doesn't exist anymore -- Auto
+    is sha256-only) and the two trust-config-class tests.
+  - 305 designer tests; full workspace build green.
+
+End-to-end operator workflow now:
+  1. Configure NOTHING up front. No keyring dir, no
+     trust file.
+  2. `designer run --watch data/designer` ticks; tar
+     surfaces an UpstreamUrlMissing block.
+  3. Claude (in an MCP session) sees the block, looks up
+     the GNU tar maintainer's public key on
+     keys.openpgp.org, sanity-checks the fingerprint,
+     calls seed_attach_upstream with verify="gpg" +
+     pubkey=<armored block>.
+  4. Designer fetches + verifies; the pubkey lands inside
+     `data/designer/candidates/tar/<ulid>/upstream-key.asc`,
+     the sha256 lands in sources.toml (load-bearing for
+     all future rebuilds), the wait-block resolves.
+  5. Promotion review (separate, human-driven) inspects
+     the recipe + upstream-key.asc together.
 
 2026-05-19: designer-side wiring for pkg-fetch's GpgSig
 verification. `seed_attach_upstream verify="gpg"` now works
@@ -52,65 +90,11 @@ The operator drops ASCII-armored .asc files into a configured
 tarballs. The verified sha256 lands in the stub recipe's
 sources.toml -- that's what every future rebuild verifies
 against. The GPG signature only matters at first-fetch trust
-establishment. A per-package fingerprint allow-list would
-add defense-in-depth against the "one compromised maintainer
-key signs the wrong project" scenario, but the operator-
-curation cost (learning which fingerprint signs which
-project, maintaining it across maintainer rotations) is real
-and present; deferred until a real attack pattern motivates
-it.
+establishment.
 
-What landed:
-  - Config gains optional `[upstream_trust]` section with one
-    field: `keyring_dir`. Absent means verify="gpg" is
-    disabled and the tool returns a clearly-actionable error
-    rather than silently downgrading to verify="auto".
-  - recipe_gen::VerifyMode grows a `Gpg { keyring, sig_url }`
-    variant; the enum is now lifetime-parameterized.
-  - fetch_and_write_stub recognizes the Gpg variant: derives
-    sig_url as `<url>.sig` when not supplied; passes through
-    to pkg-fetch's Verification::GpgSig.
-  - designer-mcp loads Config once at startup and threads
-    upstream_trust through the Context. Failure to read the
-    config is non-fatal -- both dispatcher and verify="gpg"
-    surface as clean tool errors when their config section
-    is absent.
-  - MCP tool seed_attach_upstream accepts `verify="gpg"` and
-    an optional `sig_url` override. The verify=gpg path uses
-    Context.upstream_trust.keyring_dir; refuses if absent
-    with a message pointing at config.toml.
-
-Operator workflow for installing a new upstream key:
-  gpg --recv-keys <fingerprint>
-  gpg --export --armor <fingerprint> > data/keys/upstream/<fp>.asc
-  # edit data/designer/config.toml to set [upstream_trust].keyring_dir
-  # restart designer-mcp
-
-Tests: 3 new recipe_gen tests (GPG happy path with
-synthetic keypair + planted sig, default-sig-url
-derivation, wrong-key-in-ring error). 2 new MCP-layer
-tests (verify=gpg refuses when ctx.upstream_trust is
-None, verify=gpg with config reaches pkg-fetch). 305
-designer tests total (was 300); workspace build green.
-
-Deferred (separate slices when motivated):
-  - Saving the .sig file into the candidate directory as
-    audit material. Cheap to add but the sha256 in
-    sources.toml is the load-bearing integrity record;
-    the sig is provenance, not integrity. Land when an
-    operator concretely needs to re-verify provenance later.
-  - Per-package fingerprint allow-list. See trust model
-    discussion above.
-  - CLI / MCP tool for installing a new upstream key.
-    `gpg --export --armor > data/keys/upstream/<fp>.asc`
-    is fine for v0; revisit when operators have installed
-    a dozen keys by hand.
-
-Memory note `upstream-resolver-gnu-fallback-deferred` still
-applies: the agent prompt may need updating once we've used
-the GpgSig path end-to-end and seen what (if anything) the
-agent now needs to do differently when verify=auto won't
-fire. Don't patch prophylactically.
+(This iteration was subsequently corrected to per-recipe
+trust -- see the entry above. The keyring_dir config and
+the Auto.gpg_keyring fallback path do not exist anymore.)
 """
 
 [blockers]
