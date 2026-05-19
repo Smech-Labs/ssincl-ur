@@ -630,6 +630,14 @@ fn execute_build_plans(
                 message: e.to_string(),
             }
         })?;
+        // Same channel for successful runs: dump the full combined
+        // log so the dispatcher worker subprocess captures it into
+        // <state_dir>/logs/<job_id>.log, which designer then stores
+        // as attempt.log_path and the review TUI surfaces with `l`.
+        // Without this dump a successful proposal carries no log
+        // context at all -- operators reviewing the recipe have
+        // nothing to read past the artefact list.
+        emit_phase_success_log(&probe, &output.log);
         outputs.push((probe, output));
     }
     Ok(outputs)
@@ -640,6 +648,27 @@ fn execute_build_plans(
 /// chatter (autoconf lines run ~80-200 bytes each); larger phase
 /// logs get truncated from the front.
 const LOG_TAIL_BYTES: usize = 32 * 1024;
+
+/// Write a successful probe's captured stdout/stderr to this
+/// process's stderr so the dispatcher worker's log stream catches
+/// it -- making `<state_dir>/logs/<job_id>.log` the canonical
+/// post-mortem artefact for both pass and fail. No truncation:
+/// the worker log file is the source of truth, and the operator's
+/// reviewer TUI handles scrolling.
+fn emit_phase_success_log(probe: &str, log: &[u8]) {
+    if log.is_empty() {
+        return;
+    }
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr
+        .write_all(format!("---- autobuilder-core: probe {probe:?} log ----\n").as_bytes());
+    let _ = stderr.write_all(log);
+    if !log.ends_with(b"\n") {
+        let _ = stderr.write_all(b"\n");
+    }
+    let _ = stderr.write_all(format!("---- end {probe:?} log ----\n").as_bytes());
+}
 
 /// Write the failing phase's captured stdout/stderr to this
 /// process's stderr so the dispatcher worker's log stream catches
