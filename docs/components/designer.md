@@ -667,9 +667,17 @@ w        withdraw the current proposal (soft revoke; target
          state untouched). Proposal-only.
 v        open the full recipe view (recipe.toml + sources.toml +
          patches/series) for the proposal's winning attempt.
-         j/k or PgUp/PgDn scroll; Esc / q return to the list.
-         Read-only; the file content is read from disk at the
-         moment v is pressed. Proposal-only.
+         j/k or PgUp/PgDn scroll, g/G or Home/End jump to
+         start/end; Esc / q return to the list. Read-only;
+         the file content is read from disk at the moment v
+         is pressed. Proposal-only.
+l        open the worker's combined stdout/stderr log for the
+         proposal's winning attempt (the file the dispatcher's
+         worker subprocess captures to
+         `<state_dir>/logs/<job_id>.log` and exposes via
+         `Job.log_path`). Same scroll keymap as the recipe
+         view. Attempts captured before log_path wire-through
+         show a placeholder. Proposal-only.
 q        quit
 ```
 

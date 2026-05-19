@@ -191,10 +191,10 @@ fn load_items(journal: &Journal) -> Result<Vec<ReviewItem>, Error> {
     Ok(items)
 }
 
-/// Top-level view of the TUI. The list view is the default; the
-/// recipe view is a full-screen scrollable read-only display of
-/// the winning attempt's recipe directory, entered with `v` on a
-/// proposal row and exited with Esc / q.
+/// Top-level view of the TUI. The list view is the default;
+/// `Recipe` and `Log` are full-screen scrollable read-only
+/// overlays opened from a proposal row with `v` and `l`
+/// respectively, and exited with Esc / q.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     List,
@@ -208,6 +208,30 @@ pub enum View {
         /// against the body's line count.
         scroll: u16,
     },
+    Log {
+        title: String,
+        content: String,
+        scroll: u16,
+    },
+}
+
+impl View {
+    fn is_overlay(&self) -> bool {
+        matches!(self, View::Recipe { .. } | View::Log { .. })
+    }
+}
+
+/// Borrow the content + scroll offset of the active overlay
+/// (recipe or log). Returns `None` on `View::List`. Lets the
+/// scroll actions stay generic across both overlay variants
+/// without duplicating per-variant match arms.
+fn overlay_scroll_mut(view: &mut View) -> Option<(&str, &mut u16)> {
+    match view {
+        View::Recipe { content, scroll, .. } | View::Log { content, scroll, .. } => {
+            Some((content.as_str(), scroll))
+        }
+        View::List => None,
+    }
 }
 
 /// In-memory model the TUI renders from. Re-loaded from the
@@ -324,6 +348,29 @@ pub fn build_recipe_view(attempt: &Attempt) -> (String, String) {
     (title, buf)
 }
 
+/// Read the winning attempt's combined stdout+stderr log from
+/// `attempt.log_path`. Returns a (title, body) pair the TUI's
+/// log view consumes. Missing log_path is the common case for
+/// attempts captured before the runner started recording it;
+/// surface it as a placeholder rather than aborting.
+pub fn build_log_view(attempt: &Attempt) -> (String, String) {
+    let title = match attempt.log_path.as_deref() {
+        Some(p) => format!("log view -- {p}"),
+        None => "log view".into(),
+    };
+    let body = match &attempt.log_path {
+        None => "(attempt has no log_path -- captured before runner started recording \
+                 it, or the dispatcher didn't return one)"
+            .into(),
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(s) if s.is_empty() => "(log file is empty)".into(),
+            Ok(s) => s,
+            Err(e) => format!("(read failed: {p}: {e})"),
+        },
+    };
+    (title, body)
+}
+
 /// Active prompt at the bottom of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
@@ -353,9 +400,12 @@ pub enum Action {
     BeginDeny,
     BeginWithdraw,
     BeginRecipeView,
-    ExitRecipeView,
+    BeginLogView,
+    ExitOverlay,
     ScrollDown(u16),
     ScrollUp(u16),
+    ScrollToStart,
+    ScrollToEnd,
     AppendChar(char),
     Backspace,
     SelectMatchType(CurationMatchType),
@@ -366,15 +416,18 @@ pub enum Action {
 /// Map a keypress to an action given the current state. Pure --
 /// no journal access, no terminal state.
 pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
-    // Recipe view owns its own keymap; the list-view bindings
-    // (decision verbs, quit) are inert while it's open.
-    if matches!(state.view, View::Recipe { .. }) {
+    // Overlay views (recipe / log) own their own keymap; the
+    // list-view bindings (decision verbs, quit) are inert while
+    // an overlay is open.
+    if state.view.is_overlay() {
         return match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => Action::ExitRecipeView,
+            KeyCode::Esc | KeyCode::Char('q') => Action::ExitOverlay,
             KeyCode::Char('j') | KeyCode::Down => Action::ScrollDown(1),
             KeyCode::Char('k') | KeyCode::Up => Action::ScrollUp(1),
             KeyCode::PageDown | KeyCode::Char(' ') => Action::ScrollDown(20),
             KeyCode::PageUp => Action::ScrollUp(20),
+            KeyCode::Home | KeyCode::Char('g') => Action::ScrollToStart,
+            KeyCode::End | KeyCode::Char('G') => Action::ScrollToEnd,
             _ => Action::None,
         };
     }
@@ -429,6 +482,13 @@ pub fn dispatch_key(state: &AppState, key: KeyEvent) -> Action {
         // attempt. Suggestion rows have no recipe to view.
         KeyCode::Char('v') if state.current().is_some_and(ReviewItem::is_proposal) => {
             Action::BeginRecipeView
+        }
+        // Open the worker's combined stdout/stderr log. Proposal-
+        // only; the file's at attempt.log_path. Today's log_path
+        // only lands on attempts captured after the dispatcher /
+        // runner wire-through; older attempts surface a placeholder.
+        KeyCode::Char('l') if state.current().is_some_and(ReviewItem::is_proposal) => {
+            Action::BeginLogView
         }
         _ => Action::None,
     }
@@ -493,20 +553,51 @@ pub fn apply_action(
                 }
             }
         }
-        Action::ExitRecipeView => {
+        Action::BeginLogView => {
+            if let Some(ReviewItem::Proposal(pv)) = state.current() {
+                match &pv.attempt {
+                    Some(a) => {
+                        let (title, content) = build_log_view(a);
+                        state.view = View::Log {
+                            title,
+                            content,
+                            scroll: 0,
+                        };
+                        state.flash = None;
+                    }
+                    None => {
+                        state.flash = Some(
+                            "log view: proposal's winning attempt row is missing".into(),
+                        );
+                    }
+                }
+            }
+        }
+        Action::ExitOverlay => {
             state.view = View::List;
             state.flash = None;
         }
         Action::ScrollDown(n) => {
-            if let View::Recipe { content, scroll, .. } = &mut state.view {
+            if let Some((content, scroll)) = overlay_scroll_mut(&mut state.view) {
                 let lines = content.lines().count() as u16;
                 let max = lines.saturating_sub(1);
                 *scroll = scroll.saturating_add(n).min(max);
             }
         }
         Action::ScrollUp(n) => {
-            if let View::Recipe { scroll, .. } = &mut state.view {
+            if let Some((_, scroll)) = overlay_scroll_mut(&mut state.view) {
                 *scroll = scroll.saturating_sub(n);
+            }
+        }
+        Action::ScrollToStart => {
+            if let Some((_, scroll)) = overlay_scroll_mut(&mut state.view) {
+                *scroll = 0;
+            }
+        }
+        Action::ScrollToEnd => {
+            if let Some((content, scroll)) = overlay_scroll_mut(&mut state.view) {
+                let lines = content.lines().count() as u16;
+                *scroll = lines.saturating_sub(1);
             }
         }
         Action::SelectMatchType(mt) => {
@@ -829,15 +920,13 @@ fn render(f: &mut ratatui::Frame<'_>, state: &AppState) {
     let header_text = header_text(state);
     f.render_widget(Paragraph::new(header_text), chunks[0]);
 
-    if let View::Recipe { content, scroll, .. } = &state.view {
+    if let Some((content, scroll, kind)) = overlay_render_payload(&state.view) {
         f.render_widget(
-            Paragraph::new(content.as_str())
-                .scroll((*scroll, 0))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title("recipe view  (j/k scroll  PgUp/PgDn page  Esc back)"),
-                ),
+            Paragraph::new(content)
+                .scroll((scroll, 0))
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    "{kind} view  (j/k scroll  PgUp/PgDn page  g/G start/end  Esc back)",
+                ))),
             chunks[1],
         );
         f.render_widget(Paragraph::new(footer_text(state)), chunks[2]);
@@ -980,15 +1069,27 @@ fn proposal_detail(p: &ProposalView) -> String {
 }
 
 fn header_text(state: &AppState) -> String {
-    if let View::Recipe { title, .. } = &state.view {
-        return title.clone();
+    match &state.view {
+        View::Recipe { title, .. } | View::Log { title, .. } => title.clone(),
+        View::List => format!(
+            "designer review -- {} pending ({} sug / {} prop)",
+            state.items.len(),
+            state.suggestion_count(),
+            state.proposal_count(),
+        ),
     }
-    format!(
-        "designer review -- {} pending ({} sug / {} prop)",
-        state.items.len(),
-        state.suggestion_count(),
-        state.proposal_count(),
-    )
+}
+
+/// Return the (content, scroll, kind-label) tuple for the
+/// active overlay so the renderer can draw it without caring
+/// which variant it is. Kind is "recipe" or "log" -- used in
+/// the surrounding box's title line.
+fn overlay_render_payload(view: &View) -> Option<(&str, u16, &'static str)> {
+    match view {
+        View::Recipe { content, scroll, .. } => Some((content.as_str(), *scroll, "recipe")),
+        View::Log { content, scroll, .. } => Some((content.as_str(), *scroll, "log")),
+        View::List => None,
+    }
 }
 
 fn footer_text(state: &AppState) -> String {
@@ -1006,8 +1107,8 @@ fn footer_text(state: &AppState) -> String {
 /// current row's kind so operators see only the bindings that
 /// actually fire.
 fn hints_for(state: &AppState) -> String {
-    if matches!(state.view, View::Recipe { .. }) {
-        return "j/k scroll  PgUp/PgDn page  Esc back  q back".into();
+    if state.view.is_overlay() {
+        return "j/k scroll  PgUp/PgDn page  g/G start/end  Esc back  q back".into();
     }
     match state.current() {
         None => "j/k move  q quit".into(),
@@ -1015,7 +1116,7 @@ fn hints_for(state: &AppState) -> String {
             "j/k move  a accept  r reject  d deny-rule  q quit".into()
         }
         Some(ReviewItem::Proposal(_)) => {
-            "j/k move  a approve  r reject  w withdraw  v view recipe  q quit".into()
+            "j/k move  a approve  r reject  w withdraw  v recipe  l log  q quit".into()
         }
     }
 }
@@ -1361,7 +1462,7 @@ mod tests {
                 assert_eq!(content, "x\ny\n");
                 assert_eq!(*scroll, 1);
             }
-            View::List => panic!("refresh evicted the recipe view"),
+            other => panic!("refresh evicted the recipe view: {other:?}"),
         }
     }
 
@@ -1949,6 +2050,160 @@ mod tests {
     }
 
     #[test]
+    fn build_log_view_reads_attempt_log_path() {
+        use crate::id::AttemptId;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("worker.log");
+        std::fs::write(&p, "configure: building m4\nmake: ok\n").unwrap();
+        let a = Attempt {
+            id: AttemptId::from("x"),
+            target_id: crate::id::TargetId::from("t"),
+            parent_id: None,
+            recipe_path: "/tmp/r".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            run_id: None,
+            started_at: None,
+            finished_at: None,
+            verdict: None,
+            error_excerpt: None,
+            log_path: Some(p.to_str().unwrap().into()),
+            budget_class: None,
+            created_at: "".into(),
+        };
+        let (title, body) = build_log_view(&a);
+        assert!(title.contains("log view"));
+        assert!(title.contains("worker.log"));
+        assert!(body.contains("configure: building m4"));
+        assert!(body.contains("make: ok"));
+    }
+
+    #[test]
+    fn build_log_view_handles_missing_log_path() {
+        use crate::id::AttemptId;
+        let a = Attempt {
+            id: AttemptId::from("x"),
+            target_id: crate::id::TargetId::from("t"),
+            parent_id: None,
+            recipe_path: "/tmp/r".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            run_id: None,
+            started_at: None,
+            finished_at: None,
+            verdict: None,
+            error_excerpt: None,
+            log_path: None,
+            budget_class: None,
+            created_at: "".into(),
+        };
+        let (_, body) = build_log_view(&a);
+        assert!(body.contains("attempt has no log_path"), "{body}");
+    }
+
+    #[test]
+    fn build_log_view_handles_unreadable_file() {
+        use crate::id::AttemptId;
+        let a = Attempt {
+            id: AttemptId::from("x"),
+            target_id: crate::id::TargetId::from("t"),
+            parent_id: None,
+            recipe_path: "/tmp/r".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            run_id: None,
+            started_at: None,
+            finished_at: None,
+            verdict: None,
+            error_excerpt: None,
+            log_path: Some("/definitely/does/not/exist.log".into()),
+            budget_class: None,
+            created_at: "".into(),
+        };
+        let (_, body) = build_log_view(&a);
+        assert!(body.contains("(read failed"), "{body}");
+    }
+
+    #[test]
+    fn dispatch_l_on_proposal_opens_log_view() {
+        let j = open();
+        seed_pending_proposal(&j, "m4");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(
+            dispatch_key(&state, key(KeyCode::Char('l'))),
+            Action::BeginLogView
+        );
+    }
+
+    #[test]
+    fn dispatch_l_on_suggestion_is_inert() {
+        let j = open();
+        add_pending(&j, "readline");
+        let state = AppState::load(&j, None).unwrap();
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('l'))), Action::None);
+    }
+
+    #[test]
+    fn log_view_shares_overlay_keymap_with_recipe_view() {
+        // Home/End and g/G jumps to start/end work in both
+        // overlays; q/Esc exits both.
+        let state = AppState {
+            items: vec![],
+            selected: 0,
+            prompt: None,
+            flash: None,
+            view: View::Log {
+                title: "t".into(),
+                content: "a\nb\nc\nd\n".into(),
+                scroll: 2,
+            },
+            dirs: None,
+            canonical_recipes_root: None,
+        };
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('j'))), Action::ScrollDown(1));
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('k'))), Action::ScrollUp(1));
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('g'))), Action::ScrollToStart);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('G'))), Action::ScrollToEnd);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Home)), Action::ScrollToStart);
+        assert_eq!(dispatch_key(&state, key(KeyCode::End)), Action::ScrollToEnd);
+        // Decision verbs inert in overlay.
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('a'))), Action::None);
+    }
+
+    #[test]
+    fn scroll_to_start_and_end_clamp_correctly() {
+        let mut state = AppState {
+            items: vec![],
+            selected: 0,
+            prompt: None,
+            flash: None,
+            view: View::Log {
+                title: "t".into(),
+                content: "a\nb\nc\nd\n".into(), // 5 lines (incl. trailing "")
+                scroll: 2,
+            },
+            dirs: None,
+            canonical_recipes_root: None,
+        };
+        let j = open();
+        apply_action(&mut state, Action::ScrollToStart, &j).unwrap();
+        if let View::Log { scroll, .. } = &state.view {
+            assert_eq!(*scroll, 0);
+        } else {
+            panic!("expected Log");
+        }
+        apply_action(&mut state, Action::ScrollToEnd, &j).unwrap();
+        if let View::Log { scroll, .. } = &state.view {
+            // 4 newlines means content.lines().count() == 4; max == 3.
+            assert_eq!(*scroll, 3);
+        } else {
+            panic!("expected Log");
+        }
+    }
+
+    #[test]
     fn dispatch_v_on_proposal_opens_recipe_view() {
         let j = open();
         seed_pending_proposal(&j, "m4");
@@ -1985,8 +2240,8 @@ mod tests {
             dirs: None,
             canonical_recipes_root: None,
         };
-        assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitRecipeView);
-        assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitRecipeView);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
+        assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('j'))), Action::ScrollDown(1));
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('k'))), Action::ScrollUp(1));
         assert_eq!(dispatch_key(&state, key(KeyCode::PageDown)), Action::ScrollDown(20));
@@ -2078,13 +2333,13 @@ mod tests {
                 assert!(content.contains("=== recipe.toml ==="));
                 assert!(content.contains("name = \"m4\""));
             }
-            View::List => panic!("expected recipe view"),
+            other => panic!("expected recipe view, got {other:?}"),
         }
         // Header reflects the view.
         let h = header_text(&state);
         assert!(h.contains("recipe view"), "header was {h}");
 
-        apply_action(&mut state, Action::ExitRecipeView, &j).unwrap();
+        apply_action(&mut state, Action::ExitOverlay, &j).unwrap();
         assert!(matches!(state.view, View::List));
         let h = header_text(&state);
         assert!(h.contains("designer review"));
@@ -2114,12 +2369,13 @@ mod tests {
     }
 
     #[test]
-    fn footer_on_proposal_row_shows_view_recipe_hint() {
+    fn footer_on_proposal_row_shows_view_recipe_and_log_hints() {
         let j = open();
         seed_pending_proposal(&j, "m4");
         let state = AppState::load(&j, None).unwrap();
         let f = footer_text(&state);
-        assert!(f.contains("v view recipe"), "footer was: {f}");
+        assert!(f.contains("v recipe"), "footer was: {f}");
+        assert!(f.contains("l log"), "footer was: {f}");
     }
 
     #[test]
