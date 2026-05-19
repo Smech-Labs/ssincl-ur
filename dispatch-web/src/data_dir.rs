@@ -60,7 +60,15 @@ pub enum TokenSource {
     None,
 }
 
-const VIEWER_TOKEN_EXP_SECS: i64 = 3600;
+/// In-process viewer-token lifetime when dispatch-web mints its
+/// own from `auth.seed.hex` / `auth-dev.seed.hex`. 24h covers an
+/// operator's working day so a fresh `dispatch-web serve` doesn't
+/// silently start returning 401s a few hours in. A real refresh
+/// loop (mint-on-demand per request, or background rotation) is
+/// the cleaner long-term fix but adds plumbing for a problem
+/// that doesn't really exist at this scale (single-operator dev
+/// workstation; the seed itself is dev-only).
+const VIEWER_TOKEN_EXP_SECS: i64 = 24 * 3600;
 
 pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     if !data_dir.is_dir() {

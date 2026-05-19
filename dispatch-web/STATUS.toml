@@ -5,6 +5,17 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-19"
 notes = """
+2026-05-19 (later): viewer-token lifetime 1h -> 24h.
+
+Operator hit the 1h expiry mid-session: `dispatch-web serve`
+mints a Viewer-role PASETO at startup from auth-dev.seed.hex,
+and after 1h the UI starts silently returning 401s. 24h
+covers a working day. A real refresh loop (mint-on-demand
+per request, or background rotation) is the cleaner long-
+term fix but adds plumbing for a problem that doesn't really
+exist at this scale -- single-operator dev workstation with
+the dev seed.
+
 2026-05-19: per-target list on the designer view.
 
 Until now the designer page surfaced closures as a counts-only

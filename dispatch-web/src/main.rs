@@ -151,7 +151,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
         TokenSource::Minted { seed_path } => {
             eprintln!(
-                "dispatch-web: viewer token minted in-process from {} (1h)",
+                "dispatch-web: viewer token minted in-process from {} (24h)",
                 seed_path.display()
             );
         }
