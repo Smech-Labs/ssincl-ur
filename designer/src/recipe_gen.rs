@@ -247,7 +247,17 @@ unpack_to = "."
 
     write_atomic(&candidate_dir.join("recipe.toml"), recipe_toml.as_bytes())?;
     write_atomic(&candidate_dir.join("sources.toml"), sources_toml.as_bytes())?;
-    write_atomic(&candidate_dir.join("patches").join("series"), b"")?;
+    // `patches = []` not an empty file: autobuilder-patch's
+    // `PatchSeries` makes `patches` a required field, so an empty
+    // file fails parsing with "missing field `patches`".
+    // UpstreamTree::load would also accept a missing file, but
+    // writing `patches = []` round-trips cleanly and serves as a
+    // visible "no patches yet" marker for a human inspecting the
+    // candidate dir.
+    write_atomic(
+        &candidate_dir.join("patches").join("series"),
+        b"patches = []\n",
+    )?;
 
     Ok(candidate_dir)
 }
@@ -490,27 +500,29 @@ mod tests {
              (matches autobuilder-core's parser): {sources}");
         assert!(!sources.contains("[[sources]]"),
             "plural `[[sources]]` would fail autobuilder-core's parser: {sources}");
-        assert!(sources.contains("url       = \"https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz\""));
-        assert!(sources.contains(
-            "sha256    = \"63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96\""
-        ));
         // size is verification metadata; not part of the schema
         // autobuilder-core accepts, so it must NOT be written to
         // sources.toml.
         assert!(!sources.contains("size"),
             "sources.toml must not carry a `size` field: {sources}");
 
-        // Cross-check: the consumer side actually parses what we
-        // wrote. Locks in the schema contract end-to-end.
-        let parsed = autobuilder_core::parse_sources_str(&sources)
-            .expect("autobuilder-core must accept designer's sources.toml");
-        assert_eq!(parsed.sources.len(), 1);
-        assert_eq!(parsed.sources[0].name, "m4");
-        assert_eq!(parsed.sources[0].url, "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz");
+        // Cross-check the whole shape via the dispatcher's actual
+        // loader. UpstreamTree::load is what the dispatcher calls
+        // when it reads a candidate dir; if it accepts what
+        // designer wrote, the recipe-shape contract holds
+        // end-to-end. This catches sources.toml AND
+        // patches/series schema bugs in one pass.
+        let tree = autobuilder_core::UpstreamTree::load(&dir)
+            .expect("autobuilder-core must accept designer's candidate dir");
+        assert_eq!(tree.sources.sources.len(), 1);
+        assert_eq!(tree.sources.sources[0].name, "m4");
+        assert_eq!(tree.sources.sources[0].url, "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz");
         assert_eq!(
-            parsed.sources[0].sha256,
+            tree.sources.sources[0].sha256,
             "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         );
+        assert!(tree.patches.patches.is_empty(),
+            "stub recipe should produce an empty patch series");
     }
 
     #[test]
