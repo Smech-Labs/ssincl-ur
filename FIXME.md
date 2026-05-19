@@ -23,32 +23,6 @@ issues tracking; this is a holding area.
   navigated past a couple of pending proposals / open blocks by hand and
   wished for a "show me this target" shortcut.
 
-### dispatch-web: builds page ordering, column shape, missing job summary
-
-- **Files:** `dispatch-web/static/bundle.js` (`viewBuildsList` +
-  `renderBuildsTable`), possibly `dispatch-web/src/server.rs` /
-  dispatcher's `/api/v1/jobs` shape if a richer projection is needed.
-- **Today:**
-  - Builds are not ordered newest-first; operators end up scrolling to
-    find the latest run.
-  - Each per-state column (ok / fail / running / pending / ...) eats a
-    column of its own. Compresses badly on narrow screens and most
-    columns are zero for most builds.
-  - No summary of included packages or job time, so an operator
-    inspecting the list can't tell at a glance what a build was for or
-    how long it ran.
-- **Fix shape:**
-  - Sort by `started_at` DESC at the projection layer (matches every
-    other list view in the SPA).
-  - Collapse the per-state counts into a single compact glyph strip
-    (e.g. `8 ok / 1 fail / 2 wait`) or a stacked-bar cell -- one
-    column, same information.
-  - Add at minimum: per-build start time + duration, and a brief
-    "packages" hint (top 3 recipe names + count, or just the seed
-    recipe if the run is single-package).
-- **Severity:** UX gap. Bites hardest when the build cadence picks up
-  and you're scanning for the most recent attempt of package X.
-
 ## Bugs
 
 ### triggers-core: depmod watch glob is too shallow
@@ -188,3 +162,34 @@ issues tracking; this is a holding area.
 - **Severity:** bug -- inconsistent error behavior on retry, and the
   symlink/hardlink paths silently trample tmp state that could belong to
   another extraction.
+
+### pkg-sign: PrivateKey::to_bytes strips Zeroize protection
+
+- **File:** `pkg-sign/src/lib.rs`, fn `PrivateKey::to_bytes`
+- **Issue:** Returns `[u8; 32]` by dereferencing `Zeroizing<[u8; 32]>`, so the
+  caller receives raw key bytes with no zero-on-drop guarantee. The
+  CLAUDE.md says key persistence is the caller's concern -- so callers will
+  use this API -- but the API hands them a footgun. Once the bytes have
+  escaped the Zeroize wrapper, every downstream copy (Vec push, String hex
+  encode, function arg, struct field) silently retains key material in
+  memory across drops.
+- **Fix:** change the signature to `pub fn to_bytes(self) -> Zeroizing<[u8; 32]>`
+  so the caller has to opt out of zeroize explicitly.
+- **Severity:** bug -- security-relevant. Key material lingering in dropped
+  memory is exactly what Zeroize is supposed to prevent.
+
+### pkg-sign: generate() leaks raw key bytes on the stack
+
+- **File:** `pkg-sign/src/lib.rs`, fn `generate`
+- **Issue:** `let mut secret = [0u8; 32]; rand_core::OsRng.fill_bytes(&mut secret);`
+  builds the key material in an unprotected local array, then hands a copy
+  into `PrivateKey::from_bytes(secret)` (which wraps in Zeroizing). The
+  *local* `secret` is dropped at function return without zeroing, so the raw
+  bytes persist in the stack frame until overwritten by later activity.
+- **Fix:** declare `let mut secret = Zeroizing::new([0u8; 32]);` and pass
+  `*secret` into `PrivateKey::from_bytes` (the inner array is then memcpy'd
+  into the new Zeroizing inside `from_bytes`, and the local Zeroizing zeroes
+  on drop).
+- **Severity:** bug -- security-relevant, smaller footprint than the
+  to_bytes leak because the bytes only exist during `generate()`, but still
+  a contract violation with the rest of the module.

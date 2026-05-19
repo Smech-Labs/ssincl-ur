@@ -5,6 +5,52 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-19"
 notes = """
+2026-05-19 (even later): builds list -- ordering, column shape,
+job summary.
+
+Three related papercuts on the #/builds page closed in one slice:
+
+  - Sort anchor. Build rows now sort by the ULID timestamp
+    embedded in run_id (the dispatcher mints the run, so this is
+    the canonical "build started" instant), falling back through
+    the previous min-job started_at only for compatibility. The
+    sort key lives on each row as `anchor_at` and is reused for
+    the displayed "started" column. Empty-started builds no
+    longer drift to arbitrary positions; newest is always first.
+
+  - Column shape. The four per-state count columns (ok / fail /
+    running / pending) collapsed into a single "status" cell
+    rendered as a glyph strip: one glyph + count per non-zero
+    bucket, color from the state palette, geometric shape from
+    OUTCOME_GLYPH (same convention as the activity-feed outcome
+    column). Zero-count buckets are omitted entirely. Six
+    buckets recognised: succeeded / failed / cancelled /
+    running / pending / skipped.
+
+  - Job summary. Two new columns:
+      * `duration` -- elapsed seconds from the build's earliest
+        job-start to either max(finished_at) (when nothing is
+        still pending/running) or now (for in-flight builds),
+        formatted via fmtDuration.
+      * `packages` -- distinct recipe names in the build. Shows
+        the single recipe verbatim for single-package runs, the
+        first three names comma-separated for larger runs, with
+        a `+N` tail and a full-list tooltip when truncated.
+
+renderBuildsTable column order: build / started / duration /
+jobs / status / packages.
+
+CSS adds `.build-status-strip` (inline-flex, tabular-nums) and
+`td.build-packages` (mono, muted) under the existing
+`table.builds` rules.
+
+No backend / projection changes; everything stays in
+static/bundle.js + style.css. /api/v1/jobs wire shape
+unchanged.
+
+Tests: 37 lib + 18 smoke + 8 proxy still green; the smoke view
+markers (viewBuildsList incl.) still match.
+
 2026-05-19 (later): viewer-token lifetime 1h -> 24h.
 
 Operator hit the 1h expiry mid-session: `dispatch-web serve`

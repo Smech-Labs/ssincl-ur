@@ -676,6 +676,10 @@
         jobs: [],
         states: { pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0 },
         started_at: null,
+        finished_at: null,
+        any_unfinished: false,
+        recipes: [],
+        recipe_seen: new Set(),
         registry: null,
       };
       r.jobs.push(j);
@@ -683,11 +687,85 @@
       if (j.started_at && (!r.started_at || j.started_at < r.started_at)) {
         r.started_at = j.started_at;
       }
+      if (j.finished_at && (!r.finished_at || j.finished_at > r.finished_at)) {
+        r.finished_at = j.finished_at;
+      }
+      if (j.state === "pending" || j.state === "running") {
+        r.any_unfinished = true;
+      }
+      if (j.recipe && !r.recipe_seen.has(j.recipe)) {
+        r.recipe_seen.add(j.recipe);
+        r.recipes.push(j.recipe);
+      }
       byRun.set(j.run_id, r);
     }
     const builds = Array.from(byRun.values());
-    builds.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    for (const r of builds) {
+      // run_id is a ULID; its embedded timestamp is the build
+      // anchor (set when the dispatcher minted the run), used as
+      // a stable fallback whenever no job has reported start yet.
+      r.anchor_at = r.started_at || ulidTimestamp(r.run_id) || "";
+    }
+    builds.sort((a, b) => b.anchor_at.localeCompare(a.anchor_at));
     return builds;
+  }
+
+  // Build status strip: one glyph per non-zero bucket with a count.
+  // Replaces the per-state column-per-bucket layout (most cells were
+  // zero on most rows). Color carries the semantic; the glyph is a
+  // backup signal for colorblind viewers, same convention as the
+  // activity-feed outcome column.
+  const BUILD_STATUS_BUCKETS = [
+    { key: "succeeded", outcome: "ok" },
+    { key: "failed",    outcome: "fail" },
+    { key: "cancelled", outcome: "fail" },
+    { key: "running",   outcome: "run" },
+    { key: "pending",   outcome: "wait" },
+    { key: "skipped",   outcome: "wait" },
+  ];
+  function renderBuildStatusStrip(states) {
+    const parts = [];
+    for (const b of BUILD_STATUS_BUCKETS) {
+      const n = states[b.key] || 0;
+      if (n === 0) continue;
+      parts.push(h(
+        "span",
+        { class: `build-status-cell activity-outcome-${b.outcome}`, title: b.key },
+        OUTCOME_GLYPH[b.outcome],
+        " ",
+        String(n),
+      ));
+    }
+    if (parts.length === 0) return h("span", { class: "fg-mute" }, "--");
+    return h("span", { class: "build-status-strip" }, parts);
+  }
+
+  // Brief recipe hint for the builds list. Single-package runs show
+  // just the seed; larger runs show up to three names plus a +N tail.
+  function renderBuildPackages(r) {
+    if (r.recipes.length === 0) {
+      return h("span", { class: "fg-mute" }, "--");
+    }
+    if (r.recipes.length === 1) {
+      return h("span", null, r.recipes[0]);
+    }
+    const head = r.recipes.slice(0, 3).join(", ");
+    if (r.recipes.length <= 3) return h("span", null, head);
+    return h(
+      "span",
+      { title: r.recipes.join(", ") },
+      `${head} +${r.recipes.length - 3}`,
+    );
+  }
+
+  function buildDurationSeconds(r) {
+    if (!r.started_at) return null;
+    const start = Date.parse(r.started_at);
+    if (isNaN(start)) return null;
+    const endIso = r.any_unfinished ? null : r.finished_at;
+    const end = endIso ? Date.parse(endIso) : Date.now();
+    if (isNaN(end) || end < start) return null;
+    return Math.floor((end - start) / 1000);
   }
 
   function renderBuildsTable(builds) {
@@ -705,18 +783,18 @@
           null,
           h("th", null, "build"),
           h("th", null, "started"),
+          h("th", null, "duration"),
           h("th", null, "jobs"),
-          h("th", null, "ok"),
-          h("th", null, "fail"),
-          h("th", null, "running"),
-          h("th", null, "pending"),
+          h("th", null, "status"),
+          h("th", null, "packages"),
         ),
       ),
       h(
         "tbody",
         null,
-        builds.map((r) =>
-          h(
+        builds.map((r) => {
+          const dur = buildDurationSeconds(r);
+          return h(
             "tr",
             null,
             h(
@@ -724,14 +802,13 @@
               null,
               h("a", { href: `#/builds/${r.run_id}` }, r.run_id),
             ),
-            h("td", null, fmtAgo(r.started_at)),
+            h("td", null, fmtAgo(r.anchor_at)),
+            h("td", null, dur != null ? fmtDuration(dur) : "--"),
             h("td", null, String(r.jobs.length)),
-            h("td", { class: stateClass("succeeded") }, String(r.states.succeeded)),
-            h("td", { class: stateClass("failed") }, String(r.states.failed)),
-            h("td", { class: stateClass("running") }, String(r.states.running)),
-            h("td", null, String(r.states.pending)),
-          ),
-        ),
+            h("td", null, renderBuildStatusStrip(r.states)),
+            h("td", { class: "build-packages" }, renderBuildPackages(r)),
+          );
+        }),
       ),
     );
   }
