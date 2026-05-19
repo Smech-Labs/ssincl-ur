@@ -53,11 +53,27 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     );
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone());
-    // Optional dispatcher: present iff config.toml + token are
-    // readable and the socket is bindable. Failure here is logged
-    // to stderr and attempt_replay surfaces a clean tool error;
-    // the rest of the MCP surface stays usable.
-    match try_open_dispatcher(&dirs) {
+    // One config read; reused for dispatcher + upstream_trust.
+    // Missing / unparseable config is non-fatal -- dispatcher
+    // and verify='gpg' both surface as clean tool errors when
+    // the relevant section is absent, but the rest of the MCP
+    // surface stays usable.
+    let cfg_result = Config::read(&dirs.config_path);
+    match cfg_result.as_ref() {
+        Ok(cfg) => {
+            if let Some(trust) = cfg.upstream_trust.clone() {
+                ctx = ctx.with_upstream_trust(trust);
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "designer-mcp serve: config unreadable ({e}); verify='gpg' disabled"
+            );
+        }
+    }
+    // Optional dispatcher: present iff token is readable + socket
+    // is bindable.
+    match try_open_dispatcher(&cfg_result) {
         Ok(dctx) => {
             ctx = ctx.with_dispatcher(dctx);
         }
@@ -74,14 +90,18 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn try_open_dispatcher(dirs: &DataDirs) -> Result<mcp::DispatcherCtx, String> {
-    let cfg = Config::read(&dirs.config_path).map_err(|e| format!("read config: {e}"))?;
+fn try_open_dispatcher(
+    cfg_result: &Result<Config, designer::Error>,
+) -> Result<mcp::DispatcherCtx, String> {
+    let cfg = cfg_result
+        .as_ref()
+        .map_err(|e| format!("read config: {e}"))?;
     let socket = PathBuf::from(&cfg.dispatcher_socket);
     let client = DispatcherClient::from_token_source(socket, &cfg.dispatcher_token)
         .map_err(|e| format!("token: {e}"))?;
     Ok(mcp::DispatcherCtx {
         client,
-        stage_repo: cfg.scratch_stage_repo,
+        stage_repo: cfg.scratch_stage_repo.clone(),
     })
 }
 

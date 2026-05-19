@@ -42,13 +42,22 @@ pub struct StubRecipe<'a> {
 /// caller supplied an explicit sha256, that always takes
 /// precedence and this enum is ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VerifyMode {
+pub enum VerifyMode<'a> {
     /// Try sibling SHA256SUMS / .sha256 / GPG; reject if no
     /// verification source can be established. Default.
     Auto,
     /// Operator opted out; the fetched bytes' hash is recorded
     /// but no comparison is made.
     None,
+    /// Verify a detached PGP signature against any key in the
+    /// keyring directory. `sig_url` defaults to `<url>.sig` if
+    /// `None`. After verification, the tarball's sha256 (now
+    /// trusted) is embedded in the stub recipe -- every future
+    /// rebuild verifies against the sha256, not the signature.
+    Gpg {
+        keyring: &'a std::path::Path,
+        sig_url: Option<&'a str>,
+    },
 }
 
 /// Parameters for [`fetch_and_write_stub`]. Bundled into a struct
@@ -62,7 +71,7 @@ pub struct FetchSpec<'a> {
     /// Operator-supplied sha256 hex. When `Some`, takes
     /// precedence over `verify`.
     pub sha256: Option<&'a str>,
-    pub verify: VerifyMode,
+    pub verify: VerifyMode<'a>,
     /// Override the version inferred from the URL. `None` falls
     /// back to [`parse_name_version_from_url`].
     pub version: Option<&'a str>,
@@ -93,10 +102,26 @@ pub fn fetch_and_write_stub(
     dirs: &DataDirs,
     spec: &FetchSpec<'_>,
 ) -> Result<FetchAndWriteOutcome, Error> {
+    // `sig_url` is owned because we may derive it from `spec.url`
+    // by appending ".sig"; pkg-fetch's Verification borrows it.
+    let derived_sig_url: String;
     let verification = match (spec.sha256, spec.verify) {
         (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
         (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
         (None, VerifyMode::None) => pkg_fetch::Verification::None,
+        (None, VerifyMode::Gpg { keyring, sig_url }) => {
+            let sig_url_ref = match sig_url {
+                Some(u) => u,
+                None => {
+                    derived_sig_url = format!("{}.sig", spec.url);
+                    &derived_sig_url
+                }
+            };
+            pkg_fetch::Verification::GpgSig {
+                sig_url: sig_url_ref,
+                keyring,
+            }
+        }
     };
 
     std::fs::create_dir_all(&dirs.work)?;
@@ -655,5 +680,186 @@ needed = "not an array"
             parse_name_version_from_url("https://github.com/o/r/archive/refs/tags/v2.6.4.tar.gz"),
             None
         );
+    }
+
+    // ---- VerifyMode::Gpg happy path ----
+
+    fn make_test_key() -> (pgp::composed::SignedSecretKey, String) {
+        use pgp::composed::{ArmorOptions, KeyType, SecretKeyParamsBuilder};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+        use pgp::types::{CompressionAlgorithm, SecretKeyTrait};
+        use smallvec::smallvec;
+
+        let mut rng = rand::thread_rng();
+        let params = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::EdDSALegacy)
+            .can_sign(true)
+            .primary_user_id("designer recipe_gen test <t@example.invalid>".into())
+            .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES256])
+            .preferred_hash_algorithms(smallvec![HashAlgorithm::SHA2_256])
+            .preferred_compression_algorithms(smallvec![CompressionAlgorithm::Uncompressed])
+            .build()
+            .unwrap();
+        let secret = params.generate(&mut rng).unwrap();
+        let signed_secret = secret.sign(&mut rng, String::new).unwrap();
+        let public = signed_secret.public_key();
+        let signed_public = public.sign(&mut rng, &signed_secret, String::new).unwrap();
+        let armored = signed_public
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        (signed_secret, armored)
+    }
+
+    fn sign_detached(signer: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
+        use pgp::composed::{ArmorOptions, StandaloneSignature};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+
+        let mut cfg = SignatureConfig::v4(
+            SignatureType::Binary,
+            signer.algorithm(),
+            HashAlgorithm::SHA2_256,
+        );
+        cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
+            std::time::SystemTime::now().into(),
+        ))];
+        cfg.unhashed_subpackets =
+            vec![Subpacket::regular(SubpacketData::Issuer(signer.key_id()))];
+        let sig = cfg
+            .sign(signer, String::new, std::io::Cursor::new(data))
+            .unwrap();
+        StandaloneSignature::new(sig)
+            .to_armored_string(ArmorOptions::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_happy_path() {
+        // End-to-end: mint key, plant signed tarball, configure
+        // FetchSpec with VerifyMode::Gpg, expect a candidate dir
+        // with recipe.toml carrying the verified sha256.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"signed-source-tarball-bytes\n";
+        let src = tmp.path().join("foo-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let url = format!("file://{}", src.display());
+
+        let (signer, armored_pubkey) = make_test_key();
+        let keyring_dir = tmp.path().join("keys/upstream");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        std::fs::write(keyring_dir.join("test.asc"), armored_pubkey).unwrap();
+
+        let sig_path = tmp.path().join("foo-1.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
+        let sig_url = format!("file://{}", sig_path.display());
+
+        let outcome = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "foo",
+                url: &url,
+                sha256: None,
+                verify: VerifyMode::Gpg {
+                    keyring: &keyring_dir,
+                    sig_url: Some(&sig_url),
+                },
+                version: Some("1.0"),
+                description: "test stub",
+            },
+        )
+        .unwrap();
+        // The verified sha256 was recorded; future rebuilds verify
+        // against this hash, not the signature.
+        assert_eq!(outcome.sha256.len(), 64);
+        let recipe_toml = std::fs::read_to_string(outcome.candidate_dir.join("recipe.toml"))
+            .unwrap();
+        assert!(recipe_toml.contains("name        = \"foo\""), "{recipe_toml}");
+        let sources_toml =
+            std::fs::read_to_string(outcome.candidate_dir.join("sources.toml")).unwrap();
+        assert!(sources_toml.contains(&outcome.sha256), "{sources_toml}");
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_default_sig_url_appends_dot_sig() {
+        // No explicit sig_url -- the function should derive
+        // <url>.sig automatically.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"another tarball\n";
+        let src = tmp.path().join("bar-2.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let url = format!("file://{}", src.display());
+
+        let (signer, armored_pubkey) = make_test_key();
+        let keyring_dir = tmp.path().join("ring");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        std::fs::write(keyring_dir.join("k.asc"), armored_pubkey).unwrap();
+
+        // Plant the sig at the URL-derived location: <src>.sig.
+        let sig_path = tmp.path().join("bar-2.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
+
+        let outcome = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "bar",
+                url: &url,
+                sha256: None,
+                verify: VerifyMode::Gpg {
+                    keyring: &keyring_dir,
+                    sig_url: None, // derive from url
+                },
+                version: Some("2.0"),
+                description: "",
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.sha256.len(), 64);
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_wrong_key_surfaces_error() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"signed-by-B\n";
+        let src = tmp.path().join("foo-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let url = format!("file://{}", src.display());
+
+        let (_unrelated_signer, armored_pubkey_a) = make_test_key();
+        let (signer_b, _) = make_test_key();
+        let keyring_dir = tmp.path().join("ring");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        std::fs::write(keyring_dir.join("a.asc"), armored_pubkey_a).unwrap();
+
+        let sig_path = tmp.path().join("foo-1.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer_b, body)).unwrap();
+
+        let err = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "foo",
+                url: &url,
+                sha256: None,
+                verify: VerifyMode::Gpg {
+                    keyring: &keyring_dir,
+                    sig_url: None,
+                },
+                version: Some("1.0"),
+                description: "",
+            },
+        )
+        .unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("gpg") || msg.contains("verify"), "{msg}");
     }
 }

@@ -4,86 +4,75 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-19"
 notes = """
-2026-05-19: close the loop on auto-seeded targets via the
-new `seed_attach_upstream` MCP tool.
+2026-05-19: designer-side wiring for pkg-fetch's GpgSig
+verification. `seed_attach_upstream verify="gpg"` now works
+end-to-end.
 
-Background: when an operator accepts a suggestion via TUI or
-MCP, designer's flow::apply_accept seeds a fresh pending
-target row but leaves recipe_path = NULL (the suggestion
-only carried a name, not an upstream URL). Designer's runner
-already handled this case by opening a block and pausing the
-target -- but no MCP tool existed to *resolve* the block by
-attaching a recipe. Operators had no path from "tar appeared
-as a target" to "designer is building tar".
+Trust model: keyring-only, no per-package fingerprint map.
+The operator drops ASCII-armored .asc files into a configured
+`keyring_dir`; any key in the ring vouches for upstream
+tarballs. The verified sha256 lands in the stub recipe's
+sources.toml -- that's what every future rebuild verifies
+against. The GPG signature only matters at first-fetch trust
+establishment. A per-package fingerprint allow-list would
+add defense-in-depth against the "one compromised maintainer
+key signs the wrong project" scenario, but the operator-
+curation cost (learning which fingerprint signs which
+project, maintaining it across maintainer rotations) is real
+and present; deferred until a real attack pattern motivates
+it.
 
 What landed:
+  - Config gains optional `[upstream_trust]` section with one
+    field: `keyring_dir`. Absent means verify="gpg" is
+    disabled and the tool returns a clearly-actionable error
+    rather than silently downgrading to verify="auto".
+  - recipe_gen::VerifyMode grows a `Gpg { keyring, sig_url }`
+    variant; the enum is now lifetime-parameterized.
+  - fetch_and_write_stub recognizes the Gpg variant: derives
+    sig_url as `<url>.sig` when not supplied; passes through
+    to pkg-fetch's Verification::GpgSig.
+  - designer-mcp loads Config once at startup and threads
+    upstream_trust through the Context. Failure to read the
+    config is non-fatal -- both dispatcher and verify="gpg"
+    surface as clean tool errors when their config section
+    is absent.
+  - MCP tool seed_attach_upstream accepts `verify="gpg"` and
+    an optional `sig_url` override. The verify=gpg path uses
+    Context.upstream_trust.keyring_dir; refuses if absent
+    with a message pointing at config.toml.
 
-- new BlockKind::UpstreamUrlMissing variant. Replaces the
-  generic DepInferenceUncertain kind that
-  surface_missing_recipe_path used to emit. Block detail now
-  reads "Resolve via the `seed_attach_upstream` MCP tool with
-  target_id=..." -- self-explaining for operators reading the
-  open-blocks view in dispatch-web.
+Operator workflow for installing a new upstream key:
+  gpg --recv-keys <fingerprint>
+  gpg --export --armor <fingerprint> > data/keys/upstream/<fp>.asc
+  # edit data/designer/config.toml to set [upstream_trust].keyring_dir
+  # restart designer-mcp
 
-- recipe_gen::fetch_and_write_stub: library-level helper
-  extracted from the binary's add-seed. Bundles pkg-fetch +
-  write_stub behind a FetchSpec struct (name, url, sha256,
-  verify, version, description) and returns
-  FetchAndWriteOutcome (candidate_dir, sha256, size). Both
-  `designer add-seed --from-url` (binary) and the new MCP tool
-  call into it; the binary still owns the "name mismatch"
-  courtesy warning since that's surface-specific UX.
+Tests: 3 new recipe_gen tests (GPG happy path with
+synthetic keypair + planted sig, default-sig-url
+derivation, wrong-key-in-ring error). 2 new MCP-layer
+tests (verify=gpg refuses when ctx.upstream_trust is
+None, verify=gpg with config reaches pkg-fetch). 305
+designer tests total (was 300); workspace build green.
 
-- MCP tool seed_attach_upstream: takes (target_id,
-  upstream_url, decided_by, optional sha256/verify/version/
-  description). Refuses if target is missing, in a terminal
-  state, or already has a recipe_path. On success:
-  fetches+verifies via pkg-fetch, writes a stub recipe under
-  data/designer/candidates/<name>/<ulid>/, updates
-  targets.recipe_path + targets.upstream, resolves the open
-  block on the target (which returns it to Building), wakes
-  designer. Returns the verified sha256+size + the resolved
-  block id.
+Deferred (separate slices when motivated):
+  - Saving the .sig file into the candidate directory as
+    audit material. Cheap to add but the sha256 in
+    sources.toml is the load-bearing integrity record;
+    the sig is provenance, not integrity. Land when an
+    operator concretely needs to re-verify provenance later.
+  - Per-package fingerprint allow-list. See trust model
+    discussion above.
+  - CLI / MCP tool for installing a new upstream key.
+    `gpg --export --armor > data/keys/upstream/<fp>.asc`
+    is fine for v0; revisit when operators have installed
+    a dozen keys by hand.
 
-- lib.rs picks up #![recursion_limit = "256"]. mcp.rs's
-  tools/list literal is a single serde_json::json!{} over the
-  whole tool surface; with seed_attach_upstream added it
-  crossed serde_json's default 128-frame expansion budget.
-
-Tests: 6 new MCP-layer tests covering happy path
-(synthetic file:// tarball + verify=none, asserts recipe
-attached + block resolved + target -> Building), and each
-refusal path (already-recipe-attached, terminal target, no
-data dir, invalid verify mode, unknown target). 300
-designer tests total (was 294). Runner test renamed and
-strengthened: seed_without_recipe_path_opens_upstream_url_missing_block
-now asserts the kind + that the block detail embeds the
-target id for operator copy-paste.
-
-End-to-end flow now works without any out-of-band shell
-commands:
-
-  1. Operator accepts "tar" via designer review (TUI).
-  2. apply_accept seeds a tar target in stage1 (recipe_path
-     = NULL).
-  3. `designer run data/designer` (or --watch) picks up tar,
-     surfaces an UpstreamUrlMissing block, returns the target
-     to Blocked.
-  4. dispatch-web shows the open block; operator pulls up a
-     Claude Code session against designer-mcp.
-  5. Claude looks up tar's canonical upstream URL and calls
-     seed_attach_upstream(target_id, "https://ftp.gnu.org/.../
-     tar-1.35.tar.xz", sha256=..., decided_by="auke").
-  6. Tool fetches+verifies, writes the stub recipe, points
-     target.recipe_path at it, resolves the block, returns
-     the target to Building, wakes designer.
-  7. Designer's next loop iteration dispatches the build.
-
-The block-detail field intentionally embeds the target id;
-no other context is provided yet, by design (defer the
-optional "Block carries package name + closure + URL hints"
-enrichment until the flow has been used a few times and
-real friction shows up).
+Memory note `upstream-resolver-gnu-fallback-deferred` still
+applies: the agent prompt may need updating once we've used
+the GpgSig path end-to-end and seen what (if anything) the
+agent now needs to do differently when verify=auto won't
+fire. Don't patch prophylactically.
 """
 
 [blockers]

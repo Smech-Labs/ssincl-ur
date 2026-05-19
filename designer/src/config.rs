@@ -51,6 +51,29 @@ pub struct Config {
     /// trigger.
     #[serde(default)]
     pub rule_retirement: RuleRetirement,
+
+    /// Operator-curated trust source for upstream GPG signature
+    /// verification. `None` means `seed_attach_upstream verify=gpg`
+    /// is disabled (the tool returns a clearly-named error
+    /// rather than silently downgrading to `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_trust: Option<UpstreamTrust>,
+}
+
+/// `[upstream_trust]` section. The only piece pkg-fetch needs is
+/// the keyring directory; per the design conversation a per-
+/// package fingerprint map adds defense-in-depth that isn't
+/// worth the curation cost in v0 -- the recipe's recorded sha256
+/// is the long-term integrity guarantee and the GPG signature
+/// only matters at first-fetch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpstreamTrust {
+    /// Path (relative to the cwd that invoked designer-mcp) to
+    /// the directory holding ASCII-armored or binary public-key
+    /// files. Every regular file under it is loaded by pkg-fetch;
+    /// non-key files are silently skipped, so dropping README /
+    /// .gitkeep into the dir is harmless.
+    pub keyring_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +187,7 @@ impl Config {
             max_parallel_targets: 4,
             explore_budget: ExploreBudget::default(),
             rule_retirement: RuleRetirement::default(),
+            upstream_trust: None,
         }
     }
 
@@ -280,6 +304,29 @@ default          = 20
 known_pattern    = 3
 known_pattern_2x = 6
 expensive_build  = 10
+
+# --- upstream signature verification ------------------------
+#
+# Optional. When set, the `seed_attach_upstream` MCP tool
+# accepts `verify = "gpg"`: pkg-fetch fetches the detached
+# signature (typically `<url>.sig`) and verifies it against
+# any key in `keyring_dir`. On success the tarball's sha256 is
+# recorded in the stub recipe, which is what every future
+# rebuild verifies against -- the signature only matters at
+# first-fetch trust establishment.
+#
+# Drop ASCII-armored `.asc` files into `keyring_dir`; designer
+# never writes here. Typical operator workflow:
+#
+#   gpg --recv-keys <fingerprint>
+#   gpg --export --armor <fingerprint> \
+#       > data/keys/upstream/<fingerprint>.asc
+#
+# Leave commented out to disable; `verify = "gpg"` then returns
+# a clearly-named tool error instead of silently downgrading.
+#
+# [upstream_trust]
+# keyring_dir = "data/keys/upstream"
 
 # --- auto-retirement of curated rules -----------------------
 #

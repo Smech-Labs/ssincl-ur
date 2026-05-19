@@ -33,3 +33,10 @@ crossterm = "0.28"
 
 [dev-dependencies]
 tempfile = "3"
+# Test-only: mint a fresh PGP keypair at test setup so the
+# recipe_gen GPG happy path is self-contained (no checked-in
+# fixtures, no system gpg dependency). Mirrors pkg-fetch's own
+# test pattern.
+pgp = { version = "0.14", default-features = false }
+rand = "0.8"
+smallvec = "1"

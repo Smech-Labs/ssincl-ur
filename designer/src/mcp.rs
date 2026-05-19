@@ -60,6 +60,12 @@ pub struct Context<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
     pub dispatcher: Option<DispatcherCtx>,
+    /// `Some` when designer-mcp was started with a config whose
+    /// `[upstream_trust]` section is set. Enables
+    /// `seed_attach_upstream verify="gpg"`; absent surfaces as
+    /// a clearly-named tool error rather than a silent downgrade
+    /// to `auto`.
+    pub upstream_trust: Option<crate::config::UpstreamTrust>,
 }
 
 impl<'a> Context<'a> {
@@ -70,6 +76,7 @@ impl<'a> Context<'a> {
             pid_path: None,
             data_dirs: None,
             dispatcher: None,
+            upstream_trust: None,
         }
     }
 
@@ -81,7 +88,15 @@ impl<'a> Context<'a> {
             pid_path: Some(pid_path.into()),
             data_dirs: None,
             dispatcher: None,
+            upstream_trust: None,
         }
+    }
+
+    /// Attach the loaded `[upstream_trust]` config. `None` (the
+    /// default) leaves `seed_attach_upstream verify="gpg"` disabled.
+    pub fn with_upstream_trust(mut self, t: crate::config::UpstreamTrust) -> Self {
+        self.upstream_trust = Some(t);
+        self
     }
 
     /// Attach a DataDirs handle so tools that materialize files
@@ -554,7 +569,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "seed_attach_upstream",
                 "description":
-                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. verify is 'auto' (default; sibling SHA256SUMS / .sha256 / Auto path in pkg-fetch) or 'none'; when sha256 is supplied it takes precedence. Designer-mcp must be started with a data dir.",
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. verify is 'auto' (sibling SHA256SUMS / .sha256), 'gpg' (detached signature against operator-curated keyring; designer-mcp must have been started with a [upstream_trust] config), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Designer-mcp must be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -563,6 +578,7 @@ fn tools_list_result() -> Value {
                         "decided_by":   { "type": "string" },
                         "sha256":       { "type": "string" },
                         "verify":       { "type": "string" },
+                        "sig_url":      { "type": "string" },
                         "version":      { "type": "string" },
                         "description":  { "type": "string" }
                     },
@@ -1579,15 +1595,34 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let decided_by = arg_string(args, "decided_by")?;
     let sha256 = opt_arg_string(args, "sha256");
     let verify_str = opt_arg_string(args, "verify").unwrap_or_else(|| "auto".into());
+    let sig_url_arg = opt_arg_string(args, "sig_url");
     let version = opt_arg_string(args, "version");
     let description = opt_arg_string(args, "description").unwrap_or_default();
 
+    // `Gpg` borrows the keyring + sig_url; keep the owning
+    // strings/paths alive for the duration of the call by binding
+    // them outside the match.
+    let gpg_keyring_path: std::path::PathBuf;
     let verify = match verify_str.as_str() {
         "auto" => crate::recipe_gen::VerifyMode::Auto,
         "none" => crate::recipe_gen::VerifyMode::None,
+        "gpg" => {
+            let trust = ctx.upstream_trust.as_ref().ok_or_else(|| {
+                "verify='gpg' requires designer-mcp to be started with an \
+                 [upstream_trust] section in config.toml; add `keyring_dir = \
+                 \"data/keys/upstream\"` (or similar) and drop ASCII-armored \
+                 .asc files into that dir"
+                    .to_string()
+            })?;
+            gpg_keyring_path = std::path::PathBuf::from(&trust.keyring_dir);
+            crate::recipe_gen::VerifyMode::Gpg {
+                keyring: &gpg_keyring_path,
+                sig_url: sig_url_arg.as_deref(),
+            }
+        }
         other => {
             return Err(format!(
-                "verify must be 'auto' or 'none'; got {other:?}"
+                "verify must be 'auto', 'gpg', or 'none'; got {other:?}"
             ));
         }
     };
@@ -3664,6 +3699,75 @@ host_only = []
         }));
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("not found"));
+    }
+
+    #[test]
+    fn seed_attach_upstream_verify_gpg_without_trust_config_refuses() {
+        // verify="gpg" requires designer-mcp to have been
+        // launched with a config carrying [upstream_trust]. When
+        // ctx.upstream_trust is None, the tool must refuse with a
+        // clearly-actionable message rather than silently
+        // downgrading to verify=auto.
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (t, _) = seed_target_blocked_on_upstream(&j, "tar");
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "verify":       "gpg",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        let msg = tool_text(&v);
+        assert!(msg.contains("upstream_trust"), "{msg}");
+        assert!(msg.contains("keyring_dir"), "{msg}");
+    }
+
+    #[test]
+    fn seed_attach_upstream_verify_gpg_with_trust_config_calls_through() {
+        // With upstream_trust set, verify="gpg" proceeds to
+        // pkg-fetch. We don't generate a real signed tarball
+        // here -- pkg-fetch's GpgSig path is exhaustively tested
+        // in its own test suite + recipe_gen's GPG tests. This
+        // test just asserts the MCP-layer wiring threads the
+        // keyring through and reaches the verification stage
+        // (which then errors because the keyring is empty,
+        // surfacing the GpgKeyringEmpty path).
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let keyring_dir = tmp.path().join("upstream-keys");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        // Plant a synthetic tarball as a file:// URL.
+        let src = tmp.path().join("foo-1.0.tar.gz");
+        std::fs::write(&src, b"x").unwrap();
+        std::fs::write(tmp.path().join("foo-1.0.tar.gz.sig"), b"x").unwrap();
+
+        let (t, _) = seed_target_blocked_on_upstream(&j, "foo");
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_upstream_trust(crate::config::UpstreamTrust {
+                keyring_dir: keyring_dir.display().to_string(),
+            });
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    t.as_str(),
+            "upstream_url": format!("file://{}", src.display()),
+            "decided_by":   "auke",
+            "verify":       "gpg",
+        }));
+        // Expect a real error from pkg-fetch (empty keyring, or
+        // failed sig parse) -- but it must be a verification
+        // failure, NOT the trust-config-missing refusal path.
+        assert_eq!(v["result"]["isError"], true);
+        let msg = tool_text(&v);
+        assert!(
+            !msg.contains("[upstream_trust] section"),
+            "should have reached pkg-fetch; got {msg}"
+        );
     }
 
     // ---- knowledge_rules ----
