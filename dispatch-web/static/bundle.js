@@ -1824,7 +1824,13 @@
             h(
               "td",
               { class: "sha", title: a.run_id || "" },
-              a.run_id ? a.run_id.slice(0, 10) + "..." : "--",
+              a.run_id
+                ? h(
+                    "a",
+                    { href: `#/builds/${encodeURIComponent(a.run_id)}` },
+                    a.run_id.slice(0, 10) + "...",
+                  )
+                : "--",
             ),
           ),
         ),
