@@ -1,62 +1,66 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
-progress_pct = 25
-last_updated = "2026-05-17"
+progress_pct = 35
+last_updated = "2026-05-19"
 notes = """
-2026-05-17: First scaffold.
+2026-05-19: GpgSig moves from NotImplemented to working.
 
-Lib:
-  fetch(FetchRequest) -> FetchResult | Error
-  FetchRequest { url, verification, destination, max_bytes? }
-  Verification:
-    KnownSha256 { sha256 }    -- operator paste; bytes hashed on
-                                 stream, mismatch surfaces before
-                                 destination rename
-    Auto                      -- probes <url>.sha256 then sibling
-                                 SHA256SUMS for the file's hash;
-                                 fails loudly if neither found
-    GpgSig { sig_url, keyring } -- API shape only; returns
-                                   NotImplemented in v0
-    None                      -- fetch + hash, returns NotVerified;
-                                 caller decides whether to use
-  VerificationOutcome {
-    Verified { method, source },
-    NotVerified,
-  }
+Triggered by an upstream-resolver agent finding while
+clearing designer's UpstreamUrlMissing queue: the agent
+correctly attached `tar` via a sibling sha256 path, then
+flagged that GNU mirrors ship only `.sig` files, so every
+future GNU-hosted target (coreutils / glibc / binutils /
+gcc / ...) would hard-fail `verify=auto`. Two paths existed:
+patch the agent prompt to scrape sha256s from info-gnu
+announcements, or land real GPG verification. Operator
+chose the latter.
 
-Transport:
-  ureq 2.x over TLS for http(s)://
-  file:// for tests + already-downloaded fallback
-  bytes streamed through sha2 into <destination>.tmp; rename to
-  destination only on successful verification; tmp removed on any
-  failure path.
+What landed:
+  - `pgp` 0.14 (rpgp) added as a non-default-features dep.
+    Pure-Rust, smaller blast radius than sequoia, sufficient
+    for our verification-only surface (no key generation, no
+    encryption, no agent integration).
+  - `Verification::GpgSig { sig_url, keyring }` is now real.
+    Caller supplies a keyring path (file OR directory; we
+    iterate dir entries and silently skip non-key files).
+    pkg-fetch fetches the detached signature, tries ASCII-
+    armored parse then binary fallback, walks the keyring's
+    primary + subkeys, and returns
+    `Verified { method: "gpg_sig", source: "gpg:<fingerprint>" }`
+    on first match.
+  - New error variants: GpgSignatureInvalid (parse failure /
+    missing sig URL), GpgKeyringEmpty (path exists but has
+    no usable keys), GpgKeyMissing (no key in the ring
+    verifies the sig).
+  - `try_fetch_bytes` helper mirrors `try_fetch_text` for
+    the binary-fetch case.
+  - The "Trust policy is caller-owned" invariant holds: pkg-
+    fetch never decides which keys are trusted; the caller
+    populates the keyring path. Per-project trust mapping is
+    designer's problem (lands as a separate slice).
 
-Trust hooks:
-  host_allowed(url, &[String]) -> bool
-  Caller supplies the allowlist; pkg-fetch never enforces -- the
-  policy lives with the consumer (designer reads from
-  data/designer/upstream/policy.toml).
+Tests: 6 new GpgSig-class tests (happy path, tampered file,
+wrong key in ring, missing sig URL, empty keyring, keyring-
+as-directory). Each test generates a fresh test keypair via
+rpgp's EdDSALegacy key-gen API at test setup -- no checked-
+in fixtures, no system gpg dependency, no network. 23
+pkg-fetch tests total (was 17). Full workspace build green.
 
-18 unit tests: file:// known-sha256 round-trip, hash mismatch
-cleanup, malformed sha256 hex rejected up front, None mode round-
-trip, Auto via sibling .sha256, Auto via SHA256SUMS, Auto fails
-loudly with no checksum source, GpgSig NotImplemented, unsupported
-scheme + relative file:// rejected, max_bytes cap enforced, plus
-helper-fn coverage for split_url_filename / lookup_in_sha256sums /
-url_host / host_allowed.
+What's still NOT in pkg-fetch:
+  - GitHub release-asset checksum probing in Auto mode.
+  - Retry on transient HTTP errors.
+  - GPG keyring loading from a binary `.gpg` keyring file
+    (only the OpenPGP transferable public-key format is
+    parsed today; gpg's --export emits this by default).
+  - Designer-side integration of GpgSig: trust roots file
+    + seed_attach_upstream wiring to pass keyring + sig_url
+    to pkg-fetch. Separate slice with its own design
+    decisions (key install workflow, project->key mapping,
+    MCP vs CLI for adding keys).
 
-What's NOT in this scaffold:
-  - GPG signature verification (deferred until the Rust GPG
-    ecosystem story is settled).
-  - GitHub release-asset checksum probing in Auto mode (only the
-    generic <url>.sha256 + SHA256SUMS patterns covered).
-  - Retry on transient HTTP errors (single attempt; ureq's
-    timeout handling is enough for v0).
-  - Designer integration (lands in a separate slice).
-
-Temporary [workspace] block in Cargo.toml; the workspace-join
-commit lands separately per workspace convention.
+Temporary [workspace] block in Cargo.toml; the workspace-
+join commit lands separately per workspace convention.
 """
 
 [blockers]

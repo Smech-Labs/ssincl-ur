@@ -14,6 +14,15 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# rpgp -- pure-Rust OpenPGP. Used only for `Verification::GpgSig`:
+# parse a detached signature, parse a transferable public-key
+# block, verify the signature against the tarball bytes. No key
+# generation, no encryption, no agent integration.
+pgp = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+# Key generation for tests only. The library itself never
+# generates keys; operators install them out-of-band.
+rand = "0.8"
+smallvec = "1"

@@ -20,6 +20,15 @@ pub enum Error {
     #[error("verification failed: {reason}")]
     VerificationFailed { reason: String },
 
+    #[error("gpg signature invalid: {reason}")]
+    GpgSignatureInvalid { reason: String },
+
+    #[error("gpg keyring at {path:?} is empty or contains no usable public keys")]
+    GpgKeyringEmpty { path: String },
+
+    #[error("gpg signature could not be verified by any key in the keyring")]
+    GpgKeyMissing,
+
     #[error("URL host {host:?} is not on the allowed-hosts list")]
     HostNotAllowed { host: String },
 

@@ -123,9 +123,9 @@ pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
             verify_known(expected, &sha256, "operator")
         }
         Verification::Auto => verify_auto(req.url, &sha256, max_bytes),
-        Verification::GpgSig { .. } => Err(Error::NotImplemented(
-            "GpgSig verification (deferred until the Rust GPG ecosystem is settled)",
-        )),
+        Verification::GpgSig { sig_url, keyring } => {
+            verify_gpg_sig(sig_url, keyring, &tmp_path, max_bytes)
+        }
         Verification::None => Ok(VerificationOutcome::NotVerified),
     };
     let outcome = match outcome_result {
@@ -304,6 +304,152 @@ fn verify_auto(
              pass --sha256 <hex> explicitly or wait for GPG verification support"
         ),
     })
+}
+
+/// Verify a detached GPG signature on the bytes at `data_path`
+/// using any public key found in `keyring`. `keyring` may be a
+/// single ASCII-armored or binary public-key file, or a directory
+/// of such files (we try every regular file in it; non-key files
+/// are silently skipped).
+///
+/// On success, returns `Verified { method: "gpg_sig", source:
+/// "<fingerprint>" }`. On no-keys-matched, returns
+/// `GpgKeyMissing` -- the operator either trusts the wrong key
+/// or hasn't installed the right one yet.
+fn verify_gpg_sig(
+    sig_url: &str,
+    keyring: &Path,
+    data_path: &Path,
+    max_bytes: u64,
+) -> Result<VerificationOutcome, Error> {
+    use pgp::composed::{Deserializable, StandaloneSignature};
+    use pgp::types::PublicKeyTrait;
+
+    let sig_bytes = match try_fetch_bytes(sig_url, max_bytes)? {
+        Some(b) => b,
+        None => {
+            return Err(Error::GpgSignatureInvalid {
+                reason: format!("signature URL not found: {sig_url}"),
+            });
+        }
+    };
+
+    // Try ASCII-armored first; on parse failure fall back to raw
+    // binary. GNU mirrors ship armored .sig files (-----BEGIN PGP
+    // SIGNATURE-----); some projects ship binary .sig.
+    let sig = match StandaloneSignature::from_armor_single(std::io::Cursor::new(&sig_bytes)) {
+        Ok((s, _)) => s,
+        Err(_) => StandaloneSignature::from_bytes(std::io::Cursor::new(&sig_bytes))
+            .map_err(|e| Error::GpgSignatureInvalid {
+                reason: format!("could not parse signature ({e})"),
+            })?,
+    };
+
+    let keys = load_keyring(keyring)?;
+    if keys.is_empty() {
+        return Err(Error::GpgKeyringEmpty {
+            path: keyring.display().to_string(),
+        });
+    }
+
+    let data = std::fs::read(data_path)?;
+
+    // Try the primary key + every subkey of every transferable
+    // public-key block. First match wins.
+    for key in &keys {
+        if sig.verify(&key.primary_key, &data).is_ok() {
+            return Ok(VerificationOutcome::Verified {
+                method: "gpg_sig",
+                source: format!("gpg:{}", hex::encode(key.primary_key.fingerprint().as_bytes())),
+            });
+        }
+        for subkey in &key.public_subkeys {
+            if sig.verify(&subkey.key, &data).is_ok() {
+                return Ok(VerificationOutcome::Verified {
+                    method: "gpg_sig",
+                    source: format!(
+                        "gpg:{} (subkey of {})",
+                        hex::encode(subkey.key.fingerprint().as_bytes()),
+                        hex::encode(key.primary_key.fingerprint().as_bytes()),
+                    ),
+                });
+            }
+        }
+    }
+    Err(Error::GpgKeyMissing)
+}
+
+/// Load every transferable public-key block findable under
+/// `path`. `path` may be a file or a directory; in directory mode
+/// we attempt every regular file and silently skip ones that
+/// don't parse (so the operator can drop README.md / .gitkeep /
+/// etc. into the keyring dir without breaking everything).
+fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Error> {
+    use pgp::composed::{Deserializable, SignedPublicKey};
+
+    let mut out: Vec<SignedPublicKey> = Vec::new();
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.is_file() {
+                let bytes = std::fs::read(&p)?;
+                // Each file may carry one OR many keys; try the
+                // many-armored path first, then single-binary.
+                if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
+                    for k in iter.0.flatten() {
+                        out.push(k);
+                    }
+                } else if let Ok(k) = SignedPublicKey::from_bytes(std::io::Cursor::new(&bytes)) {
+                    out.push(k);
+                }
+            }
+        }
+    } else if meta.is_file() {
+        let bytes = std::fs::read(path)?;
+        if let Ok(iter) = SignedPublicKey::from_armor_many(std::io::Cursor::new(&bytes)) {
+            for k in iter.0.flatten() {
+                out.push(k);
+            }
+        } else if let Ok(k) = SignedPublicKey::from_bytes(std::io::Cursor::new(&bytes)) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
+/// Fetch a URL into a Vec<u8>. Returns Ok(None) when the URL
+/// 404s; Ok(Some(bytes)) on success; Err on transport / oversize.
+/// Sibling helper to [`try_fetch_text`], used for binary
+/// signatures.
+fn try_fetch_bytes(url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
+    match scheme_of(url)? {
+        "http" | "https" => {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
+                .build();
+            match agent.get(url).call() {
+                Ok(resp) => {
+                    let mut reader = resp.into_reader().take(max_bytes);
+                    let mut buf = Vec::new();
+                    reader.read_to_end(&mut buf)?;
+                    Ok(Some(buf))
+                }
+                Err(ureq::Error::Status(404, _)) => Ok(None),
+                Err(e) => Err(Error::Http(e.to_string())),
+            }
+        }
+        "file" => {
+            let path = file_url_to_path(url)?;
+            match std::fs::read(&path) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        }
+        other => Err(Error::UnsupportedScheme(other.to_string())),
+    }
 }
 
 /// Fetch a small text file (eg. SHA256SUMS). Returns Ok(None) when
@@ -577,15 +723,86 @@ mod tests {
         assert!(!dest.exists());
     }
 
+    // ---- GpgSig fixtures ----
+
+    /// Generate a fresh OpenPGP signing keypair at test time.
+    /// Self-contained: no checked-in fixtures, no system gpg
+    /// dependency. Returns (signed_secret_for_signing,
+    /// armored_public_key_blob_for_keyring).
+    fn make_test_key() -> (pgp::composed::SignedSecretKey, String) {
+        use pgp::composed::{ArmorOptions, KeyType, SecretKeyParamsBuilder};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+        use pgp::types::{CompressionAlgorithm, SecretKeyTrait};
+        use smallvec::smallvec;
+
+        let mut rng = rand::thread_rng();
+        let params = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::EdDSALegacy)
+            .can_sign(true)
+            .primary_user_id("pkg-fetch test key <test@example.invalid>".into())
+            .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES256])
+            .preferred_hash_algorithms(smallvec![HashAlgorithm::SHA2_256])
+            .preferred_compression_algorithms(smallvec![CompressionAlgorithm::Uncompressed])
+            .build()
+            .unwrap();
+        let secret = params.generate(&mut rng).unwrap();
+        let signed_secret = secret.sign(&mut rng, String::new).unwrap();
+        let signed_public = signed_secret.public_key();
+        let signed_public = signed_public
+            .sign(&mut rng, &signed_secret, String::new)
+            .unwrap();
+        let armored = signed_public
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        (signed_secret, armored)
+    }
+
+    /// Sign `data` with `signing_key`, return the armored
+    /// detached signature.
+    fn sign_detached(
+        signing_key: &pgp::composed::SignedSecretKey,
+        data: &[u8],
+    ) -> String {
+        use pgp::composed::{ArmorOptions, StandaloneSignature};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+
+        let mut cfg = SignatureConfig::v4(
+            SignatureType::Binary,
+            signing_key.algorithm(),
+            HashAlgorithm::SHA2_256,
+        );
+        cfg.hashed_subpackets =
+            vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
+                std::time::SystemTime::now().into(),
+            ))];
+        cfg.unhashed_subpackets =
+            vec![Subpacket::regular(SubpacketData::Issuer(signing_key.key_id()))];
+        let sig = cfg
+            .sign(signing_key, String::new, std::io::Cursor::new(data))
+            .unwrap();
+        let standalone = StandaloneSignature::new(sig);
+        standalone
+            .to_armored_string(ArmorOptions::default())
+            .unwrap()
+    }
+
     #[test]
-    fn gpg_returns_not_implemented_today() {
+    fn gpg_sig_happy_path_verifies() {
         let tmp = tempdir().unwrap();
-        let body = b"x";
+        let body = b"the bytes a real upstream would ship\n";
         let src = write_payload(tmp.path(), "src.bin", body);
         let dest = tmp.path().join("dest.bin");
-        let keyring = tmp.path().join("ring.gpg");
-        std::fs::write(&keyring, b"").unwrap();
-        let sig_url = format!("{}.sig", file_url(&src));
+
+        let (signing_key, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        let sig_text = sign_detached(&signing_key, body);
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sig_text).unwrap();
+        let sig_url = file_url(&sig_path);
 
         let req = FetchRequest {
             url: &file_url(&src),
@@ -596,8 +813,166 @@ mod tests {
             destination: &dest,
             max_bytes: None,
         };
+        let r = fetch(&req).unwrap();
+        match &r.verification {
+            VerificationOutcome::Verified { method, source } => {
+                assert_eq!(*method, "gpg_sig");
+                assert!(source.starts_with("gpg:"), "got {source}");
+            }
+            other => panic!("expected Verified, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn gpg_sig_tampered_data_is_rejected() {
+        // The tarball we feed is different from the bytes we
+        // signed; the signature MUST fail to verify.
+        let tmp = tempdir().unwrap();
+        let original = b"the signed bytes\n";
+        let tampered = b"the OTHER bytes\n";
+        let src = write_payload(tmp.path(), "src.bin", tampered);
+        let dest = tmp.path().join("dest.bin");
+
+        let (signing_key, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        // Sign the original bytes, not the tampered ones.
+        let sig_text = sign_detached(&signing_key, original);
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sig_text).unwrap();
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
         let err = fetch(&req).unwrap_err();
-        assert!(matches!(err, Error::NotImplemented(_)), "got {err:?}");
+        assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+        assert!(!dest.exists(), "destination must not exist after verify fail");
+    }
+
+    #[test]
+    fn gpg_sig_wrong_key_in_keyring_is_rejected() {
+        // Operator trusts key A; signature was made with key B.
+        let tmp = tempdir().unwrap();
+        let body = b"signed-by-B\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+
+        let (_unrelated_key, armored_pubkey_a) = make_test_key();
+        let (signing_key_b, _armored_pubkey_b) = make_test_key();
+        // Keyring carries only key A.
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey_a).unwrap();
+        // Signature is by key B.
+        let sig_text = sign_detached(&signing_key_b, body);
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sig_text).unwrap();
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+    }
+
+    #[test]
+    fn gpg_sig_missing_signature_url_is_rejected() {
+        let tmp = tempdir().unwrap();
+        let body = b"x";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+
+        let (_, armored_pubkey) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pubkey).unwrap();
+        // sig_url points at a non-existent file
+        let absent = tmp.path().join("not-there.sig");
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&absent),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::GpgSignatureInvalid { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn gpg_sig_empty_keyring_is_rejected() {
+        let tmp = tempdir().unwrap();
+        let body = b"x";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+
+        let (signing_key, _) = make_test_key();
+        // Keyring exists but is empty.
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, b"").unwrap();
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sign_detached(&signing_key, body)).unwrap();
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyringEmpty { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn gpg_sig_keyring_as_directory_loads_all_keys() {
+        let tmp = tempdir().unwrap();
+        let body = b"directory-keyring\n";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+
+        let (signing_key, armored_pub) = make_test_key();
+        let (_other_key, armored_other) = make_test_key();
+        let keyring_dir = tmp.path().join("keys");
+        std::fs::create_dir_all(&keyring_dir).unwrap();
+        std::fs::write(keyring_dir.join("real.asc"), armored_pub).unwrap();
+        std::fs::write(keyring_dir.join("other.asc"), armored_other).unwrap();
+        // A non-key file in the same dir should not break the load.
+        std::fs::write(keyring_dir.join("README"), b"ignore me\n").unwrap();
+
+        let sig_path = tmp.path().join("src.bin.sig");
+        std::fs::write(&sig_path, sign_detached(&signing_key, body)).unwrap();
+
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_path),
+                keyring: &keyring_dir,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let r = fetch(&req).unwrap();
+        match &r.verification {
+            VerificationOutcome::Verified { method, .. } => assert_eq!(*method, "gpg_sig"),
+            other => panic!("expected Verified, got {other:?}"),
+        }
     }
 
     #[test]
