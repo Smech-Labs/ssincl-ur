@@ -1,10 +1,18 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 95
-last_updated = "2026-05-18"
+progress_pct = 97
+last_updated = "2026-05-19"
 notes = """
-2026-05-18: cross-lane wiring landed. The
+2026-05-19: 10-recipe synthetic-bootstrap fixture under
+test-corpus is deferred -- the test only earns its weight
+once real toolchain bumps + real dependent binaries exist in
+the build farm. Synthetic stubs would just re-test the unit /
+proptest / reproducibility suites in this crate's own tests/
+directory. Revisit when pkg-build is producing soname-bearing
+artifacts and autobuilder-core is driving a real bootstrap.
+
+Earlier 2026-05-18: cross-lane wiring landed. The
 `[abi].force_rebuild_consumers` field now exists on
 `autobuilder-deps::RecipeAbi`, exposed via `RecipeRef.abi`,
 and parsed from each `recipe.toml`'s optional `[abi]` block
@@ -111,6 +119,8 @@ Design deviations from the component spec:
 
 Remaining work before MVP -> mvp phase:
   - llvm-cov measurement >=90% (target docs/design/testing.md).
+
+Deferred (revisit when real toolchain artifacts exist):
   - 10-recipe synthetic-bootstrap fixture under test-corpus
     that exercises a real cascade (libstdc++ -> compiler ->
     consumers).
