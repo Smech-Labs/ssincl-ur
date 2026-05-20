@@ -59,7 +59,7 @@ A file is arch-specific iff its first 16 bytes match one of:
 |--|--|--|
 | ELF | `7F 45 4C 46` (`\x7FELF`) at offset 0 | All Linux native binaries, `.so`, `.ko`. Static archives `.a` contain ELF object members but the archive header itself is `!<arch>\n`; detection includes that variant to cover `.a` files. |
 | PE / PE32+ | `4D 5A` (`MZ`) at offset 0, plus `50 45 00 00` (`PE\0\0`) at the little-endian u32 offset stored at bytes `0x3C..0x40` | mono / wine-mono ship `.exe` and `.dll` whose machine field is arch-specific. The PE header check excludes bare DOS MZ headers (none ship in real Linux packages, but the check is cheap). |
-| a.out | First u16 (little-endian) is one of `0x0107` (OMAGIC), `0x0108` (NMAGIC), `0x010B` (ZMAGIC), or `0x01CC` (QMAGIC) | Legacy but still emitted by a handful of old toolchains. |
+| a.out | First u16 (little-endian) is one of `0x0107` (OMAGIC), `0x0108` (NMAGIC), `0x010B` (ZMAGIC) | Legacy but still emitted by a handful of old toolchains. QMAGIC (`0x00CC`) is omitted -- the byte pattern is generic enough to false-positive. |
 | ar archive | `! < a r c h > \n` (`21 3C 61 72 63 68 3E 0A`) at offset 0 | Catches `.a` static archives without having to descend into ELF object members. |
 
 Out of scope for v1: Mach-O, COFF objects without `ar` wrapping,
