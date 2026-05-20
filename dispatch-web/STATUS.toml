@@ -5,6 +5,39 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-20"
 notes = """
+2026-05-20 (later): n-v-r fallback via the recipe registry walk.
+
+First cut of the n-v-r work assumed Job.artifacts[] was the
+authoritative source -- but the dispatcher today returns
+artifacts:[] on every Job, so every row fell through to the
+bare recipe-name fallback and nothing visible changed. Fix:
+the three build-side views (viewBuildsList, viewBuildDetail,
+viewJobDetail) now also fetch /api/v1/registries/<reg>/recipes
+in parallel and build a {recipe-name -> {version, release}}
+map. jobNvrParts(j, recipeMap) consults artifacts first and
+falls back to the registry-declared n-v-r before giving up to
+bare recipe.
+
+New helper fetchRecipeNvrMap() walks every registry and
+merges; it degrades to an empty map on any per-registry error
+rather than breaking the page. Threaded through:
+
+  - viewBuildsList -> groupBuilds(jobs, recipeMap) ->
+    renderBuildPackages -- builds list "packages" column.
+  - viewBuildDetail -> renderLayerGrid(jobs, recipeMap) --
+    per-layer job tiles.
+  - viewJobDetail -> renderJobMeta(job, recipeMap) -- job
+    detail header.
+  - collectActivity -> ctx.recipeMap, used by
+    recipeOrPackageEntity as a third tier after latestPkg.
+
+For the activity feed: recipeOrPackageEntity tries the
+published-package map (latestPkg) first -- that's the actual
+nvr that has shipped -- then the registry-declared nvr, then
+a bare recipe link.
+
+Tests: 38 lib + 18 smoke + 8 proxy still green.
+
 2026-05-20: show "name-version-release" everywhere a job
 identifies a built package.
 

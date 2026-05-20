@@ -97,25 +97,68 @@
     return `s-${s}`;
   }
 
-  // Pull n-v-r from a job's artifacts. Within a single job all
+  // Pull n-v-r for a job. Prefer the job's own artifacts (the
+  // actual published version) and fall back to the recipe's
+  // declared n-v-r from the registry map. Within a single job all
   // ArtifactRefs share the same parent build name + version +
   // release (only the subpkg and arch vary), so any artifact is
-  // representative. Returns null for jobs that haven't published
-  // any artifacts yet (pending / running / failed-pre-publish).
-  function jobNvrParts(j) {
-    if (!j || !Array.isArray(j.artifacts) || j.artifacts.length === 0) {
-      return null;
+  // representative. The registry-map fallback covers jobs that
+  // never published artifacts -- the dispatcher today returns
+  // artifacts:[] on every Job, so without this fallback every
+  // job would render as just its recipe name.
+  function jobNvrParts(j, recipeMap) {
+    if (!j) return null;
+    if (Array.isArray(j.artifacts) && j.artifacts.length > 0) {
+      const a = j.artifacts[0];
+      if (a && a.version && a.release != null) {
+        return { name: a.name || j.recipe, version: a.version, release: a.release };
+      }
     }
-    const a = j.artifacts[0];
-    if (!a || !a.version || a.release == null) return null;
-    return { name: a.name || j.recipe, version: a.version, release: a.release };
+    if (recipeMap && j.recipe) {
+      const r = recipeMap.get(j.recipe);
+      if (r && r.version && r.release != null) {
+        return { name: j.recipe, version: r.version, release: r.release };
+      }
+    }
+    return null;
   }
-  // Display label: "name-version-release" when artifacts are
-  // present, otherwise just the recipe name (the only identity
-  // available before the build publishes).
-  function jobNvrLabel(j) {
-    const p = jobNvrParts(j);
+  // Display label: "name-version-release" when n-v-r is known,
+  // otherwise the bare recipe name.
+  function jobNvrLabel(j, recipeMap) {
+    const p = jobNvrParts(j, recipeMap);
     return p ? `${p.name}-${p.version}-${p.release}` : (j ? j.recipe : "");
+  }
+
+  // Walk every registry to build a {recipe-name -> {version,
+  // release}} map. Failures degrade to an empty map rather than
+  // breaking the page -- callers handle null v/r gracefully.
+  async function fetchRecipeNvrMap() {
+    const map = new Map();
+    let registries;
+    try {
+      registries = await api("/api/v1/registries");
+    } catch (_e) {
+      return map;
+    }
+    if (!Array.isArray(registries)) return map;
+    await Promise.all(
+      registries.map(async (reg) => {
+        try {
+          const recipes = await api(
+            `/api/v1/registries/${encodeURIComponent(reg.name)}/recipes`,
+          );
+          if (!Array.isArray(recipes)) return;
+          for (const r of recipes) {
+            if (r && r.name && r.version && r.release != null) {
+              map.set(r.name, { version: r.version, release: r.release });
+            }
+          }
+        } catch (_e) {
+          // skip this registry
+        }
+      }),
+    );
+    return map;
   }
 
   // -- View: error / loading -----------------------------------------
@@ -353,7 +396,7 @@
   }
 
   async function collectActivity() {
-    const [jobs, audit, designer, registries, packages] = await Promise.all([
+    const [jobs, audit, designer, registries, packages, recipeMap] = await Promise.all([
       api("/api/v1/jobs").catch(() => []),
       api("/api/v1/audit?limit=200").catch(() => []),
       fetch("/local/designer", { headers: { Accept: "application/json" } })
@@ -363,8 +406,10 @@
       fetch("/local/packages", { headers: { Accept: "application/json" } })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
+      fetchRecipeNvrMap(),
     ]);
     const ctx = buildLinkContext(registries, packages);
+    ctx.recipeMap = recipeMap;
     const events = [];
     eventsFromJobs(jobs, events, ctx);
     eventsFromAudit(audit, events, ctx);
@@ -405,7 +450,10 @@
     };
   }
 
-  // Try a package first (n-v-r); fall back to a recipe link.
+  // Try a package first (n-v-r from /local/packages -- whatever has
+  // actually been published), then the recipe's declared n-v-r from
+  // the registry walk, then a bare recipe link as the final
+  // fallback.
   function recipeOrPackageEntity(name, ctx) {
     if (!name) return null;
     const pkg = ctx.latestPkg.get(name);
@@ -414,6 +462,14 @@
         kind: "package",
         label: `${pkg.name}-${pkg.version}-${pkg.release}`,
         href: nvrHref(pkg.name, pkg.version, pkg.release),
+      };
+    }
+    const decl = ctx.recipeMap && ctx.recipeMap.get(name);
+    if (decl) {
+      return {
+        kind: "package",
+        label: `${name}-${decl.version}-${decl.release}`,
+        href: nvrHref(name, decl.version, decl.release),
       };
     }
     return recipeEntity(name, ctx);
@@ -471,7 +527,7 @@
     for (const j of jobs) {
       const ts = ulidTimestamp(j.id);
       if (!ts) continue;
-      const nvr = jobNvrParts(j);
+      const nvr = jobNvrParts(j, ctx && ctx.recipeMap);
       const entity = nvr
         ? {
             kind: "package",
@@ -729,8 +785,11 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const jobs = await api("/api/v1/jobs");
-      const builds = groupBuilds(jobs);
+      const [jobs, recipeMap] = await Promise.all([
+        api("/api/v1/jobs"),
+        fetchRecipeNvrMap(),
+      ]);
+      const builds = groupBuilds(jobs, recipeMap);
       clear(slot);
       slot.appendChild(renderBuildsTable(builds));
     } catch (e) {
@@ -744,7 +803,7 @@
   // wire shape). Builds compose jobs across layers. The internal
   // field names stay run_id / byRun to mirror /api/v1/jobs; only
   // the user-facing terminology and URLs use "build".
-  function groupBuilds(jobs) {
+  function groupBuilds(jobs, recipeMap) {
     const byRun = new Map();
     for (const j of jobs) {
       const r = byRun.get(j.run_id) || {
@@ -771,9 +830,9 @@
       }
       // Prefer the artifact-derived "name-version-release" label
       // so the builds list mirrors how the package shows up in the
-      // packages view. Fall back to the bare recipe name for jobs
-      // that haven't published artifacts yet.
-      const label = jobNvrLabel(j);
+      // packages view. Falls back to the recipe-map (declared
+      // n-v-r), then to the bare recipe name.
+      const label = jobNvrLabel(j, recipeMap);
       if (label && !r.recipe_seen.has(label)) {
         r.recipe_seen.add(label);
         r.recipes.push(label);
@@ -911,9 +970,12 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const jobs = await api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`);
+      const [jobs, recipeMap] = await Promise.all([
+        api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
+        fetchRecipeNvrMap(),
+      ]);
       clear(slot);
-      slot.appendChild(renderLayerGrid(jobs));
+      slot.appendChild(renderLayerGrid(jobs, recipeMap));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -921,7 +983,7 @@
     return root;
   }
 
-  function renderLayerGrid(jobs) {
+  function renderLayerGrid(jobs, recipeMap) {
     if (jobs.length === 0) {
       return h("p", { class: "empty" }, "no jobs in this build");
     }
@@ -937,7 +999,9 @@
       { class: "layers" },
       keys.map((k) => {
         const items = layers.get(k);
-        items.sort((a, b) => jobNvrLabel(a).localeCompare(jobNvrLabel(b)));
+        items.sort((a, b) =>
+          jobNvrLabel(a, recipeMap).localeCompare(jobNvrLabel(b, recipeMap)),
+        );
         return h(
           "div",
           { class: "layer" },
@@ -949,7 +1013,7 @@
               h(
                 "li",
                 { class: `job ${stateClass(j.state)}` },
-                h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j)),
+                h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
                 " ",
                 h("span", { class: "state" }, j.state),
                 j.duration_s != null && [" ", h("span", { class: "dur" }, fmtDuration(j.duration_s))],
@@ -1004,8 +1068,11 @@
     root.appendChild(logSlot);
 
     try {
-      const job = await api(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
-      metaSlot.appendChild(renderJobMeta(job));
+      const [job, recipeMap] = await Promise.all([
+        api(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
+        fetchRecipeNvrMap(),
+      ]);
+      metaSlot.appendChild(renderJobMeta(job, recipeMap));
     } catch (e) {
       metaSlot.appendChild(renderError(e));
       return root;
@@ -1049,8 +1116,8 @@
     return root;
   }
 
-  function renderJobMeta(j) {
-    const nvr = jobNvrParts(j);
+  function renderJobMeta(j, recipeMap) {
+    const nvr = jobNvrParts(j, recipeMap);
     const recipeCell = nvr
       ? h(
           "a",
