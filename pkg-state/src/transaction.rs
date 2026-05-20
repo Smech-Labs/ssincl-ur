@@ -124,6 +124,19 @@ impl<'a> Transaction<'a> {
         plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
         fsync_dir(&self.txn_dir)?;
 
+        // From this point on, installed/ may be partially mutated and
+        // the txn_dir holds the only path back -- backup/<id>/ entries
+        // produced by the remove loop, plan.toml itself for the
+        // recovery path. Mark the transaction "finished" so that an
+        // error returned below does NOT cause Drop to remove the
+        // txn_dir; State::open's recover_orphan_txns will read
+        // plan.toml and roll back from backup. Without this, a
+        // transient I/O error mid-rename loses the backed-up packages
+        // forever. Pre-plan errors do not reach this point, so the
+        // trivial "added staged, never committed" path is still
+        // cleaned up by Drop.
+        self.finished = true;
+
         maybe_crash_at("after-plan-write");
 
         let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
@@ -190,7 +203,6 @@ impl<'a> Transaction<'a> {
         self.state.apply_committed(added, applied_removes);
 
         let _ = fs::remove_dir_all(&self.txn_dir);
-        self.finished = true;
         Ok(())
     }
 

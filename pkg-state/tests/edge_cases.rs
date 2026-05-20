@@ -275,3 +275,85 @@ fn add_without_commit_then_drop_cleans_only_own_txn() {
         "Drop without commit must remove its own txn dir"
     );
 }
+
+#[test]
+fn commit_error_mid_rename_preserves_backups_for_recovery() {
+    // Regression: pre-fix, Transaction's Drop impl ran
+    // `remove_dir_all(&self.txn_dir)` whenever `self.finished == false`.
+    // commit() only set `finished = true` on its very last line, so a
+    // transient I/O error during the rename loop caused Drop to delete
+    // the txn_dir -- taking `backup/<id>/` with it. The next State::open
+    // then saw no orphan txn and the renamed-out packages were gone
+    // forever.
+    //
+    // The fix sets `finished = true` immediately after plan.toml is
+    // durable. Any subsequent error leaves the txn_dir intact so
+    // recover_orphan_txns can roll back from `backup/`.
+    let tmp = TempDir::new().unwrap();
+    let state_root = tmp.path();
+    let id_a = PackageId::new("pkg-a", "main");
+
+    // Seed: install pkg-a so we have something to remove.
+    {
+        let mut state = State::open(state_root).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(manifest("pkg-a", "main", vec![regular("/usr/bin/a")]))
+            .unwrap();
+        txn.commit().unwrap();
+    }
+    {
+        let state = State::open(state_root).unwrap();
+        assert!(state.get(&id_a).is_some(), "seed pkg-a must be visible");
+    }
+
+    // Start a transaction that removes pkg-a and adds pkg-b. Sabotage
+    // the staged add for pkg-b before commit: commit's remove loop
+    // renames installed/pkg-a -> backup/pkg-a (success), then the add
+    // loop tries to rename a now-missing staged dir into installed/
+    // and fails with ENOENT. commit() returns Err and txn is dropped.
+    {
+        let mut state = State::open(state_root).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.remove(&id_a).unwrap();
+        txn.add(manifest("pkg-b", "main", vec![regular("/usr/bin/b")]))
+            .unwrap();
+
+        // Find the txn_dir (single entry under installed.staging/).
+        let staging = state_root.join("installed.staging");
+        let txn_dir = staging
+            .read_dir()
+            .unwrap()
+            .next()
+            .expect("one staged txn dir")
+            .unwrap()
+            .path();
+        // Rip the staged add out from under commit.
+        fs::remove_dir_all(txn_dir.join("add").join("pkg-b")).unwrap();
+
+        let err = txn.commit().expect_err("commit must fail mid-rename");
+        assert!(matches!(err, pkg_state::Error::Io { .. }), "{err}");
+    }
+
+    // After the failed commit, the txn_dir MUST still be on disk so
+    // the next open can roll back. Pre-fix, Drop had already removed it.
+    let staging = state_root.join("installed.staging");
+    let orphan_count = staging.read_dir().unwrap().count();
+    assert_eq!(
+        orphan_count, 1,
+        "txn_dir must survive commit-error so recovery can run"
+    );
+
+    // Reopen: recovery reads plan.toml and restores pkg-a from backup.
+    let state = State::open(state_root).unwrap();
+    assert!(
+        state.get(&id_a).is_some(),
+        "pkg-a must be restored from backup by recover_orphan_txns"
+    );
+
+    // Recovery also cleans up the orphan txn dir.
+    let after_recovery: Vec<_> = staging.read_dir().unwrap().collect();
+    assert!(
+        after_recovery.is_empty(),
+        "recovery must remove the orphan txn dir after rolling back"
+    );
+}

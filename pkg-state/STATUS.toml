@@ -2,9 +2,33 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-05-10"
+last_updated = "2026-05-20"
 notes = """
-2026-05-10 (latest): MVP gates met -- mode-conflict detection,
+2026-05-20 (latest): fix Transaction Drop deleting txn_dir on
+commit-error.
+
+commit() now sets self.finished = true immediately after plan.toml is
+durable, instead of only on the final success line. Pre-fix, a
+transient I/O error during the rename loop (or anywhere after the
+plan was durable but before the applied marker was written) caused
+Drop to remove_dir_all the txn_dir -- taking backup/<id>/ with it.
+State::open then found no orphan txn and the renamed-out packages
+were gone forever. The bug was a silent data-loss hazard for the
+exact failure mode pkg-state's atomic-rename + journal design is
+built to survive.
+
+Post-fix invariant: once plan.toml is durable, the txn_dir lives
+until recover_orphan_txns explicitly removes it. Pre-plan errors
+don't reach the flip, so the trivial "added staged, never
+committed" path still cleans up via Drop. The success path is
+unchanged: commit() still best-effort removes the txn_dir at the
+end. Regression test
+(edge_cases.rs::commit_error_mid_rename_preserves_backups_for_recovery)
+sabotages the staged add for one package mid-transaction, asserts
+commit fails, asserts the txn_dir survives Drop, then asserts the
+recovery on the next State::open restores the backed-up package.
+
+2026-05-10 (previous): MVP gates met -- mode-conflict detection,
 mutation kill rate, and coverage measurement.
 
 Mutation kill rate: cargo mutants reports 47 caught / 4 missed / 19

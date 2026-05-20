@@ -3,6 +3,125 @@
 Issues found during code review. Not yet triaged into per-component STATUS or
 issues tracking; this is a holding area.
 
+## Priority by blast radius
+
+Ordering principle: a bug's priority = (how silently it fails) x (how broadly
+it propagates) x (how unrecoverable the result is). Security and data-loss
+weigh heavier than reproducibility or diagnostic accuracy. Each line links to
+the full entry below.
+
+### P0 -- catastrophic, silent, broad
+
+1. ~~**pkg-state: Transaction Drop deletes txn_dir on commit-error.**~~ Fixed:
+   `self.finished = true` is now set immediately after plan.toml is durable,
+   so any subsequent error leaves the txn_dir intact for recovery to roll
+   back from. Regression test:
+   `pkg-state/tests/edge_cases.rs::commit_error_mid_rename_preserves_backups_for_recovery`.
+2. **pkg-tuf: JSON duplicate-key attack on role maps.** Signature surface
+   accepts ambiguous metadata; classic TUF bypass vector. Affects every
+   trust check across pkg-tar, catalog, pkg-install.
+3. **pkg-tuf: verify_target passes when target.hashes is empty.** The final
+   blob-verification boundary accepts any N-byte payload against a length-only
+   declaration. Defeats the entire TUF chain.
+4. **pkg-sign: PrivateKey::to_bytes strips Zeroize protection.** Every
+   downstream key persistence path gets raw bytes with no zero-on-drop. The
+   call-site list is the entire signing farm + bootstrap keystore.
+5. **pkg-install: payload extraction writes to rootfs directly.** Mid-closure
+   crash or hash-mismatch leaves files-new + metadata-old on disk with no
+   recovery; contradicts the stated "staging area" invariant that the rest
+   of the install model assumes.
+
+### P1 -- high, security/safety-relevant, silent
+
+6. **pkg-tar: read_bundle has no size/count/zstd-ratio limits.** Remote DoS
+   on any bundle receiver -- and bundles are explicitly the cross-network
+   artifact.
+7. **pkg-install: upgrade-old side gets no GC checks.** Every upgrade
+   silently strands running processes that have the old library mapped.
+   The `--force` mechanism is unreachable for this case.
+8. **pkg-gc: /proc/<pid>/maps "(deleted)" suffix invisible.** Both
+   `check_removable` and `needs_restart` blind to the upgrade-pinned-process
+   case -- the canonical thing the scanners exist to surface.
+9. **compose-fhs: GC pre-flight bypassed for online installs.** The
+   FhsComposer system-install path silently skips the entire pkg-gc safety
+   net; `--force`/`overridden_blockers` machinery becomes unreachable.
+10. **pkg-tuf: SPEC_VERSION never validated.** Forward-compat surprise --
+    a v2.x role from the wild verifies cleanly and behavior diverges
+    silently.
+11. **pkg-tuf: canonical-JSON key order depends on a serde_json cargo
+    feature.** A single transitive `preserve_order` flip silently breaks
+    signing/verification across hosts. No error, just signature mismatch.
+12. **pkg-payload: outer SHA-256 authenticates only a prefix.** Trailing
+    bytes past the zstd frame end never reach the hasher; weakens the
+    payload-integrity guarantee install-time verification relies on.
+13. **pkg-sign: generate() leaks raw key bytes on the stack.** Smaller
+    window than #4 (only during generate()), but the same class.
+
+### P2 -- medium, correctness / reproducibility
+
+14. **pkg-tar: write_bundle accepts uppercase hex.** Self-inconsistent
+    bundles emitted (lowercase blob paths + uppercase manifest hex).
+15. **pkg-tar: extract_to_repo atomicity claim is false.** Mid-commit
+    rename failure leaves partial extracts visible despite documented
+    "all or nothing."
+16. **pkg-tar: write_bundle silently includes orphan blobs.** Closure
+    bytes that no manifest references are emitted into the self-verifying
+    bundle.
+17. **pkg-payload: manifest CurDir vs normalized tar path mismatch.**
+    Manifest with `/foo/./bar` fails extraction with MissingTarEntry on a
+    perfectly valid payload.
+18. **pkg-payload: extract_regular fails on stale tmp; symlink/hardlink
+    silently overwrites.** Asymmetric tmp policies; retries behave
+    differently per file type.
+19. **pkg-resolve: state-first-fit vs repo-highest asymmetry.** Same goals
+    + same final state produce different closures depending on state-insert
+    order; breaks reproducibility-as-CI-gate.
+20. **autobuilder-license: per_file HashMap contradicts determinism
+    invariant.** Same source tree -> different downstream artifact bytes.
+
+### P3 -- localized, diagnostic, or narrow scope
+
+21. **compose-fhs: hardcoded /proc poisons buildroot output.** Composition
+    output carries unrelated host-process needs-restart noise.
+22. **triggers-core: depmod watch glob is too shallow.** One trigger rule
+    silently fails to fire for any kernel-module install.
+23. **catalog: duplicate tuf_root_path with mismatched sha silently
+    collapses.** Misconfigured catalog validates cleanly.
+24. **pkg-install: fetch_for silently drops missing-repo-manifest entries.**
+    Dry-run under-reports vs apply errors; story split.
+25. **pkg-build: plan.sysroot is dropped on the floor.** Documented API
+    knob non-functional.
+26. **pkg-resolve: Hold for non-installed id is a silent no-op.** Operator
+    intent unmet, no error.
+27. **autobuilder-patch: reverse-apply failure during rollback silently
+    swallowed.** Tree may be in undefined state after a documented
+    "fully restored" rollback.
+28. **autobuilder-deps: find_cycle returns non-cyclic chain.** Cycle error
+    fires correctly but the diagnostic chain is wrong / misleading.
+29. **catalog: MixedRegistryShape error variant has no call site.** Either
+    dead code or a documented validation that doesn't exist.
+
+### Notes on triage
+
+- **P0 should not ship to MVP-as-released.** Each one violates a guarantee
+  the crate's CLAUDE.md actively makes; each is silent; each undermines
+  trust in the rest of the system.
+- **P1 should be addressed before the trust chain is exercised end-to-end.**
+  Several P1s are signature-surface issues that only matter once pkg-tuf
+  consumers run against real metadata; once they do, undetected breakage is
+  the worst outcome.
+- **P2 is implementation correctness.** None block MVP shipping, but each
+  one is a "this used to work" regression waiting to happen.
+- **P3 is mostly diagnostic accuracy and dead doc-API.** Fix at leisure;
+  none affect runtime correctness.
+
+The P0/P1 set clusters on three architectural seams: the metadata atomicity
+boundary (pkg-state Drop, pkg-install staging), the trust chain (pkg-sign
+zeroize, pkg-tuf duplicate-key + empty hashes + spec_version + canonical
+ordering, pkg-payload outer hash), and the safety scanner (pkg-gc deleted,
+compose-fhs GC bypass, pkg-install upgrade-old). Fixing them is a matter of
+landing one targeted PR per seam.
+
 ## Enhancements
 
 ### dispatch-web: target_id cells should link to a target detail view
@@ -214,6 +333,366 @@ issues tracking; this is a holding area.
   so the caller has to opt out of zeroize explicitly.
 - **Severity:** bug -- security-relevant. Key material lingering in dropped
   memory is exactly what Zeroize is supposed to prevent.
+
+### autobuilder-patch: reverse-apply failure during rollback is silently swallowed
+
+- **File:** `autobuilder-patch/src/apply.rs`, fn `apply_stage` (line 22).
+- **Issue:** On a patch-N failure, the rollback loop does
+  `let _ = run_patch(back, source_tree, true);` for each previously
+  applied patch. The CLAUDE.md acknowledges this failure mode exists
+  ("patches that add then delete files in a way `patch -R` can't undo")
+  but the code emits no signal when reverse-apply itself fails. The
+  caller sees the original `Err(PatchFailed)` and assumes the tree was
+  restored, per the documented invariant ("fully succeeds or leaves the
+  tree as it was on entry"). In practice, the tree may be in any state
+  between "fully applied N-1 patches" and "fully restored," with no way
+  to tell.
+- **Fix:** collect rollback failures into a Vec and surface them via a
+  new error variant such as
+  `Error::RollbackIncomplete { original_failure: Box<Error>,
+   rollback_failures: Vec<PatchEntry> }`.
+  The operator then knows the tree is in an inconsistent state and
+  human intervention (or the snapshot fallback the CLAUDE.md hints at)
+  is required.
+- **Severity:** bug -- silently violates a documented invariant that
+  downstream automation depends on.
+
+### autobuilder-license: per_file HashMap contradicts the determinism invariant
+
+- **Files:** `autobuilder-license/src/lib.rs` (`LicenseReport.per_file`),
+  `autobuilder-license/src/detect.rs` (line 96).
+- **Issue:** The CLAUDE.md states "Deterministic. Same source tree -> same
+  LicenseReport, byte-identical." `detect_with_store` builds the per-file
+  map as `BTreeMap<PathBuf, SpdxExpression>` (deterministic) and then
+  collects it into `LicenseReport.per_file: HashMap<PathBuf, SpdxExpression>`
+  -- losing iteration-order determinism on output. Any consumer that
+  serializes the report, hashes it, or compares two reports with
+  order-sensitive equality sees nondeterministic results. The same source
+  tree produces byte-different downstream artifacts run-to-run, which
+  breaks the reproducibility-as-CI-gate workspace invariant.
+- **Fix:** change `LicenseReport.per_file` to
+  `BTreeMap<PathBuf, SpdxExpression>` and drop the conversion at line 96.
+  Per-file order is now stable across runs.
+- **Severity:** bug -- silently violates a stated invariant that downstream
+  reproducibility checks depend on.
+
+### autobuilder-deps: find_cycle can return a non-cyclic chain in the Cycle error
+
+- **File:** `autobuilder-deps/src/registry.rs`, fn `find_cycle` (lines
+  488-516).
+- **Issue:** `find_cycle` starts at the smallest remaining node and follows
+  `adj[cur]` (dependents-of-cur). A node may be in `remaining` (indegree > 0,
+  it depends on something) while having an empty `adj[cur]` (no one depends
+  on it). Traversal from such a "leaf consumer" hits None on the first hop
+  and returns the chain as just `[A]`. The `Error::Cycle { chain }` fires
+  correctly (the frontier is empty so a cycle exists somewhere), but the
+  chain string reported to the operator is `A` -- not a cycle.
+- **Fix:** either (a) traverse the depends-on direction (follow indegree
+  edges by inverting adj), so a tail-node walks INTO the cycle; or (b) loop
+  over remaining keys and retry find_cycle from the next unseen node when
+  the first hits a dead end. Option (b) is the smaller change.
+- **Severity:** bug (in diagnostic accuracy, not cycle detection itself).
+  An operator debugging a registry sees `Cycle: "A"` and can't act on it.
+
+### compose-fhs: hardcoded /proc poisons buildroot composition output with host state
+
+- **File:** `compose-fhs/src/lib.rs`, fn `finalize` (line 186).
+- **Issue:** `proc_dir` is hardcoded to `/proc` regardless of whether
+  `target_root` is `/` or a buildroot tmpdir. pkg-install's
+  `apply_with` runs `pkg_gc::Scanner::new(rootfs, proc_dir).needs_restart(&txn)`
+  against this `/proc`. The scan intersects manifest paths (which look
+  like `/usr/bin/foo` even for buildroots) with mapped paths from the
+  host's running processes -- routinely overlapping. Buildroots
+  consequently emit `needs_restart` entries for unrelated host processes,
+  contaminating `CompositionOutput.triggers` and any caller that
+  surfaces it.
+- **Fix:** pass an empty proc_dir for buildroots
+  (e.g., a fresh empty tmpdir, or a sentinel that pkg-gc treats as "no
+  processes to scan"). Or have pkg-install gate the scan on
+  `target_root == "/"`. Cleanest: pkg-install accepts an
+  `Option<&Path>` for proc_dir and skips the scan on None.
+- **Severity:** bug -- buildroot composition output describes host state.
+
+### compose-fhs: GC pre-flight check is silently bypassed for online installs
+
+- **File:** `compose-fhs/src/lib.rs`, fn `finalize` (line 179) +
+  `pkg-install/src/plan.rs:38-46` (`Plan::from_closure`).
+- **Issue:** `finalize` builds the plan via `Plan::from_closure`, which
+  explicitly sets `gc_checks: Vec::new()`. `apply_with` then sees no
+  blockers and proceeds, even when `target_root == "/"` (the canonical
+  online-install path). The pkg-install CLAUDE.md is explicit that
+  `--force`/`overridden_blockers` is the only override -- but
+  FhsComposer never produces blockers to override. So a system install
+  via FhsComposer skips the entire pkg-gc safety net (DT_NEEDED chain,
+  /proc/<pid>/maps, /proc/modules) and the --force machinery is
+  unreachable through this code path.
+- **Fix:** when `self.is_online()`, drive a real `Engine::plan(goals)`
+  rather than `Plan::from_closure(closure)` -- the resolver decision was
+  already made, but the GC scan still needs to run. Or: have
+  `Plan::from_closure` accept a `&State` and run the scan there.
+- **Severity:** bug -- security/safety regression vs the direct
+  pkg-install path that the system-install constructor claims to equal.
+
+### pkg-gc: /proc/<pid>/maps "(deleted)" suffix breaks the exact case GC exists to catch
+
+- **Files:** `pkg-gc/src/proc_maps.rs` (parse_line),
+  `pkg-gc/src/check.rs` (process_blocker),
+  `pkg-gc/src/restart.rs` (needs_restart_for_paths).
+- **Issue:** When a process has a file mapped that has subsequently been
+  unlinked or replaced (the upgrade case), the Linux kernel appends
+  " (deleted)" to the path in `/proc/<pid>/maps`. `parse_line` keeps the
+  whole post-column-5 string as the path, so `mapped_paths` ends up
+  containing `/usr/lib/libfoo.so.1 (deleted)` as a PathBuf. Both
+  consumers (`check_removable`'s process_blocker and `needs_restart_for_paths`)
+  test set-membership against manifest paths, which lack the suffix.
+  Result: the canonical "you replaced a library that a running process
+  still has mapped" scenario is invisible to both GC and needs-restart.
+  pkg-install's `--force` machinery is built to surface these; here they
+  never even appear.
+- **Fix:** in `parse_line`, strip a trailing " (deleted)" suffix from the
+  path before returning the PathBuf. Optional refinement: track the
+  "deleted" status as a separate field on `ProcEntry` so consumers can
+  treat it as more urgent (the file is gone, the process is the only
+  thing keeping the inode alive).
+- **Severity:** bug -- both safety scanners are blind to the most
+  important case they were built for.
+
+### pkg-build: plan.sysroot is silently dropped on the floor
+
+- **File:** `pkg-build/src/run.rs`, fn `phase_spec` (line 97).
+- **Issue:** `BuildPlan.sysroot: Option<PathBuf>` is declared in `plan.rs`
+  with a doc that says "pkg-build threads this into spec.sysroot." The
+  `phase_spec` builder hardcodes `sysroot: None` regardless of what was
+  passed in `plan.sysroot`. The field is effectively dead code: callers
+  who supply a pre-assembled sysroot have their value discarded with no
+  error, and the sandbox spec sees None for every phase.
+- **Fix:** thread `plan.sysroot.clone()` into the SandboxSpec at line 97.
+  One-line change.
+- **Severity:** bug -- a documented API option is non-functional.
+
+### pkg-install: payload extraction writes to rootfs directly, contradicting "staging area" invariant
+
+- **File:** `pkg-install/src/engine.rs`, fn `apply_with` (lines 164-181).
+- **Issue:** The CLAUDE.md states:
+  > All payload extraction verified before commit. Payload bytes land in a
+  > staging area; the metadata commit only fires once every file in the
+  > closure is hashed and accepted.
+  The implementation calls `payload.extract_to(&self.rootfs)` directly. There
+  is no closure-wide staging area: pkg-payload's per-file tmp+rename gives
+  per-manifest atomicity, but across multiple manifests in the same closure
+  the rootfs is mutated incrementally. A hash mismatch in the third
+  payload, or a crash at `after-extract-before-commit` (the fail-point
+  literally wired for this), leaves files-new + metadata-old on disk.
+  Recovery via `pkg-state::recover_orphan_txns` works at the metadata
+  level only; the filesystem changes pkg-payload already made are visible
+  forever.
+- **Fix:** extract each payload into a per-transaction staging subtree
+  (e.g. `<state_root>/extract.staging/<txn-id>/`), then on commit
+  rename-merge the staged tree onto rootfs. Cross-filesystem trouble:
+  the staging dir must live on the same filesystem as rootfs (same
+  invariant pkg-state already enforces). For full closure atomicity,
+  the rename-merge has the same multi-rename torn-window problem
+  pkg-tar's `extract_to_repo` and pkg-state's `commit` have -- accept it
+  as best-effort or use OverlayFS / btrfs subvolume swap if the target FS
+  supports it.
+- **Severity:** bug -- the stated MVP-defining invariant of pkg-install
+  is not held.
+
+### pkg-install: upgrade-old side gets no GC checks
+
+- **File:** `pkg-install/src/engine.rs`, fns `scan_remove_blockers` and
+  `apply_with` (lines 113-117 comment).
+- **Issue:** Pre-flight GC scanning is run only against `closure.remove`,
+  not against `closure.upgrade`'s old side. So upgrading a library while
+  a process has it mapped, or upgrading a kernel module that is currently
+  loaded, produces zero blockers and silently proceeds. The
+  `--force`/`overridden_blockers` machinery (the entire reason GC exists in
+  the install path) is bypassed for upgrades.
+- **Fix:** include `closure.upgrade.iter().map(|(old, _)| old)` in the
+  candidate set passed to `pkg_gc::Scanner::check_removable_set`. Then
+  refine the result against the new-side manifests (an upgrade-new that
+  still provides the same DT_NEEDED soname is not a real blocker, just a
+  metadata churn). The "post-state model" the code comment refers to.
+- **Severity:** bug -- silent removal of running-process-pinned content
+  on every upgrade.
+
+### pkg-install: fetch_for silently drops fetches for missing repo manifests
+
+- **File:** `pkg-install/src/engine.rs`, fn `fetch_for` (returns `Option`
+  consumed by `derive_fetches`, which silently skips `None`).
+- **Issue:** If the resolver picks a Selected that has no corresponding
+  manifest in `repo` (race with repo refresh, or a stale Plan reused
+  against a new repo index), `fetch_for` returns `None` and
+  `derive_fetches` quietly omits the entry. `Plan.fetches` is short by
+  one. `apply_with`'s own `repo_manifest` call (line 165-166) DOES error
+  with `ManifestMissing` -- so apply catches it -- but a caller
+  inspecting the Plan without applying (the documented dry-run use case)
+  sees "no bytes needed for this package" when actually "this package is
+  un-fetchable." Two different stories for the same condition.
+- **Fix:** make `derive_fetches` return `Result<Vec<FetchSpec>, Error>`
+  and surface `ManifestMissing` at plan time. Or document that
+  `Plan.fetches` is best-effort and `apply` is the authoritative
+  validation point.
+- **Severity:** bug -- silent under-reporting in the dry-run path.
+
+### ~~pkg-state: Transaction Drop deletes txn_dir on commit-error~~ (FIXED)
+
+Resolved by setting `self.finished = true` immediately after plan.toml is
+durable, so any subsequent error in `commit` leaves the txn_dir intact for
+`State::open`'s `recover_orphan_txns` to roll back from `backup/`. Pre-plan
+errors do not reach that point, so the trivial "added staged, never
+committed" path still cleans up via Drop. Regression test:
+`pkg-state/tests/edge_cases.rs::commit_error_mid_rename_preserves_backups_for_recovery`.
+
+### pkg-resolve: state-picks-first-fit, repo-picks-highest -- non-deterministic closures
+
+- **File:** `pkg-resolve/src/resolver.rs`, fns `satisfy_pkg_id` (lines
+  376-389), `satisfy_virtual` (lines 422-432, 439-454), and `pick_candidate`
+  (lines 290-305).
+- **Issue:** When satisfying a dependency from already-installed state, the
+  resolver picks the *first* matching manifest in iteration order of
+  `Vec<&Manifest>`. When satisfying from the repo, it picks the *highest*
+  matching version via `vercmp`. The state's Vec order is insert order
+  (deterministic per session), but the *semantic* policy is asymmetric --
+  state-first-fit means a multi-installable package's "satisfying" version
+  is the first inserted, not the highest, while a freshly-resolved
+  installation favors the highest. Two callers with the same goals + the
+  same final state but different state-insertion orderings produce
+  different closures.
+- **Fix:** pick the highest matching version in both code paths (state and
+  repo). For multi-installable packages, prefer the highest already-satisfying
+  installed version over a fresh repo install (to avoid churn), but still
+  iterate by version-desc within state.
+- **Severity:** bug -- breaks the workspace-wide reproducibility invariant
+  (same inputs should produce byte-identical outputs).
+
+### pkg-resolve: Hold for non-installed id is a silent no-op
+
+- **File:** `pkg-resolve/src/resolver.rs`, fn `apply_goals` /
+  `install_goal`.
+- **Issue:** `Goal::Hold(id)` for an id not present in state is accepted
+  without error. The hold takes effect only when the id is installed
+  (`install_goal` line 187: `holds.contains(&spec.id) && !installed.is_empty()`).
+  So holding a not-yet-installed package fails to prevent a subsequent
+  `Install` of any version. Two reasonable semantics: (a) reject Hold on a
+  non-installed id, or (b) interpret Hold as "this id cannot be installed."
+  Currently the resolver does neither -- silent no-op.
+- **Fix:** decide on semantics (a) or (b) and implement. (a) is the closer
+  to apt/dnf precedent; (b) is more powerful but needs a wider design call.
+- **Severity:** bug -- silent disagreement between operator intent and
+  resolver behavior.
+
+### catalog: MixedRegistryShape error variant has no call site
+
+- **Files:** `catalog/src/error.rs` (variant at line 74-75),
+  `catalog/src/raw.rs` (no raise site).
+- **Issue:** The `Error::MixedRegistryShape(RegistryName)` variant claims
+  the catalog rejects "mixed local and federated entries" in a registry. No
+  code in `convert` (or anywhere else) tests this. The schema gives each
+  `RawRecipeRegistry` / `RawImageRegistry` exactly one `shape` field, so a
+  "mixed entries" check has no obvious structural home in the current schema
+  either. The variant is dead.
+- **Fix:** either (a) confirm with the catalog design doc that the rule
+  doesn't exist any more and delete the variant + its references in tests,
+  or (b) add the check the doc claims to enforce (likely a cross-registry
+  rule, e.g. "all recipe_registries that publish to the same stage_repo
+  must share a shape" or similar).
+- **Severity:** bug -- the CLAUDE.md acceptance criterion is "every
+  documented error mode reachable from at least one test"; this variant
+  fails that. Either the documentation lies or the validation is missing.
+
+### catalog: duplicate tuf_root_path with mismatched sha silently collapses
+
+- **File:** `catalog/src/lib.rs`, fn `load` (lines 76-92).
+- **Issue:** `trust_root_shas` is built by collecting a `chain` of two
+  iterators into a `BTreeMap<String, String>`. For any duplicate path (same
+  `tuf_root_path` declared in two different stage/release repos), the
+  `BTreeMap::collect` silently keeps the *last* (path, sha) pair, dropping
+  any others. If the duplicate declarations have *different* `tuf_root_sha256`
+  values, the catalog loads cleanly; the on-disk file is checked against one
+  of the two shas, the other is silently ignored. A misaligned trust root
+  goes unnoticed.
+- **Fix:** replace the two `.collect()`s with a single loop over the union
+  of stage_repos + release_repos that (a) errors `DuplicateTrustRootPath` if
+  the same path appears with different shas, and (b) deduplicates silently
+  only when path *and* sha are identical.
+- **Severity:** bug -- validates a catalog that the schema implicitly
+  forbids; downstream consumers receive only one trust root for what may be
+  two intended different ones.
+
+### pkg-tuf: SPEC_VERSION is never validated
+
+- **Files:** `pkg-tuf/src/role.rs` (constant + parsed field),
+  `pkg-tuf/src/error.rs` (`UnsupportedSpecVersion` variant),
+  `pkg-tuf/src/chain.rs` / `pkg-tuf/src/sign.rs` (no call site).
+- **Issue:** Every role struct has a `spec_version: String` field that is
+  parsed, round-tripped, and never compared against `SPEC_VERSION = "1.0.30"`.
+  The `Error::UnsupportedSpecVersion(String)` variant exists but no code
+  path raises it. A producer can ship arbitrary spec_version (e.g. `"5.0"`,
+  `""`, `"bogus"`) and the chain verifies fine.
+- **Fix:** validate at parse time -- either in `Signed::parse` (one check
+  per envelope) or in each `Role::check_type` impl (alongside the existing
+  type discriminator check). Likely the latter, since the role type already
+  carries the SPEC_VERSION constant context.
+- **Severity:** bug -- silent acceptance of unknown spec versions is the
+  kind of forward-compat surprise that bites later when a v2.x role appears
+  in the wild and clients have no idea why their behavior diverges.
+
+### pkg-tuf: verify_target passes when target.hashes is empty
+
+- **File:** `pkg-tuf/src/target.rs`, fn `verify_target`
+- **Issue:** The function checks `blob.len() == target.length`, then iterates
+  `target.hashes`. If `hashes` is an empty `BTreeMap`, the loop body does not
+  execute and the function returns `Ok(())` -- a length-only check, no
+  content verification. A Targets producer shipping
+  `{"length": N, "hashes": {}}` validates any N-byte blob, defeating the
+  whole point of target-blob verification.
+- **Fix:** reject empty `hashes` -- either as a parse-time invariant on
+  `TargetFile` (preferred: bake the requirement into the type) or as a
+  guard inside `verify_target` returning a new
+  `Error::TargetHashesEmpty` variant. A stricter variant would require
+  sha256 specifically.
+- **Severity:** bug -- security-relevant on the final blob-verification
+  boundary.
+
+### pkg-tuf: JSON duplicate-key attack on role maps
+
+- **Files:** `pkg-tuf/src/role.rs` -- every `BTreeMap<String, _>` field on
+  Root / Targets / Snapshot / Timestamp.
+- **Issue:** `serde_json` silently accepts duplicate keys in objects and
+  resolves them by taking the last value. A malicious metadata producer can
+  ship `{"targets": {good}, "targets": {bad}}` where different parsers (or
+  different runtime states of the same parser) may resolve the duplicate
+  differently -- classical TUF "ambiguous parse" attack vector. Affects
+  `Root.keys`, `Root.roles`, `Targets.targets`, `Snapshot.meta`,
+  `Timestamp.meta`.
+- **Fix:** replace `BTreeMap` direct deserialize with a `deserialize_with`
+  helper that walks the JSON map via a custom visitor and returns
+  `Error::DuplicateKey` (new variant) on any repeat. Same helper for all five
+  fields.
+- **Severity:** bug -- security-relevant on the trust boundary the entire
+  crate exists to enforce.
+
+### pkg-tuf: canonical-JSON key order depends on a serde_json cargo feature
+
+- **File:** `pkg-tuf/src/canonical_json.rs`, fn `write_value` (Object arm)
+- **Issue:** The implementation relies on `serde_json::Map` being a `BTreeMap`
+  (sorted) by default. That is only true when the `preserve_order` cargo
+  feature on `serde_json` is *off*. Cargo feature unification is global: any
+  crate anywhere in the workspace dependency graph that turns on
+  `serde_json/preserve_order` flips `Map<String, Value>` to `IndexMap`
+  (insertion-ordered) and our canonical encoder silently emits non-canonical
+  bytes. Signatures generated on one machine no longer verify on another that
+  has a different feature graph -- and there is no obvious failure: the bytes
+  parse fine, they just don't match the spec, and verification only fails for
+  cross-machine cases.
+- **Fix:** explicitly sort keys in the Object arm. Collect into
+  `Vec<(&String, &Value)>`, `sort_by(|a, b| a.0.cmp(b.0))`, emit. Then the
+  canonical encoding is robust against any feature graph.
+- **Severity:** latent bug -- inactive today if the workspace doesn't pull
+  `serde_json/preserve_order` anywhere, active and silent the moment it
+  does. The single-shell-line check is
+  `cargo tree -e features | grep preserve_order`.
 
 ### pkg-sign: generate() leaks raw key bytes on the stack
 
