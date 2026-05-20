@@ -2,8 +2,41 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-05-10"
-notes = "MVP gates met. Spec acceptance criteria: handles RPM-shaped graphs (Requires + Provides + Conflicts + virtual packages), failure explanations are human-readable, Fedora-scale (70k packages) under budget, coverage >=90% with proptest exercising >=10000 cases on demand. Resolver-equivalence vs RPM lives in tests/rpm_equivalence.rs covering 13 canonical dnf scenarios: simple install, transitive Requires, virtual provider auto-select, highest-in-range wins, unsatisfiable constraint, explicit Conflict, single-installable upgrade replaces, remove blocked by dependent, disjoint transitive constraints, Hold = versionlock, multi_installable = installonlypkgs side-by-side, already-satisfied no-op, upgrade picks highest. Spec test requirements fully covered (unit, property, equivalence, performance). Public API: Resolver, Goal { Install, Remove, RemoveOne, Upgrade, Hold }, Closure carrying Selected { id, version }, ResolutionError variants (NoCandidate, Conflict + Conflict reasons, BadConstraint, BadVersion, MultiVersionDisallowed, NotFound, HoldViolated, DependentBlocksRemoval), PackageId, PackageSpec, Selected, RepoIndex, StateView, VersionConstraint, vercmp. Tests: 98 unit/integration across 11 files + 3 proptests at 1024 cases (always) + 3 proptests at 10000 cases (#[ignore]) + 4 perf gates (#[ignore]); cargo-llvm-cov reports 97.70% lines / 99.15% functions / 97.62% branches. Release-mode perf: 10k linear-chain 11ms, 70k linear-chain 83ms (budget 5s, two orders of magnitude of headroom), 10k independent-Install 9ms, 70k independent-Install 60ms. Hot-path nest of Session::chosen (BTreeMap<PackageId, BTreeMap<String, &Manifest>>) makes per-id lookups O(log n + k) so the BFS dep walk stays linear in edges; 10k chain dropped from 225ms to 11ms during the Fedora-scale gate work. Multi-installable parallel-install ships: Closure carries Selected entries, Install adds-alongside when the candidate is multi-installable, Upgrade picks highest higher-than-installed and adds alongside, Remove drops every instance, RemoveOne targets a single (id, version), Hold pins everything but permits multi-installable Install-alongside since existing instances are untouched. Deferred (post-MVP): api_stable flip pending real consumer feedback (pkg-install, compose-core), resolvo-backed alternative resolver if the hand-rolled BFS ever shows up as a perf or correctness limit (currently neither), targeted Hold(Selected) for pinning one specific multi-installable instance, mutation harness once cargo-mutants is run against the crate."
+last_updated = "2026-05-20"
+notes = """
+2026-05-20 (latest): satisfy_pkg_id and satisfy_virtual now pick the
+highest matching state version, matching pick_candidate's repo-side
+policy.
+
+Pre-fix, the state-side walks in satisfy_pkg_id (line ~377) and
+satisfy_virtual (line ~422) used `for ... if ... return` and
+`.find(...)` -- first-fit in iteration order. State's Vec<&Manifest>
+for multi-installable packages is insert-ordered, so two callers
+with the same goals AND the same final state could produce
+DIFFERENT closures depending purely on which manifest the caller
+loaded first. The workspace-wide reproducibility invariant
+("same inputs should produce byte-identical outputs") forbids
+that.
+
+Fix: replace both walks with
+`.filter(...).max_by(|a, b| vercmp(&a.package.version, &b.package.version))`.
+Both state and repo paths now pick the highest matching version.
+The "prefer highest already-satisfying installed over a fresh
+repo install" sub-rule is implicitly preserved: state-side
+selection still runs before falling through to pick_candidate.
+
+Regression test (tests/multi_installable.rs):
+  dep_satisfaction_from_state_picks_highest_regardless_of_insert_order
+    Builds two StateView orderings of the same set (kernel/main
+    6.1 + kernel/main 6.5 multi-installable + an app that requires
+    kernel/main *), resolves an Install goal against each, and
+    asserts the closures compare equal. Pre-fix this assertion
+    failed (low-first ordering picked 6.1, high-first picked 6.5).
+
+Test totals: 99 unit/integration (was 98, one new).
+
+2026-05-10 (previous): MVP gates met. Spec acceptance criteria: handles RPM-shaped graphs (Requires + Provides + Conflicts + virtual packages), failure explanations are human-readable, Fedora-scale (70k packages) under budget, coverage >=90% with proptest exercising >=10000 cases on demand. Resolver-equivalence vs RPM lives in tests/rpm_equivalence.rs covering 13 canonical dnf scenarios: simple install, transitive Requires, virtual provider auto-select, highest-in-range wins, unsatisfiable constraint, explicit Conflict, single-installable upgrade replaces, remove blocked by dependent, disjoint transitive constraints, Hold = versionlock, multi_installable = installonlypkgs side-by-side, already-satisfied no-op, upgrade picks highest. Spec test requirements fully covered (unit, property, equivalence, performance). Public API: Resolver, Goal { Install, Remove, RemoveOne, Upgrade, Hold }, Closure carrying Selected { id, version }, ResolutionError variants (NoCandidate, Conflict + Conflict reasons, BadConstraint, BadVersion, MultiVersionDisallowed, NotFound, HoldViolated, DependentBlocksRemoval), PackageId, PackageSpec, Selected, RepoIndex, StateView, VersionConstraint, vercmp. Tests: 98 unit/integration across 11 files + 3 proptests at 1024 cases (always) + 3 proptests at 10000 cases (#[ignore]) + 4 perf gates (#[ignore]); cargo-llvm-cov reports 97.70% lines / 99.15% functions / 97.62% branches. Release-mode perf: 10k linear-chain 11ms, 70k linear-chain 83ms (budget 5s, two orders of magnitude of headroom), 10k independent-Install 9ms, 70k independent-Install 60ms. Hot-path nest of Session::chosen (BTreeMap<PackageId, BTreeMap<String, &Manifest>>) makes per-id lookups O(log n + k) so the BFS dep walk stays linear in edges; 10k chain dropped from 225ms to 11ms during the Fedora-scale gate work. Multi-installable parallel-install ships: Closure carries Selected entries, Install adds-alongside when the candidate is multi-installable, Upgrade picks highest higher-than-installed and adds alongside, Remove drops every instance, RemoveOne targets a single (id, version), Hold pins everything but permits multi-installable Install-alongside since existing instances are untouched. Deferred (post-MVP): api_stable flip pending real consumer feedback (pkg-install, compose-core), resolvo-backed alternative resolver if the hand-rolled BFS ever shows up as a perf or correctness limit (currently neither), targeted Hold(Selected) for pinning one specific multi-installable instance, mutation harness once cargo-mutants is run against the crate.
+"""
 
 [blockers]
 internal = []

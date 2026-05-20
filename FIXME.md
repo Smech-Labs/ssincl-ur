@@ -188,9 +188,14 @@ the full entry below.
     tests:
     `pkg-payload/tests/round_trip.rs::stale_tmp_blocks_regular_extract_with_typed_error`,
     `stale_tmp_blocks_symlink_extract_with_typed_error`.
-19. **pkg-resolve: state-first-fit vs repo-highest asymmetry.** Same goals
-    + same final state produce different closures depending on state-insert
-    order; breaks reproducibility-as-CI-gate.
+19. ~~**pkg-resolve: state-first-fit vs repo-highest asymmetry.**~~ Fixed:
+    `satisfy_pkg_id` and `satisfy_virtual` now pick the highest
+    matching state version via `vercmp`, mirroring the policy
+    `pick_candidate` uses on repo-side candidates. Two runs with
+    the same goals + the same final state but different
+    state-insert orderings now produce byte-identical closures.
+    Regression test:
+    `pkg-resolve/tests/multi_installable.rs::dep_satisfaction_from_state_picks_highest_regardless_of_insert_order`.
 20. **autobuilder-license: per_file HashMap contradicts determinism
     invariant.** Same source tree -> different downstream artifact bytes.
 
@@ -680,27 +685,21 @@ errors do not reach that point, so the trivial "added staged, never
 committed" path still cleans up via Drop. Regression test:
 `pkg-state/tests/edge_cases.rs::commit_error_mid_rename_preserves_backups_for_recovery`.
 
-### pkg-resolve: state-picks-first-fit, repo-picks-highest -- non-deterministic closures
+### ~~pkg-resolve: state-picks-first-fit, repo-picks-highest -- non-deterministic closures~~ (FIXED)
 
-- **File:** `pkg-resolve/src/resolver.rs`, fns `satisfy_pkg_id` (lines
-  376-389), `satisfy_virtual` (lines 422-432, 439-454), and `pick_candidate`
-  (lines 290-305).
-- **Issue:** When satisfying a dependency from already-installed state, the
-  resolver picks the *first* matching manifest in iteration order of
-  `Vec<&Manifest>`. When satisfying from the repo, it picks the *highest*
-  matching version via `vercmp`. The state's Vec order is insert order
-  (deterministic per session), but the *semantic* policy is asymmetric --
-  state-first-fit means a multi-installable package's "satisfying" version
-  is the first inserted, not the highest, while a freshly-resolved
-  installation favors the highest. Two callers with the same goals + the
-  same final state but different state-insertion orderings produce
-  different closures.
-- **Fix:** pick the highest matching version in both code paths (state and
-  repo). For multi-installable packages, prefer the highest already-satisfying
-  installed version over a fresh repo install (to avoid churn), but still
-  iterate by version-desc within state.
-- **Severity:** bug -- breaks the workspace-wide reproducibility invariant
-  (same inputs should produce byte-identical outputs).
+Resolved by replacing the `for ... if ... return` first-fit
+walks in `satisfy_pkg_id` and `satisfy_virtual` with
+`.filter(...).max_by(|a, b| vercmp(...))`. Both state and repo
+sides now pick the highest matching version, mirroring what
+`pick_candidate` did on the repo side. Two callers with the same
+goals and same final state but different state-insert orderings
+now produce byte-identical closures. The "prefer highest
+already-satisfying installed over a fresh repo install" sub-rule
+is implicitly preserved: the state-side selection still runs
+before falling through to `pick_candidate`. Regression test:
+`pkg-resolve/tests/multi_installable.rs::dep_satisfaction_from_state_picks_highest_regardless_of_insert_order`
+builds two StateView orderings of the same set + a dependent
+package and asserts the produced closures compare equal.
 
 ### pkg-resolve: Hold for non-installed id is a silent no-op
 

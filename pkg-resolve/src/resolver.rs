@@ -374,18 +374,28 @@ impl<'a> Session<'a> {
         }
         if !self.id_fully_removed(&id) {
             let installed = self.installed_versions(&id);
-            for m in &installed {
-                if self.is_removed(m) {
-                    continue;
+            // Pick the highest matching version, not the first in
+            // iteration order. State's Vec<&Manifest> is insert-
+            // ordered, so first-fit made the resolver's closure
+            // depend on the caller's manifest-load sequence -- two
+            // runs with the same goals and same final state could
+            // produce different closures depending only on which
+            // manifest was opened first. The workspace-wide
+            // reproducibility invariant forbids that. Highest
+            // matching mirrors what pick_candidate does on repo
+            // candidates, so the two sides agree on policy.
+            let best_installed = installed
+                .iter()
+                .copied()
+                .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
+                .max_by(|a, b| vercmp(&a.package.version, &b.package.version));
+            if let Some(m) = best_installed {
+                let sel = Selected::from_manifest(m);
+                if !self.chosen_contains(&sel) {
+                    self.chosen_insert(sel, m);
+                    self.enqueue_requires(m)?;
                 }
-                if constraint.matches(&m.package.version) {
-                    let sel = Selected::from_manifest(m);
-                    if !self.chosen_contains(&sel) {
-                        self.chosen_insert(sel, *m);
-                        self.enqueue_requires(m)?;
-                    }
-                    return Ok(());
-                }
+                return Ok(());
             }
             if let Some(any) = installed.first().copied() {
                 if !any.multi_installable.enabled && self.holds.contains(&id) {
@@ -419,17 +429,25 @@ impl<'a> Session<'a> {
         if already_provided {
             return Ok(());
         }
+        // Pick the highest version that provides, not the first in
+        // iteration order. Same determinism rationale as
+        // satisfy_pkg_id: state's iteration order is insert order,
+        // which is caller-visible and reproducibility-unsafe. Matching
+        // pick_candidate's "highest wins" policy on the repo side
+        // keeps the two satisfy paths consistent in their choice
+        // semantics.
         let candidate_from_state: Option<&'a Manifest> = self
             .initial_installed
             .values()
             .flat_map(|ms| ms.iter().copied())
-            .find(|m| {
+            .filter(|m| {
                 if self.is_removed(m) {
                     return false;
                 }
                 let sel = Selected::from_manifest(m);
                 !self.chosen_contains(&sel) && provides(m, &w.key, constraint)
-            });
+            })
+            .max_by(|a, b| vercmp(&a.package.version, &b.package.version));
         if let Some(m) = candidate_from_state {
             let sel = Selected::from_manifest(m);
             self.chosen_insert(sel, m);

@@ -258,3 +258,58 @@ fn state_view_single_installable_insert_replaces() {
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].package.version, "2.0");
 }
+
+#[test]
+fn dep_satisfaction_from_state_picks_highest_regardless_of_insert_order() {
+    // Regression: pre-fix, satisfy_pkg_id walked installed versions
+    // in insert order and picked the FIRST matching one. State's
+    // Vec<&Manifest> is insert-ordered, so two runs with the same
+    // goals AND the same final state could produce DIFFERENT
+    // closures depending purely on the order the caller loaded
+    // manifests. The workspace-wide reproducibility invariant
+    // forbids that. Post-fix the resolver picks the highest
+    // matching version via vercmp, mirroring what pick_candidate
+    // does on the repo side.
+    //
+    // Two state-view orderings of the same set: kernel/main 6.1 +
+    // kernel/main 6.5 (both multi-installable) + an app that
+    // requires kernel/main *. The closure must be byte-identical.
+    let app = manifest(
+        "app",
+        "main",
+        "1.0",
+        &[("kernel/main", "*")],
+        &[],
+        &[],
+        false,
+    );
+
+    let low_first = StateView::from_manifests([
+        multi("kernel", "main", "6.1"),
+        multi("kernel", "main", "6.5"),
+        app.clone(),
+    ]);
+    let high_first = StateView::from_manifests([
+        multi("kernel", "main", "6.5"),
+        multi("kernel", "main", "6.1"),
+        app.clone(),
+    ]);
+
+    let repo = RepoIndex::new();
+    let goal = Goal::Install(PackageSpec {
+        id: PackageId::new("app", "main"),
+        constraint: VersionConstraint::any(),
+    });
+
+    let c_low = Resolver::from_both(&repo, &low_first)
+        .resolve(&[goal.clone()])
+        .unwrap();
+    let c_high = Resolver::from_both(&repo, &high_first)
+        .resolve(&[goal])
+        .unwrap();
+
+    assert_eq!(
+        c_low, c_high,
+        "closure must be invariant under state-insert ordering of multi-installable peers"
+    );
+}
