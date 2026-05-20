@@ -360,7 +360,7 @@ ul.activity-list {
 }
 ul.activity-list li.activity-item {
   display: grid;
-  grid-template-columns: 6.5em 1.5em 5em 11em 1fr;
+  grid-template-columns: 6.5em 1.5em 5em 11em 1fr 16em;
   gap: 0 0.6em;
   padding: 0.35em 0.7em;
   border-bottom: 1px solid #f0f0f0;
@@ -370,6 +370,13 @@ ul.activity-list li.activity-item {
   white-space: nowrap;
   overflow: hidden;
 }
+.activity-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+.activity-id-empty { color: var(--fg-mute); }
 /* Outcome glyph: geometric shape + color. Color does the
    semantic work; shape is a fallback signal. */
 .activity-outcome {

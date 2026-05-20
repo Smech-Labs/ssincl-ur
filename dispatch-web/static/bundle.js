@@ -484,19 +484,6 @@
     };
   }
 
-  // Designer attempts are scratch dispatches by construction --
-  // designer iterates on candidate recipes before any promotion.
-  // Use the scratch variant so the ULID reads amber in the feed,
-  // matching the build-detail header and the attempts table.
-  function scratchBuildEntity(buildId) {
-    if (!buildId) return null;
-    return {
-      kind: "build-scratch",
-      label: buildId,
-      href: `#/builds/${encodeURIComponent(buildId)}`,
-    };
-  }
-
   function jobEntity(jobId) {
     if (!jobId) return null;
     return {
@@ -555,6 +542,16 @@
         kind: "build",
         entity,
         href: `#/jobs/${encodeURIComponent(j.id)}`,
+        // ID column points at the owning build -- that's the
+        // navigational anchor for "what's this work part of".
+        // The entity slot already gives the per-job nav (package
+        // detail or job page). Jobs in the feed don't carry
+        // registry, so the build ID stays in the default id-build
+        // colour; the build-detail page recolours on arrival if
+        // the run is scratch.
+        id: j.run_id
+          ? { text: j.run_id, href: `#/builds/${encodeURIComponent(j.run_id)}`, cls: "id-build" }
+          : null,
         tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
       });
     }
@@ -582,6 +579,9 @@
         kind: r.action || "?",
         entity,
         href: "#/audit",
+        // Audit rows are typically operator actions, not
+        // long-lived objects with a stable ID. Leave id empty.
+        id: null,
         tooltip: r.target || "",
       });
     }
@@ -612,10 +612,16 @@
       const outcome = a.verdict
         ? outcomeFromState(a.verdict)
         : a.started_at ? "run" : "wait";
-      const entity = scratchBuildEntity(a.run_id) || {
-        kind: "target",
-        label: shortHash(a.target_id),
-      };
+      // Prefer the joined target NVR / name for the entity slot
+      // so the row reads "tar-1.35-1" rather than the opaque
+      // target_id. The run_id (when present) is the scratch
+      // build ULID and goes in the dedicated ID column.
+      const targetLabel = a.target_name
+        ? (a.target_version != null && a.target_release != null
+            ? `${a.target_name}-${a.target_version}-${a.target_release}`
+            : a.target_name)
+        : shortHash(a.target_id);
+      const entity = { kind: "target", label: targetLabel };
       out.push({
         ts,
         source: "designer",
@@ -623,6 +629,12 @@
         kind: "attempt",
         entity,
         href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer",
+        // Scratch build ULID -- the navigational anchor for the
+        // attempt. Amber so it visually matches the build-detail
+        // page and the attempts table.
+        id: a.run_id
+          ? { text: a.run_id, href: `#/builds/${encodeURIComponent(a.run_id)}`, cls: "id-build-scratch" }
+          : null,
         tooltip: `target ${a.target_id || "?"} verdict=${a.verdict || "(none)"} budget=${a.budget_class || "?"}`,
       });
     }
@@ -644,6 +656,10 @@
         kind: `seed.${s.source_kind || "?"}`,
         entity: recipeOrPackageEntity(s.name, ctx),
         href: "#/designer",
+        // Suggestions are pre-target -- no target_id, no run_id.
+        // The suggestion's own row id has no detail page. Leave
+        // the ID column empty.
+        id: null,
         tooltip: `${s.detail || ""} (confidence: ${s.confidence || "?"})`,
       });
     }
@@ -663,6 +679,7 @@
         kind: `seed.${s.state || "?"}`,
         entity: recipeOrPackageEntity(s.name, ctx),
         href: "#/designer",
+        id: null,
         tooltip: s.decision_note
           ? `${s.state} by ${s.decided_by || "?"}: ${s.decision_note}`
           : `${s.state} by ${s.decided_by || "?"}`,
@@ -670,6 +687,17 @@
     }
     // Proposals: same shape -- file at created_at, decide at
     // decided_at. Pending rows only produce the filed event.
+    // Helper: prefer joined target NVR / name for the entity
+    // slot. Same fallback chain as the designer attempts table
+    // and the activity-attempts case above.
+    const proposalLabel = (p) => p.target_name
+      ? (p.target_version != null && p.target_release != null
+          ? `${p.target_name}-${p.target_version}-${p.target_release}`
+          : p.target_name)
+      : shortHash(p.target_id);
+    const targetIdInfo = (target_id) => target_id
+      ? { text: target_id, cls: "id-target" }
+      : null;
     for (const p of [...(d.pending_proposals || []),
                      ...(d.recent_proposal_decisions || [])]) {
       if (!p.created_at) continue;
@@ -678,8 +706,12 @@
         source: "designer",
         outcome: "wait",
         kind: "proposal",
-        entity: { kind: "target", label: shortHash(p.target_id) },
+        entity: { kind: "target", label: proposalLabel(p) },
         href: "#/designer",
+        // Target ULID has no detail page yet (no #/targets/...)
+        // so the ID is informational; coloured purple to match
+        // the entity's id-target colouring on the designer view.
+        id: targetIdInfo(p.target_id),
         tooltip: p.rationale || "",
       });
     }
@@ -695,8 +727,9 @@
         source: "designer",
         outcome,
         kind: `proposal.${p.state || "?"}`,
-        entity: { kind: "target", label: shortHash(p.target_id) },
+        entity: { kind: "target", label: proposalLabel(p) },
         href: "#/designer",
+        id: targetIdInfo(p.target_id),
         tooltip: p.decision_note
           ? `${p.state} by ${p.decided_by || "?"}: ${p.decision_note}`
           : `${p.state} by ${p.decided_by || "?"}`,
@@ -704,6 +737,11 @@
     }
     for (const b of d.open_blocks || []) {
       if (!b.created_at) continue;
+      const label = b.target_name
+        ? (b.target_version != null && b.target_release != null
+            ? `${b.target_name}-${b.target_version}-${b.target_release}`
+            : b.target_name)
+        : shortHash(b.target_id || b.closure_id);
       out.push({
         ts: b.created_at,
         source: "designer",
@@ -711,8 +749,9 @@
         // Block-kind (missing_dep, test_failure, etc.) is real type
         // info, kept as a sub-tag for filtering.
         kind: `block.${b.kind || "?"}`,
-        entity: { kind: "target", label: shortHash(b.target_id || b.closure_id) },
+        entity: { kind: "target", label },
         href: "#/designer",
+        id: targetIdInfo(b.target_id || b.closure_id),
         tooltip: b.summary || "",
       });
     }
@@ -725,6 +764,7 @@
         kind: "rule",
         entity: { kind: "rule", label: r.slug },
         href: "#/designer",
+        id: r.id ? { text: r.id, cls: "id-target" } : null,
         tooltip: r.description || "",
       });
     }
@@ -772,9 +812,27 @@
           h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
           renderEntity(e.entity, e.href),
+          renderActivityId(e.id),
         );
       }),
     );
+  }
+
+  // Every row gets an id slot, even if empty -- keeps the grid
+  // column at a stable x position. When the row has an ID, link
+  // it to the relevant detail page and use the same id-* colour
+  // class as the rest of the SPA so the activity feed agrees
+  // with the builds list / build detail / designer view at a
+  // glance.
+  function renderActivityId(idInfo) {
+    if (!idInfo || !idInfo.text) {
+      return h("span", { class: "activity-id activity-id-empty" }, "");
+    }
+    const cls = `activity-id ${idInfo.cls || ""}`.trim();
+    if (idInfo.href) {
+      return h("a", { class: cls, href: idInfo.href, title: idInfo.text }, idInfo.text);
+    }
+    return h("span", { class: cls, title: idInfo.text }, idInfo.text);
   }
 
   function renderEntity(entity, fallbackHref) {
