@@ -69,18 +69,40 @@ fn unsupported_hash_algorithm_is_surfaced() {
 }
 
 #[test]
-fn empty_hashes_map_passes_when_length_matches() {
-    // The hashes map is BTreeMap; an empty map is a degenerate case but the
-    // semantic is "no per-algorithm checks, just length." We accept it for
-    // forward compatibility with future TargetFile shapes (e.g. a target
-    // that's trustable purely by signed length and out-of-band attestation).
-    // If callers want to require at least one hash, that's policy on top.
+fn empty_hashes_map_is_rejected() {
+    // verify_target is the final boundary between signed TUF metadata
+    // and actual payload bytes. A length-only check defeats blob
+    // substitution roughly as well as no check at all: any N-byte
+    // attacker-controlled blob passes. The previous behavior accepted
+    // empty hashes "for forward compatibility with future TargetFile
+    // shapes" -- that path is now closed at the verify_target boundary;
+    // a length-only primitive would need a separate API.
     let blob = b"abcd";
     let t = TargetFile {
         length: blob.len() as u64,
         hashes: BTreeMap::new(),
     };
-    verify_target(&t, blob).unwrap();
+    match verify_target(&t, blob) {
+        Err(Error::TargetHashesEmpty) => {}
+        other => panic!("expected TargetHashesEmpty, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_hashes_rejected_before_length_check() {
+    // Empty hashes is reported even when length disagrees: the missing
+    // hashes are the more fundamental defect, and surfacing them up
+    // front prevents callers from chasing a "wrong size" red herring
+    // before noticing they shipped metadata that cannot verify content.
+    let blob = b"abcd";
+    let t = TargetFile {
+        length: 999,
+        hashes: BTreeMap::new(),
+    };
+    match verify_target(&t, blob) {
+        Err(Error::TargetHashesEmpty) => {}
+        other => panic!("expected TargetHashesEmpty, got {other:?}"),
+    }
 }
 
 #[test]

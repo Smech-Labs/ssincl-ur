@@ -4,11 +4,28 @@ spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): fix JSON duplicate-key ambiguous-parse attack.
+2026-05-20 (latest): reject empty target.hashes in verify_target.
+
+verify_target previously returned Ok if target.hashes was an empty
+BTreeMap (the for-loop body never executed) -- a length-only check
+that does not defeat blob substitution. A Targets producer shipping
+{\"length\": N, \"hashes\": {}} would validate any N-byte
+attacker-controlled blob, gutting the final metadata-to-bytes
+boundary. New Error::TargetHashesEmpty variant is returned up
+front, before the length check, so callers can't accidentally
+silence it. The previous-test rationale (\"forward compatibility
+with future length-only TargetFile shapes\") is moved out of this
+API entirely: a length-only primitive must live behind a separate
+function with a different name. Inverted the prior
+empty_hashes_map_passes_when_length_matches test into
+empty_hashes_map_is_rejected and added
+empty_hashes_rejected_before_length_check.
+
+2026-05-20: fix JSON duplicate-key ambiguous-parse attack.
 
 serde_json by default accepts duplicate keys in a JSON object and
 keeps the last value. For every role-body BTreeMap field this was
-the classical TUF "ambiguous parse" vector: a producer can ship
+the classical TUF \"ambiguous parse\" vector: a producer can ship
 {\"targets\": {good}, \"targets\": {bad}} where one parser sees
 good and another sees bad, opening a substitution path inside the
 signed canonical bytes. New src/de.rs provides unique_btreemap and
@@ -17,7 +34,7 @@ applied via #[serde(deserialize_with = ...)] to Root.keys,
 Root.roles, Targets.targets, TargetFile.hashes, MetaFile.hashes
 (Option variant), Snapshot.meta, Timestamp.meta. Rejection
 surfaces through the existing Error::Json channel with a
-"duplicate key: <name>" message. New tests/duplicate_keys.rs
+\"duplicate key: <name>\" message. New tests/duplicate_keys.rs
 covers seven attack vectors plus a negative test for the canonical
 no-duplicate shape.
 

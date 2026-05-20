@@ -17,6 +17,14 @@ use crate::hashes;
 use crate::role::TargetFile;
 
 pub fn verify_target(target: &TargetFile, blob: &[u8]) -> Result<(), Error> {
+    // Refuse to verify a target with no declared hashes: length alone is
+    // not enough to defeat blob substitution, and verify_target is the
+    // final boundary between TUF metadata and the actual payload bytes.
+    // A producer who has a legitimate length-only use case must add it
+    // as a separate primitive; this function's contract is hash-checked.
+    if target.hashes.is_empty() {
+        return Err(Error::TargetHashesEmpty);
+    }
     if blob.len() as u64 != target.length {
         return Err(Error::TargetLengthMismatch {
             expected: target.length,

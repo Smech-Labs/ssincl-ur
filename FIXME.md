@@ -23,9 +23,12 @@ the full entry below.
    Root.roles, Targets.targets, TargetFile.hashes, MetaFile.hashes,
    Snapshot.meta, Timestamp.meta). Regression tests:
    `pkg-tuf/tests/duplicate_keys.rs` (7 attack vectors + 1 negative).
-3. **pkg-tuf: verify_target passes when target.hashes is empty.** The final
-   blob-verification boundary accepts any N-byte payload against a length-only
-   declaration. Defeats the entire TUF chain.
+3. ~~**pkg-tuf: verify_target passes when target.hashes is empty.**~~ Fixed:
+   `verify_target` now returns `Error::TargetHashesEmpty` up front when
+   the hashes map is empty. The previous test that pinned the
+   accept-empty behavior was inverted into a regression test.
+   Tests: `pkg-tuf/tests/target.rs::empty_hashes_map_is_rejected` and
+   `empty_hashes_rejected_before_length_check`.
 4. **pkg-sign: PrivateKey::to_bytes strips Zeroize protection.** Every
    downstream key persistence path gets raw bytes with no zero-on-drop. The
    call-site list is the entire signing farm + bootstrap keystore.
@@ -641,22 +644,18 @@ committed" path still cleans up via Drop. Regression test:
   kind of forward-compat surprise that bites later when a v2.x role appears
   in the wild and clients have no idea why their behavior diverges.
 
-### pkg-tuf: verify_target passes when target.hashes is empty
+### ~~pkg-tuf: verify_target passes when target.hashes is empty~~ (FIXED)
 
-- **File:** `pkg-tuf/src/target.rs`, fn `verify_target`
-- **Issue:** The function checks `blob.len() == target.length`, then iterates
-  `target.hashes`. If `hashes` is an empty `BTreeMap`, the loop body does not
-  execute and the function returns `Ok(())` -- a length-only check, no
-  content verification. A Targets producer shipping
-  `{"length": N, "hashes": {}}` validates any N-byte blob, defeating the
-  whole point of target-blob verification.
-- **Fix:** reject empty `hashes` -- either as a parse-time invariant on
-  `TargetFile` (preferred: bake the requirement into the type) or as a
-  guard inside `verify_target` returning a new
-  `Error::TargetHashesEmpty` variant. A stricter variant would require
-  sha256 specifically.
-- **Severity:** bug -- security-relevant on the final blob-verification
-  boundary.
+Resolved by adding `Error::TargetHashesEmpty` and rejecting empty
+`hashes` up front inside `verify_target`, before the length check.
+Length alone is not enough to defeat blob substitution at the final
+metadata-to-bytes boundary; the previous-test rationale ("forward
+compatibility with future length-only TargetFile shapes") is moved
+out of this API entirely: a length-only primitive must be a separate
+function with a separate name. Inverted the previous
+`empty_hashes_map_passes_when_length_matches` test into
+`empty_hashes_map_is_rejected`, plus a second case for
+`empty_hashes_rejected_before_length_check`.
 
 ### ~~pkg-tuf: JSON duplicate-key attack on role maps~~ (FIXED)
 

@@ -117,4 +117,7 @@ pub enum Error {
 
     #[error("target {algorithm} hash mismatch")]
     TargetHashMismatch { algorithm: String },
+
+    #[error("target.hashes is empty: cannot verify blob bytes by length alone")]
+    TargetHashesEmpty,
 }
