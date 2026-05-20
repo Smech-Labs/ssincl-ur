@@ -564,8 +564,18 @@ fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
 fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     // Pre-install foo 1.0.0 with /usr/lib/libfoo.so.1; write a fake
     // /proc/123/maps that shows pid 123 mapping that library.
-    // Upgrade to 2.0.0 and verify TxResult.needs_restart names pid
-    // 123 with the stale mapping.
+    // Upgrade to 2.0.0 with apply_with(force=true) and verify
+    // TxResult.needs_restart names pid 123 with the stale mapping.
+    //
+    // History: pre-fix, scan_remove_blockers skipped the upgrade-old
+    // side entirely, so the pinned-process case never surfaced as a
+    // GC blocker -- apply() succeeded silently and needs_restart did
+    // the only reporting. After the upgrade-old GC fix
+    // (FIXME P1 #7), the pinned process IS a blocker by default and
+    // strict apply() returns Err(Blocked); operators who know the
+    // staleness is acceptable pass --force, blockers move into
+    // overridden_blockers, and needs_restart still populates from
+    // the pre-commit /proc scan.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
     let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
     let lib_path = "/usr/lib/libfoo.so.1";
@@ -612,7 +622,21 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     let plan = engine
         .plan(&[Goal::Upgrade(PackageId::new("foo", "main"))])
         .unwrap();
-    let result = engine.apply(plan).unwrap();
+    let result = engine
+        .apply_with(
+            plan,
+            ApplyOptions {
+                force: true,
+                skip_triggers: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result.overridden_blockers.len(),
+        1,
+        "force must record the bypassed blocker on TxResult, got: {:?}",
+        result.overridden_blockers
+    );
 
     assert_eq!(
         result.needs_restart.len(),
@@ -624,6 +648,83 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     assert_eq!(nr.pid, 123);
     assert_eq!(nr.command, "longrunner");
     assert_eq!(nr.stale_mappings, vec![std::path::PathBuf::from(lib_path)]);
+}
+
+#[test]
+fn upgrade_blocks_strict_when_old_lib_held_by_running_process() {
+    // Regression: pre-fix, scan_remove_blockers fed only closure.remove
+    // to pkg-gc, so the upgrade-old side was never scanned. A running
+    // process pinned to the old library went undetected, apply()
+    // succeeded silently, and the --force machinery was unreachable
+    // for the entire upgrade flow. Post-fix, the upgrade-old PackageId
+    // joins the candidate set and the pinned process surfaces as a
+    // RunningProcessHolds blocker. Strict apply() bounces with
+    // Error::Blocked; force is the only way through.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
+    let lib_path = "/usr/lib/libpinned.so.1";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        v1_bytes,
+        manifest_with_one_file("pinned", "1.0.0", lib_path, v1_bytes),
+    );
+    let pid_dir = proc_dir.path().join("999");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), "holdme\n").unwrap();
+    std::fs::write(
+        pid_dir.join("maps"),
+        format!(
+            "7f0000000000-7f0000001000 r-xp 00000000 fd:00 1000 {}\n",
+            lib_path
+        ),
+    )
+    .unwrap();
+
+    let v2_bytes = b"\x7fELF\x02\x01\x01\x00mock-v2";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("pinned", "2.0.0", lib_path, v2_bytes),
+        lib_path,
+        v2_bytes,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let repo = RepoIndex::from_manifests([v2_manifest]);
+
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Upgrade(PackageId::new("pinned", "main"))])
+        .unwrap();
+    // Blocker must show up in the dry-run-able Plan, not just at apply.
+    assert_eq!(
+        plan.gc_checks.len(),
+        1,
+        "upgrade-old GC scan must surface the pinned process: {:?}",
+        plan.gc_checks
+    );
+    let err = engine.apply(plan).unwrap_err();
+    match err {
+        Error::Blocked(blockers) => {
+            assert_eq!(blockers.len(), 1);
+            assert!(matches!(
+                blockers[0].reason,
+                BlockerReason::RunningProcessHolds { pid: 999, .. }
+            ));
+        }
+        other => panic!("expected Error::Blocked, got {other:?}"),
+    }
+    // Pre-upgrade state is preserved: v1 still installed.
+    let state = pkg_state::open(state_root.path()).unwrap();
+    let m = state.get(&pkg_state::PackageId::new("pinned", "main")).unwrap();
+    assert_eq!(m.package.version, "1.0.0");
 }
 
 #[test]

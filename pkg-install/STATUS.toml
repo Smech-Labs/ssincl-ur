@@ -4,7 +4,52 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): stage payload extracts before promoting to
+2026-05-20 (latest): GC pre-flight now scans upgrade-old side.
+
+scan_remove_blockers previously fed only closure.remove to
+pkg-gc. The upgrade-old side -- the manifest that is about to be
+replaced by its new-version sibling -- was excluded from the
+candidate set entirely, so a running process pinned to the old
+library, or a loaded kernel module about to be replaced on disk,
+went undetected. apply() succeeded silently and the
+--force/overridden_blockers machinery (the entire reason GC is
+plumbed into the install path) was unreachable for the entire
+upgrade flow.
+
+Fix: include closure.upgrade.iter().map(|(old, _)| old) in the
+candidate set passed to Scanner::check_removable_set. For
+upgrade-old candidates only, filter out InstalledBinaryNeeds
+blockers: in-place upgrades almost always preserve the soname
+surface, so a DT_NEEDED reference to the old library is still
+satisfied by the new-side after the upgrade -- treating it as a
+blocker would generate a force-warning on every routine upgrade.
+RunningProcessHolds and KernelModuleHolds stay as hard blockers:
+those reflect a real post-upgrade state the new-side cannot
+paper over (the process is still running the old mapped inode;
+the kernel module is still loaded against the old image). The
+full "scan new-side ELF at plan time to detect actual soname
+breaks" refinement is left for the post-state model.
+
+Regression test:
+  install_apply::upgrade_blocks_strict_when_old_lib_held_by_running_process
+    Pre-installs foo 1.0 with a library, writes a /proc/<pid>/maps
+    entry pinning that library, plans an upgrade to 2.0, asserts
+    plan.gc_checks contains the RunningProcessHolds blocker, and
+    asserts strict apply() returns Error::Blocked while leaving
+    the pre-upgrade state in place.
+
+The existing upgrade_surfaces_needs_restart_for_pinned_processes
+test was migrated to apply_with(force: true): pre-fix the test
+was inadvertently pinning the buggy silent-upgrade behavior;
+post-fix the strict apply() correctly bounces and the operator
+who knows the staleness is acceptable uses --force, which
+records the blocker on overridden_blockers and still populates
+needs_restart from the pre-commit /proc scan.
+
+Test totals: 18 install_apply tests pass (was 17, one new); 41
+across all 7 suites.
+
+2026-05-20: stage payload extracts before promoting to
 rootfs.
 
 Pre-fix, apply_with called payload.extract_to(&self.rootfs) for

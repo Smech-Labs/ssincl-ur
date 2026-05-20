@@ -51,9 +51,18 @@ the full entry below.
 6. **pkg-tar: read_bundle has no size/count/zstd-ratio limits.** Remote DoS
    on any bundle receiver -- and bundles are explicitly the cross-network
    artifact.
-7. **pkg-install: upgrade-old side gets no GC checks.** Every upgrade
-   silently strands running processes that have the old library mapped.
-   The `--force` mechanism is unreachable for this case.
+7. ~~**pkg-install: upgrade-old side gets no GC checks.**~~ Fixed:
+   `scan_remove_blockers` now includes `closure.upgrade.iter().map(|(old, _)| old)`
+   in the candidate set. For upgrade-old candidates, `InstalledBinaryNeeds`
+   blockers are dropped (the new-side manifest almost always provides the
+   same soname so the binary's DT_NEEDED stays satisfied -- the
+   "post-state model" simplification). `RunningProcessHolds` and
+   `KernelModuleHolds` still surface and the operator must `--force`.
+   Regression test:
+   `pkg-install/tests/install_apply.rs::upgrade_blocks_strict_when_old_lib_held_by_running_process`.
+   The pre-existing `upgrade_surfaces_needs_restart_for_pinned_processes`
+   was updated to `apply_with(force: true)` -- pre-fix it inadvertently
+   pinned the buggy "silent upgrade" behavior.
 8. ~~**pkg-gc: /proc/<pid>/maps "(deleted)" suffix invisible.**~~ Fixed:
    `parse_line` now strips a trailing `" (deleted)"` from each
    mapped-path before returning it, so both `process_blocker` and
@@ -504,23 +513,24 @@ sets up a two-manifest closure where the second payload has a
 tampered outer hash, applies, and asserts both manifests' files are
 absent from rootfs after the failure.
 
-### pkg-install: upgrade-old side gets no GC checks
+### ~~pkg-install: upgrade-old side gets no GC checks~~ (FIXED)
 
-- **File:** `pkg-install/src/engine.rs`, fns `scan_remove_blockers` and
-  `apply_with` (lines 113-117 comment).
-- **Issue:** Pre-flight GC scanning is run only against `closure.remove`,
-  not against `closure.upgrade`'s old side. So upgrading a library while
-  a process has it mapped, or upgrading a kernel module that is currently
-  loaded, produces zero blockers and silently proceeds. The
-  `--force`/`overridden_blockers` machinery (the entire reason GC exists in
-  the install path) is bypassed for upgrades.
-- **Fix:** include `closure.upgrade.iter().map(|(old, _)| old)` in the
-  candidate set passed to `pkg_gc::Scanner::check_removable_set`. Then
-  refine the result against the new-side manifests (an upgrade-new that
-  still provides the same DT_NEEDED soname is not a real blocker, just a
-  metadata churn). The "post-state model" the code comment refers to.
-- **Severity:** bug -- silent removal of running-process-pinned content
-  on every upgrade.
+Resolved by including `closure.upgrade.iter().map(|(old, _)| old)`
+in the candidate set passed to `pkg_gc::Scanner::check_removable_set`.
+For upgrade-old candidates only, `InstalledBinaryNeeds` blockers are
+filtered out: in-place upgrades preserve the soname surface, so a
+binary that DT_NEEDED the old library will still find a satisfying
+soname on the new-side. `RunningProcessHolds` and `KernelModuleHolds`
+remain hard blockers -- a process pinning the old inode keeps
+running the old code, a loaded kernel module is still operating
+against the old image; the operator must `--force` to acknowledge.
+The full "scan new-side manifests at plan time to detect real
+soname breaks" refinement is left for the post-state model.
+Regression test:
+`pkg-install/tests/install_apply.rs::upgrade_blocks_strict_when_old_lib_held_by_running_process`.
+The existing `upgrade_surfaces_needs_restart_for_pinned_processes`
+was migrated to `apply_with(force: true)` -- pre-fix it
+inadvertently pinned the buggy "silent upgrade" behavior.
 
 ### pkg-install: fetch_for silently drops fetches for missing repo manifests
 

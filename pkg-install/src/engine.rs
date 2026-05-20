@@ -361,19 +361,55 @@ impl<'r, 's> Engine<'r, 's> {
     }
 
     fn scan_remove_blockers(&self, closure: &Closure) -> Vec<RemoveBlocker> {
-        if closure.remove.is_empty() {
-            return Vec::new();
-        }
-        let candidates: BTreeSet<pkg_state::PackageId> = closure
+        // The candidate set is everything leaving installed/ in this
+        // transaction: explicit removes plus the old side of every
+        // upgrade. Pre-fix, upgrade-old was excluded entirely -- so a
+        // running process pinned to a library that was about to be
+        // replaced went un-flagged, and the --force machinery (the
+        // entire reason GC integration exists in the install path) was
+        // unreachable for the upgrade case.
+        let remove_candidates: BTreeSet<pkg_state::PackageId> = closure
             .remove
             .iter()
             .filter_map(|sel| state_id_for(&self.state, sel))
             .collect();
+        let upgrade_old_candidates: BTreeSet<pkg_state::PackageId> = closure
+            .upgrade
+            .iter()
+            .filter_map(|(old, _)| state_id_for(&self.state, old))
+            .collect();
+
+        let mut all_candidates = remove_candidates.clone();
+        all_candidates.extend(upgrade_old_candidates.iter().cloned());
+
+        if all_candidates.is_empty() {
+            return Vec::new();
+        }
+
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
-        scanner
-            .check_removable_set(&self.state, &candidates)
-            .into_iter()
-            .map(|(package, reason)| RemoveBlocker { package, reason })
+        let raw = scanner.check_removable_set(&self.state, &all_candidates);
+
+        // For upgrade-old candidates, drop `InstalledBinaryNeeds`
+        // blockers: those soname references are almost always still
+        // satisfied by the new-side manifest (in-place upgrade
+        // preserves sonames). A real soname-breaking upgrade should
+        // produce a blocker via a different mechanism (cf. the
+        // post-state-model TODO on the spec). Process and kernel-
+        // module blockers stay: those reflect a state the new-side
+        // can't paper over -- a process is still running the old
+        // mapped inode, a kernel module is still loaded against the
+        // old image -- and the operator must consciously --force or
+        // arrange a restart / rmmod.
+        raw.into_iter()
+            .filter_map(|(package, reason)| {
+                if upgrade_old_candidates.contains(&package)
+                    && matches!(reason, pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. })
+                {
+                    None
+                } else {
+                    Some(RemoveBlocker { package, reason })
+                }
+            })
             .collect()
     }
 }
