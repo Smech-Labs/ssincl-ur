@@ -48,9 +48,20 @@ the full entry below.
 
 ### P1 -- high, security/safety-relevant, silent
 
-6. **pkg-tar: read_bundle has no size/count/zstd-ratio limits.** Remote DoS
-   on any bundle receiver -- and bundles are explicitly the cross-network
-   artifact.
+6. ~~**pkg-tar: read_bundle has no size/count/zstd-ratio limits.**~~ Fixed:
+   new `ReadOptions` struct + `read_bundle_with` API caps per-entry
+   size (`MAX_ENTRY_BYTES` = 8 GiB), total declared bytes
+   (`MAX_TOTAL_BYTES` = 64 GiB), entry count (`MAX_ENTRIES` =
+   1 048 576), and zstd window log (`MAX_ZSTD_WINDOW_LOG` = 27).
+   Pre-flight checks fire before any entry body is read, so a
+   hostile header claiming 1 TiB cannot OOM the receiver. Constants
+   are `pub` and module-doc-described so CLI tooling
+   (`pkg-cli bundle --help`) can surface the active limits without
+   re-declaring the numbers. Regression tests:
+   `pkg-tar/tests/read.rs::entry_larger_than_max_entry_bytes_is_rejected`,
+   `total_declared_bytes_exceeding_cap_is_rejected`,
+   `entry_count_exceeding_cap_is_rejected`,
+   `default_cap_constants_are_advertised_for_cli_surfacing`.
 7. ~~**pkg-install: upgrade-old side gets no GC checks.**~~ Fixed:
    `scan_remove_blockers` now includes `closure.upgrade.iter().map(|(old, _)| old)`
    in the candidate set. For upgrade-old candidates, `InstalledBinaryNeeds`
@@ -258,22 +269,37 @@ landing one targeted PR per seam.
   own the invariant.
 - **Severity:** bug -- weakens the self-verifying-bundle guarantee.
 
-### pkg-tar: read_bundle has no size, count, or zstd-ratio limits
+### ~~pkg-tar: read_bundle has no size, count, or zstd-ratio limits~~ (FIXED)
 
-- **File:** `pkg-tar/src/read.rs`, fn `read_bundle`
-- **Issue:** Every tar entry is read into a `Vec<u8>` and stored in
-  `manifest_bytes` / `blob_bytes` / `targets|snapshot|timestamp` before any
-  bound checks. A hostile or malformed bundle can OOM the reader via a single
-  oversized entry, a huge entry count, or a zstd bomb. The bundle is
-  described as a cross-network artifact ("a bundle produced on one machine
-  extracts and installs cleanly on another that has never seen the network")
-  and is meant to be self-verifying -- but verification runs after
-  allocation.
-- **Fix:** add (a) per-entry size cap, (b) total decoded-size cap, (c) entry
-  count cap, (d) cap zstd's `window_log_max` on the decoder. Sensible defaults
-  belong in pkg-tar; let callers override for trusted producers.
-- **Severity:** bug -- denial-of-service on the receiving end of a hostile
-  bundle.
+Resolved by introducing `ReadOptions` (per-entry, total, entry-count,
+zstd-window-log caps) and a new `read_bundle_with(reader, &options)`
+API. `read_bundle(reader)` now delegates through it with
+`ReadOptions::default()`.
+
+Defaults sized for real bundles (whole-distro snapshots inclusive)
+without exposing receivers to the obvious DoS shapes:
+
+- `MAX_ENTRY_BYTES` = 8 GiB (any plausible single blob; kernel-rpms
+  are ~100 MiB, LLVM toolchains ~2 GiB, leaves 4x headroom).
+- `MAX_TOTAL_BYTES` = 64 GiB (whole-distro snapshot scale; current
+  full distros sit under 32 GiB).
+- `MAX_ENTRIES` = 1 048 576 (typical closure is ~3 entries/package;
+  a 5 000-package distro is ~15 000 entries; 1M is ~70x headroom).
+- `MAX_ZSTD_WINDOW_LOG` = 27 (matches zstd `--long=27`, the
+  largest standard tooling produces).
+
+All four constants are `pub` and module-doc-described so CLI tools
+(e.g. `pkg-cli bundle extract --help`) can surface the active
+limits in their usage output without restating the numbers.
+Pre-flight checks fire before any entry body is read, so a header
+claiming 1 TiB cannot OOM the receiver. Belt-and-suspenders post-
+read check catches malformed archives where actual bytes exceed
+the declared header size. Regression tests:
+`pkg-tar/tests/read.rs::entry_larger_than_max_entry_bytes_is_rejected`,
+`total_declared_bytes_exceeding_cap_is_rejected`,
+`entry_count_exceeding_cap_is_rejected`,
+`default_caps_pass_a_good_bundle_unchanged`,
+`default_cap_constants_are_advertised_for_cli_surfacing`.
 
 ### pkg-tar: extract_to_repo is not atomic across mid-commit failures
 

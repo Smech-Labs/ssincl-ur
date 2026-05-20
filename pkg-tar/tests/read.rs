@@ -4,7 +4,10 @@ use std::io::Cursor;
 use pkg_format::{
     Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
 };
-use pkg_tar::{Closure, Error, Sha256, TufSnapshot, read_bundle, write_bundle};
+use pkg_tar::{
+    Closure, Error, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_ZSTD_WINDOW_LOG, ReadOptions,
+    Sha256, TufSnapshot, read_bundle, read_bundle_with, write_bundle,
+};
 use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
 use sha2::{Digest, Sha256 as Sha256Hasher};
 use tempfile::TempDir;
@@ -664,4 +667,175 @@ fn manifest_payload_size_lying_rejected() {
         }
         other => panic!("unexpected: {other:?}"),
     }
+}
+
+// ---------- DoS-bounds regressions (FIXME P1 #6) ----------
+//
+// Pre-fix, read_bundle had no caps on entry size, entry count, or
+// the zstd window log; a hostile bundle could OOM the receiver
+// before any verification ran. The defaults exposed via
+// ReadOptions::default() are sized for real bundles and refuse the
+// obvious DoS shapes. Each test uses tight ReadOptions to keep the
+// fixture small while exercising the same code path the defaults
+// would protect against multi-GiB inputs.
+
+/// Builds a zstd-compressed tar whose first entry declares a huge
+/// `size` in its tar header but actually ships short content. Used
+/// to exercise the per-entry pre-flight check without producing a
+/// real-multi-GB fixture on disk.
+fn build_tar_with_oversized_header_claim(claimed_size: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let encoder = zstd::stream::write::Encoder::new(&mut out, 0).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o644);
+        // The lie: declare claimed_size, but the body is the empty
+        // slice. EntryTooLarge fires on the *declared* value, before
+        // any body bytes get allocated.
+        header.set_size(claimed_size);
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_path("metadata/targets.json").unwrap();
+        header.set_cksum();
+        // We have to ship the bytes the header declares -- tar's
+        // builder enforces it -- so use a zeroed buffer. zstd
+        // compresses the run of zeros to ~1KB even for a 16 MiB
+        // declared size, keeping the fixture cheap.
+        let zeros = vec![0u8; claimed_size as usize];
+        builder.append(&header, zeros.as_slice()).unwrap();
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+    out
+}
+
+#[test]
+fn entry_larger_than_max_entry_bytes_is_rejected() {
+    // 16 MiB declared, cap at 1 MiB -- entry rejected before
+    // categorize_entry would normally see it.
+    let bundle = build_tar_with_oversized_header_claim(16 * 1024 * 1024);
+    let opts = ReadOptions {
+        max_entry_bytes: 1024 * 1024,
+        ..ReadOptions::defaults()
+    };
+    match read_bundle_with(Cursor::new(bundle), &opts) {
+        Err(Error::EntryTooLarge { path, declared, max }) => {
+            assert_eq!(path, "metadata/targets.json");
+            assert_eq!(declared, 16 * 1024 * 1024);
+            assert_eq!(max, 1024 * 1024);
+        }
+        other => panic!("expected EntryTooLarge, got {other:?}"),
+    }
+}
+
+#[test]
+fn total_declared_bytes_exceeding_cap_is_rejected() {
+    // Three legit-shaped metadata entries of 4 KiB each = 12 KiB.
+    // Cap the total at 10 KiB so the third entry's pre-flight
+    // pushes total past 10 KiB and trips TotalBytesExceeded before
+    // categorize_entry runs.
+    let names = [
+        "metadata/targets.json",
+        "metadata/snapshot.json",
+        "metadata/timestamp.json",
+    ];
+    let mut out = Vec::new();
+    {
+        let encoder = zstd::stream::write::Encoder::new(&mut out, 0).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        for name in names {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(4096);
+            header.set_path(name).unwrap();
+            header.set_cksum();
+            let zeros = vec![0u8; 4096];
+            builder.append(&header, zeros.as_slice()).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+    let opts = ReadOptions {
+        max_entry_bytes: 8 * 1024,
+        max_total_bytes: 10 * 1024,
+        ..ReadOptions::defaults()
+    };
+    match read_bundle_with(Cursor::new(out), &opts) {
+        Err(Error::TotalBytesExceeded { path, max }) => {
+            assert_eq!(path, "metadata/timestamp.json");
+            assert_eq!(max, 10 * 1024);
+        }
+        other => panic!("expected TotalBytesExceeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn entry_count_exceeding_cap_is_rejected() {
+    // Three accepted-shape entries + one extra. Cap at 3. The
+    // first three enter categorize_entry normally; the fourth
+    // trips TooManyEntries before its path is even inspected.
+    let names = [
+        "metadata/targets.json",
+        "metadata/snapshot.json",
+        "metadata/timestamp.json",
+        "metadata/unrelated", // unreachable past the cap
+    ];
+    let mut out = Vec::new();
+    {
+        let encoder = zstd::stream::write::Encoder::new(&mut out, 0).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        for name in names {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(1);
+            header.set_path(name).unwrap();
+            header.set_cksum();
+            builder.append(&header, &b"x"[..]).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+    }
+    let opts = ReadOptions {
+        max_entries: 3,
+        ..ReadOptions::defaults()
+    };
+    match read_bundle_with(Cursor::new(out), &opts) {
+        Err(Error::TooManyEntries { max }) => assert_eq!(max, 3),
+        other => panic!("expected TooManyEntries, got {other:?}"),
+    }
+}
+
+#[test]
+fn default_caps_pass_a_good_bundle_unchanged() {
+    // The defaults must not bounce a real bundle. read_bundle
+    // (which uses ReadOptions::default() internally) is already
+    // exercised by roundtrip_one_manifest_one_blob; this is a
+    // belt-and-suspenders check that read_bundle_with with explicit
+    // defaults behaves identically.
+    let (bundle, _m, _blob) = good_bundle_bytes();
+    let reader = read_bundle_with(Cursor::new(bundle), &ReadOptions::default())
+        .expect("good bundle must parse under default caps");
+    assert_eq!(reader.manifests().len(), 1);
+}
+
+#[test]
+fn default_cap_constants_are_advertised_for_cli_surfacing() {
+    // The module-level constants are pub so CLI tools can include
+    // them in --help output without re-declaring the numbers. Pin
+    // them here so any future tightening is visible at review
+    // time -- the constants are part of the public surface.
+    assert_eq!(MAX_ENTRY_BYTES, 8 * 1024 * 1024 * 1024);
+    assert_eq!(MAX_TOTAL_BYTES, 64 * 1024 * 1024 * 1024);
+    assert_eq!(MAX_ENTRIES, 1_048_576);
+    assert_eq!(MAX_ZSTD_WINDOW_LOG, 27);
+    let d = ReadOptions::default();
+    assert_eq!(d.max_entry_bytes, MAX_ENTRY_BYTES);
+    assert_eq!(d.max_total_bytes, MAX_TOTAL_BYTES);
+    assert_eq!(d.max_entries, MAX_ENTRIES);
+    assert_eq!(d.zstd_window_log_max, MAX_ZSTD_WINDOW_LOG);
 }

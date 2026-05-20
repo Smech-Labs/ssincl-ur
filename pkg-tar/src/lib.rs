@@ -23,5 +23,8 @@ mod write;
 
 pub use bundle::{Closure, Sha256, TufSnapshot};
 pub use error::Error;
-pub use read::{BundleReader, read_bundle};
+pub use read::{
+    BundleReader, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_ZSTD_WINDOW_LOG, ReadOptions,
+    read_bundle, read_bundle_with,
+};
 pub use write::write_bundle;

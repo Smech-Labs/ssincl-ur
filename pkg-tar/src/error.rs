@@ -87,4 +87,37 @@ pub enum Error {
     /// payload-blob bit-flips inside an otherwise well-shaped bundle.
     #[error("blob at {path} hashes to {actual_hex}")]
     BlobPathHashMismatch { path: String, actual_hex: String },
+
+    /// A tar entry's declared size exceeds the per-entry cap in the
+    /// active [`crate::ReadOptions`]. Refused before any bytes are
+    /// allocated so a hostile bundle declaring "this entry is 1 TiB"
+    /// cannot OOM the receiver. Tuning the cap is the caller's job;
+    /// the default is large enough for any realistic bundle (see
+    /// [`crate::MAX_ENTRY_BYTES`]).
+    #[error(
+        "tar entry {path:?} declares {declared} bytes, exceeds the per-entry cap of {max} bytes"
+    )]
+    EntryTooLarge {
+        path: String,
+        declared: u64,
+        max: u64,
+    },
+
+    /// The cumulative declared size across all tar entries in the
+    /// bundle exceeded the total-bytes cap. Refused before the
+    /// overshooting entry is read, so a bundle that splits a DoS
+    /// payload across many "individually OK" entries still fails
+    /// fast. See [`crate::MAX_TOTAL_BYTES`] for the default.
+    #[error(
+        "bundle entries total exceeds the cap of {max} bytes (next entry {path:?} would push past it)"
+    )]
+    TotalBytesExceeded { path: String, max: u64 },
+
+    /// The bundle declared more tar entries than the active
+    /// [`crate::ReadOptions::max_entries`]. Refused at the moment we
+    /// would have processed the over-quota entry, so a million-entry
+    /// archive cannot DoS the receiver via per-entry overhead. See
+    /// [`crate::MAX_ENTRIES`] for the default.
+    #[error("bundle has more than {max} tar entries")]
+    TooManyEntries { max: u64 },
 }

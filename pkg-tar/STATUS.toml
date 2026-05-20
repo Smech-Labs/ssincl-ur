@@ -2,10 +2,63 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-05-12"
+last_updated = "2026-05-20"
 notes = """
-2026-05-12: Reader + writer both functional; tampering surfaces at
-the appropriate layer per the spec acceptance criteria.
+2026-05-20 (latest): bounded read path -- read_bundle now refuses
+hostile bundles before allocation.
+
+Pre-fix, read_bundle had no caps on per-entry size, total bytes,
+entry count, or the zstd back-reference window. A hostile bundle
+could OOM the receiver via (a) a single tar entry whose header
+claimed 1 TiB, (b) a million 1-byte entries, or (c) a zstd frame
+with a 27-bit window log forcing a ~128 MiB allocation per
+concurrent decode. Since verification (per-blob hash, per-envelope
+parse) ran AFTER allocation, the self-verifying-bundle guarantee
+gave no DoS protection: the verifier never got to see the bytes
+before the OOM-killer ran.
+
+New surface:
+
+  pub const MAX_ENTRY_BYTES: u64 = 8 GiB
+  pub const MAX_TOTAL_BYTES: u64 = 64 GiB
+  pub const MAX_ENTRIES: u64 = 1_048_576
+  pub const MAX_ZSTD_WINDOW_LOG: u32 = 27
+
+  pub struct ReadOptions { max_entry_bytes, max_total_bytes,
+                           max_entries, zstd_window_log_max }
+  impl Default for ReadOptions  // -> the four constants above
+  pub fn read_bundle_with(reader, &ReadOptions) -> ...
+
+read_bundle(reader) now delegates to read_bundle_with(reader,
+&ReadOptions::default()). Pre-flight checks (count, declared
+per-entry, declared running total) fire BEFORE any entry body is
+read, so a header claiming 1 TiB never allocates a byte. A
+belt-and-suspenders post-read check catches malformed archives
+where actual bytes exceed declared. The zstd window log is set on
+the decoder via Decoder::window_log_max before any frame data is
+consumed.
+
+Defaults sized for the largest realistic bundles (whole-distro
+snapshots inclusive). Constants are pub and module-doc-described
+so CLI tools (pkg-cli bundle --help) can surface the active
+limits in their usage output without redeclaring the numbers.
+
+New typed errors: EntryTooLarge { path, declared, max },
+TotalBytesExceeded { path, max }, TooManyEntries { max }. Each
+carries enough context for an operator to know which entry
+tripped which cap and what the active limit is.
+
+Regression tests (tests/read.rs, 5 new):
+  entry_larger_than_max_entry_bytes_is_rejected
+  total_declared_bytes_exceeding_cap_is_rejected
+  entry_count_exceeding_cap_is_rejected
+  default_caps_pass_a_good_bundle_unchanged
+  default_cap_constants_are_advertised_for_cli_surfacing
+
+Total tests now 34 in tests/read.rs (was 29), 50 across the crate.
+
+2026-05-12 (previous): Reader + writer both functional; tampering
+surfaces at the appropriate layer per the spec acceptance criteria.
 
 read_bundle walks the entire zstd-decoded tar once, buffers entry
 bytes in memory, categorizes by path prefix, and runs every

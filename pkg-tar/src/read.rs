@@ -10,6 +10,99 @@ use sha2::{Digest, Sha256 as Sha256Hasher};
 use crate::bundle::{Closure, Sha256, TufSnapshot};
 use crate::error::Error;
 
+/// Default per-entry size cap on a `.pkgtar` (8 GiB).
+///
+/// Sized to comfortably hold any realistic single blob in a bundle.
+/// The largest content-addressed objects urlinux currently produces
+/// are kernel images at ~100 MiB and complete LLVM toolchains at
+/// ~2 GiB; 8 GiB leaves room for whole-distro snapshot blobs (an
+/// `everything.tar` shipped as one entry) while still refusing the
+/// obvious "I claimed 1 TiB" attack shape.
+pub const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Default total-decoded-size cap across every entry in one bundle
+/// (64 GiB).
+///
+/// Sized for the largest plausible legitimate bundle: a complete
+/// urlinux distribution snapshot (every package, every payload,
+/// every signature) currently sits well under 32 GiB; 64 GiB is 2x
+/// headroom plus growth budget. Bundles past this cap should be
+/// split or use a streaming-install path (not yet built) -- they
+/// are not the case the offline-bundle format is sized for.
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// Default cap on the number of tar entries in one bundle (1 048 576).
+///
+/// A typical closure has ~3 entries per package (the pkg-meta, the
+/// payload blob, plus shared TUF metadata once); a 5 000-package
+/// distro snapshot is therefore on the order of 10 000-15 000
+/// entries. 1 048 576 is ~70x that, generous enough that no
+/// legitimate bundle will ever trip it and tight enough to refuse
+/// the "billion 1-byte entries" attack.
+pub const MAX_ENTRIES: u64 = 1_048_576;
+
+/// Default cap on the zstd back-reference window log (27 = 128 MiB
+/// window).
+///
+/// Matches zstd's `--long=27` -- the largest window size standard
+/// tooling produces. Larger windows can be valid but require
+/// proportionally more decode-time memory, which is the lever a
+/// hostile bundle uses to force the receiver to allocate before any
+/// content is verified. Callers serving an untrusted feed can lower
+/// this to 23 (8 MiB) for a tighter budget.
+pub const MAX_ZSTD_WINDOW_LOG: u32 = 27;
+
+/// Tunable bounds applied to `read_bundle` so a hostile or
+/// malformed `.pkgtar` cannot OOM the receiver before any byte gets
+/// verified.
+///
+/// The defaults (`ReadOptions::default()`) are sized for the
+/// largest realistic bundles urlinux produces -- whole-distro
+/// snapshots inclusive -- while refusing the obvious DoS shapes
+/// (single entry of preposterous size, million-entry tar, zstd
+/// frame with a pathological window log). Callers with a tighter
+/// memory budget (a small mirror VM, an embedded gateway) can
+/// shrink the caps; callers receiving from a trusted producer (the
+/// BDFL's signing farm) can raise them with the trust-decision
+/// visible at the call site.
+///
+/// The defaults are exposed as module-level constants
+/// ([`MAX_ENTRY_BYTES`], [`MAX_TOTAL_BYTES`], [`MAX_ENTRIES`],
+/// [`MAX_ZSTD_WINDOW_LOG`]) so CLI tools (e.g. `pkg-cli bundle
+/// extract --help`) can surface the active limits in their usage
+/// output without re-stating the numbers.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadOptions {
+    /// Maximum declared bytes for any single tar entry.
+    pub max_entry_bytes: u64,
+    /// Maximum sum of declared bytes across all tar entries.
+    pub max_total_bytes: u64,
+    /// Maximum number of tar entries.
+    pub max_entries: u64,
+    /// Maximum zstd back-reference window log
+    /// (window memory = 2 ^ this).
+    pub zstd_window_log_max: u32,
+}
+
+impl ReadOptions {
+    /// `const` constructor used by `Default::default` and callable
+    /// from other `const` contexts.
+    pub const fn defaults() -> Self {
+        Self {
+            max_entry_bytes: MAX_ENTRY_BYTES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+            max_entries: MAX_ENTRIES,
+            zstd_window_log_max: MAX_ZSTD_WINDOW_LOG,
+        }
+    }
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
 /// Open a `.pkgtar` byte stream and parse it into a verified
 /// [`BundleReader`].
 ///
@@ -39,7 +132,19 @@ use crate::error::Error;
 /// chain verification requires an out-of-band trust root and belongs in
 /// pkg-install at install time, not in pkg-tar at unpack time.
 pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error> {
-    let decoder = zstd::stream::read::Decoder::new(reader)?;
+    read_bundle_with(reader, &ReadOptions::default())
+}
+
+/// Same as [`read_bundle`] but with caller-controlled
+/// [`ReadOptions`]. Use this when you need to tighten the caps for
+/// untrusted inputs or loosen them for a trusted producer of
+/// whole-distro snapshots.
+pub fn read_bundle_with<R: Read>(
+    reader: R,
+    options: &ReadOptions,
+) -> Result<BundleReader<R>, Error> {
+    let mut decoder = zstd::stream::read::Decoder::new(reader)?;
+    decoder.window_log_max(options.zstd_window_log_max)?;
     let mut archive = tar::Archive::new(decoder);
 
     let mut manifest_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -48,11 +153,65 @@ pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error> {
     let mut snapshot: Option<Vec<u8>> = None;
     let mut timestamp: Option<Vec<u8>> = None;
 
+    let mut entry_count: u64 = 0;
+    let mut total_declared: u64 = 0;
+
     for entry in archive.entries()? {
         let mut entry = entry?;
+
+        // Refuse over-quota entry counts before reading anything
+        // from this entry. An attacker who ships a billion 1-byte
+        // entries gets bounced at `options.max_entries + 1` without
+        // having allocated a billion `Vec<u8>`s.
+        entry_count = entry_count.saturating_add(1);
+        if entry_count > options.max_entries {
+            return Err(Error::TooManyEntries {
+                max: options.max_entries,
+            });
+        }
+
         let path = entry.path()?.to_string_lossy().into_owned();
+        let declared = entry.header().size()?;
+
+        // Pre-flight the per-entry cap: a header claiming a TiB-
+        // sized blob is rejected before `read_to_end` allocates a
+        // single byte for that entry.
+        if declared > options.max_entry_bytes {
+            return Err(Error::EntryTooLarge {
+                path,
+                declared,
+                max: options.max_entry_bytes,
+            });
+        }
+
+        // Pre-flight the cumulative cap: even individually-OK
+        // entries cannot sum to an OOM. checked_add catches the
+        // u64 wraparound shape too.
+        let next_total = total_declared
+            .checked_add(declared)
+            .unwrap_or(u64::MAX);
+        if next_total > options.max_total_bytes {
+            return Err(Error::TotalBytesExceeded {
+                path,
+                max: options.max_total_bytes,
+            });
+        }
+        total_declared = next_total;
+
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes)?;
+        // Belt-and-suspenders: the tar reader normally honors the
+        // header size, but a malformed archive could in theory feed
+        // more bytes than declared. Catch the overshoot via the
+        // same cap rather than trusting the producer.
+        if bytes.len() as u64 > options.max_entry_bytes {
+            return Err(Error::EntryTooLarge {
+                path,
+                declared: bytes.len() as u64,
+                max: options.max_entry_bytes,
+            });
+        }
+
         categorize_entry(
             path,
             bytes,
