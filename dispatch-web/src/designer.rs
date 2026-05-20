@@ -125,6 +125,13 @@ pub struct ProposalView {
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
     pub decision_note: Option<String>,
+    /// Target name + NVR resolved from the targets table for this
+    /// proposal's `target_id`. Same shape as `BlockView` -- the SPA
+    /// renders "name-v-r" when populated, otherwise the abbreviated
+    /// ULID fallback so the operator can still identify the row.
+    pub target_name: Option<String>,
+    pub target_version: Option<String>,
+    pub target_release: Option<u32>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -188,6 +195,12 @@ pub struct AttemptView {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub created_at: String,
+    /// Target name + NVR resolved from the targets table for this
+    /// attempt's `target_id`. Same shape as `BlockView` /
+    /// `ProposalView` -- the SPA prefers "name-v-r" when populated.
+    pub target_name: Option<String>,
+    pub target_version: Option<String>,
+    pub target_release: Option<u32>,
 }
 
 const RECENT_LIMIT: usize = 50;
@@ -353,13 +366,22 @@ fn load_targets_grouped(
 
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
-        "SELECT id, target_id, rationale, state, created_at
-         FROM proposals
-         WHERE state = 'pending'
-         ORDER BY created_at DESC
+        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+                t.name, t.recipe_path
+         FROM proposals p
+         LEFT JOIN targets t ON t.id = p.target_id
+         WHERE p.state = 'pending'
+         ORDER BY p.created_at DESC
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+        let target_name: Option<String> = row.get(5)?;
+        let recipe_path: Option<String> = row.get(6)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -369,6 +391,9 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
             decided_at: None,
             decided_by: None,
             decision_note: None,
+            target_name,
+            target_version,
+            target_release,
         })
     })?;
     rows.collect()
@@ -381,14 +406,23 @@ fn load_recent_proposal_decisions(
     // that somehow advanced state without recording the timestamp;
     // we sort on `decided_at` and the SPA dereferences it.
     let mut stmt = conn.prepare(
-        "SELECT id, target_id, rationale, state, created_at,
-                decided_at, decided_by, decision_note
-         FROM proposals
-         WHERE state != 'pending' AND decided_at IS NOT NULL
-         ORDER BY decided_at DESC
+        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+                p.decided_at, p.decided_by, p.decision_note,
+                t.name, t.recipe_path
+         FROM proposals p
+         LEFT JOIN targets t ON t.id = p.target_id
+         WHERE p.state != 'pending' AND p.decided_at IS NOT NULL
+         ORDER BY p.decided_at DESC
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+        let target_name: Option<String> = row.get(8)?;
+        let recipe_path: Option<String> = row.get(9)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -398,6 +432,9 @@ fn load_recent_proposal_decisions(
             decided_at: row.get(5)?,
             decided_by: row.get(6)?,
             decision_note: row.get(7)?,
+            target_name,
+            target_version,
+            target_release,
         })
     })?;
     rows.collect()
@@ -514,12 +551,22 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
 
 fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>> {
     let mut stmt = conn.prepare(
-        "SELECT id, target_id, run_id, verdict, budget_class, started_at, finished_at, created_at
-         FROM attempts
-         ORDER BY created_at DESC
+        "SELECT a.id, a.target_id, a.run_id, a.verdict, a.budget_class,
+                a.started_at, a.finished_at, a.created_at,
+                t.name, t.recipe_path
+         FROM attempts a
+         LEFT JOIN targets t ON t.id = a.target_id
+         ORDER BY a.created_at DESC
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+        let target_name: Option<String> = row.get(8)?;
+        let recipe_path: Option<String> = row.get(9)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
         Ok(AttemptView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -529,6 +576,9 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
             started_at: row.get(5)?,
             finished_at: row.get(6)?,
             created_at: row.get(7)?,
+            target_name,
+            target_version,
+            target_release,
         })
     })?;
     rows.collect()

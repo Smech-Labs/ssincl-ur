@@ -2045,6 +2045,21 @@
     return h("details", { class: "designer-closure-targets" }, summary, table);
   }
 
+  // Pick a display label for a designer target. Prefers the
+  // joined target.name (with -v-r when the recipe parses);
+  // falls back to the abbreviated ULID. Matches the helper
+  // already in use for blocks/proposals/attempts so all three
+  // designer tables read the same way.
+  function designerTargetLabel(row) {
+    if (row.target_name) {
+      if (row.target_version != null && row.target_release != null) {
+        return `${row.target_name}-${row.target_version}-${row.target_release}`;
+      }
+      return row.target_name;
+    }
+    return row.target_id ? `${row.target_id.slice(0, 10)}...` : "--";
+  }
+
   function renderProposalsTable(proposals) {
     return h(
       "table",
@@ -2063,15 +2078,19 @@
       h(
         "tbody",
         null,
-        proposals.map((p) =>
-          h(
+        proposals.map((p) => {
+          const targetTitle = [
+            p.target_name || null,
+            p.target_id ? `id=${p.target_id}` : null,
+          ].filter(Boolean).join(" ");
+          return h(
             "tr",
             null,
             h("td", null, fmtAgo(p.created_at)),
-            h("td", { class: "sha", title: p.target_id }, p.target_id.slice(0, 10) + "..."),
+            h("td", { title: targetTitle }, designerTargetLabel(p)),
             h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
-          ),
-        ),
+          );
+        }),
       ),
     );
   }
@@ -2172,20 +2191,8 @@
         "tbody",
         null,
         blocks.map((b) => {
-          // Prefer target_name (joined from targets.name) over the
-          // opaque target_id ULID. When the join finds a recipe
-          // too, append -version-release so a block surfaces as
-          // "patch-2.8-3" rather than "01KS10..." or bare "patch".
-          let label;
-          if (b.target_name) {
-            label = (b.target_version != null && b.target_release != null)
-              ? `${b.target_name}-${b.target_version}-${b.target_release}`
-              : b.target_name;
-          } else {
-            label = b.target_id
-              ? `${b.target_id.slice(0, 10)}...`
-              : "--";
-          }
+          // Label + tooltip come from the shared helper so blocks,
+          // proposals, and attempts read identically.
           const targetTitle = [
             b.target_name || null,
             b.target_id ? `id=${b.target_id}` : null,
@@ -2195,7 +2202,7 @@
             null,
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
-            h("td", { title: targetTitle }, label),
+            h("td", { title: targetTitle }, designerTargetLabel(b)),
             h("td", { class: "summary", title: b.summary || "" }, b.summary),
           );
         }),
@@ -2223,12 +2230,16 @@
       h(
         "tbody",
         null,
-        attempts.map((a) =>
-          h(
+        attempts.map((a) => {
+          const targetTitle = [
+            a.target_name || null,
+            a.target_id ? `id=${a.target_id}` : null,
+          ].filter(Boolean).join(" ");
+          return h(
             "tr",
             null,
             h("td", null, fmtAgo(a.created_at)),
-            h("td", { class: "sha", title: a.target_id }, a.target_id.slice(0, 10) + "..."),
+            h("td", { title: targetTitle }, designerTargetLabel(a)),
             h(
               "td",
               { class: a.verdict === "fail" ? stateClass("failed") : null },
@@ -2237,17 +2248,20 @@
             h("td", null, a.budget_class || "--"),
             h(
               "td",
-              { class: "sha", title: a.run_id || "" },
+              { title: a.run_id || "" },
               a.run_id
                 ? h(
                     "a",
-                    { href: `#/builds/${encodeURIComponent(a.run_id)}` },
-                    a.run_id.slice(0, 10) + "...",
+                    {
+                      class: "id-build",
+                      href: `#/builds/${encodeURIComponent(a.run_id)}`,
+                    },
+                    a.run_id,
                   )
                 : "--",
             ),
-          ),
-        ),
+          );
+        }),
       ),
     );
   }
