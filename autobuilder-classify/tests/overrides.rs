@@ -17,10 +17,15 @@ fn reg(path: &str) -> FileEntry {
 }
 
 #[test]
-fn override_promotes_unversioned_so_to_devel() {
+fn override_demotes_unversioned_so_back_to_main() {
+    // Unversioned `.so` normally lands in devel under the default
+    // ruleset, but a package shipping plugin-loaded shared objects
+    // unversioned in /usr/lib*/ may want them in main. An override
+    // prepends a rule that wins first-match before the default
+    // devel rule fires.
     let base = default_classifier();
     let overrides = ClassifyOverrides {
-        prepend: vec![Rule::fixed("/usr/lib*/lib*.so", "devel")],
+        prepend: vec![Rule::fixed("/usr/lib*/lib*.so", "main")],
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -29,13 +34,14 @@ fn override_promotes_unversioned_so_to_devel() {
     ];
     let out = c.classify(&files);
     assert_eq!(
-        out.get("devel").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
+        out.get("main").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
         Some(vec!["/usr/lib64/libfoo.so"]),
     );
     assert_eq!(
         out.get("libs").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
         Some(vec!["/usr/lib64/libfoo.so.1"]),
     );
+    assert!(out.get("devel").is_none(), "default devel rule must be preempted");
 }
 
 #[test]

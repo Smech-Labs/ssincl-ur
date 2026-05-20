@@ -66,15 +66,13 @@ fn fixture_zlib_autotools() {
             (
                 "devel",
                 &[
+                    "/usr/lib64/libz.so",
                     "/usr/lib64/pkgconfig/zlib.pc",
                     "/usr/include/zlib.h",
                     "/usr/include/zconf.h",
                 ],
             ),
             ("doc", &["/usr/share/man/man3/zlib.3"]),
-            // Unversioned .so symlink falls to main under the default ruleset
-            // (devel placement is override territory).
-            ("main", &["/usr/lib64/libz.so"]),
         ],
     );
 }
@@ -296,12 +294,15 @@ fn fixture_cmake_built_library() {
             ("libs", &["/usr/lib64/libfoo.so.1.0", "/usr/lib64/libfoo.so.1"]),
             (
                 "devel",
-                &["/usr/lib64/pkgconfig/foo.pc", "/usr/include/foo/foo.h"],
+                &[
+                    "/usr/lib64/libfoo.so",
+                    "/usr/lib64/pkgconfig/foo.pc",
+                    "/usr/include/foo/foo.h",
+                ],
             ),
             (
                 "main",
                 &[
-                    "/usr/lib64/libfoo.so",
                     "/usr/lib64/cmake/foo/fooConfig.cmake",
                     "/usr/lib64/cmake/foo/fooConfigVersion.cmake",
                 ],
@@ -325,12 +326,18 @@ fn fixture_meson_built_library() {
         ],
         &[
             ("libs", &["/usr/lib64/libbar.so.0.1.0", "/usr/lib64/libbar.so.0"]),
-            ("devel", &["/usr/lib64/pkgconfig/bar.pc", "/usr/include/bar.h"]),
+            (
+                "devel",
+                &[
+                    "/usr/lib64/libbar.so",
+                    "/usr/lib64/pkgconfig/bar.pc",
+                    "/usr/include/bar.h",
+                ],
+            ),
             (
                 "doc",
                 &["/usr/share/man/man3/bar.3", "/usr/share/doc/bar/CHANGELOG"],
             ),
-            ("main", &["/usr/lib64/libbar.so"]),
         ],
     );
 }

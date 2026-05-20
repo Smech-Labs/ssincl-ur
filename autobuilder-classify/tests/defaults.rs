@@ -95,6 +95,63 @@ fn static_archives() {
 }
 
 #[test]
+fn unversioned_so_symlink_lands_in_devel() {
+    // The unversioned `libfoo.so` is what the linker resolves at
+    // build time; ships with the development headers, not the
+    // runtime libs subpackage (which carries the versioned soname
+    // `libfoo.so.N`).
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/libcrypt.so"),
+        reg("/usr/lib/libfoo.so"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "devel"),
+        vec!["/usr/lib64/libcrypt.so", "/usr/lib/libfoo.so"],
+    );
+    assert!(out.get("main").is_none());
+    assert!(out.get("libs").is_none());
+}
+
+#[test]
+fn libtool_archive_la_lands_in_devel() {
+    // libtool `.la` archives are build-time artefacts; some
+    // distributions strip them entirely. Ship in devel so they
+    // travel with the rest of the link-time surface.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/libcrypt.la"),
+        reg("/usr/lib/libfoo.la"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "devel"),
+        vec!["/usr/lib64/libcrypt.la", "/usr/lib/libfoo.la"],
+    );
+    assert!(out.get("main").is_none());
+}
+
+#[test]
+fn versioned_so_still_lands_in_libs_after_unversioned_devel_rule() {
+    // Regression: the new `lib*.so` -> devel rule must not eat
+    // versioned sonames -- `libfoo.so.1.2.3` is a runtime library
+    // and belongs in libs, not devel.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/libfoo.so.1"),
+        reg("/usr/lib64/libfoo.so.1.2.3"),
+        reg("/usr/lib64/libfoo.so"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "libs"),
+        vec!["/usr/lib64/libfoo.so.1", "/usr/lib64/libfoo.so.1.2.3"],
+    );
+    assert_eq!(paths_in(&out, "devel"), vec!["/usr/lib64/libfoo.so"]);
+}
+
+#[test]
 fn doc_man_and_docdir() {
     let c = default_classifier();
     let files = vec![
@@ -170,8 +227,8 @@ fn symlinks_and_directories_classify_by_path() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(paths_in(&out, "libs"), vec!["/usr/lib64/libfoo.so.1"]);
-    assert_eq!(paths_in(&out, "main"), vec!["/usr/lib64/libfoo.so"]);
-    assert_eq!(paths_in(&out, "devel"), vec!["/usr/include/foo"]);
+    // Unversioned .so symlink is the linker target; devel ships it.
+    assert_eq!(paths_in(&out, "devel"), vec!["/usr/lib64/libfoo.so", "/usr/include/foo"]);
     assert_eq!(paths_in(&out, "doc"), vec!["/usr/share/doc/foo"]);
 }
 

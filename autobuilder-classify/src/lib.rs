@@ -67,6 +67,11 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*.so.*", "libs"),
             Rule::fixed("/usr/include/**", "devel"),
             Rule::fixed("/usr/lib*/lib*.a", "static"),
+            // Unversioned `.so` symlink (linker-consumed dev target) and
+            // libtool `.la` archives are build-time artefacts; ship in
+            // devel, not main.
+            Rule::fixed("/usr/lib*/lib*.so", "devel"),
+            Rule::fixed("/usr/lib*/lib*.la", "devel"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
             Rule::fixed("/usr/share/man/**", "doc"),
             Rule::fixed("/usr/share/doc/**", "doc"),

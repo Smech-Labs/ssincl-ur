@@ -32,6 +32,8 @@ Default ruleset (initial):
 /usr/lib*/lib*.so.*               -> libs
 /usr/include/**                   -> devel
 /usr/lib*/lib*.a                  -> static
+/usr/lib*/lib*.so                 -> devel
+/usr/lib*/lib*.la                 -> devel
 /usr/lib*/pkgconfig/**            -> devel
 /usr/share/man/**                 -> doc
 /usr/share/doc/**                 -> doc

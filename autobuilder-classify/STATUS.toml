@@ -2,8 +2,34 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-05-11"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20: default ruleset now routes unversioned .so symlinks
+and libtool .la archives to devel. Real-world experience with
+libcrypt showed those files landing in -main when they belong
+with the build-time surface in -devel. The previous policy
+("override territory") was too conservative -- the cross-package
+convention is unambiguous.
+
+New rules in default_classifier(), in evaluation order:
+  /usr/lib*/lib*.so   -> devel
+  /usr/lib*/lib*.la   -> devel
+The versioned `lib*.so.*` -> libs rule is unchanged and still
+wins for runtime sonames; the new entries only catch the
+unversioned linker target and the libtool archive.
+
+Tests updated: zlib / cmake-foo / meson-foo real_world fixtures
+expect libfoo.so in devel now (previously main); the
+symlinks_and_directories_classify_by_path default test routes
+likewise; the override test that previously demonstrated
+promoting .so to devel is rewritten as a demote-to-main override
+(plugin-loaded shared objects in main). Three new positive
+tests cover .so and .la routing plus a regression guard that
+versioned sonames still land in libs.
+
+Component spec in docs/components/autobuilder-classify.md
+updated to match.
+
 2026-05-11: MVP gates met locally; ready to join the workspace.
 
 Public API: Classifier, Rule, Target { Fixed, Locale }, Pattern,
