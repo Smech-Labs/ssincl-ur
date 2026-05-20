@@ -241,6 +241,31 @@ fn blob_hash_mismatch_rejected() {
 }
 
 #[test]
+fn orphan_blob_in_data_blobs_rejected() {
+    // Regression: pre-fix, validate_closure checked
+    // manifest -> data_blobs but not the reverse. A
+    // closure constructor that over-included (e.g., a graph-walker
+    // shipping a whole repo's blob set) would silently emit the
+    // extras into the tar, and a hostile constructor could smuggle
+    // arbitrary bytes into the self-verifying bundle through them.
+    // Add a blob whose key is NOT referenced by any manifest and
+    // assert OrphanBlob fires before the bundle is emitted.
+    let (mut closure, _) = good_closure();
+    let stranger_bytes = b"definitely not in any manifest".to_vec();
+    let stranger_key = sha256_of(&stranger_bytes);
+    closure.data_blobs.insert(stranger_key, stranger_bytes);
+    let snap = valid_snapshot();
+    let mut out = Vec::new();
+    match write_bundle(&closure, &snap, &mut out) {
+        Err(Error::OrphanBlob { sha256_hex }) => {
+            assert_eq!(sha256_hex, hex::encode(stranger_key));
+        }
+        other => panic!("expected OrphanBlob, got {other:?}"),
+    }
+    assert!(out.is_empty(), "no bytes emitted on validation error");
+}
+
+#[test]
 fn blob_size_mismatch_rejected() {
     let (mut closure, blob) = good_closure();
     closure.manifests[0].payload.size = (blob.len() as u64) + 1;

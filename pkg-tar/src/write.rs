@@ -41,6 +41,16 @@ pub fn write_bundle<W: Write>(
 }
 
 fn validate_closure(closure: &Closure) -> Result<(), Error> {
+    use std::collections::BTreeSet;
+    // Track which blob keys are referenced by some manifest in the
+    // closure so we can refuse orphan blobs in the second loop.
+    // Pre-fix, validate_closure checked manifest -> data_blobs but
+    // not the reverse: unreferenced blobs in data_blobs flowed
+    // straight into the tar. That bloats bundles and lets a
+    // loosely-constructed Closure smuggle arbitrary bytes into a
+    // self-verifying bundle -- the exact threat model `.pkgtar` is
+    // built to close.
+    let mut referenced: BTreeSet<Sha256> = BTreeSet::new();
     for m in &closure.manifests {
         let key = decode_payload_sha256(&m.payload.sha256)?;
         let bytes = closure
@@ -57,8 +67,19 @@ fn validate_closure(closure: &Closure) -> Result<(), Error> {
                 actual: actual_len,
             });
         }
+        referenced.insert(key);
     }
     for (key, bytes) in &closure.data_blobs {
+        // Structural check first: a blob that no manifest in the
+        // closure references shouldn't be in the bundle at all.
+        // Closure constructors that over-include (e.g., a future
+        // graph-walker shipping an entire repo's blob set) get
+        // told to tighten up rather than silently bloating output.
+        if !referenced.contains(key) {
+            return Err(Error::OrphanBlob {
+                sha256_hex: hex::encode(key),
+            });
+        }
         let actual = sha256_of(bytes);
         if actual != *key {
             return Err(Error::BlobHashMismatch {

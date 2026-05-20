@@ -23,6 +23,15 @@ pub enum Error {
     #[error("closure references payload blob {sha256_hex} but no matching data_blobs entry")]
     MissingBlob { sha256_hex: String },
 
+    /// `closure.data_blobs` contains a blob that no manifest in
+    /// `closure.manifests` references. Emitting it would bloat the
+    /// bundle and -- more importantly -- weaken the
+    /// self-verifying-bundle guarantee: a hostile closure could
+    /// otherwise smuggle arbitrary bytes through a producer who
+    /// signs only the manifests. The writer refuses.
+    #[error("closure.data_blobs contains orphan blob {sha256_hex} (no manifest references it)")]
+    OrphanBlob { sha256_hex: String },
+
     /// A `data_blobs` entry's bytes do not hash to its key. The writer
     /// always rechecks because the caller controls both sides of the
     /// (key, bytes) map and a mismatch is silent corruption otherwise.

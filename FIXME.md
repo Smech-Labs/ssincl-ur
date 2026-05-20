@@ -154,9 +154,15 @@ the full entry below.
     requires OS-specific mechanisms (overlayfs / btrfs subvolume
     swap) that don't belong in a bundle extractor. Regression test:
     `pkg-tar/src/read.rs::cleanup_guard_tests::commit_all_mid_failure_surfaces_extract_commit_failed_with_count`.
-16. **pkg-tar: write_bundle silently includes orphan blobs.** Closure
-    bytes that no manifest references are emitted into the self-verifying
-    bundle.
+16. ~~**pkg-tar: write_bundle silently includes orphan blobs.**~~ Fixed:
+    `validate_closure` now tracks which blob keys are referenced by
+    some manifest in the closure and refuses any `data_blobs` entry
+    that isn't in that set. New `Error::OrphanBlob { sha256_hex }`
+    variant. The orphan check fires before the existing hash check,
+    so a loosely-constructed closure that ships extras gets a
+    structural error rather than a downstream "smuggled into a
+    self-verifying bundle" outcome. Regression test:
+    `pkg-tar/tests/write.rs::orphan_blob_in_data_blobs_rejected`.
 17. **pkg-payload: manifest CurDir vs normalized tar path mismatch.**
     Manifest with `/foo/./bar` fails extraction with MissingTarEntry on a
     perfectly valid payload.
@@ -296,20 +302,20 @@ would belong upstream in pkg-format and is left as a separate
 follow-up if it ever becomes a multi-crate concern. Regression
 test: `pkg-tar/tests/write.rs::uppercase_hex_payload_sha256_rejected`.
 
-### pkg-tar: write_bundle silently includes orphan blobs
+### ~~pkg-tar: write_bundle silently includes orphan blobs~~ (FIXED)
 
-- **File:** `pkg-tar/src/write.rs`, fn `validate_closure`
-- **Issue:** The writer checks every manifest-referenced sha is present in
-  `closure.data_blobs`, but does not check the reverse. Unreferenced blobs in
-  `data_blobs` are emitted into the tar without comment. This bloats bundles
-  and lets a loosely-constructed `Closure` smuggle arbitrary bytes into a
-  self-verifying bundle, which is the exact threat model `.pkgtar` is meant
-  to close.
-- **Fix:** either add an orphan-blob check (refuse to emit `data_blobs`
-  entries not referenced by any manifest in the closure) or document the
-  permissive behavior explicitly in `bundle.rs` so closure builders know they
-  own the invariant.
-- **Severity:** bug -- weakens the self-verifying-bundle guarantee.
+Resolved by adding an orphan-blob check inside `validate_closure`:
+the first pass collects the set of blob keys referenced by some
+manifest's `payload.sha256`, and the second pass refuses any
+`data_blobs` entry not in that set. New
+`Error::OrphanBlob { sha256_hex }` variant. Structural ("blob
+doesn't belong here") check runs before content ("blob doesn't
+hash to its key") check so a loosely-constructed closure gets the
+more fundamental error first. The writer's contract is now: a
+bundle contains exactly the blobs referenced by its manifests --
+no smuggling channel through over-included data_blobs entries.
+Regression test:
+`pkg-tar/tests/write.rs::orphan_blob_in_data_blobs_rejected`.
 
 ### ~~pkg-tar: read_bundle has no size, count, or zstd-ratio limits~~ (FIXED)
 

@@ -4,8 +4,37 @@ spec = "docs/components/pkg-tar.md"
 progress_pct = 80
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): extract_to_repo atomicity contract made
-honest.
+2026-05-20 (latest): write_bundle now refuses orphan blobs.
+
+validate_closure used to check manifest -> data_blobs but never
+the reverse. Unreferenced data_blobs entries -- bytes that no
+manifest in the closure called for -- flowed straight into the
+emitted tar. Two failure modes that matters:
+  - benign: a future graph-walking closure constructor that
+    over-includes bloats every bundle silently.
+  - hostile: a loosely-constructed Closure becomes a smuggling
+    channel into an otherwise self-verifying bundle -- the
+    receiver verifies manifest signatures and per-file hashes
+    but cannot reason about extra blobs that no manifest names.
+
+Add Error::OrphanBlob { sha256_hex } and check in validate_closure:
+the first pass collects keys referenced by every manifest's
+payload.sha256; the second pass refuses any data_blobs entry not
+in that set. The structural orphan check runs BEFORE the
+existing content (hash equality) check so a loosely-constructed
+closure gets the more fundamental error first. The writer's
+contract is now: a bundle contains exactly the blobs referenced
+by its manifests, no extras.
+
+Regression test (tests/write.rs):
+  orphan_blob_in_data_blobs_rejected
+    Builds a good closure, inserts a stranger blob with a key no
+    manifest references, asserts OrphanBlob fires with the
+    stranger's sha256_hex and no bytes are emitted.
+
+Test totals: 57 (was 56, one new in write).
+
+2026-05-20: extract_to_repo atomicity contract made honest.
 
 The previous extract_to_repo doc claimed "on I/O failure
 mid-extract every staged tmp is unlinked and dest retains only
