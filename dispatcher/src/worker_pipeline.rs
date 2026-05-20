@@ -406,6 +406,17 @@ fn run_real_pipeline(
     std::fs::create_dir_all(&first_work).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", first_work.display()),
     })?;
+    let identity_hint = Some(autobuilder_core::PackageIdentity {
+        name: recipe.name.as_str().to_string(),
+        version: recipe.version.clone(),
+        release: u32::try_from(recipe.release).map_err(|_| Error::Publish {
+            message: format!(
+                "recipe release {} exceeds u32; refusing to truncate",
+                recipe.release
+            ),
+        })?,
+        arch: "x86_64".to_string(),
+    });
     let first = autobuilder_core::run(
         &recipe.tree,
         &probes,
@@ -413,6 +424,7 @@ fn run_real_pipeline(
             work_root: first_work,
             cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
+            identity_hint: identity_hint.clone(),
         },
         Some(&privkey),
     )?;
@@ -446,6 +458,7 @@ fn run_real_pipeline(
             work_root: second_work,
             cache_root,
             sysroot: sysroot.clone(),
+            identity_hint: identity_hint.clone(),
         },
         Some(&privkey),
     )?;

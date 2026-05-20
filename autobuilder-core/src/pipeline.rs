@@ -49,6 +49,14 @@ pub struct RunConfig {
     /// sandbox's bind-mount setup. `None` keeps the host-toolchain
     /// behaviour.
     pub sysroot: Option<PathBuf>,
+    /// Caller-supplied package identity, e.g. parsed from urlinux's
+    /// `recipe.toml`. When present, this is the top-precedence
+    /// source for name / version / release / arch -- the resolver
+    /// returns it as-is and skips the overrides.toml / URL /
+    /// tree-basename fallback chain. The dispatcher passes recipe.toml's
+    /// `[recipe]` block through here; tests typically leave it
+    /// `None` to exercise the fallback path.
+    pub identity_hint: Option<PackageIdentity>,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -172,6 +180,7 @@ pub fn run(
         &tree.overrides.package,
         &config.work_root,
         stripped_prefix.as_deref(),
+        config.identity_hint.as_ref(),
     )?;
 
     // Materialize discovered license files into the main
@@ -240,25 +249,32 @@ pub fn run(
 
 /// Final package coordinate (name / version / release / arch) used
 /// to populate every subpackage's `PackageHeader` and to compose
-/// each payload's repository path.
-#[derive(Debug, Clone)]
-struct PackageIdentity {
-    name: String,
-    version: String,
-    release: u32,
-    arch: String,
+/// each payload's repository path. Public so callers (the
+/// dispatcher in particular) can construct one from urlinux's
+/// `recipe.toml` and pass it as `RunConfig.identity_hint`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageIdentity {
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
 }
 
 /// Resolve package identity. Per-field precedence:
 ///
-///   1. Explicit `overrides.toml [package]` field (always wins when
+///   1. `RunConfig.identity_hint` (urlinux's `recipe.toml`-derived
+///      identity, threaded in by the dispatcher). Returned as-is
+///      when set -- the recipe-shape file is the canonical source
+///      of truth and no other slot in the chain should second-guess
+///      it.
+///   2. Explicit `overrides.toml [package]` field (always wins when
 ///      set -- the maintainer's nudge beats any heuristic).
-///   2. URL parse of the first source's archive filename
+///   3. URL parse of the first source's archive filename
 ///      (e.g. `foo-1.2.3.tar.gz` -> `("foo", "1.2.3")`).
-///   3. Tree-basename parse of the single top-level directory the
+///   4. Tree-basename parse of the single top-level directory the
 ///      unpack stage created under `work_root` (same `<name>-<version>`
 ///      shape as upstream tarballs).
-///   4. Hard `Error::MissingPackageMetadata`.
+///   5. Hard `Error::MissingPackageMetadata`.
 ///
 /// Probe-reported metadata (the leftmost slot in the maintainer-
 /// approved chain documented in STATUS) is not wired: probes don't
@@ -273,7 +289,14 @@ fn resolve_package_identity(
     package: &PackageOverrides,
     work_root: &Path,
     unpacked_basename: Option<&str>,
+    identity_hint: Option<&PackageIdentity>,
 ) -> Result<PackageIdentity, Error> {
+    // urlinux's recipe.toml is the canonical source of identity when
+    // the caller supplies one. Skip the heuristic chain entirely so
+    // the recipe-shape file is never second-guessed.
+    if let Some(hint) = identity_hint {
+        return Ok(hint.clone());
+    }
     let url_parsed = sources
         .sources
         .first()
@@ -823,6 +846,70 @@ fn collect_build_plans(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn resolve_identity_hint_wins_over_everything() {
+        // The hint is the dispatcher's recipe.toml-derived identity.
+        // It must be returned as-is even when overrides / URL parse /
+        // tree basename would each propose a different value.
+        let sources = crate::sources::SourcesToml {
+            sources: vec![crate::sources::Source {
+                name: "primary".into(),
+                url: "https://example.com/decoy-99.0.0.tar.gz".into(),
+                sha256: "aa".repeat(32),
+                unpack_to: std::path::PathBuf::from("."),
+            }],
+        };
+        let pkg = PackageOverrides {
+            name: Some("override-name".into()),
+            version: Some("override-version".into()),
+            release: Some(7),
+            arch: Some("override-arch".into()),
+        };
+        let hint = PackageIdentity {
+            name: "libxcrypt".into(),
+            version: "4.5.2".into(),
+            release: 2,
+            arch: "x86_64".into(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let got = resolve_package_identity(
+            &sources,
+            &pkg,
+            tmp.path(),
+            Some("decoy-99.0.0"),
+            Some(&hint),
+        )
+        .unwrap();
+        assert_eq!(got, hint);
+    }
+
+    #[test]
+    fn resolve_identity_none_hint_falls_back_to_chain() {
+        // Without a hint, overrides.toml still wins per the existing
+        // chain.
+        let sources = crate::sources::SourcesToml {
+            sources: vec![crate::sources::Source {
+                name: "primary".into(),
+                url: "https://example.com/foo-1.0.0.tar.gz".into(),
+                sha256: "aa".repeat(32),
+                unpack_to: std::path::PathBuf::from("."),
+            }],
+        };
+        let pkg = PackageOverrides {
+            name: Some("override-name".into()),
+            version: Some("9.9.9".into()),
+            release: Some(3),
+            arch: Some("riscv64".into()),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let got =
+            resolve_package_identity(&sources, &pkg, tmp.path(), None, None).unwrap();
+        assert_eq!(got.name, "override-name");
+        assert_eq!(got.version, "9.9.9");
+        assert_eq!(got.release, 3);
+        assert_eq!(got.arch, "riscv64");
+    }
 
     #[test]
     fn strip_archive_ext_recognizes_compound_tar_variants() {

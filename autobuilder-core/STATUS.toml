@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-16"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20: recipe.toml-derived identity threaded through the
+pipeline.
+
+Caught by a libxcrypt rebuild where editing recipe.toml's
+`release` field had no effect on the emitted manifest: the
+pipeline's resolve_package_identity() only consulted
+overrides.toml [package], URL parse, and tree basename --
+recipe.toml was structurally one layer up (the dispatcher's
+RecipeRef carried it, but pipeline::run never saw it).
+
+Fixes:
+  - PackageIdentity is now public so callers can construct one.
+  - RunConfig grows `identity_hint: Option<PackageIdentity>`.
+  - resolve_package_identity returns the hint as-is when set,
+    bypassing the heuristic chain entirely. The recipe-shape
+    file is canonical and no other slot should second-guess it.
+  - The dispatcher's worker_pipeline builds a PackageIdentity
+    from RecipeRef (recipe.toml name/version/release; arch
+    defaults to x86_64 since RecipeRef doesn't carry one) and
+    passes it on both pipeline calls.
+
+Verified end-to-end: libxcrypt's `recipe.toml release = 3`
+with no overrides.toml produces /4.5.2/3/ on disk.
+
+Two new tests pin the contract:
+resolve_identity_hint_wins_over_everything and
+resolve_identity_none_hint_falls_back_to_chain.
+
 2026-05-16: pkg-meta payload.algorithm field corrected from
 "sha256" to "tar.zst".
 
