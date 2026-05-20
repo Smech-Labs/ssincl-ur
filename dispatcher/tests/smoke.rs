@@ -352,5 +352,6 @@ fn sample_config() -> Config {
             retention_days: 30,
         signing_key_seed_hex: None,
         }],
+        scratch_repo_root: None,
     }
 }

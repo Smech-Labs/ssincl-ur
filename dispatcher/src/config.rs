@@ -85,6 +85,32 @@ pub struct Config {
     /// [`RegistryConfig::default_stage_repo`] must resolve here.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
+    /// Where scratch (designer / `_scratch`) builds publish their
+    /// pkg-meta + payload artefacts. Each scratch job writes under
+    /// `<scratch_repo_root>/<job-id>/...`. No TUF metadata is rolled
+    /// for scratch artefacts; they exist purely for the developer
+    /// to inspect a designer attempt's output. `None` means derive
+    /// from `state_dir` (sibling `repo/scratch/` directory); see
+    /// [`Config::resolved_scratch_repo_root`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_repo_root: Option<PathBuf>,
+}
+
+impl Config {
+    /// Resolve the scratch-publish root. Returns
+    /// [`Config::scratch_repo_root`] when set, otherwise derives a
+    /// default sibling of `state_dir` (`<state_dir>/../repo/scratch`).
+    /// Falls back to `<state_dir>/scratch-repo` if `state_dir` has no
+    /// parent (effectively only the filesystem root).
+    pub fn resolved_scratch_repo_root(&self) -> PathBuf {
+        if let Some(p) = &self.scratch_repo_root {
+            return p.clone();
+        }
+        self.state_dir
+            .parent()
+            .map(|p| p.join("repo").join("scratch"))
+            .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
+    }
 }
 
 fn default_worker_run_pipeline() -> bool {
@@ -163,4 +189,62 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
         source,
     })?;
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_with(state_dir: PathBuf, scratch: Option<PathBuf>) -> Config {
+        Config {
+            socket_path: PathBuf::from("/x/api.sock"),
+            state_dir,
+            max_parallel_builds: 1,
+            worker_mode: WorkerMode::Noop,
+            auth_verify_key_hex: "00".repeat(32),
+            worker_run_pipeline: false,
+            registries: vec![],
+            stage_repos: vec![],
+            scratch_repo_root: scratch,
+        }
+    }
+
+    #[test]
+    fn resolved_scratch_repo_root_uses_explicit_config_when_set() {
+        let cfg = cfg_with(
+            PathBuf::from("/var/lib/dispatcher/state"),
+            Some(PathBuf::from("/srv/scratch")),
+        );
+        assert_eq!(cfg.resolved_scratch_repo_root(), PathBuf::from("/srv/scratch"));
+    }
+
+    #[test]
+    fn resolved_scratch_repo_root_defaults_to_repo_scratch_sibling_of_state_dir() {
+        let cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
+        assert_eq!(
+            cfg.resolved_scratch_repo_root(),
+            PathBuf::from("/var/lib/dispatcher/repo/scratch"),
+        );
+    }
+
+    #[test]
+    fn resolved_scratch_repo_root_falls_back_when_state_dir_has_no_parent() {
+        let cfg = cfg_with(PathBuf::from("/"), None);
+        assert_eq!(
+            cfg.resolved_scratch_repo_root(),
+            PathBuf::from("/scratch-repo"),
+        );
+    }
+
+    #[test]
+    fn scratch_repo_root_omitted_serialisation_round_trips() {
+        let cfg = cfg_with(PathBuf::from("/x/state"), None);
+        let serialised = toml::to_string(&cfg).expect("toml serialise");
+        assert!(
+            !serialised.contains("scratch_repo_root"),
+            "default None must not be emitted: {serialised}",
+        );
+        let parsed: Config = toml::from_str(&serialised).expect("toml parse");
+        assert_eq!(parsed.scratch_repo_root, None);
+    }
 }

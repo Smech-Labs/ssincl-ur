@@ -135,6 +135,20 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             Error::StageRepoUnknown(run.stage_repo.as_str().to_string())
         })?;
 
+    // Scratch builds (designer attempts -- `run.recipe_path.is_some()`,
+    // registry sentinel `_scratch`) must never write to the canonical
+    // stage repo or sign TUF metadata; their output lives in a
+    // per-attempt directory so the developer can inspect the build
+    // products. Parallel scratch proposals of the same n-v-r cannot
+    // collide because each lives under its own job-id namespace.
+    let scratch = run.recipe_path.is_some();
+    let (publisher, publish_target) = make_publish_target(
+        &cfg,
+        &args.job_id,
+        &run.stage_repo,
+        scratch,
+    )?;
+
     // If the real autobuilder-core pipeline is enabled, run it and
     // publish every (manifest, payload) the build emits. Falls
     // through to the synthesise path below if the run produces no
@@ -147,11 +161,16 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             recipe_ref,
             stage_cfg,
             &cfg.stage_repos,
-            &run.stage_repo,
+            &publisher,
+            &publish_target,
             &job.run_id,
         )?;
         if !published.is_empty() {
-            eprintln!("worker: real pipeline published {} artefacts", published.len());
+            eprintln!(
+                "worker: real pipeline published {} artefacts to {}",
+                published.len(),
+                publish_target.as_str(),
+            );
             store.update_job_artifacts(&job_id, &published)?;
             return Ok(());
         }
@@ -182,19 +201,56 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         });
     }
 
-    let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
-        .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     let item = PublishItem {
         manifest_bytes,
         payload_bytes,
         artifact: artifact.clone(),
     };
-    let outcome = publisher.publish_layer(&run.stage_repo, &[item], &job.run_id)?;
-    eprintln!("worker: publish outcome = {outcome:?}");
+    let outcome = publisher.publish_layer(&publish_target, &[item], &job.run_id)?;
+    eprintln!(
+        "worker: publish outcome = {outcome:?} (target {})",
+        publish_target.as_str(),
+    );
     publish_outcome_to_count("synthesis-path", outcome, 1)?;
     store.update_job_artifacts(&job_id, std::slice::from_ref(&artifact))?;
 
     Ok(())
+}
+
+/// Construct the publisher + target StageRepoName for one job.
+///
+/// Canonical (registry) builds publish through a
+/// [`FilesystemPublisher`] wired with TUF signers from every
+/// configured stage repo, into the run's declared `stage_repo`.
+/// This is the path that signs targets.json / snapshot.json /
+/// timestamp.json and enforces stage-repo path immutability.
+///
+/// Scratch builds (designer attempts) publish through an ad-hoc
+/// [`FilesystemPublisher`] whose single root is
+/// `<scratch_repo_root>/<job-id>/`, with no TUF signer attached.
+/// The synthesised stage-repo name (`scratch:<job-id>`) is unique
+/// per job, so two parallel scratch proposals of the same n-v-r
+/// land in separate directories and never collide. Each scratch
+/// attempt's bytes are independent and inspectable; no signed
+/// metadata is rolled.
+fn make_publish_target(
+    cfg: &crate::config::Config,
+    job_id: &str,
+    canonical_stage_repo: &autobuilder_api::StageRepoName,
+    scratch: bool,
+) -> Result<(FilesystemPublisher, autobuilder_api::StageRepoName), Error> {
+    if scratch {
+        let scratch_root = cfg.resolved_scratch_repo_root().join(job_id);
+        let target = autobuilder_api::StageRepoName::from(format!("scratch:{job_id}"));
+        let publisher = FilesystemPublisher::new(std::iter::once((
+            target.as_str().to_string(),
+            scratch_root,
+        )));
+        return Ok((publisher, target));
+    }
+    let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
+        .with_tuf_signers_from_configs(&cfg.stage_repos)?;
+    Ok((publisher, canonical_stage_repo.clone()))
 }
 
 /// Build a (artifact_ref, canonical_manifest_bytes, payload_bytes)
@@ -379,7 +435,8 @@ fn run_real_pipeline(
     recipe: &autobuilder_deps::RecipeRef,
     stage_cfg: &StageRepoConfig,
     stage_repos: &[StageRepoConfig],
-    stage_repo_name: &autobuilder_api::StageRepoName,
+    publisher: &FilesystemPublisher,
+    publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
 ) -> Result<Vec<ArtifactRef>, Error> {
     let seed_hex = stage_cfg
@@ -467,11 +524,6 @@ fn run_real_pipeline(
     assert_reproducible(&first, &second)?;
     let result = first;
 
-    let publisher = crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
-        stage_repos,
-    )
-    .with_tuf_signers_from_configs(stage_repos)?;
-
     let mut items = Vec::with_capacity(result.manifests.len());
     for (manifest, (_payload_path, payload_bytes)) in
         result.manifests.iter().zip(result.payloads.iter())
@@ -493,7 +545,7 @@ fn run_real_pipeline(
     }
     let count = items.len();
     let outcome = publisher
-        .publish_layer(stage_repo_name, &items, run_id)
+        .publish_layer(publish_target, &items, run_id)
         .map_err(|e| Error::Publish {
             message: format!("real-pipeline publish_layer: {e}"),
         })?;

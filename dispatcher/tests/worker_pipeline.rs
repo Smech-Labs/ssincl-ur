@@ -107,6 +107,7 @@ fn build_fixture() -> Fixture {
             // need the no-key path build their own Config inline.
             signing_key_seed_hex: Some("33".repeat(32)),
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -252,6 +253,7 @@ fn demo_worker_rejects_missing_signing_key() {
             retention_days: 30,
             signing_key_seed_hex: None, // <-- the test condition
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -391,6 +393,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             retention_days: 30,
             signing_key_seed_hex: Some("42".repeat(32)),
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -463,6 +466,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             retention_days: 30,
             signing_key_seed_hex: Some("33".repeat(32)),
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -511,6 +515,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             retention_days: 30,
             signing_key_seed_hex: None,
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -684,6 +689,7 @@ unpack_to = "."
             retention_days: 30,
             signing_key_seed_hex: Some("55".repeat(32)),
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -969,6 +975,7 @@ unpack_to = "."
             retention_days: 30,
             signing_key_seed_hex: Some("77".repeat(32)),
         }],
+        scratch_repo_root: None,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -1035,4 +1042,112 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Seed a Run + Job pair representing a scratch (designer) dispatch:
+/// `recipe_path` is set to the registry recipe directory, and the
+/// registry name is the `_scratch` sentinel that the worker honours.
+fn seed_scratch_run_and_job(
+    state: &SqliteStateStore,
+    run_id: &str,
+    job_id: &str,
+    recipe: &str,
+    recipe_path: &Path,
+) {
+    let run = Run {
+        id: RunId::from(run_id),
+        trigger: Trigger::Manual {
+            operator: "tester".into(),
+        },
+        mode: BuildMode::Release,
+        registry: RegistryName::from("_scratch"),
+        registry_sha: "".into(),
+        stage_repo: StageRepoName::from("test"),
+        started_at: "2026-05-20T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: Some(recipe_path.display().to_string()),
+    };
+    state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from(job_id),
+        run_id: run.id.clone(),
+        recipe: RecipeName::from(recipe),
+        layer: 0,
+        state: JobState::Running,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+        log_path: None,
+    };
+    state.create_job(&job).unwrap();
+}
+
+/// Scratch dispatch (designer attempt) must publish into a per-attempt
+/// directory, never touching the canonical stage repo's content or TUF
+/// metadata. Two scratch builds at the same n-v-r live in separate
+/// `<scratch_repo_root>/<job-id>/` namespaces and cannot collide.
+#[test]
+fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
+    let fx = build_fixture();
+    let recipe_dir = fx._tmp.path().join("registry").join("recipes").join("m4");
+    seed_scratch_run_and_job(&fx.state, "RS", "JS", "m4", &recipe_dir);
+
+    run_demo_worker(DemoWorkerArgs {
+        job_id: "JS".into(),
+        config_path: fx.config_path.clone(),
+    })
+    .expect("scratch worker");
+
+    // Canonical stage repo must not have received any pkg-meta or TUF
+    // metadata from a scratch build.
+    let canonical_pkgs = fx.stage_repo_root.join("pkgs");
+    if canonical_pkgs.exists() {
+        let after = walkdir(&canonical_pkgs);
+        assert!(
+            after.is_empty(),
+            "scratch publish leaked into canonical stage repo: {after:?}",
+        );
+    }
+    let canonical_metadata = fx.stage_repo_root.join("metadata");
+    assert!(
+        !canonical_metadata.exists(),
+        "scratch publish must not write TUF metadata to canonical stage repo",
+    );
+
+    // Scratch root: <state_dir>/../repo/scratch/<job-id>/.
+    let scratch_root = fx
+        ._tmp
+        .path()
+        .join("repo")
+        .join("scratch")
+        .join("JS");
+    assert!(
+        scratch_root.exists(),
+        "scratch publish target missing at {scratch_root:?}",
+    );
+    let scratch_files = walkdir(&scratch_root);
+    let has_pkg_meta = scratch_files
+        .iter()
+        .any(|p| p.file_name().and_then(|s| s.to_str()) == Some("pkg-meta"));
+    assert!(
+        has_pkg_meta,
+        "scratch publish should drop at least one pkg-meta file under {scratch_root:?}, \
+         found {scratch_files:?}",
+    );
+    let has_tuf_metadata = scratch_files
+        .iter()
+        .any(|p| p.iter().any(|c| c == std::ffi::OsStr::new("metadata")));
+    assert!(
+        !has_tuf_metadata,
+        "scratch publish must not emit TUF metadata; found {scratch_files:?}",
+    );
 }

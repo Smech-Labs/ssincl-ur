@@ -4,6 +4,59 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: scratch builds publish per-attempt, never to canonical
+stage repos.
+
+Pre-fix: every worker pipeline (registry dispatch + scratch
+dispatch) wrote pkg-meta and rolled TUF metadata for the
+configured `stage_repo` of the run. Designer attempts therefore
+shared the canonical stage repo's namespace, and the
+path-immutability check refused any retry at the same n-v-r-arch
+tuple. Two scratch proposals of the same recipe could never
+coexist -- one would land, the other got "recipe must bump
+release" forever. The real claim only exists after a recipe is
+merged into a recipe registry.
+
+Fix:
+
+  - Config gains optional scratch_repo_root: Option<PathBuf>.
+    Config::resolved_scratch_repo_root() returns the configured
+    value, otherwise derives `<state_dir>/../repo/scratch`
+    (sibling of canonical `repo/<stage>/`).
+
+  - worker_pipeline::make_publish_target factors the two
+    pipeline paths out: canonical dispatch uses
+    FilesystemPublisher::from_stage_repo_configs +
+    with_tuf_signers_from_configs against `run.stage_repo`.
+    Scratch dispatch (`run.recipe_path.is_some()`) constructs an
+    ad-hoc FilesystemPublisher with a single root at
+    `<scratch_repo_root>/<job-id>/` and NO TUF signer. The
+    synthesised StageRepoName carries `scratch:<job-id>` so two
+    parallel scratch proposals of the same n-v-r get separate
+    publish targets.
+
+  - run_real_pipeline now takes (publisher, publish_target) as
+    parameters instead of constructing the publisher inside.
+    The synthesis fallback in run_demo_worker reuses the same
+    publisher.
+
+  - Scratch artefacts have no signed TUF metadata; they exist
+    purely for the developer to inspect a designer attempt's
+    output. Surfacing them in dispatch-web is a follow-up.
+
+New tests:
+
+  - dispatcher/tests/worker_pipeline.rs::scratch_dispatch_
+    publishes_per_attempt_and_skips_canonical_stage_repo --
+    seeds a Run with recipe_path = Some(...) + registry =
+    "_scratch", runs the synthesis-path worker, asserts the
+    pkg-meta lands under <scratch>/<job-id>/ and the canonical
+    stage repo got no writes (no `pkgs/`, no `metadata/`).
+
+  - dispatcher/src/config.rs::resolved_scratch_repo_root_*
+    (4 unit tests) -- explicit override, default derivation,
+    root-fallback, and serde-default round-trip.
+
 2026-05-20: persist Job.artifacts after publish.
 
 Pre-fix: Job.artifacts was initialised to Vec::new() at dispatch

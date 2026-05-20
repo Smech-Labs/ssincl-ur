@@ -36,6 +36,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             retention_days: 30,
         signing_key_seed_hex: None,
         }],
+        scratch_repo_root: None,
     }
 }
 
