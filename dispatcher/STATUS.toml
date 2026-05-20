@@ -2,8 +2,66 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-16"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20: persist Job.artifacts after publish.
+
+Pre-fix: Job.artifacts was initialised to Vec::new() at dispatch
+time (scheduler_local::dispatch_registry / dispatch_scratch) and
+never updated. The worker subprocess built the real ArtifactRef
+list, handed it to the FilesystemPublisher, and exited 0. The
+executor in the parent process transitioned the job to Succeeded
+based on the exit, but had no path to fold the artifacts back
+into the persisted Job row -- so every Job returned by
+/api/v1/jobs had artifacts:[] even after a successful publish.
+
+dispatch-web noticed: the recent "show n-v-r everywhere"
+change tried to lift the n-v-r off Job.artifacts and fell
+through to the bare recipe name on every render.
+
+Fix:
+
+  - state::StateStore gains update_job_artifacts(id, &[ArtifactRef]).
+    Idempotent UPDATE on the jobs table; Error::JobNotFound on
+    rowcount 0. SQLite-side concurrency is unchanged -- the worker
+    subprocess already shares the db with the parent executor and
+    competes for the same write locks.
+
+  - worker_pipeline::run_demo_worker calls update_job_artifacts
+    once publish_layer reports Committed (both the real-pipeline
+    path and the synthesis fallback). The write is the last side
+    effect of the worker, after the reproducibility gate has
+    cleared and the publisher has accepted; a Rejected outcome
+    short-circuits before the write, matching the publish-then-
+    record discipline.
+
+  - run_real_pipeline's return signature changed from
+    Result<usize, Error> to Result<Vec<ArtifactRef>, Error> so
+    the caller can hand the list straight to update_job_artifacts
+    without re-walking the manifests.
+
+Test: demo_worker_publishes_pkg_format_manifest gains a
+regression-tail assertion: get_job(J1).artifacts equals the
+single ArtifactRef the synthesis path published. The smoke-test
+StubState gains a NotImplemented stub for the new trait method.
+
+Test totals: worker_pipeline 13 (unchanged at default; the new
+assertion lives in an existing test). cargo test -p dispatcher
+clean.
+
+Caller impact: this is an additive trait method. The only
+implementors today are SqliteStateStore (real) and StubState
+(tests). Any downstream impl outside this crate would need to
+add the method; the lib.rs re-export of ArtifactRef is still
+in place so the type is reachable without an extra
+autobuilder_api import.
+
+Cross-component impact: dispatch-web's jobNvrParts() will now
+return non-null on successful jobs the moment the worker exits,
+without needing the registry-walk fallback. That fallback stays
+in place (declared-vs-published distinction for activity feed;
+robustness if the artifacts column is empty for legacy rows).
+
 2026-05-16: live pkg-sandbox autotools integration test added.
 
 `real_pipeline_builds_hello_autotools_end_to_end` in

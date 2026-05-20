@@ -208,6 +208,15 @@ fn demo_worker_publishes_pkg_format_manifest() {
     let pubkey = pkg_sign::decode_pubkey(&manifest.signature.public_key).unwrap();
     let sig = pkg_sign::Signature::from_hex(&manifest.signature.value).unwrap();
     pkg_sign::verify(&pubkey, &manifest, &sig).expect("signature verifies");
+
+    // Regression: the worker writes the published ArtifactRef back
+    // to the job's persisted state so dispatch-web (and any other
+    // get_job consumer) can read the n-v-r the build produced.
+    // Until 2026-05-20 Job.artifacts stayed [] after a successful
+    // publish; the UI then had no way to render "name-version-
+    // release" labels and fell through to bare recipe names.
+    let stored = fx.state.get_job(&JobId::from("J1")).unwrap().unwrap();
+    assert_eq!(stored.artifacts, vec![artifact]);
 }
 
 #[test]

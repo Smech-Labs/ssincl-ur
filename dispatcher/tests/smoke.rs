@@ -179,6 +179,13 @@ impl StateStore for StubState {
     ) -> Result<bool, Error> {
         Err(Error::NotImplemented)
     }
+    fn update_job_artifacts(
+        &self,
+        _: &JobId,
+        _: &[dispatcher::ArtifactRef],
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
     fn append_event(
         &self,
         _: &JobId,

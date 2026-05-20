@@ -150,8 +150,9 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &run.stage_repo,
             &job.run_id,
         )?;
-        if published > 0 {
-            eprintln!("worker: real pipeline published {published} artefacts");
+        if !published.is_empty() {
+            eprintln!("worker: real pipeline published {} artefacts", published.len());
+            store.update_job_artifacts(&job_id, &published)?;
             return Ok(());
         }
         eprintln!(
@@ -186,11 +187,12 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let item = PublishItem {
         manifest_bytes,
         payload_bytes,
-        artifact,
+        artifact: artifact.clone(),
     };
     let outcome = publisher.publish_layer(&run.stage_repo, &[item], &job.run_id)?;
     eprintln!("worker: publish outcome = {outcome:?}");
     publish_outcome_to_count("synthesis-path", outcome, 1)?;
+    store.update_job_artifacts(&job_id, std::slice::from_ref(&artifact))?;
 
     Ok(())
 }
@@ -379,7 +381,7 @@ fn run_real_pipeline(
     stage_repos: &[StageRepoConfig],
     stage_repo_name: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
-) -> Result<usize, Error> {
+) -> Result<Vec<ArtifactRef>, Error> {
     let seed_hex = stage_cfg
         .signing_key_seed_hex
         .as_ref()
@@ -437,7 +439,7 @@ fn run_real_pipeline(
     }
 
     if first.manifests.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     // Reproducibility gate: re-run the pipeline in a fresh
@@ -495,7 +497,8 @@ fn run_real_pipeline(
         .map_err(|e| Error::Publish {
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
-    publish_outcome_to_count("real-pipeline", outcome, count)
+    publish_outcome_to_count("real-pipeline", outcome, count)?;
+    Ok(items.into_iter().map(|i| i.artifact).collect())
 }
 
 /// Convert a `PublishOutcome` into a count / error pair that the

@@ -404,6 +404,23 @@ impl StateStore for SqliteStateStore {
         }
     }
 
+    fn update_job_artifacts(
+        &self,
+        id: &JobId,
+        artifacts: &[ArtifactRef],
+    ) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let payload = serde_json::to_string(artifacts)?;
+        let n = conn.execute(
+            "UPDATE jobs SET artifacts = ?1 WHERE id = ?2",
+            params![payload, id.as_str()],
+        )?;
+        if n == 1 {
+            return Ok(());
+        }
+        Err(Error::JobNotFound(id.as_str().to_string()))
+    }
+
     fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error> {
         let conn = self.lock_conn()?;
         let payload = serde_json::to_string(event)?;

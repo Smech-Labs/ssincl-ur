@@ -1,5 +1,6 @@
 use autobuilder_api::{
-    Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, RunSummary, StageRepoName,
+    ArtifactRef, Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, RunSummary,
+    StageRepoName,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,17 @@ pub trait StateStore: Send + Sync {
     /// returns `Ok(false)`; a successful transition returns
     /// `Ok(true)`. Unknown job ids return [`Error::JobNotFound`].
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error>;
+    /// Replace the job's persisted artifacts list. Called by the
+    /// worker once a publish completes so consumers of `get_job` /
+    /// `list_jobs` (notably dispatch-web) can see the n-v-r the
+    /// build actually produced. Unknown job ids return
+    /// [`Error::JobNotFound`]. Idempotent: re-calling with the same
+    /// slice is a no-op.
+    fn update_job_artifacts(
+        &self,
+        id: &JobId,
+        artifacts: &[ArtifactRef],
+    ) -> Result<(), Error>;
     /// Persist an event to the job's event log. Returns the
     /// autoincrement cursor assigned to the new row. Consumers use
     /// the cursor for SSE event ids and as the resume key on
