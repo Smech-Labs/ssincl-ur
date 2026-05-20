@@ -51,6 +51,8 @@ Default subpackages emitted by the autobuilder:
 
 Per-package classify overrides can introduce new subpackages or reassign files.
 
+Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
+
 ## Filenames inside repos
 
 The `pkg-meta` file is always literally named `pkg-meta`. Likewise `pkg-data`. The full package coordinate is the directory path containing them.
