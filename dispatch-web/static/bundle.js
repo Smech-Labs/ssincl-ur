@@ -811,8 +811,8 @@
           renderOutcome(e.outcome),
           h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
-          renderEntity(e.entity, e.href),
           renderActivityId(e.id),
+          renderEntity(e.entity, e.href),
         );
       }),
     );
