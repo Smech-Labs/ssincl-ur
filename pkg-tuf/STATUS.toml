@@ -4,7 +4,35 @@ spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): validate spec_version on every role parse.
+2026-05-20 (latest): canonical-JSON encoder now sorts keys
+explicitly, robust against the serde_json/preserve_order feature
+flip.
+
+Pre-fix, write_value's Object arm iterated serde_json::Map
+directly. Map is a BTreeMap only when serde_json's preserve_order
+feature is off; any crate anywhere in the workspace graph turning
+that feature on (cargo feature unification is global) would flip
+Map to IndexMap (insertion-ordered), and the canonical encoder
+would silently emit non-canonical bytes -- signatures generated
+on one machine no longer verifying on another with a different
+feature graph. No error surface, just signature mismatches that
+only show up on cross-host verification.
+
+Fix: collect Map entries into a Vec, sort_by key cmp, emit. The
+sort is now part of the encoder layer rather than the type's
+behavior, so the output is robust regardless of what downstream
+features are turned on. Module-doc updated to describe the new
+contract.
+
+Regression tests (tests/canonical_json.rs):
+  key_order_does_not_depend_on_input_iteration_order
+    serde_json::json! produces objects whose iteration order is
+    not guaranteed; assert sorted output regardless.
+  nested_objects_also_sort_their_keys
+    Pins that sort is recursive into nested objects, not just at
+    the top level.
+
+2026-05-20: validate spec_version on every role parse.
 
 Pre-fix, every role body (Root / Targets / Snapshot / Timestamp)
 parsed a `spec_version: String` field that was round-tripped on

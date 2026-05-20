@@ -65,6 +65,46 @@ fn arrays_preserve_order() {
 }
 
 #[test]
+fn key_order_does_not_depend_on_input_iteration_order() {
+    // Regression: pre-fix, write_value's Object arm iterated
+    // serde_json::Map directly. That map IS a BTreeMap only when the
+    // workspace's serde_json feature graph does not include
+    // preserve_order; any transitive feature flip would turn it into
+    // IndexMap (insertion-ordered) and the canonical encoder would
+    // silently emit non-canonical bytes -- signatures generated on
+    // one machine would no longer verify on another with a different
+    // feature graph. Sorting in the encoder makes the output robust.
+    //
+    // Feed a JSON object whose serialized form has a deliberate
+    // insertion order that disagrees with sorted order; sorted is
+    // what must come out.
+    let v: serde_json::Value = serde_json::json!({
+        "zebra": 1,
+        "apple": 2,
+        "mango": 3
+    });
+    let bytes = pkg_tuf::canonical_json::to_bytes(&v).unwrap();
+    // Must emit alphabetical regardless of the input's iteration order.
+    assert_eq!(bytes, br#"{"apple":2,"mango":3,"zebra":1}"#);
+}
+
+#[test]
+fn nested_objects_also_sort_their_keys() {
+    // Recursion check: a nested object's keys are sorted too. Pinning
+    // this prevents a future refactor from sorting only at the top
+    // level.
+    let v: serde_json::Value = serde_json::json!({
+        "outer_z": { "inner_z": 1, "inner_a": 2 },
+        "outer_a": { "inner_z": 3, "inner_a": 4 }
+    });
+    let bytes = pkg_tuf::canonical_json::to_bytes(&v).unwrap();
+    assert_eq!(
+        bytes,
+        br#"{"outer_a":{"inner_a":4,"inner_z":3},"outer_z":{"inner_a":2,"inner_z":1}}"#
+    );
+}
+
+#[test]
 fn signing_bytes_are_deterministic_across_two_emissions() {
     use pkg_sign::PrivateKey;
     use pkg_tuf::{Signer, Targets};

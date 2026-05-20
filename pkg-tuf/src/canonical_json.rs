@@ -9,11 +9,15 @@
 //! - Numbers are integers only; floats are rejected.
 //! - UTF-8 output.
 //!
-//! We canonicalize via `serde_json::Value`. By default, `serde_json::Map` is a
-//! `BTreeMap` which is already sorted, so the canonical-key-order requirement
-//! falls out of the underlying type. We still walk the tree explicitly so that
-//! the escaping and number rules are enforced rather than inherited from
-//! `serde_json::to_string`.
+//! We canonicalize via `serde_json::Value` and walk the tree explicitly.
+//! Key order is enforced by sorting at encode time inside `write_value`
+//! rather than relying on `serde_json::Map`'s underlying type: cargo
+//! feature unification is global, and any crate anywhere in the
+//! workspace graph that turns on `serde_json/preserve_order` would
+//! flip `Map<String, Value>` to `IndexMap` and silently break the
+//! canonical-key-order requirement. Explicit sorting makes the encoder
+//! robust against that feature graph regardless of who downstream
+//! pulls what in.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -55,8 +59,19 @@ fn write_value(out: &mut Vec<u8>, v: &Value) -> Result<(), Error> {
             out.push(b']');
         }
         Value::Object(map) => {
+            // Sort keys explicitly here rather than relying on
+            // serde_json::Map's underlying type being BTreeMap. Cargo
+            // feature unification is global: any crate anywhere in
+            // the workspace graph that turns on
+            // serde_json/preserve_order flips Map<String, Value> to
+            // IndexMap (insertion-ordered), which would silently
+            // produce non-canonical bytes here. Sorting in the
+            // encoder makes the output robust regardless of which
+            // feature graph is active downstream.
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
             out.push(b'{');
-            for (i, (k, val)) in map.iter().enumerate() {
+            for (i, (k, val)) in entries.iter().enumerate() {
                 if i > 0 {
                     out.push(b',');
                 }

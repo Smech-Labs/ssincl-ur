@@ -99,9 +99,15 @@ the full entry below.
     `Error::UnsupportedSpecVersion(String)` variant finally has a call
     site. Regression test:
     `pkg-tuf/tests/duplicate_keys.rs::unsupported_spec_version_is_rejected_at_parse`.
-11. **pkg-tuf: canonical-JSON key order depends on a serde_json cargo
-    feature.** A single transitive `preserve_order` flip silently breaks
-    signing/verification across hosts. No error, just signature mismatch.
+11. ~~**pkg-tuf: canonical-JSON key order depends on a serde_json cargo
+    feature.**~~ Fixed: `write_value`'s Object arm now sorts keys
+    explicitly at encode time instead of relying on
+    `serde_json::Map`'s underlying type. The encoding is robust against
+    any future workspace dep that flips `serde_json/preserve_order` on
+    (which would have silently turned `Map` into `IndexMap`). Module
+    doc updated to describe the new contract. Regression tests:
+    `pkg-tuf/tests/canonical_json.rs::key_order_does_not_depend_on_input_iteration_order`,
+    `nested_objects_also_sort_their_keys`.
 12. **pkg-payload: outer SHA-256 authenticates only a prefix.** Trailing
     bytes past the zstd frame end never reach the hasher; weakens the
     payload-integrity guarantee install-time verification relies on.
@@ -712,26 +718,18 @@ existing `Error::Json` channel. Regression tests:
 `pkg-tuf/tests/duplicate_keys.rs` (7 attack vectors + 1 negative test
 ensuring the canonical no-duplicate shape still parses).
 
-### pkg-tuf: canonical-JSON key order depends on a serde_json cargo feature
+### ~~pkg-tuf: canonical-JSON key order depends on a serde_json cargo feature~~ (FIXED)
 
-- **File:** `pkg-tuf/src/canonical_json.rs`, fn `write_value` (Object arm)
-- **Issue:** The implementation relies on `serde_json::Map` being a `BTreeMap`
-  (sorted) by default. That is only true when the `preserve_order` cargo
-  feature on `serde_json` is *off*. Cargo feature unification is global: any
-  crate anywhere in the workspace dependency graph that turns on
-  `serde_json/preserve_order` flips `Map<String, Value>` to `IndexMap`
-  (insertion-ordered) and our canonical encoder silently emits non-canonical
-  bytes. Signatures generated on one machine no longer verify on another that
-  has a different feature graph -- and there is no obvious failure: the bytes
-  parse fine, they just don't match the spec, and verification only fails for
-  cross-machine cases.
-- **Fix:** explicitly sort keys in the Object arm. Collect into
-  `Vec<(&String, &Value)>`, `sort_by(|a, b| a.0.cmp(b.0))`, emit. Then the
-  canonical encoding is robust against any feature graph.
-- **Severity:** latent bug -- inactive today if the workspace doesn't pull
-  `serde_json/preserve_order` anywhere, active and silent the moment it
-  does. The single-shell-line check is
-  `cargo tree -e features | grep preserve_order`.
+Resolved by sorting keys explicitly inside `write_value`'s Object
+arm at encode time. The encoder no longer relies on
+`serde_json::Map`'s underlying type being `BTreeMap`. Any future
+crate in the workspace graph that turns on
+`serde_json/preserve_order` (flipping `Map` to `IndexMap`) cannot
+break the canonical-encoding output, because the sort is at this
+layer. Module doc updated to describe the new contract. Regression
+tests:
+`pkg-tuf/tests/canonical_json.rs::key_order_does_not_depend_on_input_iteration_order`,
+`nested_objects_also_sort_their_keys`.
 
 ### pkg-sign: generate() leaks raw key bytes on the stack
 
