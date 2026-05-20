@@ -1149,7 +1149,7 @@
               ),
               h("td", null, String(j.layer)),
               h("td", { class: stateClass(j.state) }, j.state),
-              h("td", { title: j.id },
+              h("td", null,
                 h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
               ),
               h("td", { class: "log-path", title: j.log_path || "" },
@@ -2398,7 +2398,11 @@
             h("td", null, fmtAgo(e.ts)),
             h("td", null, e.subject || "--"),
             h("td", { class: "action" }, e.action || "--"),
-            h("td", { class: "target", title: e.target || "" }, e.target || "--"),
+            h(
+              "td",
+              { class: "target", title: e.target || "" },
+              renderAuditTarget(e.target),
+            ),
             h(
               "td",
               { class: "sha", title: e.token_claims_hash || "" },
@@ -2408,6 +2412,40 @@
         ),
       ),
     );
+  }
+
+  // Audit targets follow well-known shapes:
+  //   <registry>//<path>/recipes/<name>   -- dispatch on a recipe
+  //   /api/v1/jobs/<job-id>               -- direct job operation
+  // Anything else stays plain text. The recipe link uses the
+  // activity feed's parser so the two views agree on what
+  // counts as parseable.
+  function renderAuditTarget(target) {
+    if (!target) return "--";
+    const recipe = recipeFromAuditTarget(target);
+    if (recipe) {
+      // Audit rows don't carry the registry directly. Default to
+      // the first registry the SPA knows about ('dev' is the
+      // current convention) so the link resolves; the title
+      // attribute keeps the full audit string for verification.
+      return h(
+        "a",
+        {
+          class: "id-recipe",
+          href: `#/registries/dev/recipes/${encodeURIComponent(recipe)}`,
+        },
+        recipe,
+      );
+    }
+    const jobMatch = target.match(/\/api\/v1\/jobs\/([^/?#]+)/);
+    if (jobMatch) {
+      return h(
+        "a",
+        { class: "id-job", href: `#/jobs/${encodeURIComponent(jobMatch[1])}` },
+        target,
+      );
+    }
+    return target;
   }
 
   // -- View: packages (local stage-repo read) ------------------------
