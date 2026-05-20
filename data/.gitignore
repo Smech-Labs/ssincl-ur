@@ -24,6 +24,9 @@ repo/stage-dev/pkgs/
 repo/stage-dev/*.json
 repo/stage-dev/metadata/
 repo/stage0/
+# Scratch publishes from designer/scratch dispatches; one
+# directory per attempt (<job-id>/pkgs/<...>/pkg-meta), unsigned.
+repo/scratch/
 state/*.db
 state/*.db-shm
 state/*.db-wal
