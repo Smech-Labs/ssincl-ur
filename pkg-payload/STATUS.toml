@@ -4,7 +4,47 @@ spec = "docs/components/pkg-payload.md"
 progress_pct = 92
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): manifest_to_relative now refuses non-canonical
+2026-05-20 (latest): unified stale-tmp policy across extract_X paths.
+
+Pre-fix, the three extract paths had three different policies
+for what to do when their staging tmp already existed:
+
+  - extract_regular: OpenOptions::create_new(true), errors with
+    EEXIST -> Error::Io.
+  - extract_symlink: `let _ = remove_file(&tmp);` then symlink(),
+    silently overwrites any stale tmp.
+  - extract_hardlink: same pattern as symlink.
+
+Three semantics for one condition. A stale tmp from a crashed
+prior extraction blocked re-extract of regular files (with a
+confusing EEXIST io::Error) but was silently destroyed for
+symlinks and hardlinks -- whose stale content could have been a
+legitimate fragment of a different package, depending on what
+the previous extract was doing.
+
+Fix: drop the pre-unlink in extract_symlink and extract_hardlink;
+the syscall itself returns EEXIST when tmp exists, and a new
+translate_stale_tmp helper maps that into Error::StalePayloadTmp.
+extract_regular's create_new open routes through the same
+helper. All three now produce the same actionable error type
+for the same underlying condition, and the docstring on the
+StalePayloadTmp variant tells the operator the recovery path
+(list *.pkg-payload-tmp.*, triage, retry).
+
+Sweeping stale tmps at the start of extract_to was considered
+but left to a follow-up -- the operator-visible refusal is the
+safer default and matches the "no silent reconciliation"
+mandate.
+
+Regression tests (tests/round_trip.rs):
+  stale_tmp_blocks_regular_extract_with_typed_error
+  stale_tmp_blocks_symlink_extract_with_typed_error
+    Plant a stale tmp at the predicted name and assert
+    StalePayloadTmp fires with that path on extract.
+
+Test totals: 52 (was 50, two new).
+
+2026-05-20: manifest_to_relative now refuses non-canonical
 paths.
 
 Pre-fix, normalize_tar_path (used by the reader on tar entries)

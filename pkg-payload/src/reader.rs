@@ -275,7 +275,8 @@ fn extract_regular<R: Read>(
         let f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+            .map_err(|e| translate_stale_tmp(&tmp, e))?;
         tmp_state = Some((tmp, final_path, f));
     }
 
@@ -405,8 +406,15 @@ fn extract_hardlink<R: Read>(
             std::fs::create_dir_all(parent)?;
         }
         let tmp = tmp_sibling(&final_path, counter);
-        let _ = std::fs::remove_file(&tmp);
-        std::fs::hard_link(target_tmp, &tmp)?;
+        // No pre-unlink: a stale tmp from a crashed prior extract
+        // must surface as StalePayloadTmp rather than be silently
+        // overwritten. Pre-fix, this path used
+        // `let _ = remove_file(&tmp)` while extract_regular used
+        // create_new(true), so retries behaved differently per
+        // file type. Unified to create_new semantics across all
+        // three extract_X paths.
+        std::fs::hard_link(target_tmp, &tmp)
+            .map_err(|e| translate_stale_tmp(&tmp, e))?;
         // Mode is set per-entry: a hardlink shares the inode (and
         // thus a single mode bit-pattern) with its target. We still
         // call set_permissions for symmetry with extract_regular;
@@ -458,8 +466,9 @@ fn extract_symlink<R: Read>(
             std::fs::create_dir_all(parent)?;
         }
         let tmp = tmp_sibling(&final_path, counter);
-        let _ = std::fs::remove_file(&tmp);
-        std::os::unix::fs::symlink(&s.target, &tmp)?;
+        // No pre-unlink: see the matching comment in extract_hardlink.
+        std::os::unix::fs::symlink(&s.target, &tmp)
+            .map_err(|e| translate_stale_tmp(&tmp, e))?;
         guard.stage(tmp, final_path);
     }
     Ok(())
@@ -483,6 +492,21 @@ fn extract_directory(
         std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(d.mode))?;
     }
     Ok(())
+}
+
+/// Map an `AlreadyExists` io::Error from the staging step to the
+/// typed `StalePayloadTmp` variant. Every extract_X path stages
+/// through a sibling `*.pkg-payload-tmp.<n>` and would otherwise
+/// hand the operator a generic `Error::Io(AlreadyExists)` with no
+/// guidance. Other io::Errors propagate unchanged.
+fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        Error::StalePayloadTmp {
+            path: tmp.to_path_buf(),
+        }
+    } else {
+        Error::Io(e)
+    }
 }
 
 /// True when the `io::Error` was produced by `OuterHasher::read`

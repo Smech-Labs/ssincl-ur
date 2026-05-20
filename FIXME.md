@@ -176,9 +176,18 @@ the full entry below.
     fail fast. Regression tests:
     `pkg-payload/tests/path_safety.rs::curdir_segment_in_manifest_rejected`,
     `curdir_segment_rejected_on_reader_upfront`.
-18. **pkg-payload: extract_regular fails on stale tmp; symlink/hardlink
-    silently overwrites.** Asymmetric tmp policies; retries behave
-    differently per file type.
+18. ~~**pkg-payload: extract_regular fails on stale tmp; symlink/hardlink
+    silently overwrites.**~~ Fixed: extract_symlink and extract_hardlink
+    no longer pre-unlink the staging tmp; all three extract paths now
+    use `create_new`-equivalent semantics and translate
+    `ErrorKind::AlreadyExists` into the new
+    `Error::StalePayloadTmp { path }` so operators see a unified,
+    actionable error instead of a generic Io wrap or silent overwrite.
+    The variant's docstring spells out the recovery path
+    (list `*.pkg-payload-tmp.*` in dest, decide, retry). Regression
+    tests:
+    `pkg-payload/tests/round_trip.rs::stale_tmp_blocks_regular_extract_with_typed_error`,
+    `stale_tmp_blocks_symlink_extract_with_typed_error`.
 19. **pkg-resolve: state-first-fit vs repo-highest asymmetry.** Same goals
     + same final state produce different closures depending on state-insert
     order; breaks reproducibility-as-CI-gate.
@@ -438,25 +447,30 @@ than silent prefix-hashing under a misleading name.
 Regression test:
 `pkg-payload/tests/tampering.rs::trailing_bytes_past_zstd_frame_are_rejected`.
 
-### pkg-payload: extract_regular fails on leftover tmp; symlink/hardlink silently overwrites
+### ~~pkg-payload: extract_regular fails on leftover tmp; symlink/hardlink silently overwrites~~ (FIXED)
 
-- **File:** `pkg-payload/src/reader.rs`
-- **Issue:** Three asymmetric tmp policies for the same `extract_to` call:
-  - `extract_regular`: `OpenOptions::create_new(true)` -- fails on existing tmp.
-  - `extract_symlink`: `let _ = std::fs::remove_file(&tmp);` then `symlink`.
-  - `extract_hardlink`: `let _ = std::fs::remove_file(&tmp);` then `hard_link`.
-  A crashed prior extraction leaves stale tmps; a re-extract then fails on
-  regular files (because `create_new` errors with EEXIST) but silently
-  overwrites stale tmps for symlinks and hardlinks. The asymmetry has no
-  documented justification.
-- **Fix:** pick one policy. `create_new` for all three is the safer default
-  (a stale tmp signals operator intervention; failing loudly beats silent
-  overwrite). The CleanupGuard should also be responsible for sweeping stale
-  tmps under `dest` at the start of `extract_to`, OR document that callers
-  must clean up before re-extracting.
-- **Severity:** bug -- inconsistent error behavior on retry, and the
-  symlink/hardlink paths silently trample tmp state that could belong to
-  another extraction.
+Resolved by unifying all three extract paths on
+`create_new`-equivalent semantics. `extract_symlink` and
+`extract_hardlink` no longer call
+`let _ = std::fs::remove_file(&tmp);` before their respective
+link operations; if the tmp already exists, `symlink(2)` /
+`link(2)` returns `EEXIST` and a small `translate_stale_tmp`
+helper maps the io::Error into the new typed
+`Error::StalePayloadTmp { path }`. The same helper wraps
+`extract_regular`'s `create_new(true)` open as well, so all
+three paths produce the same actionable error type for the same
+underlying condition.
+
+`Error::StalePayloadTmp`'s docstring states the recovery path:
+list `*.pkg-payload-tmp.*` under `dest`, decide whether to keep
+or unlink them, and retry. Sweeping stale tmps automatically at
+the start of `extract_to` was considered but left to a follow-up
+-- the operator-visible refusal is the safer default and matches
+the "no silent reconciliation" mandate in the crate's CLAUDE.md.
+
+Regression tests:
+`pkg-payload/tests/round_trip.rs::stale_tmp_blocks_regular_extract_with_typed_error`,
+`stale_tmp_blocks_symlink_extract_with_typed_error`.
 
 ### ~~pkg-sign: PrivateKey::to_bytes strips Zeroize protection~~ (FIXED)
 

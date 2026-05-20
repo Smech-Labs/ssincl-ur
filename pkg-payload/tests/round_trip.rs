@@ -95,6 +95,73 @@ fn round_trip_multi_with_symlink_and_dir() {
 }
 
 #[test]
+fn stale_tmp_blocks_regular_extract_with_typed_error() {
+    // Regression: extract_regular has always used create_new(true),
+    // so an EEXIST on the staging tmp produced Error::Io with
+    // ErrorKind::AlreadyExists. extract_symlink and extract_hardlink
+    // previously called `let _ = remove_file(&tmp)` first, silently
+    // overwriting the stale tmp. Three different policies for one
+    // semantic. All three now refuse the stale tmp and surface the
+    // typed Error::StalePayloadTmp { path } so the operator knows
+    // what to clean up.
+    let content = b"x";
+    let (manifest, buf, _staging) = build_payload(
+        vec![regular("/usr/bin/x", 0o755, content)],
+        &[("/usr/bin/x", content)],
+    );
+
+    let dest = tempdir().unwrap();
+    // Prepare the destination tree and plant a stale tmp at the
+    // exact name extract_to would stage to. counter is 1 for the
+    // first regular entry (process counts entries from 1).
+    std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+    let stale = dest.path().join("usr/bin/x.pkg-payload-tmp.1");
+    std::fs::write(&stale, b"leftover").unwrap();
+
+    let err = open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    match err {
+        pkg_payload::Error::StalePayloadTmp { path } => {
+            assert_eq!(path, stale, "must name the conflicting tmp");
+        }
+        other => panic!("expected StalePayloadTmp, got {other:?}"),
+    }
+
+    // No partial state visible to readers: the leftover stays but
+    // the final destination is untouched (no /usr/bin/x committed).
+    assert!(!dest.path().join("usr/bin/x").exists());
+    assert!(stale.exists(), "stale tmp left for operator to triage");
+}
+
+#[test]
+fn stale_tmp_blocks_symlink_extract_with_typed_error() {
+    // Pre-fix, extract_symlink did `let _ = remove_file(&tmp)`
+    // before symlink(), silently overwriting any leftover from a
+    // crashed prior extract. Now it refuses with StalePayloadTmp,
+    // same as extract_regular.
+    let (manifest, buf, _staging) = build_payload(
+        vec![symlink("/usr/bin/link", "real-target")],
+        &[],
+    );
+
+    let dest = tempdir().unwrap();
+    std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+    let stale = dest.path().join("usr/bin/link.pkg-payload-tmp.1");
+    std::fs::write(&stale, b"leftover").unwrap();
+
+    let err = open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    match err {
+        pkg_payload::Error::StalePayloadTmp { path } => {
+            assert_eq!(path, stale);
+        }
+        other => panic!("expected StalePayloadTmp on symlink path, got {other:?}"),
+    }
+}
+
+#[test]
 fn write_payload_is_deterministic() {
     let content = b"determinism";
     let staging1 = tempdir().unwrap();

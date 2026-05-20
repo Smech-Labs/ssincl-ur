@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -70,4 +71,16 @@ pub enum Error {
 
     #[error("hardlink entry {path:?} -> {target:?}: target appeared after the hardlink in the tar (out-of-order)")]
     HardlinkOutOfOrder { path: String, target: String },
+
+    /// A leftover `*.pkg-payload-tmp.<n>` from a prior crashed
+    /// extract_to call blocked the current call's staging step.
+    /// All three extract paths (regular file, symlink, hardlink)
+    /// stage to a sibling tmp and rename onto the final path; if
+    /// the tmp already exists they refuse rather than silently
+    /// overwrite, because that overwrite would silently destroy
+    /// whatever the previous call had partially staged. Recovery
+    /// is operator-driven: list `dest` for `*.pkg-payload-tmp.*`
+    /// names, decide whether to keep or unlink them, and retry.
+    #[error("stale payload tmp file at {path:?} from a crashed prior extract; unlink and retry")]
+    StalePayloadTmp { path: PathBuf },
 }
