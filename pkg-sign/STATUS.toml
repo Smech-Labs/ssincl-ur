@@ -4,7 +4,42 @@ spec = "docs/components/pkg-sign.md"
 progress_pct = 90
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): PrivateKey::to_bytes now returns Zeroizing.
+2026-05-20 (latest): generate() no longer leaks the seed on the
+stack.
+
+Pre-fix, `let mut secret = [0u8; 32]; OsRng.fill_bytes(&mut secret);`
+built the seed in an unprotected local. PrivateKey::from_bytes
+memcpy'd into a fresh Zeroizing inside the new PrivateKey, but
+the local was dropped without zeroing -- the raw seed bytes
+persisted in the stack frame until later activity overwrote
+them. The Zeroize protection that lived inside PrivateKey did
+not help, because the seed had already escaped before the
+wrapper existed.
+
+Fix: wrap the seed in Zeroizing from the start AND move the
+wrapper intact into the PrivateKey field via the tuple-struct
+constructor (`PrivateKey(secret)`) rather than routing through
+PrivateKey::from_bytes. A naive fix that keeps from_bytes in the
+chain (`PrivateKey::from_bytes(*secret)`) still produces an
+unprotected `[u8; 32]` temporary at the deref site -- the
+function arg lives on the stack without protection until the
+call frame tears down. Bypassing from_bytes here keeps the
+wrapper alive end to end. The seed never exists outside a
+Zeroizing wrapper for the lifetime of generate().
+
+Regression test:
+  sign_verify::generate_returns_consistent_keypair_without_unprotected_seed_copy
+    Pins the functional contract: generate() returns a
+    self-consistent (pub, priv) pair (sk.public_key() == pk) and
+    a signature produced with sk verifies under pk. The
+    zeroization itself is not observable from safe Rust; a
+    refactor that breaks the seed plumbing (e.g. inadvertently
+    builds a fresh seed for the PrivateKey return) trips this
+    test.
+
+Test totals: 46 (was 45).
+
+2026-05-20: PrivateKey::to_bytes now returns Zeroizing.
 
 Previously to_bytes(self) returned [u8; 32] by dereferencing the
 inner Zeroizing wrapper -- silently stripping the zero-on-drop

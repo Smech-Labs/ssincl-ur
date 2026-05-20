@@ -121,8 +121,17 @@ the full entry below.
     Per the design discussion, this is the "whole-file integrity"
     semantic; an appendable-trailer use case would need a separate
     field with its own integrity check, not silent acceptance.
-13. **pkg-sign: generate() leaks raw key bytes on the stack.** Smaller
-    window than #4 (only during generate()), but the same class.
+13. ~~**pkg-sign: generate() leaks raw key bytes on the stack.**~~ Fixed:
+    the local seed buffer is now `Zeroizing<[u8; 32]>` from the start,
+    and the wrapper is *moved* intact into the `PrivateKey` struct
+    field rather than passed by value through
+    `PrivateKey::from_bytes` (which would have deref'd through an
+    unprotected `[u8; 32]` temporary). The seed never exists outside
+    a Zeroizing wrapper for the lifetime of `generate()`. Regression
+    test:
+    `pkg-sign/tests/sign_verify.rs::generate_returns_consistent_keypair_without_unprotected_seed_copy`
+    pins the functional contract; the protection itself is verified
+    by code review (stack contents aren't observable from safe Rust).
 
 ### P2 -- medium, correctness / reproducibility
 
@@ -746,18 +755,20 @@ tests:
 `pkg-tuf/tests/canonical_json.rs::key_order_does_not_depend_on_input_iteration_order`,
 `nested_objects_also_sort_their_keys`.
 
-### pkg-sign: generate() leaks raw key bytes on the stack
+### ~~pkg-sign: generate() leaks raw key bytes on the stack~~ (FIXED)
 
-- **File:** `pkg-sign/src/lib.rs`, fn `generate`
-- **Issue:** `let mut secret = [0u8; 32]; rand_core::OsRng.fill_bytes(&mut secret);`
-  builds the key material in an unprotected local array, then hands a copy
-  into `PrivateKey::from_bytes(secret)` (which wraps in Zeroizing). The
-  *local* `secret` is dropped at function return without zeroing, so the raw
-  bytes persist in the stack frame until overwritten by later activity.
-- **Fix:** declare `let mut secret = Zeroizing::new([0u8; 32]);` and pass
-  `*secret` into `PrivateKey::from_bytes` (the inner array is then memcpy'd
-  into the new Zeroizing inside `from_bytes`, and the local Zeroizing zeroes
-  on drop).
-- **Severity:** bug -- security-relevant, smaller footprint than the
-  to_bytes leak because the bytes only exist during `generate()`, but still
-  a contract violation with the rest of the module.
+Resolved by wrapping the local seed buffer in
+`Zeroizing<[u8; 32]>` from the start AND moving the wrapper
+intact into the `PrivateKey` struct's field via tuple-struct
+construction (`PrivateKey(secret)`) instead of routing through
+`PrivateKey::from_bytes(*secret)`. The latter, even with the
+local already Zeroizing-wrapped, would still produce an
+unprotected `[u8; 32]` temporary at the deref site -- the
+function arg would live on the stack without protection until
+the call frame tears down. Bypassing from_bytes keeps the wrapper
+alive end to end. Regression test:
+`pkg-sign/tests/sign_verify.rs::generate_returns_consistent_keypair_without_unprotected_seed_copy`
+pins the functional contract (the returned keypair is
+self-consistent and the sk verifies a sig under pk); the
+zeroization itself isn't directly observable from safe Rust and
+is verified by code review.

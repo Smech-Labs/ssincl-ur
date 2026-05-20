@@ -142,11 +142,21 @@ pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result
 
 pub fn generate() -> (PublicKey, PrivateKey) {
     use rand_core::RngCore;
-    let mut secret = [0u8; 32];
-    rand_core::OsRng.fill_bytes(&mut secret);
+    // Wrap the seed buffer in Zeroizing from the start, then MOVE the
+    // wrapper intact into the PrivateKey field. Pre-fix, this local
+    // was a raw [u8; 32] -- PrivateKey::from_bytes memcpy'd into a
+    // fresh Zeroizing inside the new PrivateKey, but the local was
+    // dropped without zeroing and the raw seed lingered in the stack
+    // frame until later activity overwrote it. A naive fix that
+    // wraps the local in Zeroizing but still calls from_bytes(*secret)
+    // doesn't help: the deref produces a temporary [u8; 32] copy on
+    // the stack that has no Zeroize protection of its own. Bypassing
+    // from_bytes here keeps the wrapper alive through the move.
+    let mut secret = Zeroizing::new([0u8; 32]);
+    rand_core::OsRng.fill_bytes(secret.as_mut_slice());
     let sk = SigningKey::from_bytes(&secret);
     let pk = PublicKey(sk.verifying_key().to_bytes());
-    (pk, PrivateKey::from_bytes(secret))
+    (pk, PrivateKey(secret))
 }
 
 pub fn encode_pubkey(k: &PublicKey) -> String {

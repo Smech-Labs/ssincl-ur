@@ -60,6 +60,31 @@ fn private_key_to_bytes_returns_zeroizing_wrapper() {
 }
 
 #[test]
+fn generate_returns_consistent_keypair_without_unprotected_seed_copy() {
+    // Regression: pre-fix, generate() built the seed in an
+    // unprotected `let mut secret = [0u8; 32]` local and passed it
+    // by value to PrivateKey::from_bytes. The Zeroize wrapper inside
+    // PrivateKey ran on drop, but the stack copy that became the
+    // function argument was dropped without zeroing. The fix wraps
+    // the seed in Zeroizing from the start AND moves the wrapper
+    // intact into PrivateKey -- never deref'd through a [u8; 32]
+    // temporary -- so the protection survives the whole generate
+    // call. We cannot inspect stack contents from safe Rust to
+    // verify zeroization directly, but we can pin the functional
+    // contract: generate() returns a (pub, priv) pair where
+    // sk.public_key() agrees with pk. A refactor that breaks the
+    // seed handling (e.g. inadvertently builds an entirely fresh
+    // seed for the PrivateKey return) trips this assertion.
+    let (pk, sk) = generate();
+    assert_eq!(sk.public_key(), pk);
+    // Also ensure the secret bytes flow through: a sig produced with
+    // sk verifies under pk.
+    let msg = b"generate must be self-consistent";
+    let sig = pkg_sign::sign_bytes(&sk, msg);
+    pkg_sign::verify_bytes(&pk, msg, &sig).unwrap();
+}
+
+#[test]
 fn private_key_as_bytes_borrows_without_consuming() {
     // as_bytes mirrors PublicKey::as_bytes / Signature::as_bytes:
     // a reference accessor that leaves the key owned and protected.
