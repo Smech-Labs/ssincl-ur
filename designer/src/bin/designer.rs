@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         Some("suggest") => suggest(args),
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
+        Some("seed-classification-corpus") => seed_classification_corpus(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
         Some("run") => run(args),
@@ -74,6 +75,11 @@ usage:
                                                       retire curated rules whose failure
                                                       counter has outpaced their success
                                                       counter beyond the configured ratio
+    designer seed-classification-corpus
+                          <data-dir> [<corpus.toml>]   load the bundled (or alternative)
+                                                      classification-rule corpus into the
+                                                      journal as candidate rules.
+                                                      Idempotent over rule slug.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -611,6 +617,58 @@ fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer retire-rules: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn seed_classification_corpus<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer seed-classification-corpus: missing <data-dir>");
+            return ExitCode::from(2);
+        }
+    };
+    // Optional second positional argument: an alternative TOML
+    // path. Without it, the bundled corpus shipped in the binary
+    // is used.
+    let alt_path = args.next();
+    let dirs = DataDirs::at(&data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer seed-classification-corpus: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match alt_path.as_deref() {
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("designer seed-classification-corpus: read {p}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => designer::BUNDLED_CORPUS.to_string(),
+    };
+    match designer::seed_classification_corpus(&journal, &text) {
+        Ok(outcome) => {
+            for (slug, id) in &outcome.inserted {
+                println!("inserted: {slug} -> {}", id.as_str());
+            }
+            for slug in &outcome.skipped {
+                println!("skipped (already present): {slug}");
+            }
+            println!(
+                "designer seed-classification-corpus: {} inserted, {} skipped",
+                outcome.inserted.len(),
+                outcome.skipped.len(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer seed-classification-corpus: {e}");
             ExitCode::FAILURE
         }
     }

@@ -1,0 +1,152 @@
+# urlinux classification-rule seed corpus.
+#
+# These are the six worked-example rules from
+# docs/design/classification-rules.md. A fresh designer journal
+# starts empty; `designer seed-classification-corpus <data-dir>`
+# loads this file and inserts each entry as a candidate rule
+# (skipping slugs that already exist). Promote individual rules
+# to curated via the MCP `rule_promote` tool once you've eyeballed
+# them; the runner only fires curated rules.
+#
+# Schema notes:
+# - `condition` and `mutation` are JSON-encoded strings (the
+#   journal stores them as opaque text; the matcher / emitter
+#   parse them at firing time). Authored inline so this file is
+#   readable and diffable.
+# - `kind` is always "classification" here -- the corpus is
+#   meant to feed the human review loop. Operators graduate a
+#   trusted rule to a mutation rule via `rule_graduate`.
+# - `confidence` inside `emit_suggestion` follows
+#   SuggestionConfidence: "high" / "medium" / "low".
+
+[[rules]]
+slug = "link-error-lreadline"
+description = "linker error mentioning -lreadline implies the readline recipe"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_link",
+  "log_scope": "link",
+  "match_kind": "literal",
+  "pattern": "-lreadline"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "readline",
+    "confidence": "high",
+    "detail": "linker failed with -lreadline; readline package required"
+  }
+}
+'''
+
+[[rules]]
+slug = "link-error-generic-l"
+description = "any -lFOO linker error proposes FOO as a candidate package"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_link",
+  "log_scope": "link",
+  "match_kind": "regex",
+  "pattern": "cannot find -l(?P<lib>[a-zA-Z0-9_+\\-.]+)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${lib}",
+    "confidence": "medium",
+    "detail": "linker can't resolve -l${lib}"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-pkg-check-modules-missing"
+description = "PKG_CHECK_MODULES failure names the pkg-config module"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "No package '(?P<mod>[^']+)' found"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${mod}",
+    "confidence": "medium",
+    "detail": "configure: pkg-config module ${mod} missing"
+  }
+}
+'''
+
+[[rules]]
+slug = "missing-build-tool-meson"
+description = "configure complained that meson is not installed"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "(?i)meson(:| not found| not installed| is required)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "meson",
+    "confidence": "high",
+    "detail": "configure phase needs meson; recipe should declare it"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-header-not-found"
+description = "configure could not find a given header (low confidence: header name != package name)"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "checking for (?P<hdr>[a-zA-Z0-9_./+\\-]+\\.h(?:pp)?)\\.\\.\\. no"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${hdr}",
+    "confidence": "low",
+    "detail": "configure: missing header ${hdr}; the operator renames to the providing package"
+  }
+}
+'''
+
+[[rules]]
+slug = "configure-ac-prog-yacc-missing"
+description = "AC_PROG_YACC found no yacc; bison/byacc/yacc missing"
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "literal",
+  "pattern": "checking for yacc... no"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "bison",
+    "confidence": "medium",
+    "detail": "AC_PROG_YACC found no yacc -- recipe should pull in bison"
+  }
+}
+'''

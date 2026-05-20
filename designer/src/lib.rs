@@ -36,6 +36,7 @@ pub mod recipe_gen;
 pub mod review;
 pub mod rows;
 pub mod runner;
+pub mod seed_corpus;
 pub(crate) mod transport;
 pub mod wake;
 
@@ -50,6 +51,7 @@ pub use recipe_gen::{
     parse_name_version_from_url, write_stub,
 };
 pub use review::{RebuildDispatcher, run_review};
+pub use seed_corpus::{BUNDLED_CORPUS, SeedOutcome, seed_classification_corpus};
 pub use runner::{LoopParams, RunSummary, Runner, Step};
 pub use error::Error;
 pub use id::{

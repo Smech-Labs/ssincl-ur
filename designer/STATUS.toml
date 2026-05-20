@@ -4,6 +4,35 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: classification-rule seed corpus shipped.
+
+designer/fixtures/classification-corpus.toml carries the six
+worked-example rules from docs/design/classification-rules.md
+(link-error-lreadline, link-error-generic-l,
+configure-pkg-check-modules-missing, missing-build-tool-meson,
+configure-header-not-found, configure-ac-prog-yacc-missing).
+The TOML is include_str!'d into the designer binary as
+BUNDLED_CORPUS so a fresh install doesn't need to chase the
+file. `designer seed-classification-corpus <data-dir>` loads
+it as state=candidate rules; idempotent on rule slug. An
+alternative TOML path is accepted as a second positional
+argument for operators authoring their own corpora.
+
+The six rules land as candidates -- the runner only fires
+curated rules, so an operator must promote each one
+individually via the MCP `rule_promote` tool after reviewing
+it. That preserves the design's human-gated trust model on
+first run.
+
+Smoke test in seed_corpus::tests asserts each fixture regex
+actually matches a realistic log line of the kind it was
+written for, so a regex typo would fail the suite rather than
+silently never firing.
+
+Closes the last unchecked item on
+docs/design/classification-rules.md's implementing-phase
+checklist.
+
 2026-05-20: classification rules landed end-to-end.
 
 Implements the design in docs/design/classification-rules.md.
