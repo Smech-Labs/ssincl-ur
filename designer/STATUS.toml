@@ -2,8 +2,47 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-19"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20: post-promotion rebuild fan-out wired.
+
+When a target reaches Promoted via promote_proposal, every
+accepted suggestion that named it is now turned into a
+RebuildRequest carrying the suggester's target id / name /
+recipe_path. The TUI's approve flow consumes that list and
+fires one scratch dispatch per suggester via the existing
+DispatcherClient (BuildMode::Release into the configured
+scratch_stage_repo), and reports submitted / failed / skipped
+counts in the flash line.
+
+Design choices:
+  - promote_proposal stays hermetic: it only assembles the
+    rebuild list. The network submit lives at the call site
+    (review.rs::approve_proposal) so a dispatcher hiccup can
+    never undo a promotion that already mutated the canonical
+    tree + journal.
+  - The TUI receives a Some/None RebuildDispatcher bundle
+    (client + stage_repo). None keeps the legacy behavior --
+    promote works, the flash line just says "N rebuild(s)
+    skipped (no dispatcher configured)".
+  - Dedup: multiple accepted suggestions filed by the same
+    suggester target collapse to one rebuild.
+  - Skips: suggester == self, suggester.recipe_path is None,
+    suggester source_attempt_id is None.
+
+New surface:
+  - Journal::list_accepted_suggestions_for_name.
+  - promote::RebuildRequest + PromoteOutcome::rebuild_requests.
+  - review::RebuildDispatcher (re-exported from crate root).
+  - run_review() gains the optional rebuild_dispatcher arg;
+    bin/designer.rs constructs it from Config when token load
+    succeeds (a token-load failure is logged but non-fatal).
+
+Tests: 363 designer tests, +6 promote tests covering
+populate / pending-skip / no-recipe-skip / dedup / self-skip,
++5 review tests covering flash + dispatch helper edge cases.
+Full workspace build green.
+
 2026-05-19 (correction): per-recipe trust, no central
 keyring. Walk back [upstream_trust] config + the keyring-
 fallback wiring.

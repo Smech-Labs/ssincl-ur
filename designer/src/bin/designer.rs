@@ -11,8 +11,9 @@ use std::process::ExitCode;
 use std::path::Path;
 
 use designer::{
-    Config, DataDirs, Journal, NewSeedSuggestion, Runner, SCHEMA_VERSION, Step,
-    SuggestionConfidence, SuggestionSource, closure, init_data_dir, parse_name_version_from_url,
+    Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner, RebuildDispatcher,
+    SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure, init_data_dir,
+    parse_name_version_from_url,
 };
 use designer::rows::{NewClosure, NewTarget};
 
@@ -771,11 +772,31 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
         .map(std::path::PathBuf::from);
+    // Optional: rebuild dispatcher for post-promotion fan-out.
+    // Built from the same dispatcher socket + token + scratch
+    // stage repo the runner uses. A token-load failure is not
+    // fatal -- the TUI still works, promote just reports the
+    // rebuild list without dispatching.
+    let rebuild_dispatcher = cfg.as_ref().and_then(|c| {
+        match DispatcherClient::from_token_source(&c.dispatcher_socket, &c.dispatcher_token) {
+            Ok(client) => Some(RebuildDispatcher {
+                client,
+                stage_repo: c.scratch_stage_repo.clone(),
+            }),
+            Err(e) => {
+                eprintln!(
+                    "designer review: rebuild dispatcher disabled (token load failed: {e})"
+                );
+                None
+            }
+        }
+    });
     if let Err(e) = designer::run_review(
         &journal,
         Some(dirs),
         canonical_recipes_root,
         scratch_stage_repo_root,
+        rebuild_dispatcher,
     ) {
         eprintln!("designer review: {e}");
         return ExitCode::FAILURE;

@@ -39,14 +39,16 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ulid::Ulid;
 
+use crate::dispatcher::DispatcherClient;
 use crate::error::Error;
 use crate::flow::{AcceptOutcome, apply_accept};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::model::{CurationMatchType, CurationRuleKind, ProposalState, SuggestionState};
-use crate::promote::{PromoteOutcome, promote_proposal};
+use crate::promote::{PromoteOutcome, RebuildRequest, promote_proposal};
 use crate::rows::{Attempt, NewCurationRule, Proposal, SeedSuggestion, Target};
 use crate::wake;
+use autobuilder_api::BuildMode;
 
 /// `decided_by` attribution recorded against every TUI-driven
 /// accept/reject. Stable so journal_query can pivot on it.
@@ -65,6 +67,7 @@ pub fn run_review(
     dirs: Option<DataDirs>,
     canonical_recipes_root: Option<PathBuf>,
     scratch_stage_repo_root: Option<PathBuf>,
+    rebuild_dispatcher: Option<RebuildDispatcher>,
 ) -> Result<(), Error> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -77,11 +80,23 @@ pub fn run_review(
         dirs,
         canonical_recipes_root,
         scratch_stage_repo_root,
+        rebuild_dispatcher,
     );
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = terminal.show_cursor();
     result
+}
+
+/// Bundle the TUI needs to fire post-promotion rebuilds: a
+/// configured dispatcher client + the scratch stage repo the
+/// rebuilds land into. Wrapped together because submission
+/// requires both -- having only one is the same as having
+/// neither.
+#[derive(Clone)]
+pub struct RebuildDispatcher {
+    pub client: DispatcherClient,
+    pub stage_repo: String,
 }
 
 /// How often the event loop wakes up when there's no input, to
@@ -97,12 +112,14 @@ fn event_loop<B: Backend>(
     dirs: Option<DataDirs>,
     canonical_recipes_root: Option<PathBuf>,
     scratch_stage_repo_root: Option<PathBuf>,
+    rebuild_dispatcher: Option<RebuildDispatcher>,
 ) -> Result<(), Error> {
-    let mut state = AppState::load_with(
+    let mut state = AppState::load_with_dispatcher(
         journal,
         dirs,
         canonical_recipes_root,
         scratch_stage_repo_root,
+        rebuild_dispatcher,
     )?;
     loop {
         terminal.draw(|f| render(f, &state))?;
@@ -277,6 +294,12 @@ pub struct AppState {
     /// published `pkg-meta` files. `None` makes the contents
     /// overlay show a placeholder.
     scratch_stage_repo_root: Option<PathBuf>,
+    /// Optional dispatcher binding used to fire scratch rebuilds
+    /// when promoting a target unblocks accepted suggestions.
+    /// `None` keeps promote pure-local: the rebuild list is still
+    /// computed and visible in the flash line, but nothing is
+    /// dispatched.
+    rebuild_dispatcher: Option<RebuildDispatcher>,
 }
 
 impl AppState {
@@ -290,6 +313,22 @@ impl AppState {
         canonical_recipes_root: Option<PathBuf>,
         scratch_stage_repo_root: Option<PathBuf>,
     ) -> Result<Self, Error> {
+        Self::load_with_dispatcher(
+            journal,
+            dirs,
+            canonical_recipes_root,
+            scratch_stage_repo_root,
+            None,
+        )
+    }
+
+    pub fn load_with_dispatcher(
+        journal: &Journal,
+        dirs: Option<DataDirs>,
+        canonical_recipes_root: Option<PathBuf>,
+        scratch_stage_repo_root: Option<PathBuf>,
+        rebuild_dispatcher: Option<RebuildDispatcher>,
+    ) -> Result<Self, Error> {
         let items = load_items(journal)?;
         Ok(Self {
             items,
@@ -300,6 +339,7 @@ impl AppState {
             dirs,
             canonical_recipes_root,
             scratch_stage_repo_root,
+            rebuild_dispatcher,
         })
     }
 
@@ -750,6 +790,7 @@ pub fn apply_action(
                             journal,
                             state.canonical_recipes_root.as_deref(),
                             state.dirs.as_ref(),
+                            state.rebuild_dispatcher.as_ref(),
                             &pv.proposal.id,
                             &label,
                             note_opt,
@@ -877,6 +918,7 @@ fn approve_proposal(
     journal: &Journal,
     canonical_root: Option<&std::path::Path>,
     dirs: Option<&DataDirs>,
+    rebuild_dispatcher: Option<&RebuildDispatcher>,
     proposal_id: &crate::id::ProposalId,
     label: &str,
     note: Option<&str>,
@@ -890,7 +932,9 @@ fn approve_proposal(
         Some(root) => match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
             Ok(outcome) => {
                 wake();
-                flash_for_promote(label, &outcome)
+                let rebuild_summary =
+                    dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
+                flash_for_promote(label, &outcome, &rebuild_summary)
             }
             Err(e) => format!("promote failed: {e}"),
         },
@@ -909,11 +953,79 @@ fn approve_proposal(
     }
 }
 
-fn flash_for_promote(label: &str, outcome: &PromoteOutcome) -> String {
+/// Per-suggester outcome of trying to submit a rebuild scratch
+/// build. The flash line in the TUI surfaces these so an operator
+/// can see both the submitted run ids and any submission errors
+/// (network / token / missing recipe dir) without leaving the
+/// view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RebuildSummary {
+    submitted: Vec<(String, String)>, // (suggester_name, run_id)
+    failed: Vec<(String, String)>,    // (suggester_name, error)
+    /// True when a rebuild request was present but no dispatcher
+    /// is configured. Lets the flash differentiate "nothing to
+    /// rebuild" from "couldn't rebuild because no dispatcher".
+    skipped_no_dispatcher: usize,
+}
+
+fn dispatch_rebuilds(
+    dispatcher: Option<&RebuildDispatcher>,
+    requests: &[RebuildRequest],
+) -> RebuildSummary {
+    let mut summary = RebuildSummary {
+        submitted: Vec::new(),
+        failed: Vec::new(),
+        skipped_no_dispatcher: 0,
+    };
+    if requests.is_empty() {
+        return summary;
+    }
+    let Some(d) = dispatcher else {
+        summary.skipped_no_dispatcher = requests.len();
+        return summary;
+    };
+    for rr in requests {
+        match d.client.submit_scratch(
+            &rr.suggester_recipe_path,
+            &d.stage_repo,
+            BuildMode::Release,
+        ) {
+            Ok(run) => summary
+                .submitted
+                .push((rr.suggester_name.clone(), run.id.as_str().to_string())),
+            Err(e) => summary.failed.push((rr.suggester_name.clone(), e.to_string())),
+        }
+    }
+    summary
+}
+
+fn flash_for_promote(label: &str, outcome: &PromoteOutcome, rebuilds: &RebuildSummary) -> String {
     let mut bits = vec![format!("approved + promoted {label}")];
     bits.push(format!("{} files -> {}", outcome.files_copied, outcome.dest_dir.display()));
     if outcome.registry_updated {
         bits.push("registry.toml updated".into());
+    }
+    if !rebuilds.submitted.is_empty() {
+        let names: Vec<String> = rebuilds
+            .submitted
+            .iter()
+            .map(|(n, run)| format!("{n} ({run})"))
+            .collect();
+        bits.push(format!("rebuilds dispatched: {}", names.join(", ")));
+    }
+    if !rebuilds.failed.is_empty() {
+        let names: Vec<String> = rebuilds
+            .failed
+            .iter()
+            .map(|(n, e)| format!("{n} [{e}]"))
+            .collect();
+        bits.push(format!("rebuilds failed: {}", names.join(", ")));
+    }
+    if rebuilds.skipped_no_dispatcher > 0 {
+        bits.push(format!(
+            "{} rebuild(s) skipped (no dispatcher configured)",
+            rebuilds.skipped_no_dispatcher
+        ));
     }
     bits.join("; ")
 }
@@ -2350,6 +2462,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             dirs: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            rebuild_dispatcher: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2378,6 +2491,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             dirs: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            rebuild_dispatcher: None,
         };
         let j = open();
         apply_action(&mut state, Action::ScrollToStart, &j).unwrap();
@@ -2432,6 +2546,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             dirs: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            rebuild_dispatcher: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2463,6 +2578,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             dirs: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            rebuild_dispatcher: None,
         };
         // Sqlite-less journal -- apply_action only touches state.
         let j = open();
@@ -2554,6 +2670,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             dirs: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            rebuild_dispatcher: None,
         };
         let f = footer_text(&state);
         assert!(f.contains("scroll"));
@@ -2585,5 +2702,97 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(d.contains("verdict:    pass"));
         assert!(d.contains("rationale:"));
         assert!(d.contains("clean pass for m4"));
+    }
+
+    // ---- rebuild dispatch on promotion ----
+
+    fn one_request(name: &str) -> RebuildRequest {
+        RebuildRequest {
+            suggester_target_id: crate::id::TargetId::from("01TGT"),
+            suggester_name: name.into(),
+            suggester_recipe_path: PathBuf::from("/abs/recipe"),
+            reason: format!("test-fixture rebuild for {name}"),
+        }
+    }
+
+    #[test]
+    fn dispatch_rebuilds_with_empty_requests_returns_empty_summary() {
+        let s = dispatch_rebuilds(None, &[]);
+        assert!(s.submitted.is_empty());
+        assert!(s.failed.is_empty());
+        assert_eq!(s.skipped_no_dispatcher, 0);
+    }
+
+    #[test]
+    fn dispatch_rebuilds_without_dispatcher_marks_skipped() {
+        let s = dispatch_rebuilds(None, &[one_request("bash"), one_request("zsh")]);
+        assert!(s.submitted.is_empty());
+        assert!(s.failed.is_empty());
+        assert_eq!(s.skipped_no_dispatcher, 2);
+    }
+
+    fn promote_outcome_fixture(rebuilds: Vec<RebuildRequest>) -> PromoteOutcome {
+        PromoteOutcome {
+            dest_dir: PathBuf::from("/abs/recipes/readline"),
+            files_copied: 3,
+            registry_updated: true,
+            proposal_approved: true,
+            target_promoted: true,
+            rebuild_requests: rebuilds,
+        }
+    }
+
+    #[test]
+    fn flash_for_promote_lists_dispatched_rebuilds() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![("bash".into(), "01RUN".into())],
+            failed: vec![],
+            skipped_no_dispatcher: 0,
+        };
+        let line = flash_for_promote("readline", &outcome, &summary);
+        assert!(line.contains("approved + promoted readline"));
+        assert!(line.contains("rebuilds dispatched: bash (01RUN)"), "got: {line}");
+        assert!(!line.contains("rebuilds failed"));
+        assert!(!line.contains("skipped"));
+    }
+
+    #[test]
+    fn flash_for_promote_reports_failed_submissions() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![("bash".into(), "connection refused".into())],
+            skipped_no_dispatcher: 0,
+        };
+        let line = flash_for_promote("readline", &outcome, &summary);
+        assert!(line.contains("rebuilds failed: bash [connection refused]"), "got: {line}");
+    }
+
+    #[test]
+    fn flash_for_promote_notes_skipped_when_no_dispatcher() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![],
+            skipped_no_dispatcher: 2,
+        };
+        let line = flash_for_promote("readline", &outcome, &summary);
+        assert!(
+            line.contains("2 rebuild(s) skipped (no dispatcher configured)"),
+            "got: {line}"
+        );
+    }
+
+    #[test]
+    fn flash_for_promote_omits_rebuild_lines_when_nothing_to_say() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![],
+            skipped_no_dispatcher: 0,
+        };
+        let line = flash_for_promote("readline", &outcome, &summary);
+        assert!(!line.contains("rebuild"), "got: {line}");
     }
 }
