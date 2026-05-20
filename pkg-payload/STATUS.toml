@@ -2,8 +2,57 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-05-10"
-notes = "Coverage and mutation gates met. cargo llvm-cov reports 90.53% lines / 88.58% regions / 90.91% functions (412 lines); past the >=90% MVP line gate. cargo mutants reports 67 caught / 3 missed / 4 unviable, 95.7% kill rate (excluding unviable) -- the three missed mutations are defensive / optimization code with no observable effect through the public surface (uniqueness-suffix counter that is shadowed by the duplicate-entry check, 64*1024 buffer-size constant, and the in-loop oversized check that the prior SizeMismatch guard plus tar's bounded read make unreachable; the post-loop != size check that IS observable is killed by the Sha256Mismatch tests). Streaming extraction implemented; per-file SHA-256 verify with deferred commit (tmp + atomic rename per file); outer SHA-256 + size bound on the whole stream; path-traversal and symlink-follow defenses (manifest path is ground truth, tar header informational, symlinks not followed during extract). 40 integration tests pass across 6 files: round-trip, tampering, truncation, path-safety, corpus, and the new coverage_gaps suite (21 tests pinning error paths and mutation boundaries). Spec acceptance criteria: streaming extraction (bounded memory), all tampering surfaces errors before destination commit, tar-bomb / zip-bomb resistance (per-file size limits + outer size cap). Public API: PayloadReader (extract_to / verify_only), open, write_payload, Error variants. Pending: cargo-fuzz harness lives in test-fuzz/harnesses/pkg-payload-open/ as a scheduled CI item (blocked on test-fuzz CI runner same as pkg-format). api_stable flip pending real consumer feedback (pkg-tar, pkg-install)."
+last_updated = "2026-05-20"
+notes = """
+2026-05-20 (latest): outer-payload SHA-256 now covers the WHOLE
+wire payload, not just the zstd frame prefix.
+
+Pre-fix, the read chain was
+R -> OuterHasher -> zstd Decoder -> tar::Archive. The tar reader
+stops at its trailing zero blocks; the zstd decoder stops at its
+frame-end marker; neither drained the underlying R to EOF. Bytes
+appended past the frame -- legitimate or hostile -- never reached
+OuterHasher and were therefore not covered by manifest.payload.sha256.
+A producer (or attacker) emitting `zstd(tar) || trailer` could
+substitute arbitrary trailing bytes without the hash ever seeing
+them, and a matched declared-size lie made even OuterSizeMismatch
+silent in that case.
+
+Fix: after decoder.finish() the reader recovers OuterHasher and
+calls std::io::copy(outer, sink) to drain any bytes past the
+frame. Those bytes feed OuterHasher's count + digest, and the
+existing size/digest checks now surface trailers as
+OuterSizeMismatch.
+
+There's one architectural quirk: OuterHasher already refuses to
+count past manifest.payload.size (a DoS guard against an attacker
+who claims a small size but ships gigabytes). That refusal returns
+an io::Error with a fixed message and can fire at EITHER stage --
+during the iteration phase when BufReader pre-fills past the frame
+end, or during the explicit drain when the iteration happened to
+consume exactly the frame -- depending on how the buffered reads
+align. A new outer_overflow_error helper and a single post-stage
+check translate the signal into the typed OuterSizeMismatch in
+one place, so callers see a real semantic error rather than a
+generic Io wrap.
+
+The decision to drain (rather than allow appendable trailers) is
+deliberate: payload.sha256 / payload.size now cover the entire
+wire payload, full stop. If a future urlinux design wants
+appendable trailer space (signed attestations, supply-chain
+metadata, etc.), it needs a separate field with its own integrity
+check, not silent prefix-hashing under a misleading name.
+
+Regression test:
+  tampering::trailing_bytes_past_zstd_frame_are_rejected
+    Builds a real fixture via write_payload, finalizes the outer
+    sha + size, appends 8 byte trailer, asserts OuterSizeMismatch
+    with actual > expected and no files committed.
+
+48 tests pass across 6 suites (was 47, one new in tampering).
+
+2026-05-10 (previous): Coverage and mutation gates met. cargo llvm-cov reports 90.53% lines / 88.58% regions / 90.91% functions (412 lines); past the >=90% MVP line gate. cargo mutants reports 67 caught / 3 missed / 4 unviable, 95.7% kill rate (excluding unviable) -- the three missed mutations are defensive / optimization code with no observable effect through the public surface (uniqueness-suffix counter that is shadowed by the duplicate-entry check, 64*1024 buffer-size constant, and the in-loop oversized check that the prior SizeMismatch guard plus tar's bounded read make unreachable; the post-loop != size check that IS observable is killed by the Sha256Mismatch tests). Streaming extraction implemented; per-file SHA-256 verify with deferred commit (tmp + atomic rename per file); outer SHA-256 + size bound on the whole stream; path-traversal and symlink-follow defenses (manifest path is ground truth, tar header informational, symlinks not followed during extract). 40 integration tests pass across 6 files: round-trip, tampering, truncation, path-safety, corpus, and the new coverage_gaps suite (21 tests pinning error paths and mutation boundaries). Spec acceptance criteria: streaming extraction (bounded memory), all tampering surfaces errors before destination commit, tar-bomb / zip-bomb resistance (per-file size limits + outer size cap). Public API: PayloadReader (extract_to / verify_only), open, write_payload, Error variants. Pending: cargo-fuzz harness lives in test-fuzz/harnesses/pkg-payload-open/ as a scheduled CI item (blocked on test-fuzz CI runner same as pkg-format). api_stable flip pending real consumer feedback (pkg-tar, pkg-install).
+"""
 
 [blockers]
 internal = ["test-fuzz"]

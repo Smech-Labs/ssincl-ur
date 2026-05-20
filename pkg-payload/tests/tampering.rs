@@ -79,6 +79,35 @@ fn empty_input_rejected() {
 }
 
 #[test]
+fn trailing_bytes_past_zstd_frame_are_rejected() {
+    // Regression: pre-fix, the outer SHA-256 hashed only the bytes
+    // the zstd decoder consumed (the frame). The tar reader stops at
+    // its trailing zero blocks; zstd stops at its frame-end marker;
+    // neither drained the underlying reader to EOF. A producer (or
+    // attacker) shipping `zstd(tar) || trailer` could substitute
+    // arbitrary trailing bytes without payload.sha256 ever seeing
+    // them. Post-fix, the reader drains any bytes past the frame
+    // through OuterHasher and the size check surfaces the mismatch.
+    let (manifest, mut buf) = fixture();
+    // Append a small trailer past the legitimate zstd frame end.
+    buf.extend_from_slice(b"surprise");
+
+    let dest = tempdir().unwrap();
+    let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
+    match err {
+        Error::OuterSizeMismatch { expected, actual } => {
+            assert_eq!(expected, manifest.payload.size);
+            assert!(
+                actual > expected,
+                "actual ({actual}) must exceed declared ({expected}) -- the trailer is unaccounted bytes"
+            );
+        }
+        other => panic!("expected OuterSizeMismatch for trailer, got {other:?}"),
+    }
+    assert_eq!(count_dest_files(dest.path()), 0, "no files committed on trailer");
+}
+
+#[test]
 fn truncated_zst_frame_rejected() {
     let (manifest, mut buf) = fixture();
     buf.truncate(buf.len().saturating_sub(8));

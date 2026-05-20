@@ -108,9 +108,19 @@ the full entry below.
     doc updated to describe the new contract. Regression tests:
     `pkg-tuf/tests/canonical_json.rs::key_order_does_not_depend_on_input_iteration_order`,
     `nested_objects_also_sort_their_keys`.
-12. **pkg-payload: outer SHA-256 authenticates only a prefix.** Trailing
-    bytes past the zstd frame end never reach the hasher; weakens the
-    payload-integrity guarantee install-time verification relies on.
+12. ~~**pkg-payload: outer SHA-256 authenticates only a prefix.**~~ Fixed:
+    after the zstd decoder finishes, the reader drains any remaining
+    bytes through `OuterHasher` so trailing bytes feed into both the
+    count and the digest. `OuterHasher`'s existing overflow signal
+    (which can fire at either the iteration or drain stage depending on
+    BufReader fill alignment) is translated to `OuterSizeMismatch` at
+    one place. A producer or attacker emitting
+    `zstd(tar) || trailer` now fails verification regardless of
+    whether they match the declared size. Regression test:
+    `pkg-payload/tests/tampering.rs::trailing_bytes_past_zstd_frame_are_rejected`.
+    Per the design discussion, this is the "whole-file integrity"
+    semantic; an appendable-trailer use case would need a separate
+    field with its own integrity check, not silent acceptance.
 13. **pkg-sign: generate() leaks raw key bytes on the stack.** Smaller
     window than #4 (only during generate()), but the same class.
 
@@ -352,24 +362,29 @@ the declared header size. Regression tests:
   segment. Whether pkg-format produces such manifests today is what makes this
   latent rather than active.
 
-### pkg-payload: outer-payload SHA-256 authenticates only a prefix
+### ~~pkg-payload: outer-payload SHA-256 authenticates only a prefix~~ (FIXED)
 
-- **File:** `pkg-payload/src/reader.rs`, fn `process`
-- **Issue:** The read chain is `R -> OuterHasher -> zstd Decoder -> tar::Archive`.
-  The tar reader stops at its trailing zero blocks; the zstd decoder stops at
-  its frame end. Neither drains the underlying reader to EOF. Bytes appended to
-  the wire payload *after* the zstd frame never reach `OuterHasher` and so are
-  not covered by `manifest.payload.sha256`. The trailing length is also not
-  necessarily checked: `OuterSizeMismatch` catches only the case where the
-  hashed prefix length differs from the manifest declared size. A producer (or
-  attacker) emitting `zstd(tar) || trailer_of_matching_length` can substitute
-  arbitrary trailing bytes that the hash never covers.
-- **Fix:** after `decoder.finish()`, explicitly drain the unwrapped reader
-  (e.g. `std::io::copy(&mut outer, &mut std::io::sink())`) so the hasher
-  observes every byte, then verify count and digest. Treat any trailing bytes
-  as `OuterSizeMismatch`.
-- **Severity:** bug -- weakens the payload-integrity guarantee on which
-  install-time verification relies.
+Resolved by draining bytes past the zstd frame end through
+`OuterHasher` after `decoder.finish()`. The trailer now feeds the
+count + digest; `OuterSizeMismatch` surfaces any trailing bytes.
+
+The implementation also had to translate `OuterHasher`'s
+"refused-to-count-past-max" io::Error signal -- which can fire at
+either the iteration phase (when BufReader pre-fills past the
+frame end) or the drain phase (when the iteration consumed
+exactly the frame) -- into the typed `OuterSizeMismatch` at one
+post-stage check, so callers see a real semantic error rather
+than a generic `Io` wrap.
+
+Design discussion at the time landed on "whole-file integrity"
+semantics: `payload.sha256` and `payload.size` cover the entire
+wire payload, full stop. If urlinux later wants appendable
+trailer space (signed attestations, supply-chain metadata),
+that needs a separate field with its own integrity check rather
+than silent prefix-hashing under a misleading name.
+
+Regression test:
+`pkg-payload/tests/tampering.rs::trailing_bytes_past_zstd_frame_are_rejected`.
 
 ### pkg-payload: extract_regular fails on leftover tmp; symlink/hardlink silently overwrites
 

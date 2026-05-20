@@ -88,7 +88,14 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
     let mut guard = CleanupGuard::arm();
     let mut counter: u64 = 0;
 
-    {
+    // Run the iteration as a closure so we can capture any error and
+    // post-process before propagating. OuterHasher refuses to count
+    // past manifest.payload.size; that refusal can surface as io::Error
+    // at EITHER stage (the iteration's buffered reads, or the explicit
+    // post-frame drain below) depending on how the BufReader fills
+    // line up with the frame end. We translate the overflow signal
+    // into OuterSizeMismatch in one place after both stages have run.
+    let iter_result: Result<(), Error> = (|| {
         let mut tar = tar::Archive::new(&mut decoder);
         for entry in tar.entries()? {
             let mut entry = entry?;
@@ -103,18 +110,45 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
                 counter,
             )?;
         }
-    }
-
-    for fe in &manifest.files {
-        let key = manifest_to_relative(fe.path())?;
-        if !seen.contains(key) {
-            return Err(Error::MissingTarEntry(fe.path().to_string()));
+        for fe in &manifest.files {
+            let key = manifest_to_relative(fe.path())?;
+            if !seen.contains(key) {
+                return Err(Error::MissingTarEntry(fe.path().to_string()));
+            }
         }
-    }
+        Ok(())
+    })();
 
     let bufreader = decoder.finish();
-    let outer = bufreader.into_inner();
+    let mut outer = bufreader.into_inner();
+
+    // Drain any bytes past the zstd frame end so trailing bytes flow
+    // through OuterHasher's count + digest. Pre-fix, the outer hash
+    // covered only the prefix the decoder consumed: the tar reader
+    // stops at its trailing zero blocks and the zstd decoder stops at
+    // its frame-end marker, neither of which drained R to EOF. A
+    // producer (or attacker) emitting `zstd(tar) || trailer` could
+    // substitute arbitrary trailing bytes without payload.sha256 ever
+    // seeing them. The trailer now feeds OuterHasher and the
+    // size/digest checks below catch it.
+    let drain_result = std::io::copy(&mut outer, &mut std::io::sink());
     let (digest, count) = outer.finalize();
+
+    let iter_overflow =
+        matches!(&iter_result, Err(Error::Io(e)) if outer_overflow_error(e));
+    let drain_overflow = matches!(&drain_result, Err(e) if outer_overflow_error(e));
+    if iter_overflow || drain_overflow {
+        return Err(Error::OuterSizeMismatch {
+            expected: manifest.payload.size,
+            actual: manifest.payload.size.saturating_add(1),
+        });
+    }
+
+    iter_result?;
+    if let Err(e) = drain_result {
+        return Err(Error::Io(e));
+    }
+
     if count != manifest.payload.size {
         return Err(Error::OuterSizeMismatch {
             expected: manifest.payload.size,
@@ -435,6 +469,19 @@ fn extract_directory(
         std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(d.mode))?;
     }
     Ok(())
+}
+
+/// True when the `io::Error` was produced by `OuterHasher::read`
+/// refusing to count past its declared cap. OuterHasher returns
+/// `InvalidData` with a fixed message in that case; the message is
+/// the canonical signal because the inner reader has no way to
+/// distinguish "user said it's too big" from a generic
+/// InvalidData. Brittle by string match, but the string is owned
+/// by this crate (in `outer.rs`) and would be updated in lockstep
+/// if it ever changes.
+fn outer_overflow_error(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidData
+        && e.to_string().contains("payload exceeds declared")
 }
 
 fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
