@@ -5,6 +5,38 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: /local/scratch endpoint + Scratch view land.
+
+Designer + scratch dispatches now publish per-attempt under
+<data-dir>/repo/scratch/<job-id>/pkgs/... (no TUF metadata --
+scratch attempts are unsigned working products, not promoted
+artefacts). dispatch-web walks that tree and exposes the result
+at GET /local/scratch, grouped by job-id. The SPA picks it up
+through a new #/scratch route + nav link.
+
+Backend (src/scratch.rs): LocalScratch { root: Option<Arc<PathBuf>> },
+load_view walks <root>/<job-id>/pkgs/<n>/<sub.../...>/<v>/<r>/<arch>/pkg-meta
+and projects ScratchView { scratch_root, attempts:[{ job_id,
+packages:[{name,subpkg,version,release,arch,size}] }], totals,
+skipped_files }. Tests cover: empty root, single attempt with
+three pkg-metas including a lang/<locale> multi-segment subpkg,
+attempts sorted descending by job-id (ULIDs are monotonic), an
+attempt directory with no pkg-meta still listed, and unrelated
+files counted as `skipped_files` rather than dropped silently.
+
+Plumbing: dispatch_web::LocalScratch / ScratchView re-exported.
+ResolvedDataDir gains `scratch_root: Option<PathBuf>` derived
+from `<data-dir>/repo/scratch/` when the directory exists.
+Server::with_local_scratch attaches the handle. New `serve
+<data-dir> --scratch-root <path>` flag overrides the default.
+
+Frontend (static/bundle.js): viewScratch fetches /local/scratch,
+viewScratch / renderScratchAttempt render one block per attempt
+with a job-id link to #/jobs/<id> and a small table per pkg-meta
+(name / subpkg / n-v-r / arch / size). Nav adds a "scratch" link
+between "packages" and "trust"; the router routes #/scratch to
+viewScratch.
+
 2026-05-20 (later): n-v-r fallback via the recipe registry walk.
 
 First cut of the n-v-r work assumed Job.artifacts[] was the

@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, LocalTrust, Server,
-    TokenSource, load_config, resolve_data_dir,
+    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, LocalScratch, LocalTrust,
+    Server, TokenSource, load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -109,6 +109,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let mut listen_override: Option<String> = None;
     let mut designer_dir_override: Option<PathBuf> = None;
     let mut stage_repo_override: Option<PathBuf> = None;
+    let mut scratch_root_override: Option<PathBuf> = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -129,9 +130,14 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
                     UsageError::Missing("--stage-repo requires a value".into())
                 })?));
             }
+            "--scratch-root" => {
+                scratch_root_override = Some(PathBuf::from(it.next().ok_or_else(|| {
+                    UsageError::Missing("--scratch-root requires a value".into())
+                })?));
+            }
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo)"
+                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo, --scratch-root)"
                 )));
             }
         }
@@ -231,10 +237,30 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    // Scratch root: --scratch-root <path> wins over the conventional
+    // `<data-dir>/repo/scratch/`. Either form is fine; we just need a
+    // directory to walk. None disables the endpoint.
+    let scratch_root = match scratch_root_override {
+        Some(p) => Some(p),
+        None => resolved.scratch_root,
+    };
+    let local_scratch = LocalScratch {
+        root: scratch_root.map(Arc::new),
+    };
+    match local_scratch.root.as_deref() {
+        Some(p) => {
+            eprintln!("dispatch-web: local scratch root {}", p.display());
+        }
+        None => {
+            // Silent: no scratch attempts have been published yet.
+        }
+    }
+
     let server = Server::with_token(config, resolved.viewer_token)
         .with_local_catalog(local_catalog)
         .with_local_designer(local_designer)
         .with_local_packages(local_packages)
+        .with_local_scratch(local_scratch)
         .with_local_trust(local_trust);
     server.run()?;
     Ok(())

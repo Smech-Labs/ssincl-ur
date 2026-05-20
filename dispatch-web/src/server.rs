@@ -18,6 +18,7 @@ use crate::designer::{LocalDesigner, load_view as load_designer_view};
 use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
+use crate::scratch::{LocalScratch, load_view as load_scratch_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
 pub struct Server {
@@ -26,6 +27,7 @@ pub struct Server {
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_scratch: LocalScratch,
     local_trust: LocalTrust,
 }
 
@@ -41,6 +43,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
         })
     }
@@ -55,6 +58,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
         }
     }
@@ -92,6 +96,15 @@ impl Server {
         self
     }
 
+    /// Attach a local scratch-publish root. When `Some`,
+    /// `GET /local/scratch` walks `<scratch_root>/<job-id>/pkgs/...`
+    /// and projects a per-attempt list of published pkg-meta files.
+    /// When `None`, the endpoint returns 404.
+    pub fn with_local_scratch(mut self, ls: LocalScratch) -> Self {
+        self.local_scratch = ls;
+        self
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {
@@ -118,6 +131,7 @@ impl Server {
             self.local_catalog,
             self.local_designer,
             self.local_packages,
+            self.local_scratch,
             self.local_trust,
         );
 
@@ -155,6 +169,7 @@ fn router(
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_scratch: LocalScratch,
     local_trust: LocalTrust,
 ) -> Router {
     let api = Router::new()
@@ -169,6 +184,9 @@ fn router(
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
         .with_state(local_packages);
+    let local_scr = Router::new()
+        .route("/local/scratch", get(serve_local_scratch))
+        .with_state(local_scratch);
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
         .with_state(local_trust);
@@ -180,6 +198,7 @@ fn router(
         .merge(local_cat)
         .merge(local_des)
         .merge(local_pkg)
+        .merge(local_scr)
         .merge(local_tst)
         .fallback(get(not_found))
 }
@@ -223,6 +242,20 @@ async fn serve_local_packages(State(lp): State<LocalPackages>) -> Response {
     match load_packages_view(metadata_dir) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
+    }
+}
+
+async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
+    let Some(root) = ls.root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local scratch not configured",
+            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
+        );
+    };
+    match load_scratch_view(root) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
     }
 }
 

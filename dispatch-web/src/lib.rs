@@ -16,6 +16,7 @@ mod error;
 mod mint;
 mod packages;
 mod proxy;
+mod scratch;
 mod server;
 mod trust;
 
@@ -26,5 +27,6 @@ pub use designer::{DesignerView, LocalDesigner};
 pub use error::Error;
 pub use mint::mint_viewer_token;
 pub use packages::{LocalPackages, PackagesView};
+pub use scratch::{LocalScratch, ScratchView};
 pub use server::Server;
 pub use trust::{LocalTrust, TrustView};

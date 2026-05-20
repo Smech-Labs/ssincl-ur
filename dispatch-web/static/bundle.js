@@ -2776,6 +2776,145 @@
     return null;
   }
 
+  // -- View: scratch (local per-attempt scratch publishes) -----------
+
+  async function fetchScratch() {
+    const r = await fetch("/local/scratch", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewScratch() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Scratch"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Per-attempt build outputs from designer / scratch dispatches. ",
+        "Each attempt's pkg-meta files live under ",
+        h("code", null, "<scratch_root>/<job-id>/pkgs/..."),
+        " and are unsigned (no TUF metadata). Use the canonical ",
+        h("a", { href: "#/packages" }, "packages"),
+        " view for promoted, registry-backed builds.",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchScratch();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no local scratch root: ${res.reason}`));
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${res.reason}`));
+      return root;
+    }
+    slot.appendChild(renderScratchList(res.data));
+    return root;
+  }
+
+  function renderScratchList(d) {
+    const wrap = h("div", { class: "scratch-detail" });
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "meta" },
+        `root ${d.scratch_root} -- ${d.totals.attempts} attempt(s), `,
+        `${d.totals.pkg_metas} pkg-meta file(s)`,
+        d.skipped_files
+          ? ` (${d.skipped_files} unrecognised file(s) skipped)`
+          : "",
+      ),
+    );
+    if (!d.attempts.length) {
+      wrap.appendChild(
+        h("p", { class: "empty" }, "(no scratch attempts published)"),
+      );
+      return wrap;
+    }
+    for (const attempt of d.attempts) {
+      wrap.appendChild(renderScratchAttempt(attempt));
+    }
+    return wrap;
+  }
+
+  function renderScratchAttempt(attempt) {
+    const block = h("div", { class: "scratch-attempt" });
+    const jobLink = attempt.job_id
+      ? h(
+          "a",
+          { href: `#/jobs/${encodeURIComponent(attempt.job_id)}` },
+          attempt.job_id,
+        )
+      : "(no job id)";
+    block.appendChild(
+      h(
+        "h2",
+        null,
+        "attempt ",
+        jobLink,
+        ` -- ${attempt.packages.length} pkg-meta`,
+      ),
+    );
+    if (!attempt.packages.length) {
+      block.appendChild(
+        h("p", { class: "empty" }, "(no pkg-meta files emitted by this attempt)"),
+      );
+      return block;
+    }
+    block.appendChild(
+      h(
+        "table",
+        { class: "scratch" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "name"),
+            h("th", null, "subpkg"),
+            h("th", null, "n-v-r"),
+            h("th", null, "arch"),
+            h("th", null, "size"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          attempt.packages.map((p) =>
+            h(
+              "tr",
+              null,
+              h("td", null, p.name),
+              h("td", null, p.subpkg),
+              h("td", null, `${p.version}-${p.release}`),
+              h("td", null, p.arch),
+              h("td", null, String(p.size)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return block;
+  }
+
   // -- Router --------------------------------------------------------
 
   async function route() {
@@ -2836,6 +2975,8 @@
             h("p", null, `no view for #/${raw} (packages need #/packages/<name>/<version>/<release>)`),
           );
         }
+      } else if (parts[0] === "scratch") {
+        view = await viewScratch();
       } else if (parts[0] === "trust") {
         view = await viewTrust();
       } else {
@@ -2864,6 +3005,8 @@
       h("a", { href: "#/registries" }, "registries"),
       " | ",
       h("a", { href: "#/packages" }, "packages"),
+      " | ",
+      h("a", { href: "#/scratch" }, "scratch"),
       " | ",
       h("a", { href: "#/trust" }, "trust"),
       " | ",

@@ -51,6 +51,14 @@ pub struct ResolvedDataDir {
     /// flag overrides this in main.rs (it points at the stage repo
     /// root, and `metadata/` is appended).
     pub stage_repo_metadata_dir: Option<PathBuf>,
+    /// Scratch-publish root under the conventional location
+    /// `<data-dir>/repo/scratch/`. Designer / scratch dispatches
+    /// drop per-attempt pkg-meta files into
+    /// `<scratch_root>/<job-id>/pkgs/...`. `None` if the directory
+    /// does not exist (no scratch attempts have been published
+    /// against this data tree). The `--scratch-root` flag in
+    /// main.rs overrides this.
+    pub scratch_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +147,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let scratch_candidate = data_dir.join("repo").join("scratch");
+    let scratch_root = if scratch_candidate.is_dir() {
+        Some(scratch_candidate)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -147,6 +162,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         owner_key_path,
         designer_journal_path,
         stage_repo_metadata_dir,
+        scratch_root,
     })
 }
 
