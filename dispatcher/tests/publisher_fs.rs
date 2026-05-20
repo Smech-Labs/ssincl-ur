@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use dispatcher::{
     ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobState, PublishItem,
     PublishOutcome, RegistryName, Run, RunId, RunRecord, RunSummary, StageRepoName,
-    StageRepoPublisher, Trigger,
+    StageRepoPublisher, Trigger, retract_package_nvra,
 };
 
 fn publisher_with(name: &str, root: &PathBuf) -> FilesystemPublisher {
@@ -743,4 +743,138 @@ fn no_tmp_files_remain_after_successful_publish() {
     let mut tmps = Vec::new();
     walk(&root, &mut tmps);
     assert!(tmps.is_empty(), "leftover tmp files: {tmps:?}");
+}
+
+// -- Retract ------------------------------------------------------
+
+/// Publish three subpkgs of foo-1.0-1 plus one unrelated bar-2.0-1
+/// pkg-meta. Retracting `foo/1.0-1/x86_64` should remove every foo
+/// subpkg's pkg-meta + target entry while leaving bar untouched.
+#[test]
+fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let signer = make_signer(11);
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(11));
+
+    // Publish foo (main + doc + lang/fr) and bar (main) at the same release.
+    let foo_main = item("foo", "main", "1.0", 1, b"foo-main");
+    let foo_doc = item("foo", "doc", "1.0", 1, b"foo-doc");
+    let foo_lang_fr = item("foo", "lang/fr", "1.0", 1, b"foo-lang-fr");
+    let bar_main = item("bar", "main", "2.0", 1, b"bar-main");
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[foo_main, foo_doc, foo_lang_fr, bar_main],
+        &RunId::from("R1"),
+    )
+    .expect("publish");
+
+    // All four pkg-meta files on disk.
+    let foo_main_p = root.join("pkgs/foo/main/1.0/1/x86_64/pkg-meta");
+    let foo_doc_p = root.join("pkgs/foo/doc/1.0/1/x86_64/pkg-meta");
+    let foo_lang_p = root.join("pkgs/foo/lang/fr/1.0/1/x86_64/pkg-meta");
+    let bar_main_p = root.join("pkgs/bar/main/2.0/1/x86_64/pkg-meta");
+    assert!(foo_main_p.exists());
+    assert!(foo_doc_p.exists());
+    assert!(foo_lang_p.exists());
+    assert!(bar_main_p.exists());
+
+    let outcome = retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+        .expect("retract");
+    assert_eq!(outcome.removed_target_keys.len(), 3);
+    assert_eq!(outcome.removed_files.len(), 3);
+
+    // Foo pkg-meta files gone; bar pkg-meta untouched.
+    assert!(!foo_main_p.exists(), "foo main pkg-meta should be gone");
+    assert!(!foo_doc_p.exists(), "foo doc pkg-meta should be gone");
+    assert!(!foo_lang_p.exists(), "foo lang/fr pkg-meta should be gone");
+    assert!(bar_main_p.exists(), "bar main pkg-meta must survive");
+
+    // TUF targets.json should mirror disk: no foo entries, bar still listed.
+    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    for key in signed.signed.targets.keys() {
+        assert!(
+            !key.starts_with("pkgs/foo/"),
+            "foo target key survived retract: {key}",
+        );
+    }
+    assert!(
+        signed
+            .signed
+            .targets
+            .contains_key("pkgs/bar/main/2.0/1/x86_64/pkg-meta"),
+        "bar target key was removed by mistake",
+    );
+
+    // Snapshot + timestamp re-rolled (versions strictly greater than
+    // 1 since the publish was version 1 and retract bumped to 2).
+    let snap_bytes = fs::read(root.join("metadata/snapshot.json")).unwrap();
+    let snap: pkg_tuf::Signed<pkg_tuf::Snapshot> = pkg_tuf::Signed::parse(&snap_bytes).unwrap();
+    assert!(snap.signed.version > 1);
+    let ts_bytes = fs::read(root.join("metadata/timestamp.json")).unwrap();
+    let ts: pkg_tuf::Signed<pkg_tuf::Timestamp> = pkg_tuf::Signed::parse(&ts_bytes).unwrap();
+    assert!(ts.signed.version > 1);
+}
+
+#[test]
+fn retract_errors_when_targets_json_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let signer = make_signer(13);
+    let err = retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+        .expect_err("no targets.json -> error");
+    let msg = format!("{err}");
+    assert!(msg.contains("targets.json"), "got: {msg}");
+}
+
+#[test]
+fn retract_errors_when_no_matching_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let signer = make_signer(13);
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(13));
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("foo", "main", "1.0", 1, b"manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    // Wrong version -> nothing matches.
+    let err = retract_package_nvra(&root, &signer, "foo", "9.9", 1, "x86_64")
+        .expect_err("no matches -> error");
+    let msg = format!("{err}");
+    assert!(msg.contains("no targets matching"), "got: {msg}");
+}
+
+#[test]
+fn retract_then_republish_same_nvra_succeeds() {
+    // Path-immutability check was the original motivation: after
+    // retract removes a pkg-meta + drops its TUF target, publishing
+    // the same n-v-r-arch again must succeed (different bytes are
+    // fine; identical bytes also fine).
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let signer = make_signer(17);
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(17));
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("foo", "main", "1.0", 1, b"manifest-a")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    retract_package_nvra(&root, &signer, "foo", "1.0", 1, "x86_64")
+        .expect("retract");
+    let outcome = p
+        .publish_layer(
+            &StageRepoName::from("test"),
+            &[item("foo", "main", "1.0", 1, b"manifest-b-different")],
+            &RunId::from("R1"),
+        )
+        .expect("republish after retract");
+    assert_eq!(outcome, PublishOutcome::Committed { artefacts: 1 });
 }

@@ -2,7 +2,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use autobuilder_api::Role;
-use dispatcher::{Daemon, DemoWorkerArgs, Error, load_config, run_demo_worker};
+use dispatcher::{
+    Daemon, DemoWorkerArgs, Error, load_config, retract_package_nvra,
+    run_demo_worker, signer_from_seed_hex,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -19,15 +22,16 @@ fn main() -> ExitCode {
         "serve" => serve_stub(),
         "worker" => worker(&args),
         "token-mint" => token_mint(&args),
+        "stage-repo" => stage_repo(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|version>"
+                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
             );
             return ExitCode::from(2);
         }
@@ -157,6 +161,186 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
     })?;
     println!("{token}");
     Ok(())
+}
+
+/// `stage-repo <subcmd>` dispatch.
+///
+/// Subcommands:
+///   retract   Drop every `pkgs/<name>/_/<v>/<r>/<arch>/pkg-meta`
+///             target from a stage repo's signed TUF metadata
+///             and remove the corresponding pkg-meta files from
+///             disk. Re-signs targets/snapshot/timestamp.
+fn stage_repo(args: &[String]) -> Result<(), Error> {
+    match args.get(2).map(String::as_str).unwrap_or("") {
+        "retract" => stage_repo_retract(args),
+        "" => Err(Error::ConfigInvalid {
+            message: "stage-repo requires a subcommand (retract)".into(),
+        }),
+        other => Err(Error::ConfigInvalid {
+            message: format!("stage-repo: unknown subcommand '{other}' (retract)"),
+        }),
+    }
+}
+
+/// `stage-repo retract` subcommand body.
+///
+/// Args (all required except `--dry-run`):
+///   --config <path>      dispatcher config (locates the stage repo
+///                        root + signing key seed)
+///   --stage-repo <name>  which stage repo to retract from
+///   --name <pkg>         package name (e.g. `patch`)
+///   --version <v>        package version (e.g. `2.8`)
+///   --release <r>        package release (integer)
+///   --arch <a>           package arch (e.g. `x86_64`)
+///   --dry-run            print the matching target keys + on-disk
+///                        files, then exit without writing
+fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
+    let config_path = parse_flag(args, "--config")
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: "stage-repo retract requires --config <path>".into(),
+        })?;
+    let stage_repo_name = parse_flag(args, "--stage-repo").ok_or_else(|| Error::ConfigInvalid {
+        message: "stage-repo retract requires --stage-repo <name>".into(),
+    })?;
+    let name = parse_flag(args, "--name").ok_or_else(|| Error::ConfigInvalid {
+        message: "stage-repo retract requires --name <pkg>".into(),
+    })?;
+    let version = parse_flag(args, "--version").ok_or_else(|| Error::ConfigInvalid {
+        message: "stage-repo retract requires --version <v>".into(),
+    })?;
+    let release_str = parse_flag(args, "--release").ok_or_else(|| Error::ConfigInvalid {
+        message: "stage-repo retract requires --release <r>".into(),
+    })?;
+    let release: u64 = release_str.parse().map_err(|e: std::num::ParseIntError| {
+        Error::ConfigInvalid {
+            message: format!("--release: {e}"),
+        }
+    })?;
+    let arch = parse_flag(args, "--arch").ok_or_else(|| Error::ConfigInvalid {
+        message: "stage-repo retract requires --arch <a>".into(),
+    })?;
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+
+    let cfg = load_config(&config_path)?;
+    let stage_cfg = cfg
+        .stage_repos
+        .iter()
+        .find(|s| s.name == stage_repo_name)
+        .ok_or_else(|| Error::StageRepoUnknown(stage_repo_name.clone()))?;
+
+    if dry_run {
+        let outcome = preview_retract(&stage_cfg.root, &name, &version, release, &arch)?;
+        println!(
+            "dry-run: would remove {} target key(s) and {} on-disk file(s) from {}",
+            outcome.removed_target_keys.len(),
+            outcome.removed_files.len(),
+            stage_cfg.root.display(),
+        );
+        for key in &outcome.removed_target_keys {
+            println!("  target: {key}");
+        }
+        for path in &outcome.removed_files {
+            println!("  file:   {}", path.display());
+        }
+        return Ok(());
+    }
+
+    let seed_hex = stage_cfg
+        .signing_key_seed_hex
+        .as_ref()
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: format!(
+                "stage repo '{}' has no signing_key_seed_hex; \
+                 retract requires the TUF signing key to re-sign targets/snapshot/timestamp",
+                stage_cfg.name
+            ),
+        })?;
+    let signer = signer_from_seed_hex(seed_hex)?;
+
+    let outcome = retract_package_nvra(
+        &stage_cfg.root,
+        &signer,
+        &name,
+        &version,
+        release,
+        &arch,
+    )?;
+    println!(
+        "retracted {} target key(s) and {} on-disk file(s) from {}",
+        outcome.removed_target_keys.len(),
+        outcome.removed_files.len(),
+        stage_cfg.root.display(),
+    );
+    for key in &outcome.removed_target_keys {
+        println!("  target: {key}");
+    }
+    for path in &outcome.removed_files {
+        println!("  file:   {}", path.display());
+    }
+    Ok(())
+}
+
+/// Compute what `retract_package_nvra` would do without touching the
+/// filesystem. Reads targets.json, filters to matching keys, and
+/// returns the list. No re-sign, no remove.
+fn preview_retract(
+    stage_root: &std::path::Path,
+    name: &str,
+    version: &str,
+    release: u64,
+    arch: &str,
+) -> Result<dispatcher::RetractOutcome, Error> {
+    let targets_path = stage_root.join("metadata").join("targets.json");
+    if !targets_path.exists() {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "no targets.json at {} (stage repo has no signed metadata)",
+                targets_path.display()
+            ),
+        });
+    }
+    let bytes = std::fs::read(&targets_path).map_err(|e| Error::ConfigInvalid {
+        message: format!("read {}: {e}", targets_path.display()),
+    })?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        Error::ConfigInvalid {
+            message: format!("parse {}: {e}", targets_path.display()),
+        }
+    })?;
+    let prefix = format!("pkgs/{name}/");
+    let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
+    let mut keys: Vec<String> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(targets) = v
+        .get("signed")
+        .and_then(|s| s.get("targets"))
+        .and_then(|t| t.as_object())
+    {
+        for key in targets.keys() {
+            if key.starts_with(&prefix) && key.ends_with(&suffix) {
+                let p = stage_root.join(key);
+                if p.exists() {
+                    files.push(p);
+                }
+                keys.push(key.clone());
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "no targets matching {name}/_/{version}-{release}/{arch} in {}",
+                targets_path.display()
+            ),
+        });
+    }
+    keys.sort();
+    files.sort();
+    Ok(dispatcher::RetractOutcome {
+        removed_target_keys: keys,
+        removed_files: files,
+    })
 }
 
 /// Parse a `--flag <value>` or `--flag=<value>` argument from a

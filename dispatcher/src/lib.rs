@@ -50,7 +50,9 @@ pub use daemon::Daemon;
 pub use error::Error;
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
-pub use publisher_fs::{FilesystemPublisher, signer_from_seed_hex};
+pub use publisher_fs::{
+    FilesystemPublisher, RetractOutcome, retract_package_nvra, signer_from_seed_hex,
+};
 pub use scheduler::{DispatchKind, DispatchRequest, Scheduler};
 pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};

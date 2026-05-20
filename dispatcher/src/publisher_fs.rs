@@ -351,8 +351,6 @@ fn roll_tuf_metadata(
     ensure_root_json(&meta_dir, signer)?;
 
     let targets_path = meta_dir.join("targets.json");
-    let snapshot_path = meta_dir.join("snapshot.json");
-    let timestamp_path = meta_dir.join("timestamp.json");
 
     // -- Targets ---------------------------------------------------
     let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
@@ -373,47 +371,13 @@ fn roll_tuf_metadata(
     let targets_bytes = signed_targets.to_json_bytes().map_err(tuf_err)?;
     atomic_write(&targets_path, &targets_bytes)?;
 
-    // -- Snapshot --------------------------------------------------
-    let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
-        Snapshot::new(v, far_future_expires())
-    })?;
-    snapshot.version = next_version(&snapshot_path)?;
-    snapshot.expires = far_future_expires();
-    let mut targets_hashes = BTreeMap::new();
-    targets_hashes.insert("sha256".to_string(), sha256_hex(&targets_bytes));
-    snapshot.meta.insert(
-        "targets.json".to_string(),
-        MetaFile {
-            version: signed_targets.signed.version,
-            length: Some(targets_bytes.len() as u64),
-            hashes: Some(targets_hashes),
-        },
-    );
-    let signed_snapshot = signer.sign_role(snapshot).map_err(tuf_err)?;
-    let snapshot_bytes = signed_snapshot.to_json_bytes().map_err(tuf_err)?;
-    atomic_write(&snapshot_path, &snapshot_bytes)?;
-
-    // -- Timestamp (visible commit point) --------------------------
-    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
-        Timestamp::new(v, far_future_expires())
-    })?;
-    timestamp.version = next_version(&timestamp_path)?;
-    timestamp.expires = far_future_expires();
-    let mut snapshot_hashes = BTreeMap::new();
-    snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
-    timestamp.meta.insert(
-        "snapshot.json".to_string(),
-        MetaFile {
-            version: signed_snapshot.signed.version,
-            length: Some(snapshot_bytes.len() as u64),
-            hashes: Some(snapshot_hashes),
-        },
-    );
-    let signed_timestamp = signer.sign_role(timestamp).map_err(tuf_err)?;
-    let timestamp_bytes = signed_timestamp.to_json_bytes().map_err(tuf_err)?;
-    atomic_write(&timestamp_path, &timestamp_bytes)?;
-
-    Ok(())
+    // -- Snapshot + Timestamp (visible commit point) --------------
+    roll_snapshot_and_timestamp(
+        &meta_dir,
+        signer,
+        signed_targets.signed.version,
+        &targets_bytes,
+    )
 }
 
 /// Ensure metadata/1.root.json exists for this stage repo. If
@@ -443,6 +407,156 @@ fn ensure_root_json(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Err
     let signed = signer.sign_role(root).map_err(tuf_err)?;
     let bytes = signed.to_json_bytes().map_err(tuf_err)?;
     atomic_write(&path, &bytes)
+}
+
+/// Retract every (subpkg, lang/<locale>) pkg-meta target matching
+/// `<name>/<any-subpkg>/<version>/<release>/<arch>/pkg-meta` from a
+/// stage repo: remove the on-disk pkg-meta files, then re-roll
+/// targets.json (entries dropped), snapshot.json (new targets
+/// hash+version), and timestamp.json (new snapshot hash+version).
+/// The timestamp.json swap is the visible commit point, matching
+/// the normal publish path.
+///
+/// Refuses if `targets.json` is missing (the stage repo has no
+/// signed metadata to retract from), and if zero target keys match
+/// the n-v-r-arch tuple (caller passed something that was never
+/// published, or it was retracted already).
+///
+/// Content-addressed data blobs under `data/<sha[:2]>/<sha[2:4]>/`
+/// are intentionally NOT deleted: blobs are shared across manifests
+/// (a different subpkg can reference the same payload sha) and a
+/// garbage collector pass can sweep orphans later. Retracting the
+/// pkg-meta file plus dropping the TUF target entry is the
+/// invisibility contract; the blob may linger.
+#[derive(Debug)]
+pub struct RetractOutcome {
+    pub removed_target_keys: Vec<String>,
+    pub removed_files: Vec<PathBuf>,
+}
+
+pub fn retract_package_nvra(
+    stage_root: &Path,
+    signer: &pkg_tuf::Signer,
+    name: &str,
+    version: &str,
+    release: u64,
+    arch: &str,
+) -> Result<RetractOutcome, Error> {
+    let meta_dir = stage_root.join("metadata");
+    let targets_path = meta_dir.join("targets.json");
+    if !targets_path.exists() {
+        return Err(Error::Publish {
+            message: format!(
+                "no targets.json at {} (stage repo has no signed metadata)",
+                targets_path.display()
+            ),
+        });
+    }
+    let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
+        Targets::new(v, far_future_expires())
+    })?;
+
+    let prefix = format!("pkgs/{name}/");
+    let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
+    let matching: Vec<String> = targets
+        .targets
+        .keys()
+        .filter(|k| k.starts_with(&prefix) && k.ends_with(&suffix))
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        return Err(Error::Publish {
+            message: format!(
+                "no targets matching {name}/_/{version}-{release}/{arch} in {}",
+                targets_path.display()
+            ),
+        });
+    }
+
+    let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
+    for key in &matching {
+        targets.targets.remove(key);
+        let path = stage_root.join(key);
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| Error::Publish {
+                message: format!("remove {}: {e}", path.display()),
+            })?;
+            removed_files.push(path);
+        }
+    }
+
+    // Re-roll TUF: targets first, then snapshot (pins new targets
+    // hash+version), then timestamp (pins new snapshot hash+version).
+    targets.version = next_version(&targets_path)?;
+    targets.expires = far_future_expires();
+    let signed_targets = signer.sign_role(targets).map_err(tuf_err)?;
+    let targets_bytes = signed_targets.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&targets_path, &targets_bytes)?;
+    roll_snapshot_and_timestamp(
+        &meta_dir,
+        signer,
+        signed_targets.signed.version,
+        &targets_bytes,
+    )?;
+
+    Ok(RetractOutcome {
+        removed_target_keys: matching,
+        removed_files,
+    })
+}
+
+/// Re-sign + atomically write snapshot.json (pointing at the
+/// freshly signed targets.json) and timestamp.json (pointing at
+/// the new snapshot). Shared between [`roll_tuf_metadata`]'s
+/// publish path and [`retract_package_nvra`]'s retract path; the
+/// only thing that differs between them is whose `targets.json`
+/// bytes get hashed.
+fn roll_snapshot_and_timestamp(
+    meta_dir: &Path,
+    signer: &pkg_tuf::Signer,
+    targets_version: u64,
+    targets_bytes: &[u8],
+) -> Result<(), Error> {
+    let snapshot_path = meta_dir.join("snapshot.json");
+    let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
+        Snapshot::new(v, far_future_expires())
+    })?;
+    snapshot.version = next_version(&snapshot_path)?;
+    snapshot.expires = far_future_expires();
+    let mut targets_hashes = BTreeMap::new();
+    targets_hashes.insert("sha256".to_string(), sha256_hex(targets_bytes));
+    snapshot.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: targets_version,
+            length: Some(targets_bytes.len() as u64),
+            hashes: Some(targets_hashes),
+        },
+    );
+    let signed_snapshot = signer.sign_role(snapshot).map_err(tuf_err)?;
+    let snapshot_bytes = signed_snapshot.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&snapshot_path, &snapshot_bytes)?;
+
+    let timestamp_path = meta_dir.join("timestamp.json");
+    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
+        Timestamp::new(v, far_future_expires())
+    })?;
+    timestamp.version = next_version(&timestamp_path)?;
+    timestamp.expires = far_future_expires();
+    let mut snapshot_hashes = BTreeMap::new();
+    snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
+    timestamp.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: signed_snapshot.signed.version,
+            length: Some(snapshot_bytes.len() as u64),
+            hashes: Some(snapshot_hashes),
+        },
+    );
+    let signed_timestamp = signer.sign_role(timestamp).map_err(tuf_err)?;
+    let timestamp_bytes = signed_timestamp.to_json_bytes().map_err(tuf_err)?;
+    atomic_write(&timestamp_path, &timestamp_bytes)?;
+    Ok(())
 }
 
 /// Construct a [`pkg_tuf::Signer`] from a hex-encoded 32-byte

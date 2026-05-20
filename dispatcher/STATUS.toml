@@ -4,6 +4,38 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: `dispatch stage-repo retract` subcommand lands.
+
+Designer / scratch traffic stopped writing to canonical stage
+repos in the previous commit, but stale pkg-meta entries from
+*before* that change are still occupying paths and tripping the
+path-immutability guard on legitimate canonical builds. The
+retract subcommand removes a published `<name>/<v>/<r>/<arch>`
+tuple (every subpkg, including lang/<locale> variants) from a
+stage repo: drops the pkg-meta files on disk, then re-rolls
+targets.json / snapshot.json / timestamp.json. Data blobs are
+left intact (content-addressed, shareable; orphans can be GCed).
+
+Usage:
+
+  dispatch stage-repo retract \
+      --config <path> --stage-repo <name> \
+      --name <pkg> --version <v> --release <r> --arch <a> \
+      [--dry-run]
+
+Library surface: dispatcher::retract_package_nvra(stage_root,
+signer, name, version, release, arch) -> RetractOutcome { keys,
+files }. Tests in tests/publisher_fs.rs cover the happy path
+(every subpkg dropped, unrelated package untouched, snapshot +
+timestamp re-rolled), the no-targets.json error, the no-matching-
+targets error, and the post-retract republish round-trip that
+confirms the path-immutability check no longer fires.
+
+Refactor: publisher_fs::roll_snapshot_and_timestamp factored out
+of roll_tuf_metadata so publish + retract share the snapshot ->
+timestamp re-sign tail. retract_package_nvra is the only new
+write surface; the rest of publish stays byte-identical.
+
 2026-05-20: scratch builds publish per-attempt, never to canonical
 stage repos.
 
