@@ -141,7 +141,12 @@ table.build-failures-table td.log-path {
    muted, so the prominent label stays the n-v-r. */
 .job .job-id { margin-left: 0.4em; font-size: 0.85em; }
 
-/* Run-detail layer grid */
+/* Build-detail layer grid: one panel per layer, jobs listed as
+   a full-width table so each row reads consistently with the
+   builds list and the failures call-out above. The earlier
+   flex-wrap pill layout was great for dense overview, terrible
+   when a layer had one job and the pill became a 14em sliver
+   in the corner with a clipped tail. */
 .layers { display: flex; flex-direction: column; gap: 0.8em; }
 .layer {
   background: var(--bg-panel);
@@ -150,17 +155,8 @@ table.build-failures-table td.log-path {
   padding: 0.6em 0.8em;
 }
 .layer h2 { margin-top: 0; }
-ul.jobs { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.4em; }
-ul.jobs li.job {
-  padding: 0.2em 0.5em;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: #fff;
-  font-family: var(--mono);
-  font-size: 0.95em;
-}
-.job .state { color: var(--fg-mute); margin-left: 0.3em; }
-.job .dur { color: var(--fg-mute); }
+table.layer-jobs { table-layout: auto; }
+table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
 
 /* State colouring */
 .s-succeeded { color: var(--ok); }
