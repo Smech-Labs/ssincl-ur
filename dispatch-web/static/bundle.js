@@ -484,6 +484,19 @@
     };
   }
 
+  // Designer attempts are scratch dispatches by construction --
+  // designer iterates on candidate recipes before any promotion.
+  // Use the scratch variant so the ULID reads amber in the feed,
+  // matching the build-detail header and the attempts table.
+  function scratchBuildEntity(buildId) {
+    if (!buildId) return null;
+    return {
+      kind: "build-scratch",
+      label: buildId,
+      href: `#/builds/${encodeURIComponent(buildId)}`,
+    };
+  }
+
   function jobEntity(jobId) {
     if (!jobId) return null;
     return {
@@ -599,8 +612,8 @@
       const outcome = a.verdict
         ? outcomeFromState(a.verdict)
         : a.started_at ? "run" : "wait";
-      const entity = buildEntity(a.run_id) || {
-        kind: "opaque",
+      const entity = scratchBuildEntity(a.run_id) || {
+        kind: "target",
         label: shortHash(a.target_id),
       };
       out.push({
@@ -665,7 +678,7 @@
         source: "designer",
         outcome: "wait",
         kind: "proposal",
-        entity: { kind: "opaque", label: shortHash(p.target_id) },
+        entity: { kind: "target", label: shortHash(p.target_id) },
         href: "#/designer",
         tooltip: p.rationale || "",
       });
@@ -682,7 +695,7 @@
         source: "designer",
         outcome,
         kind: `proposal.${p.state || "?"}`,
-        entity: { kind: "opaque", label: shortHash(p.target_id) },
+        entity: { kind: "target", label: shortHash(p.target_id) },
         href: "#/designer",
         tooltip: p.decision_note
           ? `${p.state} by ${p.decided_by || "?"}: ${p.decision_note}`
@@ -698,7 +711,7 @@
         // Block-kind (missing_dep, test_failure, etc.) is real type
         // info, kept as a sub-tag for filtering.
         kind: `block.${b.kind || "?"}`,
-        entity: { kind: "opaque", label: shortHash(b.target_id || b.closure_id) },
+        entity: { kind: "target", label: shortHash(b.target_id || b.closure_id) },
         href: "#/designer",
         tooltip: b.summary || "",
       });

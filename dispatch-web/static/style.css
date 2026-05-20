@@ -421,8 +421,16 @@ a.activity-entity:hover { text-decoration: underline; }
 .activity-entity-opaque,
 .activity-entity-empty,
 .activity-entity-raw   { color: var(--fg-mute); }
-.activity-entity-build,
-.activity-entity-job   { font-family: var(--mono); }
+/* Mirror the id-* colour palette used everywhere else in the
+   SPA so a build ULID in the activity feed reads the same as
+   the same ULID in the builds list or build header. */
+.activity-entity-build         { color: var(--link);  font-family: var(--mono); }
+.activity-entity-build-scratch { color: #b8860b;      font-family: var(--mono); }
+.activity-entity-job           { color: #5c7cd6;      font-family: var(--mono); }
+.activity-entity-target        { color: #6f42c1; }
+.activity-entity-package,
+.activity-entity-recipe        { color: var(--link); }
+.activity-entity-rule          { color: var(--fg); }
 
 /* Trust view */
 .trust-detail table { margin-bottom: 0.8em; }
