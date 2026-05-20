@@ -28,7 +28,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
-use crate::id::ProposalId;
+use crate::id::{ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::model::{ProposalState, TargetState};
 
@@ -44,6 +44,28 @@ pub struct PromoteOutcome {
     pub proposal_approved: bool,
     /// Always true on success.
     pub target_promoted: bool,
+    /// Recipes that previously asked for this package via an
+    /// accepted suggestion. The caller should re-submit each one
+    /// as a scratch build so the suggester is re-verified against
+    /// the now-canonical version of the dep. Empty when no
+    /// suggestion ever named this target. promote_proposal only
+    /// gathers the list; the network submit happens at the call
+    /// site (see review.rs) so a transient dispatcher hiccup
+    /// can't undo the promotion.
+    pub rebuild_requests: Vec<RebuildRequest>,
+}
+
+/// One suggester that needs a fresh scratch build now that the
+/// package it suggested is canonical. Self-contained: the caller
+/// can build the dispatcher request from these fields alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebuildRequest {
+    pub suggester_target_id: TargetId,
+    pub suggester_name: String,
+    pub suggester_recipe_path: PathBuf,
+    /// Human-readable line for the flash / log: which suggestion
+    /// triggered this rebuild and what package it was naming.
+    pub reason: String,
 }
 
 /// Promote a proposal into the canonical tree.
@@ -107,13 +129,66 @@ pub fn promote_proposal(
     journal.decide_proposal(proposal_id, ProposalState::Approved, decided_by, note)?;
     journal.advance_target_state(&proposal.target_id, TargetState::Promoted)?;
 
+    let rebuild_requests = gather_rebuild_requests(journal, &target.name, &proposal.target_id)?;
+
     Ok(PromoteOutcome {
         dest_dir,
         files_copied,
         registry_updated,
         proposal_approved: true,
         target_promoted: true,
+        rebuild_requests,
     })
+}
+
+/// Find every recipe that previously asked for `promoted_name`
+/// via an accepted suggestion and turn them into rebuild requests.
+///
+/// Skips:
+/// - suggestions whose suggester target id == the just-promoted
+///   target (self-reference; nothing meaningful to rebuild);
+/// - suggester targets with no `recipe_path` (auto-seeded shells
+///   that never grew a recipe -- there's nothing to dispatch);
+/// - duplicate suggester ids (multiple suggestions from the same
+///   target collapse into one rebuild).
+fn gather_rebuild_requests(
+    journal: &Journal,
+    promoted_name: &str,
+    promoted_target_id: &TargetId,
+) -> Result<Vec<RebuildRequest>, Error> {
+    let suggestions = journal.list_accepted_suggestions_for_name(promoted_name)?;
+    let mut out: Vec<RebuildRequest> = Vec::new();
+    for sug in suggestions {
+        let Some(attempt_id) = sug.source_attempt_id.as_ref() else {
+            continue;
+        };
+        let Some(attempt) = journal.get_attempt(attempt_id)? else {
+            continue;
+        };
+        if &attempt.target_id == promoted_target_id {
+            continue;
+        }
+        if out.iter().any(|r| r.suggester_target_id == attempt.target_id) {
+            continue;
+        }
+        let Some(target) = journal.get_target(&attempt.target_id)? else {
+            continue;
+        };
+        let Some(recipe_path) = target.recipe_path.as_ref() else {
+            continue;
+        };
+        out.push(RebuildRequest {
+            suggester_target_id: target.id.clone(),
+            suggester_name: target.name.clone(),
+            suggester_recipe_path: PathBuf::from(recipe_path),
+            reason: format!(
+                "promoted '{promoted_name}' fulfilled accepted suggestion {} (named for '{}')",
+                sug.id.as_str(),
+                target.name,
+            ),
+        });
+    }
+    Ok(out)
 }
 
 /// Replace `dest` with the contents of `src`. The destination is
@@ -199,8 +274,9 @@ fn io_err<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::{AttemptId, ClosureId, TargetId};
-    use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+    use crate::id::{AttemptId, ClosureId, SuggestionId, TargetId};
+    use crate::model::{SuggestionConfidence, SuggestionSource};
+    use crate::rows::{NewAttempt, NewClosure, NewProposal, NewSeedSuggestion, NewTarget};
 
     fn write_candidate(root: &Path, name: &str) -> PathBuf {
         let dir = root.join("candidates").join(name).join("01XXX");
@@ -416,5 +492,235 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    // ---- rebuild-on-promotion hook ----
+
+    /// Insert a "suggester" target with a recipe, run one attempt
+    /// for it, then file an accepted suggestion naming `suggested`.
+    /// Returns ids the test can assert on. The suggester lives in
+    /// the same closure as the promoted target so the helper can
+    /// reuse the existing `seed_journal`'s closure shape.
+    fn insert_suggester(
+        j: &Journal,
+        closure_id: &ClosureId,
+        suggester_name: &str,
+        suggester_recipe: Option<&Path>,
+        suggested: &str,
+    ) -> (TargetId, AttemptId, SuggestionId) {
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: closure_id.clone(),
+                name: suggester_name.into(),
+                upstream: "u".into(),
+                topo_rank: 1,
+                recipe_path: suggester_recipe.map(|p| p.to_str().unwrap().into()),
+            })
+            .unwrap();
+        // Need a recipe_path on the attempt regardless of the
+        // target's option -- attempt's field is non-Option in this
+        // codebase. Use the suggester's path if it has one, else a
+        // throwaway string; the suggester targets without a recipe
+        // path are the "skip" case the test exercises and the
+        // attempt's path is irrelevant there.
+        let attempt_path = suggester_recipe
+            .map(|p| p.to_str().unwrap().to_string())
+            .unwrap_or_else(|| "/no/such/path".into());
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: attempt_path,
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::FailDepMissing, None, None)
+            .unwrap();
+        let sid = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: suggested.into(),
+                detail: format!("suggester '{suggester_name}' needs '{suggested}'"),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: Some(a.clone()),
+                confidence: SuggestionConfidence::High,
+                closure_id: Some(closure_id.clone()),
+                version: None,
+            })
+            .unwrap();
+        j.accept_suggestion(&sid, "tui", Some("ack")).unwrap();
+        (t, a, sid)
+    }
+
+    #[test]
+    fn promote_returns_rebuild_request_for_each_accepted_suggester() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let promoted = write_candidate(tmp.path(), "readline");
+        let suggester_recipe = write_candidate(tmp.path(), "bash");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, cid) = seed_journal(&j, "readline", &promoted);
+        let (suggester_tid, _aid2, _sid) =
+            insert_suggester(&j, &cid, "bash", Some(&suggester_recipe), "readline");
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+
+        assert_eq!(outcome.rebuild_requests.len(), 1);
+        let rr = &outcome.rebuild_requests[0];
+        assert_eq!(rr.suggester_target_id, suggester_tid);
+        assert_eq!(rr.suggester_name, "bash");
+        assert_eq!(rr.suggester_recipe_path, suggester_recipe);
+        assert!(
+            rr.reason.contains("readline") && rr.reason.contains("bash"),
+            "reason was: {}",
+            rr.reason
+        );
+    }
+
+    #[test]
+    fn promote_skips_pending_and_rejected_suggestions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let promoted = write_candidate(tmp.path(), "readline");
+        let suggester_recipe = write_candidate(tmp.path(), "bash");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, cid) = seed_journal(&j, "readline", &promoted);
+        // Build the suggester + suggestion but DON'T accept it.
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: cid.clone(),
+                name: "bash".into(),
+                upstream: "u".into(),
+                topo_rank: 1,
+                recipe_path: Some(suggester_recipe.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: suggester_recipe.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::FailDepMissing, None, None)
+            .unwrap();
+        let _ = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "still under review".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: Some(a),
+                confidence: SuggestionConfidence::High,
+                closure_id: Some(cid),
+                version: None,
+            })
+            .unwrap();
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        assert!(
+            outcome.rebuild_requests.is_empty(),
+            "pending suggestions must not trigger rebuilds; got {:?}",
+            outcome.rebuild_requests
+        );
+    }
+
+    #[test]
+    fn promote_skips_suggester_with_no_recipe_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let promoted = write_candidate(tmp.path(), "readline");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, cid) = seed_journal(&j, "readline", &promoted);
+        // Suggester target has no recipe_path -- auto-seeded shell
+        // that never got a recipe. Nothing dispatchable.
+        let (_t, _a, _s) = insert_suggester(&j, &cid, "no-recipe-yet", None, "readline");
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        assert!(outcome.rebuild_requests.is_empty());
+    }
+
+    #[test]
+    fn promote_dedups_multiple_suggestions_from_same_suggester() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let promoted = write_candidate(tmp.path(), "readline");
+        let suggester_recipe = write_candidate(tmp.path(), "bash");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, cid) = seed_journal(&j, "readline", &promoted);
+        // Same suggester files the same suggestion twice (e.g.,
+        // two failed attempts both detected the missing dep).
+        let (suggester_tid, _, _) =
+            insert_suggester(&j, &cid, "bash", Some(&suggester_recipe), "readline");
+        // Second attempt + second suggestion against the same target.
+        let a2 = j
+            .insert_attempt(&NewAttempt {
+                target_id: suggester_tid.clone(),
+                parent_id: None,
+                recipe_path: suggester_recipe.to_str().unwrap().into(),
+                mutation: "{\"k\":2}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a2, crate::model::AttemptVerdict::FailDepMissing, None, None)
+            .unwrap();
+        let s2 = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "second pass".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: Some(a2),
+                confidence: SuggestionConfidence::High,
+                closure_id: Some(cid),
+                version: None,
+            })
+            .unwrap();
+        j.accept_suggestion(&s2, "tui", None).unwrap();
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        assert_eq!(
+            outcome.rebuild_requests.len(),
+            1,
+            "duplicate suggestions from the same suggester must collapse; got {:?}",
+            outcome.rebuild_requests
+        );
+        assert_eq!(outcome.rebuild_requests[0].suggester_target_id, suggester_tid);
+    }
+
+    #[test]
+    fn promote_skips_self_suggestion() {
+        // Pathological but cheap to guard: a target that somehow
+        // filed a suggestion naming itself should not rebuild on
+        // its own promotion.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let promoted = write_candidate(tmp.path(), "readline");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, aid, cid) = seed_journal(&j, "readline", &promoted);
+        let sid = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "self-reference".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: Some(aid),
+                confidence: SuggestionConfidence::High,
+                closure_id: Some(cid),
+                version: None,
+            })
+            .unwrap();
+        j.accept_suggestion(&sid, "tui", None).unwrap();
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        assert!(outcome.rebuild_requests.is_empty());
+        let _ = tid;
     }
 }

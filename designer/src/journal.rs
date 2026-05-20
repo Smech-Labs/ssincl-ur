@@ -563,6 +563,29 @@ impl Journal {
         Ok(rows)
     }
 
+    /// All `accepted` suggestions whose suggested package is `name`.
+    /// Used by the post-promotion rebuild hook: when target `name`
+    /// reaches `Promoted`, every recipe that ever asked for `name`
+    /// gets a fresh scratch build against the now-canonical version.
+    /// Suggestions in `pending` or `rejected` state are filtered out
+    /// -- pending ones haven't bound a suggester to the package, and
+    /// rejected ones explicitly opted out.
+    pub fn list_accepted_suggestions_for_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<SeedSuggestion>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
+                    state, version, closure_id, created_at, decided_at, decided_by, decision_note \
+             FROM seed_suggestions WHERE state = 'accepted' AND name = ?1 \
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![name], row_to_suggestion)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Mark a suggestion accepted; record who accepted it.
     /// Does NOT insert a target row -- that's the caller's job
     /// (typically `Journal::insert_target` with a closure_id picked
@@ -2205,6 +2228,28 @@ mod tests {
         let accepted = j.list_suggestions_by_state(SuggestionState::Accepted).unwrap();
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].name, "a");
+    }
+
+    #[test]
+    fn list_accepted_suggestions_for_name_filters_by_name_and_state() {
+        let j = open();
+        let s1 = insert_basic_suggestion(&j, "readline");
+        let s2 = insert_basic_suggestion(&j, "readline");
+        let s3 = insert_basic_suggestion(&j, "readline");
+        let s_other = insert_basic_suggestion(&j, "ncurses");
+        j.accept_suggestion(&s1, "auke", None).unwrap();
+        j.accept_suggestion(&s2, "auke", None).unwrap();
+        // s3 stays pending; s_other accepted but different name.
+        let _ = s3;
+        j.accept_suggestion(&s_other, "auke", None).unwrap();
+
+        let hits = j.list_accepted_suggestions_for_name("readline").unwrap();
+        assert_eq!(hits.len(), 2, "only accepted readline suggestions");
+        assert!(hits.iter().all(|s| s.name == "readline"));
+        assert!(hits.iter().all(|s| s.state == SuggestionState::Accepted));
+
+        let empty = j.list_accepted_suggestions_for_name("nothing-matches").unwrap();
+        assert!(empty.is_empty());
     }
 
     // ---- curation_rules ----
