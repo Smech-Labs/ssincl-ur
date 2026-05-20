@@ -469,6 +469,24 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "rule_propose",
+                "description":
+                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (emits a seed_suggestion for review). Body shape:\n - mutation: `mutation` is `{\"add_build_deps\": [\"name\"]}`.\n - classification: `mutation` is `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}`.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "slug":         { "type": "string" },
+                        "description":  { "type": "string" },
+                        "kind":         { "type": "string", "enum": ["mutation", "classification"] },
+                        "condition":    { "type": "string" },
+                        "mutation":     { "type": "string" },
+                        "budget_class": { "type": "string", "enum": ["default", "known_pattern", "known_pattern_2x", "expensive_build"] }
+                    },
+                    "required": ["slug", "description", "kind", "condition", "mutation"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "rule_promote",
                 "description":
                     "Promote a candidate rule to curated. Records promoted_by + promoted_at. Refuses any other origin state so re-promotion is a clean error.",
@@ -479,6 +497,21 @@ fn tools_list_result() -> Value {
                         "promoted_by":  { "type": "string" }
                     },
                     "required": ["id", "promoted_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rule_graduate",
+                "description":
+                    "Promote a curated classification rule to a mutation rule. Required `new_mutation` is the replacement mutation body in the mutation-rule shape (typically `{\"add_build_deps\": [\"name\"]}`); the existing classification `emit_suggestion` body is replaced. The rule must currently be kind=classification and state=curated -- candidate or retired rules are refused. The condition is preserved unchanged. Once graduated, the runner stops emitting suggestions for this rule and begins mutating recipes directly when the condition matches.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":            { "type": "string" },
+                        "graduated_by":  { "type": "string" },
+                        "new_mutation":  { "type": "string" }
+                    },
+                    "required": ["id", "graduated_by", "new_mutation"],
                     "additionalProperties": false
                 }
             },
@@ -631,6 +664,8 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "rule_list" => tool_rule_list(journal, &args),
         "rule_inspect" => tool_rule_inspect(journal, &args),
         "rule_promote" => tool_rule_promote(ctx, &args),
+        "rule_propose" => tool_rule_propose(ctx, &args),
+        "rule_graduate" => tool_rule_graduate(ctx, &args),
         "rule_retire" => tool_rule_retire(ctx, &args),
         "curation_rule_add" => tool_curation_rule_add(ctx, &args),
         "curation_rule_list" => tool_curation_rule_list(journal, &args),
@@ -1399,6 +1434,7 @@ fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
         "id": r.id,
         "slug": r.slug,
         "state": r.state.as_str(),
+        "kind": r.kind.as_str(),
         "description": r.description,
         "condition": r.condition,
         "mutation": r.mutation,
@@ -1446,6 +1482,96 @@ fn tool_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("rule {id_str:?} not found"))?;
     Ok(rule_json(&rule))
+}
+
+fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let slug = arg_string(args, "slug")?;
+    let description = arg_string(args, "description")?;
+    let kind_str = arg_string(args, "kind")?;
+    let kind = kind_str
+        .parse::<crate::model::RuleKind>()
+        .map_err(|msg| format!("kind: {msg}"))?;
+    let condition = arg_string(args, "condition")?;
+    let mutation = arg_string(args, "mutation")?;
+    let budget_class = opt_arg_string(args, "budget_class");
+    // Validate the condition / mutation body shape matches the
+    // declared kind so a typo lands as a tool error instead of a
+    // candidate rule that never fires.
+    serde_json::from_str::<Value>(&condition).map_err(|e| format!("condition: parse: {e}"))?;
+    match kind {
+        crate::model::RuleKind::Classification => {
+            crate::runner::parse_emit_suggestion(&mutation)
+                .map_err(|e| format!("classification mutation body: {e}"))?;
+        }
+        crate::model::RuleKind::Mutation => {
+            crate::runner::parse_rule_mutation_build_deps(&mutation)
+                .map_err(|e| format!("mutation body: {e}"))?;
+        }
+    }
+    let id = ctx
+        .journal
+        .insert_rule(&crate::rows::NewKnowledgeRule {
+            slug,
+            description,
+            condition,
+            mutation,
+            budget_class,
+            kind: Some(kind),
+            derived_from_block_id: None,
+        })
+        .map_err(|e| format!("insert: {e}"))?;
+    let row = ctx
+        .journal
+        .get_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| "rule disappeared between insert and read".to_string())?;
+    Ok(json!({
+        "rule": rule_json(&row),
+    }))
+}
+
+fn tool_rule_graduate(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let graduated_by = arg_string(args, "graduated_by")?;
+    let new_mutation = arg_string(args, "new_mutation")?;
+    let id = crate::id::RuleId::from(id_str.as_str());
+    let row = ctx
+        .journal
+        .get_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("rule {id_str} not found"))?;
+    if row.kind != crate::model::RuleKind::Classification {
+        return Err(format!(
+            "rule_graduate refuses non-classification rule {} (kind={})",
+            id_str,
+            row.kind.as_str()
+        ));
+    }
+    if row.state != crate::model::RuleState::Curated {
+        return Err(format!(
+            "rule_graduate refuses rule {} in state {} (only curated rules graduate)",
+            id_str,
+            row.state.as_str()
+        ));
+    }
+    // Validate the new mutation body parses as a mutation-shape
+    // before the journal write. A typo here would leave a kind=mutation
+    // rule whose body the runner can't parse -- it would be retired by
+    // the next failures-outpace-successes pass, but the operator
+    // wouldn't see why.
+    crate::runner::parse_rule_mutation_build_deps(&new_mutation)
+        .map_err(|e| format!("new_mutation body: {e}"))?;
+    ctx.journal
+        .graduate_classification_rule(&id, &new_mutation, &graduated_by)
+        .map_err(|e| format!("graduate: {e}"))?;
+    let after = ctx
+        .journal
+        .get_rule(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| "rule disappeared between update and read".to_string())?;
+    Ok(json!({
+        "rule": rule_json(&after),
+    }))
 }
 
 fn tool_rule_promote(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -2196,7 +2322,9 @@ mod tests {
                 "suggestion_reject",
                 "rule_list",
                 "rule_inspect",
+                "rule_propose",
                 "rule_promote",
+                "rule_graduate",
                 "rule_retire",
                 "curation_rule_add",
                 "curation_rule_list",
@@ -3926,6 +4054,143 @@ host_only = []
         }));
         let v = call(&j, "rule_retire", json!({
             "id": id.as_str(), "retired_by": "auke", "reason": "second",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_propose_creates_classification_candidate() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "link-error-readline",
+            "description": "linker can't find -lreadline",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"readline","confidence":"high"}}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "candidate");
+        assert_eq!(body["rule"]["kind"], "classification");
+        assert_eq!(body["rule"]["slug"], "link-error-readline");
+    }
+
+    #[test]
+    fn rule_propose_creates_mutation_candidate() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "add-readline",
+            "description": "add readline as a build dep",
+            "kind": "mutation",
+            "condition": r#"{"verdict":"fail_compile","log_match":"readline/readline.h"}"#,
+            "mutation": r#"{"add_build_deps":["readline"]}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["kind"], "mutation");
+    }
+
+    #[test]
+    fn rule_propose_rejects_classification_body_under_mutation_kind() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "mismatched",
+            "description": "kind / body mismatch",
+            "kind": "mutation",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_propose_rejects_unknown_kind() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "x",
+            "description": "x",
+            "kind": "speculative",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_graduate_converts_curated_classification_to_mutation() {
+        let j = fresh();
+        // Author + promote a classification rule.
+        let propose = call(&j, "rule_propose", json!({
+            "slug": "link-readline",
+            "description": "missing -lreadline",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        }));
+        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
+        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
+        // Graduate to a mutation rule.
+        let v = call(&j, "rule_graduate", json!({
+            "id": id,
+            "graduated_by": "auke",
+            "new_mutation": r#"{"add_build_deps":["readline"]}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["kind"], "mutation");
+        assert_eq!(body["rule"]["state"], "curated");
+        assert!(body["rule"]["mutation"].as_str().unwrap().contains("add_build_deps"));
+    }
+
+    #[test]
+    fn rule_graduate_refuses_candidate_rule() {
+        let j = fresh();
+        let propose = call(&j, "rule_propose", json!({
+            "slug": "still-candidate",
+            "description": "x",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        }));
+        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
+        let v = call(&j, "rule_graduate", json!({
+            "id": id, "graduated_by": "auke",
+            "new_mutation": r#"{"add_build_deps":["x"]}"#,
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_graduate_refuses_mutation_rule() {
+        let j = fresh();
+        let propose = call(&j, "rule_propose", json!({
+            "slug": "already-mut",
+            "description": "x",
+            "kind": "mutation",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"add_build_deps":["x"]}"#,
+        }));
+        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
+        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
+        let v = call(&j, "rule_graduate", json!({
+            "id": id, "graduated_by": "auke",
+            "new_mutation": r#"{"add_build_deps":["y"]}"#,
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn rule_graduate_rejects_bad_new_mutation_body() {
+        let j = fresh();
+        let propose = call(&j, "rule_propose", json!({
+            "slug": "to-graduate",
+            "description": "x",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        }));
+        let id = payload(&propose)["rule"]["id"].as_str().unwrap().to_string();
+        let _ = call(&j, "rule_promote", json!({"id": id, "promoted_by": "auke"}));
+        let v = call(&j, "rule_graduate", json!({
+            "id": id, "graduated_by": "auke",
+            "new_mutation": "this is not json",
         }));
         assert_eq!(v["result"]["isError"], true);
     }

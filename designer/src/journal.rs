@@ -889,6 +889,32 @@ impl Journal {
         })
     }
 
+    /// Convert a curated classification rule into a mutation rule.
+    /// The condition is preserved; the mutation body is replaced
+    /// with `new_mutation` (caller validates the shape). The
+    /// caller has already verified the rule is currently
+    /// kind=classification AND state=curated; this is the durable
+    /// write step.
+    pub fn graduate_classification_rule(
+        &self,
+        id: &RuleId,
+        new_mutation: &str,
+        _graduated_by: &str,
+    ) -> Result<(), Error> {
+        let updated = self.conn.execute(
+            "UPDATE knowledge_rules SET kind = ?1, mutation = ?2 \
+             WHERE id = ?3 AND kind = 'classification' AND state = 'curated'",
+            params![RuleKind::Mutation.as_str(), new_mutation, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "rule.id",
+                reason: "rule not found, not curated, or not classification kind".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Any non-retired state -> Retired. Records audit metadata.
     pub fn retire_rule(
         &self,

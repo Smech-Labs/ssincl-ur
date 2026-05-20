@@ -4,6 +4,43 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: classification rules landed end-to-end.
+
+Implements the design in docs/design/classification-rules.md.
+knowledge_rules.kind now distinguishes today's autonomous
+mutation rules from new classification rules that emit a
+seed_suggestion per match. seed_suggestions.derived_from_rule_id
+closes the feedback loop -- accept/reject of a classifier-emitted
+suggestion bumps the firing rule's successes/failures counters
+via decide_suggestion.
+
+Wiring:
+  - migration 0009 adds the columns + index; schema v9.
+  - rule_condition_matches now returns Option<MatchResult>,
+    supports match_kind=regex with positional + named captures,
+    and accepts the new 'pattern' field alongside legacy
+    'log_match'. Malformed regex => no-match (no panic).
+  - phase_slice() partitions the build log per pkg-build's
+    '=== phase: X ===' banners; rules scope to configure /
+    build / install / check / link (alias of build) / any.
+  - try_emit_classification_suggestions runs before the
+    existing try_apply_curated_rule path; mutation-rule firing
+    is unchanged. Dedupe via pending_suggestion_exists_for_name.
+  - MCP gains rule_propose (operator authors a candidate
+    classification or mutation rule with no block context) and
+    rule_graduate (curated classification -> curated mutation,
+    operator supplies the new add_build_deps body). The body
+    shape is validated at MCP-call time -- a typo lands as a
+    tool error, not a dead candidate.
+
+Tests added this session: 5 firing scenarios, 5 emit-body
+parser cases, 6 phase_slice cases, 3 rule-counter-bump cases,
+8 MCP rule_propose/rule_graduate cases, plus regex matcher and
+template-expansion coverage. Designer test count went 357 -> 395.
+
+regex 1 added as a designer-only direct dep. No supply-chain
+concern: rust-lang/regex, std-only feature set.
+
 2026-05-20: post-promotion rebuild fan-out wired.
 
 When a target reaches Promoted via promote_proposal, every
