@@ -226,6 +226,39 @@ pre.log {
 
 .sha { color: var(--fg-mute); }
 
+/* ID color coding. Different ULIDs / opaque strings refer to
+   semantically different objects -- a build, a worker job, a
+   designer target, a recipe, a package. The default link blue
+   collapses them all to "clickable", so a scratch ULID and a
+   release ULID looked identical. Color the link by the kind of
+   ID it points to so the operator can tell at a glance.
+
+   Picks:
+   - id-build:         default link blue (the canonical build)
+   - id-build-scratch: amber (matches activity job-source chip;
+                       scratch dispatches are throwaway, distinct)
+   - id-job:           slightly desaturated to recede next to the
+                       owning build ULID
+   - id-target:        designer purple (matches the designer
+                       activity-source chip)
+   - id-recipe:        default link blue
+   - id-package:       default link blue
+*/
+a.id-build         { color: var(--link); }
+a.id-build-scratch { color: #b8860b; }
+a.id-job           { color: #5c7cd6; }
+a.id-target        { color: #6f42c1; }
+a.id-recipe        { color: var(--link); }
+a.id-package       { color: var(--link); }
+.id-build, .id-job, .id-target { font-family: var(--mono); }
+/* Non-link variants of the same labels (e.g. plain text in
+   headers, breadcrumbs) still get the color so a scratch ULID
+   reads scratch-amber even when it's the current page. */
+.id-build-scratch:not(a) { color: #b8860b; font-family: var(--mono); }
+.id-build:not(a)         { color: var(--fg); font-family: var(--mono); }
+.id-job:not(a)           { color: var(--fg); font-family: var(--mono); }
+.id-target:not(a)        { color: var(--fg); font-family: var(--mono); }
+
 /* Audit view */
 .audit-controls { margin-bottom: 0.6em; }
 .audit-controls a {

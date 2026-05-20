@@ -940,7 +940,7 @@
             h(
               "td",
               null,
-              h("a", { href: `#/builds/${r.run_id}` }, r.run_id),
+              h("a", { class: "id-build", href: `#/builds/${r.run_id}` }, r.run_id),
             ),
             h("td", null, fmtAgo(r.anchor_at)),
             h("td", null, dur != null ? fmtDuration(dur) : "--"),
@@ -955,17 +955,27 @@
 
   // -- View: build detail (per-layer grid of jobs) -------------------
 
+  // Run.registry sentinel for scratch dispatches -- matches the
+  // dispatcher's scheduler_local.rs constant. Detection key for
+  // colouring scratch ULIDs amber across the page.
+  const SCRATCH_REGISTRY = "_scratch";
+  function isScratchRun(run) {
+    return !!(run && (run.registry === SCRATCH_REGISTRY || run.recipe_path));
+  }
+  function buildIdClass(run) {
+    return isScratchRun(run) ? "id-build-scratch" : "id-build";
+  }
+
   async function viewBuildDetail(buildId) {
     const root = h("section");
-    root.appendChild(
-      h(
-        "h1",
-        null,
-        h("a", { href: "#/builds" }, "builds"),
-        " / ",
-        buildId,
-      ),
+    const titleSlot = h(
+      "h1",
+      null,
+      h("a", { class: "id-build", href: "#/builds" }, "builds"),
+      " / ",
+      h("span", { class: "id-build" }, buildId),
     );
+    root.appendChild(titleSlot);
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -975,6 +985,12 @@
         fetchRecipeNvrMap(),
         api(`/api/v1/runs/${encodeURIComponent(buildId)}`).catch(() => null),
       ]);
+      // Once we know whether this is a scratch dispatch, recolour
+      // the ULID in the title from the default id-build to
+      // id-build-scratch so the operator sees scratch-amber
+      // consistently across the page.
+      const idSpan = titleSlot.querySelector("span.id-build, span.id-build-scratch");
+      if (idSpan) idSpan.className = buildIdClass(run);
       // Scratch-dispatch fallback: if any job didn't pick up
       // n-v-r from artifacts or the registry recipeMap (typical
       // for scratch builds where the recipe lives outside any
@@ -1129,12 +1145,12 @@
           failed.map((j) =>
             h("tr", null,
               h("td", null,
-                h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
+                h("a", { class: "id-package", href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
               ),
               h("td", null, String(j.layer)),
               h("td", { class: stateClass(j.state) }, j.state),
-              h("td", { class: "sha", title: j.id },
-                h("a", { href: `#/jobs/${j.id}` }, j.id.slice(0, 10) + "..."),
+              h("td", { title: j.id },
+                h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
               ),
               h("td", { class: "log-path", title: j.log_path || "" },
                 j.log_path || "--",
@@ -1184,14 +1200,14 @@
               items.map((j) =>
                 h("tr", { class: stateClass(j.state) },
                   h("td", null,
-                    h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
+                    h("a", { class: "id-package", href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
                   ),
                   h("td", { class: stateClass(j.state) }, j.state),
                   h("td", null,
                     j.duration_s != null ? fmtDuration(j.duration_s) : "--",
                   ),
-                  h("td", { class: "sha", title: j.id },
-                    h("a", { href: `#/jobs/${j.id}` }, j.id),
+                  h("td", { title: j.id },
+                    h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
                   ),
                 ),
               ),
@@ -1224,15 +1240,17 @@
   async function viewJobDetail(jobId) {
     closeStreams();
     const root = h("section");
-    root.appendChild(
-      h(
-        "h1",
-        null,
-        h("a", { href: "#/builds" }, "builds"),
-        " / job ",
-        jobId,
-      ),
+    // Breadcrumb is rebuilt below once we have the Job's run_id,
+    // so the trail reads "builds / <buildId> / job <jobId>"
+    // rather than skipping the owning build.
+    const titleSlot = h(
+      "h1",
+      null,
+      h("a", { class: "id-build", href: "#/builds" }, "builds"),
+      " / job ",
+      h("span", { class: "id-job" }, jobId),
     );
+    root.appendChild(titleSlot);
     const metaSlot = h("div", { class: "job-meta" });
     const eventsSlot = h("div", { class: "events-pane" }, h("h2", null, "events"));
     const eventsList = h("ul", { class: "events" });
@@ -1245,11 +1263,41 @@
     root.appendChild(logSlot);
 
     try {
-      const [job, recipeMap] = await Promise.all([
+      const [job, recipeMap, run] = await Promise.all([
         api(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
         fetchRecipeNvrMap(),
+        // Fetch the Run to learn if this job's build is a scratch
+        // dispatch (so the breadcrumb ULID renders amber, matching
+        // every other view that exposes the same build).
+        // Best-effort -- breadcrumb degrades to default-blue
+        // id-build on any error rather than blocking the job view.
+        api(`/api/v1/jobs/${encodeURIComponent(jobId)}`)
+          .then((j) => j && j.run_id
+            ? api(`/api/v1/runs/${encodeURIComponent(j.run_id)}`).catch(() => null)
+            : null)
+          .catch(() => null),
       ]);
-      metaSlot.appendChild(renderJobMeta(job, recipeMap));
+      // Rebuild the title now that we know the owning build id +
+      // whether the run is scratch. "builds / <buildId> / job <jobId>"
+      // -- every segment is a link to the right place.
+      clear(titleSlot);
+      titleSlot.appendChild(
+        h("a", { class: "id-build", href: "#/builds" }, "builds"),
+      );
+      titleSlot.appendChild(document.createTextNode(" / "));
+      titleSlot.appendChild(
+        h(
+          "a",
+          {
+            class: buildIdClass(run),
+            href: `#/builds/${encodeURIComponent(job.run_id)}`,
+          },
+          job.run_id,
+        ),
+      );
+      titleSlot.appendChild(document.createTextNode(" / job "));
+      titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
+      metaSlot.appendChild(renderJobMeta(job, recipeMap, run));
     } catch (e) {
       metaSlot.appendChild(renderError(e));
       return root;
@@ -1293,12 +1341,12 @@
     return root;
   }
 
-  function renderJobMeta(j, recipeMap) {
+  function renderJobMeta(j, recipeMap, run) {
     const nvr = jobNvrParts(j, recipeMap);
     const recipeCell = nvr
       ? h(
           "a",
-          { href: nvrHref(nvr.name, nvr.version, nvr.release) },
+          { class: "id-package", href: nvrHref(nvr.name, nvr.version, nvr.release) },
           `${nvr.name}-${nvr.version}-${nvr.release}`,
         )
       : j.recipe;
@@ -1309,7 +1357,10 @@
         metaRow("recipe", recipeCell),
         nvr && metaRow("version", nvr.version),
         nvr && metaRow("release", String(nvr.release)),
-        metaRow("build", h("a", { href: `#/builds/${j.run_id}` }, j.run_id)),
+        metaRow(
+          "build",
+          h("a", { class: buildIdClass(run), href: `#/builds/${j.run_id}` }, j.run_id),
+        ),
         metaRow("layer", String(j.layer)),
         metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
         metaRow("started", j.started_at || "--"),
@@ -1493,6 +1544,7 @@
               h(
                 "a",
                 {
+                  class: "id-recipe",
                   href: `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(r.name)}`,
                 },
                 r.name,
@@ -2032,7 +2084,7 @@
           return h(
             "tr",
             null,
-            h("td", { title: t.name }, label),
+            h("td", { title: t.name }, h("span", { class: "id-target" }, label)),
             h("td", { class: stateClass(t.state) }, t.state),
             h("td", null, String(t.topo_rank)),
             recipeCell,
@@ -2087,7 +2139,9 @@
             "tr",
             null,
             h("td", null, fmtAgo(p.created_at)),
-            h("td", { title: targetTitle }, designerTargetLabel(p)),
+            h("td", { title: targetTitle },
+              h("span", { class: "id-target" }, designerTargetLabel(p)),
+            ),
             h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
           );
         }),
@@ -2120,7 +2174,7 @@
             "tr",
             null,
             h("td", null, fmtAgo(s.created_at)),
-            h("td", null, s.name),
+            h("td", null, h("span", { class: "id-target" }, s.name)),
             h("td", null, s.source_kind),
             h("td", null, s.confidence),
             h("td", { class: "detail", title: s.detail || "" }, s.detail),
@@ -2202,7 +2256,9 @@
             null,
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
-            h("td", { title: targetTitle }, designerTargetLabel(b)),
+            h("td", { title: targetTitle },
+              h("span", { class: "id-target" }, designerTargetLabel(b)),
+            ),
             h("td", { class: "summary", title: b.summary || "" }, b.summary),
           );
         }),
@@ -2239,7 +2295,9 @@
             "tr",
             null,
             h("td", null, fmtAgo(a.created_at)),
-            h("td", { title: targetTitle }, designerTargetLabel(a)),
+            h("td", { title: targetTitle },
+              h("span", { class: "id-target" }, designerTargetLabel(a)),
+            ),
             h(
               "td",
               { class: a.verdict === "fail" ? stateClass("failed") : null },
@@ -2253,7 +2311,10 @@
                 ? h(
                     "a",
                     {
-                      class: "id-build",
+                      // Designer-driven attempts are scratch
+                      // dispatches by design (designer iterates
+                      // on candidate recipes before promotion).
+                      class: "id-build-scratch",
                       href: `#/builds/${encodeURIComponent(a.run_id)}`,
                     },
                     a.run_id,
@@ -2431,7 +2492,7 @@
                 null,
                 h(
                   "a",
-                  { href: nvrHref(b.name, b.version, b.release) },
+                  { class: "id-package", href: nvrHref(b.name, b.version, b.release) },
                   `${b.name}-${b.version}-${b.release}`,
                 ),
               ),
@@ -2966,7 +3027,7 @@
     const jobLink = attempt.job_id
       ? h(
           "a",
-          { href: `#/jobs/${encodeURIComponent(attempt.job_id)}` },
+          { class: "id-job", href: `#/jobs/${encodeURIComponent(attempt.job_id)}` },
           attempt.job_id,
         )
       : "(no job id)";
