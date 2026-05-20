@@ -90,9 +90,15 @@ the full entry below.
    `Plan::from_closure` -- a buildroot has no live `/proc` to scan and
    no installed-state to check against. Regression test:
    `pkg-install/tests/install_apply.rs::plan_from_closure_runs_gc_scan`.
-10. **pkg-tuf: SPEC_VERSION never validated.** Forward-compat surprise --
-    a v2.x role from the wild verifies cleanly and behavior diverges
-    silently.
+10. ~~**pkg-tuf: SPEC_VERSION never validated.**~~ Fixed: every
+    `Role::check_type` impl now also calls `check_spec_version`, which
+    compares the role's `spec_version` to the build's `SPEC_VERSION`
+    constant. `Signed::parse` already invoked `check_type` for the
+    type-discriminator, so the spec version is enforced at the
+    earliest possible point with no caller changes. The pre-existing
+    `Error::UnsupportedSpecVersion(String)` variant finally has a call
+    site. Regression test:
+    `pkg-tuf/tests/duplicate_keys.rs::unsupported_spec_version_is_rejected_at_parse`.
 11. **pkg-tuf: canonical-JSON key order depends on a serde_json cargo
     feature.** A single transitive `preserve_order` flip silently breaks
     signing/verification across hosts. No error, just signature mismatch.
@@ -663,23 +669,22 @@ committed" path still cleans up via Drop. Regression test:
   forbids; downstream consumers receive only one trust root for what may be
   two intended different ones.
 
-### pkg-tuf: SPEC_VERSION is never validated
+### ~~pkg-tuf: SPEC_VERSION is never validated~~ (FIXED)
 
-- **Files:** `pkg-tuf/src/role.rs` (constant + parsed field),
-  `pkg-tuf/src/error.rs` (`UnsupportedSpecVersion` variant),
-  `pkg-tuf/src/chain.rs` / `pkg-tuf/src/sign.rs` (no call site).
-- **Issue:** Every role struct has a `spec_version: String` field that is
-  parsed, round-tripped, and never compared against `SPEC_VERSION = "1.0.30"`.
-  The `Error::UnsupportedSpecVersion(String)` variant exists but no code
-  path raises it. A producer can ship arbitrary spec_version (e.g. `"5.0"`,
-  `""`, `"bogus"`) and the chain verifies fine.
-- **Fix:** validate at parse time -- either in `Signed::parse` (one check
-  per envelope) or in each `Role::check_type` impl (alongside the existing
-  type discriminator check). Likely the latter, since the role type already
-  carries the SPEC_VERSION constant context.
-- **Severity:** bug -- silent acceptance of unknown spec versions is the
-  kind of forward-compat surprise that bites later when a v2.x role appears
-  in the wild and clients have no idea why their behavior diverges.
+Resolved by adding a `check_spec_version` helper in `role.rs` that
+compares the role's `spec_version` to the build's `SPEC_VERSION`
+constant. Every `Role::check_type` impl now calls it after the
+existing type-discriminator check, so `Signed::parse` (which
+already invoked `check_type`) catches mismatched spec versions at
+the earliest possible point. The pre-existing
+`Error::UnsupportedSpecVersion(String)` variant finally has a
+call site. Regression test:
+`pkg-tuf/tests/duplicate_keys.rs::unsupported_spec_version_is_rejected_at_parse`.
+The `timestamp_signature_failure_stops_the_chain` chain test was
+re-targeted to corrupt a byte in the signatures section rather
+than in the spec_version literal -- the test name asserts a
+signature-layer failure, not a parse-layer one, so the corruption
+now lands where the assertion expects.
 
 ### ~~pkg-tuf: verify_target passes when target.hashes is empty~~ (FIXED)
 

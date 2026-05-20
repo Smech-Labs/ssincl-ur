@@ -4,7 +4,38 @@ spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): reject empty target.hashes in verify_target.
+2026-05-20 (latest): validate spec_version on every role parse.
+
+Pre-fix, every role body (Root / Targets / Snapshot / Timestamp)
+parsed a `spec_version: String` field that was round-tripped on
+re-serialize but never compared against the build's SPEC_VERSION
+constant. The Error::UnsupportedSpecVersion(String) variant
+existed but no code raised it. A producer could ship
+spec_version = \"5.0\" / \"\" / \"bogus\" and the chain verified
+cleanly -- the textbook forward-compatibility footgun for when a
+future TUF spec ships actual breaking changes.
+
+Fix: new check_spec_version helper alongside check_role_type in
+role.rs; every Role::check_type impl now calls both. Signed::parse
+already runs check_type for the type-discriminator check, so the
+spec version is enforced at the earliest possible point with no
+caller-side changes.
+
+Regression test:
+  duplicate_keys::unsupported_spec_version_is_rejected_at_parse
+    Ships a Snapshot envelope with spec_version \"9.9.9\",
+    asserts UnsupportedSpecVersion fires on Signed::parse.
+
+One existing test (chain::timestamp_signature_failure_stops_the_chain)
+flipped a byte in the envelope by searching for the first b'1' --
+which happened to land inside \"1.0.30\" (the spec_version
+literal). With the new check that corruption now bounces at parse
+time rather than at signature verification, which is a different
+assertion than the test name promises. Retargeted the corruption
+to a hex digit inside the signatures section so the test still
+exercises signature-layer rejection as advertised.
+
+2026-05-20: reject empty target.hashes in verify_target.
 
 verify_target previously returned Ok if target.hashes was an empty
 BTreeMap (the for-loop body never executed) -- a length-only check

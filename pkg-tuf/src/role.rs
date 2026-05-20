@@ -219,7 +219,8 @@ impl Role for Root {
         &self.expires
     }
     fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "root")
+        check_role_type(self._type.as_str(), "root")?;
+        check_spec_version(&self.spec_version)
     }
 }
 
@@ -232,7 +233,8 @@ impl Role for Targets {
         &self.expires
     }
     fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "targets")
+        check_role_type(self._type.as_str(), "targets")?;
+        check_spec_version(&self.spec_version)
     }
 }
 
@@ -245,7 +247,8 @@ impl Role for Snapshot {
         &self.expires
     }
     fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "snapshot")
+        check_role_type(self._type.as_str(), "snapshot")?;
+        check_spec_version(&self.spec_version)
     }
 }
 
@@ -258,8 +261,21 @@ impl Role for Timestamp {
         &self.expires
     }
     fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "timestamp")
+        check_role_type(self._type.as_str(), "timestamp")?;
+        check_spec_version(&self.spec_version)
     }
+}
+
+/// Reject role bodies whose `spec_version` does not match this build's
+/// supported version. Without this guard a v2.x role from the wild
+/// would parse and verify cleanly, then behavior would diverge silently
+/// from whatever the v2.x spec actually says -- the textbook
+/// forward-compatibility footgun.
+fn check_spec_version(got: &str) -> Result<(), Error> {
+    if got != SPEC_VERSION {
+        return Err(Error::UnsupportedSpecVersion(got.to_string()));
+    }
+    Ok(())
 }
 
 fn check_role_type(got: &str, expected: &'static str) -> Result<(), Error> {

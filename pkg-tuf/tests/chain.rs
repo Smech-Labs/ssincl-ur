@@ -41,9 +41,24 @@ fn happy_path_with_version_only_meta() {
 fn timestamp_signature_failure_stops_the_chain() {
     let signer = signer_from_seed(3);
     let (root, mut ts, ss, tg) = build_chain(&signer, 1, 1, 1);
-    // Corrupt one byte inside the JSON envelope.
-    let i = ts.iter().position(|&b| b == b'1').unwrap();
-    ts[i] = b'2';
+    // Corrupt one byte inside the signature hex (anywhere past
+    // `"signatures":` lands in a sig value): the signed body parses
+    // cleanly and passes type / spec_version / canonical-encoding
+    // checks, but signature verification rejects the tamper. Picking
+    // a byte inside the body (e.g. the `1` in spec_version) would
+    // bounce at parse time rather than at signature verification,
+    // which is a different test.
+    let marker = b"\"signatures\":";
+    let sigs_start = ts
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("envelope must contain signatures section");
+    let i = ts[sigs_start..]
+        .iter()
+        .position(|&b| b.is_ascii_hexdigit())
+        .map(|p| sigs_start + p)
+        .expect("signatures hex digit");
+    ts[i] = if ts[i] == b'0' { b'f' } else { b'0' };
     let err = verify_chain(&root, &ts, &ss, &tg).unwrap_err();
     matches!(err, Error::ThresholdNotMet { role: "timestamp", .. } | Error::Json(_))
         .then_some(())

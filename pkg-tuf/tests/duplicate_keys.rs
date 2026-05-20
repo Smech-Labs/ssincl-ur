@@ -166,6 +166,32 @@ fn duplicate_algorithm_in_meta_file_hashes_rejected() {
 }
 
 #[test]
+fn unsupported_spec_version_is_rejected_at_parse() {
+    // Regression: pre-fix, role bodies parsed and round-tripped a
+    // spec_version field but no code ever compared it against the
+    // build's SPEC_VERSION. A producer shipping spec_version
+    // "9.9.9" / "" / "bogus" verified cleanly and behavior would
+    // diverge silently from whatever the future spec says.
+    // check_type now also calls check_spec_version, so Signed::parse
+    // (which already runs check_type for the type-discriminator)
+    // catches it at the earliest possible moment.
+    let json = r#"{
+        "signed": {
+            "_type": "snapshot",
+            "spec_version": "9.9.9",
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "meta": {}
+        },
+        "signatures": []
+    }"#;
+    match Signed::<Snapshot>::parse(json.as_bytes()) {
+        Err(Error::UnsupportedSpecVersion(got)) => assert_eq!(got, "9.9.9"),
+        other => panic!("expected UnsupportedSpecVersion, got {other:?}"),
+    }
+}
+
+#[test]
 fn unique_keys_still_parse_cleanly() {
     // Negative test: ensure the new validation doesn't reject the
     // canonical no-duplicate shape.
