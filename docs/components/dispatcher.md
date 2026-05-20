@@ -135,9 +135,17 @@ post-MVP refactor decision.
 |              | on the persisted job's kind. Capture stdout/stderr to log   |
 |              | files; tail event stream.                                   |
 | `publisher`  | Stage-repo writes for build jobs: content-addressed blobs,  |
-|              | pkg-meta, TUF roll-forward, run-record write. Compose jobs  |
-|              | write to their backend's output directory; the publisher    |
-|              | does not handle composed artifacts in v0.                   |
+|              | pkg-meta, TUF roll-forward, run-record write. Two publish   |
+|              | shapes share the same `FilesystemPublisher`: canonical      |
+|              | dispatch writes to the run's `stage_repo` with a TUF        |
+|              | signer attached (immutability enforced); scratch dispatch   |
+|              | (`Run.recipe_path.is_some()`) writes to a per-job root      |
+|              | under `Config.scratch_repo_root` with no TUF signer and no  |
+|              | path-immutability claim. `retract_package_nvra` is the      |
+|              | inverse of a canonical publish: drops pkg-meta files +      |
+|              | re-rolls TUF. Compose jobs write to their backend's output  |
+|              | directory; the publisher does not handle composed artifacts |
+|              | in v0.                                                      |
 | `api`        | HTTP+JSON+SSE server: routes, request handlers, SSE         |
 |              | streams over `tokio::sync::broadcast`.                      |
 | `auth`       | PASETO v4 public token verification; role + scope checks.   |
@@ -178,6 +186,26 @@ dispatch check-config PATH
     Parse and validate a daemon TOML config without starting the
     daemon. Exits 0 on success, prints a diagnostic on failure.
 
+dispatch token-mint --auth-key-hex SEED [--role ROLE] [--sub SUB]
+                    [--exp-secs N]
+    Mint a PASETO v4 public token signed by an Ed25519 private
+    key. Dev / operator aid until a separate offline minter
+    lands; the daemon's `auth_verify_key_hex` is the matching
+    public half.
+
+dispatch stage-repo retract --config PATH --stage-repo NAME
+                            --name PKG --version V --release R
+                            --arch A [--dry-run]
+    Retract every `pkgs/<name>/<sub>/<v>/<r>/<arch>/pkg-meta`
+    target (including `lang/<locale>` and other multi-segment
+    subpkg variants) from a stage repo. Removes the pkg-meta
+    files on disk and re-rolls targets.json / snapshot.json /
+    timestamp.json (timestamp.json swap is the visible commit
+    point, matching the publish path). Content-addressed data
+    blobs are intentionally left in place (shareable; orphan
+    sweep belongs to a separate GC pass). `--dry-run` lists the
+    target keys + on-disk files without writing.
+
 dispatch version
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
@@ -192,7 +220,7 @@ Subcommands deferred to implementing or MVP phase:
   Intended consumers: catalog-repo CI and operators verifying a
   candidate catalog before deploying it.
 - `migrate` -- run state-store schema migrations.
-- `token-mint` -- offline token minting (likely a separate binary).
+- `stage-repo gc` -- sweep orphan data/ blobs after retracts.
 - `dump-state` / `dump-events` -- forensic export.
 
 ## Public API surface
@@ -335,6 +363,25 @@ shapes.
   audit table, periodically signed by `pkg-sign`.
 - **Per-layer publish atomicity.** A layer either publishes all its
   successful artefacts (TUF timestamp.json swap) or none.
+- **Scratch publishes are per-attempt and never touch a canonical
+  stage repo.** A scratch dispatch is identified by
+  `Run.recipe_path.is_some()` (sentinel `Run.registry == "_scratch"`).
+  Its build outputs land under
+  `<scratch_repo_root>/<job-id>/pkgs/<name>/<sub>/<v>/<r>/<arch>/pkg-meta`
+  (default `<state_dir>/../repo/scratch/<job-id>/`, configurable via
+  `Config.scratch_repo_root`). No TUF metadata is written for
+  scratch attempts. This is what lets two authors -- or one author
+  with two open proposals -- iterate on the same `n-v-r` recipe in
+  parallel without one claim refusing the other: the
+  path-immutability rule only exists in canonical stage repos, and
+  scratch namespaces are per-job. Promotion to a canonical stage
+  repo happens only after a recipe lands in a `[[recipe_registry]]`
+  and is built through the normal registry-dispatch path.
+- **Path immutability in canonical stage repos.** The same
+  `<name>/<sub>/<v>/<r>/<arch>/pkg-meta` cannot be republished with
+  different bytes; the recipe must bump `release`. Removing a
+  published tuple requires `dispatch stage-repo retract`, which
+  drops the targets entries and re-rolls TUF in lockstep.
 - **No release-key access from the build path.** Signing service is
   a separate trait; in v0 it holds the hot key, but the daemon's
   scheduler never sees raw key bytes.
@@ -363,10 +410,22 @@ shapes.
             run reproducibility gate (two builds, byte-compare)
             request signatures via signing service
             stream events back via the per-job event file
+            choose publish target:
+              - canonical (Run.recipe_path == None):
+                  FilesystemPublisher::from_stage_repo_configs
+                    + with_tuf_signers_from_configs
+                  target StageRepoName = Run.stage_repo
+                  -> writes pkgs/, data/, rolls TUF metadata
+              - scratch  (Run.recipe_path == Some(path)):
+                  per-attempt FilesystemPublisher with one root
+                    at <scratch_repo_root>/<job-id>/
+                  no TUF signer attached
+                  target StageRepoName = "scratch:<job-id>"
+                  -> writes pkgs/, data/ only; no metadata/
             exit 0 on success
     wait for all workers in layer to exit
     publisher.publish_layer(...)        # atomic per-layer
-    record artefacts in stage repo TUF
+    record artefacts in canonical stage repo TUF (canonical only)
     loop
     |
     v
