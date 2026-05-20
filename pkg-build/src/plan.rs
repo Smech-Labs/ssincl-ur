@@ -264,7 +264,9 @@ mod tests {
 
     #[test]
     fn reserved_env_keys_are_rejected() {
-        for key in ["LANG", "TZ", "PATH", "DESTDIR"] {
+        for key in [
+            "LANG", "TZ", "PATH", "DESTDIR", "ARFLAGS", "AR_FLAGS", "RANLIB",
+        ] {
             let mut p = minimal_plan();
             p.env = vec![(key.into(), "x".into())];
             match p.validate() {

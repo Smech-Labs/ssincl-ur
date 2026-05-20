@@ -7,14 +7,28 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         ("LANG".into(), "C.UTF-8".into()),
         ("TZ".into(), "UTC".into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
+        // Static-archive determinism. Fedora's binutils ships with
+        // --enable-deterministic-archives, but `ranlib` still stamps
+        // the symbol-table member's mtime to wall-clock unless `-D`
+        // is passed explicitly, and libtool's link mode invokes
+        // `ar cr` + `ranlib` literally without -D. Force the flag
+        // through every channel that the autotools/Make/libtool
+        // toolchain actually honours.
+        ("ARFLAGS".into(), "Dcr".into()),
+        ("AR_FLAGS".into(), "Dcr".into()),
+        ("RANLIB".into(), "ranlib -D".into()),
     ]
 }
 
 /// Env keys the runner owns. `plan.env` is rejected at validation time
-/// if it tries to set any of these. LANG / TZ / PATH are the canonical
-/// base env; DESTDIR is injected by `run` for the Install phase.
+/// if it tries to set any of these. LANG / TZ / PATH and the ar/ranlib
+/// determinism trio are the canonical base env; DESTDIR is injected by
+/// `run` for the Install phase.
 pub fn is_reserved_env_key(key: &str) -> bool {
-    matches!(key, "LANG" | "TZ" | "PATH" | "DESTDIR")
+    matches!(
+        key,
+        "LANG" | "TZ" | "PATH" | "DESTDIR" | "ARFLAGS" | "AR_FLAGS" | "RANLIB"
+    )
 }
 
 pub fn merge_env(
@@ -52,10 +66,26 @@ mod tests {
     #[test]
     fn canonical_base_env_pins_locale_tz_path() {
         let e = canonical_base_env();
-        assert_eq!(e.len(), 3);
         assert_eq!(e[0], ("LANG".into(), "C.UTF-8".into()));
         assert_eq!(e[1], ("TZ".into(), "UTC".into()));
         assert_eq!(e[2], ("PATH".into(), "/usr/bin:/bin".into()));
+    }
+
+    #[test]
+    fn canonical_base_env_pins_ar_ranlib_determinism() {
+        let e = canonical_base_env();
+        let by_key: std::collections::BTreeMap<&str, &str> =
+            e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(by_key.get("ARFLAGS"), Some(&"Dcr"));
+        assert_eq!(by_key.get("AR_FLAGS"), Some(&"Dcr"));
+        assert_eq!(by_key.get("RANLIB"), Some(&"ranlib -D"));
+    }
+
+    #[test]
+    fn is_reserved_env_key_covers_ar_ranlib_determinism() {
+        assert!(is_reserved_env_key("ARFLAGS"));
+        assert!(is_reserved_env_key("AR_FLAGS"));
+        assert!(is_reserved_env_key("RANLIB"));
     }
 
     #[test]

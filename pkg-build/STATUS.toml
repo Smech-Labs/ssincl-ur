@@ -4,6 +4,28 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-20"
 notes = """
+2026-05-20: ar/ranlib determinism pinned in canonical_base_env().
+The libxcrypt scratch build failed the dispatcher reproducibility
+gate (manifest 4, libxcrypt/static) because Fedora's `ranlib`
+stamps the symbol-table member of a multi-object archive with
+wall-clock mtime unless `-D` is passed explicitly -- the host
+binutils default-deterministic flag covers `ar` but not the
+symbol-table mtime that `ranlib` rewrites afterward. libtool's
+link mode invokes `ar cr` + `ranlib` verbatim through its
+`$AR $AR_FLAGS` / `$RANLIB` expansion captured at configure time,
+and Make's implicit rules read `$(AR)/$(ARFLAGS)/$(RANLIB)`. Pin
+all three in the canonical base env: ARFLAGS=Dcr, AR_FLAGS=Dcr,
+RANLIB="ranlib -D". Recipes that try to override any of these
+are rejected at plan.validate() time (is_reserved_env_key).
+ar_ranlib_reproducibility_via_make_default_vars: new integration
+test, builds the same multi-object archive twice with a 2s gap
+between the two `ranlib` invocations and asserts byte-equality;
+without the canonical pins the symbol-table mtime drifts and the
+test cmp fails. Empirically verified outside the sandbox:
+`ar cr a1.a a.o b.o && ranlib a1.a; sleep 2; ar cr a2.a a.o b.o &&
+ranlib a2.a; cmp a1.a a2.a` DIFFERs at offset 34 (mtime field);
+the same sequence with `ar Dcr` + `ranlib -D` MATCHes.
+
 2026-05-12: cmake_reproducibility_gate_n_3 and
 meson_reproducibility_gate_n_3 added alongside the autotools gate.
 Each runs its full Configure -> Build -> Install pipeline three

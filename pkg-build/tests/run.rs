@@ -1114,3 +1114,73 @@ fn cargo_build_install_pipeline() {
     };
     expect_staged_hello(&out);
 }
+
+/// Regression gate for the `libxcrypt/static` reproducibility failure
+/// observed via designer's scratch build on 2026-05-20: Fedora's
+/// `ranlib` stamps the symbol-table member of a multi-object archive
+/// with wall-clock mtime unless `-D` is passed explicitly, and
+/// libtool's link mode (plus Make's implicit `$(AR)/$(ARFLAGS)`)
+/// honours that variable verbatim. The canonical base env pins
+/// `ARFLAGS=Dcr` and `RANLIB="ranlib -D"`; this test builds the same
+/// archive twice with a wall-clock gap between the two `ranlib`
+/// invocations and asserts byte-equality. Without the canonical env
+/// pins, the symbol-table mtime drifts by ~2s and `cmp` fails the
+/// Build phase.
+#[test]
+fn ar_ranlib_reproducibility_via_make_default_vars() {
+    skip_unless_userns!();
+    if !require_bins(&[
+        "/usr/bin/make",
+        "/usr/bin/cc",
+        "/usr/bin/ar",
+        "/usr/bin/ranlib",
+        "/usr/bin/sh",
+        "/usr/bin/sleep",
+        "/usr/bin/cmp",
+        "/usr/bin/mv",
+        "/usr/bin/rm",
+    ]) {
+        return;
+    }
+
+    let (_keep, source_tree, staging) = fresh_tree();
+    std::fs::write(source_tree.join("a.c"), "int a(void) { return 1; }\n").unwrap();
+    std::fs::write(source_tree.join("b.c"), "int b(void) { return 2; }\n").unwrap();
+    std::fs::write(
+        source_tree.join("Makefile"),
+        "foo.a: a.o b.o\n\
+         \t$(AR) $(ARFLAGS) $@ $^\n\
+         \t$(RANLIB) $@\n\
+         %.o: %.c\n\
+         \t$(CC) -c -o $@ $<\n",
+    )
+    .unwrap();
+
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![Phase::Build(
+            Command::new("/usr/bin/sh").arg("-c").arg(
+                "set -e; \
+                 make foo.a; \
+                 mv foo.a one.a; \
+                 rm -f a.o b.o; \
+                 sleep 2; \
+                 make foo.a; \
+                 mv foo.a two.a; \
+                 cmp one.a two.a",
+            ),
+        )],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+        net: NetMode::None,
+        sysroot: None,
+    };
+    if let Err(e) = run(plan, &staging) {
+        if let pkg_build::Error::PhaseFailed { phase, status, log } = &e {
+            panic!(
+                "ar/ranlib repro phase {phase} failed ({status:?}); log:\n{}",
+                String::from_utf8_lossy(log)
+            );
+        }
+        panic!("ar/ranlib repro unexpected error: {e:?}");
+    }
+}
