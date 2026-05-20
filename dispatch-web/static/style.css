@@ -294,12 +294,13 @@ ul.activity-list li.activity-item {
   font-weight: 700;
   line-height: 1;
 }
-.activity-outcome-ok    { color: var(--ok); }
-.activity-outcome-fail  { color: var(--fail); }
-.activity-outcome-run   { color: var(--running); }
-.activity-outcome-wait  { color: var(--fg-mute); }
-.activity-outcome-warn  { color: #d9822b; }
-.activity-outcome-none  { color: transparent; }
+.activity-outcome-ok      { color: var(--ok); }
+.activity-outcome-fail    { color: var(--fail); }
+.activity-outcome-run     { color: var(--running); }
+.activity-outcome-wait    { color: var(--fg-mute); }
+.activity-outcome-warn    { color: #d9822b; }
+.activity-outcome-discard { color: var(--fg-mute); }
+.activity-outcome-none    { color: transparent; }
 ul.activity-list li.activity-item:last-child { border-bottom: none; }
 .activity-when { color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; }
 .activity-source {

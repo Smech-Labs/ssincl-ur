@@ -139,7 +139,7 @@
     {
       key: "outcome",
       label: "outcome",
-      values: ["ok", "fail", "run", "wait", "warn", "none"],
+      values: ["ok", "fail", "run", "wait", "warn", "discard", "none"],
       match: (e, v) => (v === "none" ? !e.outcome : e.outcome === v),
     },
     {
@@ -551,8 +551,12 @@
     }
     for (const s of d.recent_suggestion_decisions || []) {
       if (!s.decided_at) continue;
+      // 'rejected' is the operator deliberately discarding a
+      // suggestion -- an editorial decision, not a build failure.
+      // Map it to the 'discard' bucket so the activity feed does
+      // not paint it red next to actual build failures.
       const outcome = s.state === "accepted" ? "ok"
-        : s.state === "rejected" ? "fail"
+        : s.state === "rejected" ? "discard"
         : "warn"; // snoozed -- operator deferred, not a verdict
       out.push({
         ts: s.decided_at,
@@ -583,8 +587,10 @@
     }
     for (const p of d.recent_proposal_decisions || []) {
       if (!p.decided_at) continue;
+      // Operator-rejected promotion: editorial, not a build
+      // failure -- see seed rejection above.
       const outcome = p.state === "approved" ? "ok"
-        : p.state === "rejected" ? "fail"
+        : p.state === "rejected" ? "discard"
         : "warn"; // withdrawn -- soft revoke
       out.push({
         ts: p.decided_at,
@@ -635,11 +641,12 @@
   // checkmarks; these are all neutral shapes (color carries the
   // semantic, shape gives a backup signal for colorblind viewers).
   const OUTCOME_GLYPH = {
-    ok:   "●",  // BLACK CIRCLE          -- pass
-    fail: "■",  // BLACK SQUARE          -- fail / cancelled
-    run:  "◐",  // CIRCLE LEFT HALF      -- in flight
-    wait: "○",  // WHITE CIRCLE          -- pending
-    warn: "▲",  // BLACK UP TRIANGLE     -- open block / alert
+    ok:      "●",  // BLACK CIRCLE             -- pass
+    fail:    "■",  // BLACK SQUARE             -- fail / cancelled
+    run:     "◐",  // CIRCLE LEFT HALF         -- in flight
+    wait:    "○",  // WHITE CIRCLE             -- pending
+    warn:    "▲",  // BLACK UP TRIANGLE        -- open block / alert
+    discard: "▽",  // WHITE DOWN TRIANGLE      -- operator-discarded
   };
 
   function renderOutcome(o) {
