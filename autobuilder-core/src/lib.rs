@@ -14,6 +14,7 @@
 //!
 //! Authoritative spec: `docs/components/autobuilder-core.md`.
 
+mod arch_detect;
 mod dispatch;
 mod error;
 mod fetch;

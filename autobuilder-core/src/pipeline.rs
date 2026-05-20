@@ -426,7 +426,7 @@ fn emit_manifests(
             subpkg: subpkg.clone(),
             version: identity.version.clone(),
             release: identity.release,
-            arch: identity.arch.clone(),
+            arch: crate::arch_detect::subpackage_arch(files, merged_root, &identity.arch),
         };
 
         let license = License {
