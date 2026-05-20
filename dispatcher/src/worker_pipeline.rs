@@ -190,6 +190,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     };
     let outcome = publisher.publish_layer(&run.stage_repo, &[item], &job.run_id)?;
     eprintln!("worker: publish outcome = {outcome:?}");
+    publish_outcome_to_count("synthesis-path", outcome, 1)?;
 
     Ok(())
 }
@@ -476,12 +477,38 @@ fn run_real_pipeline(
         });
     }
     let count = items.len();
-    let _outcome = publisher
+    let outcome = publisher
         .publish_layer(stage_repo_name, &items, run_id)
         .map_err(|e| Error::Publish {
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
-    Ok(count)
+    publish_outcome_to_count("real-pipeline", outcome, count)
+}
+
+/// Convert a `PublishOutcome` into a count / error pair that the
+/// worker can return.
+///
+/// Worker bug history: prior to 2026-05-20 both callsites bound
+/// the outcome to `_outcome` and discarded it, so a
+/// `PublishOutcome::Rejected` (path-immutability violation) was
+/// silently treated as a successful publish. The job log claimed
+/// "published N artefacts" while nothing landed on disk. This
+/// helper is the single chokepoint so future callers can't repeat
+/// the mistake.
+fn publish_outcome_to_count(
+    context: &str,
+    outcome: crate::publisher::PublishOutcome,
+    count: usize,
+) -> Result<usize, Error> {
+    match outcome {
+        crate::publisher::PublishOutcome::Committed { .. }
+        | crate::publisher::PublishOutcome::NoOp => Ok(count),
+        crate::publisher::PublishOutcome::Rejected { reason } => Err(Error::Publish {
+            message: format!(
+                "{context} publish refused: {reason} -- bump the recipe's `release` and resubmit",
+            ),
+        }),
+    }
 }
 
 /// Reproducibility gate: assert that two pipeline runs produced
@@ -712,6 +739,75 @@ mod tests {
             trust_root_path: PathBuf::from("/tmp/stub/metadata/1.root.json"),
             retention_days: 30,
             signing_key_seed_hex: Some(seed.to_string()),
+        }
+    }
+
+    #[test]
+    fn publish_outcome_committed_returns_count() {
+        use crate::publisher::PublishOutcome;
+        let r = publish_outcome_to_count(
+            "real-pipeline",
+            PublishOutcome::Committed { artefacts: 5 },
+            5,
+        );
+        assert_eq!(r.unwrap(), 5);
+    }
+
+    #[test]
+    fn publish_outcome_noop_returns_count() {
+        // NoOp is the "empty items" case; the worker doesn't pass
+        // empty items today but the helper treats it as success
+        // for forward-compatibility.
+        use crate::publisher::PublishOutcome;
+        let r = publish_outcome_to_count("real-pipeline", PublishOutcome::NoOp, 0);
+        assert_eq!(r.unwrap(), 0);
+    }
+
+    #[test]
+    fn publish_outcome_rejected_surfaces_publish_error_with_bump_hint() {
+        use crate::publisher::PublishOutcome;
+        let r = publish_outcome_to_count(
+            "real-pipeline",
+            PublishOutcome::Rejected {
+                reason: "path-immutability violation at pkgs/libxcrypt/main/4.5.2/1/x86_64/pkg-meta".into(),
+            },
+            5,
+        );
+        match r.unwrap_err() {
+            Error::Publish { message } => {
+                assert!(
+                    message.contains("publish refused"),
+                    "want 'publish refused' in error message; got: {message}"
+                );
+                assert!(
+                    message.contains("bump the recipe's `release`"),
+                    "want bump-release hint; got: {message}"
+                );
+                assert!(
+                    message.contains("path-immutability violation"),
+                    "want original reason embedded; got: {message}"
+                );
+            }
+            other => panic!("expected Error::Publish, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn publish_outcome_rejected_context_propagates() {
+        // The synthesis-path call site labels its errors so an
+        // operator reading logs can tell which worker path
+        // produced the rejection.
+        use crate::publisher::PublishOutcome;
+        let r = publish_outcome_to_count(
+            "synthesis-path",
+            PublishOutcome::Rejected { reason: "whatever".into() },
+            1,
+        );
+        match r.unwrap_err() {
+            Error::Publish { message } => {
+                assert!(message.starts_with("synthesis-path"), "got: {message}");
+            }
+            other => panic!("expected Error::Publish, got {other:?}"),
         }
     }
 
