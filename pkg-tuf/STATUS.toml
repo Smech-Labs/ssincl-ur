@@ -2,8 +2,54 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-05-10"
-notes = "MVP gates met. cargo mutants -p pkg-tuf reports 206 caught / 0 missed / 21 unviable on 227 total -- 100% kill rate excluding unviable, comfortably above the >=80% target for crypto/parsing crates in docs/components/test-mutation.md. cargo llvm-cov: 94.34% regions / 96.41% lines / 100% functions; per-file: chain.rs 98.9%, role.rs 100%, target.rs 100%, rollback.rs 100%, expiry.rs 95.8%, sign.rs 92.4%, hashes.rs 96.6%. 100 integration tests pass across 11 files plus 5 conformance tests against test-corpus/tuf/. Three small refactors took mutation findings out of scope rather than testing dead code: parse_expires now requires year in 1970..=9999 (so the negative-y branch of days_since_epoch and the post-arithmetic days < 0 check are unreachable and removed); Role::spec_version and Signer::public_hex are dropped (no in-tree consumers). Public surface: Signed, Root/Targets/Snapshot/Timestamp, Signer, verify_root (with optional previous), verify_role::<T>, verify_chain, verify_root_self, verify_root_rotation, verify_target, check_no_rollback, parse_expires, check_not_expired, enroll, keyid_for, plus the canonical_json module. examples/regen_tuf_corpus.rs deterministically regenerates test-corpus/tuf/ vectors (idempotent across runs). Bolero parse-root harness lives at test-fuzz/harnesses/pkg-tuf-parse-root with a 24h/week schedule entry. Deferred: delegations support (the one corpus vector still skipped is valid-chains/03-delegated-targets.json), equal-version-different-bytes byte-comparison helper, per-role parse harnesses for Targets/Snapshot/Timestamp if ever needed, api_stable flip pending real consumer feedback (pkg-tar, pkg-install)."
+last_updated = "2026-05-20"
+notes = """
+2026-05-20 (latest): fix JSON duplicate-key ambiguous-parse attack.
+
+serde_json by default accepts duplicate keys in a JSON object and
+keeps the last value. For every role-body BTreeMap field this was
+the classical TUF "ambiguous parse" vector: a producer can ship
+{\"targets\": {good}, \"targets\": {bad}} where one parser sees
+good and another sees bad, opening a substitution path inside the
+signed canonical bytes. New src/de.rs provides unique_btreemap and
+unique_btreemap_opt visitors that refuse to insert a key twice;
+applied via #[serde(deserialize_with = ...)] to Root.keys,
+Root.roles, Targets.targets, TargetFile.hashes, MetaFile.hashes
+(Option variant), Snapshot.meta, Timestamp.meta. Rejection
+surfaces through the existing Error::Json channel with a
+"duplicate key: <name>" message. New tests/duplicate_keys.rs
+covers seven attack vectors plus a negative test for the canonical
+no-duplicate shape.
+
+2026-05-10 (previous): MVP gates met. cargo mutants -p pkg-tuf
+reports 206 caught / 0 missed / 21 unviable on 227 total -- 100%
+kill rate excluding unviable, comfortably above the >=80% target
+for crypto/parsing crates in docs/components/test-mutation.md.
+cargo llvm-cov: 94.34% regions / 96.41% lines / 100% functions;
+per-file: chain.rs 98.9%, role.rs 100%, target.rs 100%,
+rollback.rs 100%, expiry.rs 95.8%, sign.rs 92.4%, hashes.rs 96.6%.
+100 integration tests pass across 11 files plus 5 conformance
+tests against test-corpus/tuf/. Three small refactors took
+mutation findings out of scope rather than testing dead code:
+parse_expires now requires year in 1970..=9999 (so the negative-y
+branch of days_since_epoch and the post-arithmetic days < 0 check
+are unreachable and removed); Role::spec_version and
+Signer::public_hex are dropped (no in-tree consumers). Public
+surface: Signed, Root/Targets/Snapshot/Timestamp, Signer,
+verify_root (with optional previous), verify_role::<T>,
+verify_chain, verify_root_self, verify_root_rotation,
+verify_target, check_no_rollback, parse_expires,
+check_not_expired, enroll, keyid_for, plus the canonical_json
+module. examples/regen_tuf_corpus.rs deterministically regenerates
+test-corpus/tuf/ vectors (idempotent across runs). Bolero
+parse-root harness lives at test-fuzz/harnesses/pkg-tuf-parse-root
+with a 24h/week schedule entry. Deferred: delegations support
+(the one corpus vector still skipped is valid-chains/03-delegated-
+targets.json), equal-version-different-bytes byte-comparison
+helper, per-role parse harnesses for Targets/Snapshot/Timestamp if
+ever needed, api_stable flip pending real consumer feedback
+(pkg-tar, pkg-install).
+"""
 
 [blockers]
 internal = []

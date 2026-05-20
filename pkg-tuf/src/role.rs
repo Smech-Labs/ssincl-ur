@@ -88,7 +88,9 @@ pub struct Root {
     pub version: u64,
     pub expires: String,
     pub consistent_snapshot: bool,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub keys: BTreeMap<String, Key>,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub roles: BTreeMap<String, RoleEntry>,
 }
 
@@ -115,6 +117,7 @@ impl Root {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetFile {
     pub length: u64,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub hashes: BTreeMap<String, String>,
 }
 
@@ -125,6 +128,7 @@ pub struct Targets {
     pub spec_version: String,
     pub version: u64,
     pub expires: String,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub targets: BTreeMap<String, TargetFile>,
 }
 
@@ -145,7 +149,11 @@ pub struct MetaFile {
     pub version: u64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub length: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::de::unique_btreemap_opt"
+    )]
     pub hashes: Option<BTreeMap<String, String>>,
 }
 
@@ -156,6 +164,7 @@ pub struct Snapshot {
     pub spec_version: String,
     pub version: u64,
     pub expires: String,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub meta: BTreeMap<String, MetaFile>,
 }
 
@@ -178,6 +187,7 @@ pub struct Timestamp {
     pub spec_version: String,
     pub version: u64,
     pub expires: String,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub meta: BTreeMap<String, MetaFile>,
 }
 

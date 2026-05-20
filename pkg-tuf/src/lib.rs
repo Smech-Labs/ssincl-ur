@@ -27,6 +27,7 @@
 
 pub mod canonical_json;
 mod chain;
+mod de;
 mod envelope;
 mod error;
 mod expiry;

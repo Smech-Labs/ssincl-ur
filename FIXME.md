@@ -17,9 +17,12 @@ the full entry below.
    so any subsequent error leaves the txn_dir intact for recovery to roll
    back from. Regression test:
    `pkg-state/tests/edge_cases.rs::commit_error_mid_rename_preserves_backups_for_recovery`.
-2. **pkg-tuf: JSON duplicate-key attack on role maps.** Signature surface
-   accepts ambiguous metadata; classic TUF bypass vector. Affects every
-   trust check across pkg-tar, catalog, pkg-install.
+2. ~~**pkg-tuf: JSON duplicate-key attack on role maps.**~~ Fixed:
+   `unique_btreemap` / `unique_btreemap_opt` deserialize helpers reject
+   duplicate keys on every role-body BTreeMap field (Root.keys,
+   Root.roles, Targets.targets, TargetFile.hashes, MetaFile.hashes,
+   Snapshot.meta, Timestamp.meta). Regression tests:
+   `pkg-tuf/tests/duplicate_keys.rs` (7 attack vectors + 1 negative).
 3. **pkg-tuf: verify_target passes when target.hashes is empty.** The final
    blob-verification boundary accepts any N-byte payload against a length-only
    declaration. Defeats the entire TUF chain.
@@ -655,23 +658,18 @@ committed" path still cleans up via Drop. Regression test:
 - **Severity:** bug -- security-relevant on the final blob-verification
   boundary.
 
-### pkg-tuf: JSON duplicate-key attack on role maps
+### ~~pkg-tuf: JSON duplicate-key attack on role maps~~ (FIXED)
 
-- **Files:** `pkg-tuf/src/role.rs` -- every `BTreeMap<String, _>` field on
-  Root / Targets / Snapshot / Timestamp.
-- **Issue:** `serde_json` silently accepts duplicate keys in objects and
-  resolves them by taking the last value. A malicious metadata producer can
-  ship `{"targets": {good}, "targets": {bad}}` where different parsers (or
-  different runtime states of the same parser) may resolve the duplicate
-  differently -- classical TUF "ambiguous parse" attack vector. Affects
-  `Root.keys`, `Root.roles`, `Targets.targets`, `Snapshot.meta`,
-  `Timestamp.meta`.
-- **Fix:** replace `BTreeMap` direct deserialize with a `deserialize_with`
-  helper that walks the JSON map via a custom visitor and returns
-  `Error::DuplicateKey` (new variant) on any repeat. Same helper for all five
-  fields.
-- **Severity:** bug -- security-relevant on the trust boundary the entire
-  crate exists to enforce.
+Resolved by adding `unique_btreemap` and `unique_btreemap_opt` custom
+deserializers in `pkg-tuf/src/de.rs`. Applied via `#[serde(deserialize_with
+= ...)]` to every role-body BTreeMap field: `Root.keys`, `Root.roles`,
+`Targets.targets`, `TargetFile.hashes`, `MetaFile.hashes` (the
+`Option<BTreeMap>` variant), `Snapshot.meta`, `Timestamp.meta`. The
+visitor walks the JSON map via `MapAccess` and refuses to insert a key
+twice, surfacing a `"duplicate key: <name>"` message through the
+existing `Error::Json` channel. Regression tests:
+`pkg-tuf/tests/duplicate_keys.rs` (7 attack vectors + 1 negative test
+ensuring the canonical no-duplicate shape still parses).
 
 ### pkg-tuf: canonical-JSON key order depends on a serde_json cargo feature
 
