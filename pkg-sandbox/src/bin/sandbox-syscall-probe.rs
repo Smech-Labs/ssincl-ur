@@ -38,6 +38,7 @@ fn main() -> std::process::ExitCode {
         "getgroups" => libc::SYS_getgroups,
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
+        "alarm" => libc::SYS_alarm,
         other => {
             let _ = writeln!(std::io::stderr(), "unknown syscall: {other}");
             return std::process::ExitCode::from(3);

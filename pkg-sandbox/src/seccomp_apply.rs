@@ -139,6 +139,21 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "clock_nanosleep" => libc::SYS_clock_nanosleep,
         "nanosleep" => libc::SYS_nanosleep,
         "gettimeofday" => libc::SYS_gettimeofday,
+        // alarm: x86_64 has SYS_alarm (#37); aarch64 and riscv64 dropped
+        // the alarm syscall in favor of routing libc's alarm() through
+        // setitimer. Cfg-gate the name accordingly.
+        #[cfg(target_arch = "x86_64")]
+        "alarm" => libc::SYS_alarm,
+        "setitimer" => libc::SYS_setitimer,
+        "getitimer" => libc::SYS_getitimer,
+        "timer_create" => libc::SYS_timer_create,
+        "timer_settime" => libc::SYS_timer_settime,
+        "timer_gettime" => libc::SYS_timer_gettime,
+        "timer_delete" => libc::SYS_timer_delete,
+        "timer_getoverrun" => libc::SYS_timer_getoverrun,
+        "timerfd_create" => libc::SYS_timerfd_create,
+        "timerfd_settime" => libc::SYS_timerfd_settime,
+        "timerfd_gettime" => libc::SYS_timerfd_gettime,
         "ioctl" => libc::SYS_ioctl,
         "fcntl" => libc::SYS_fcntl,
         "flock" => libc::SYS_flock,
@@ -434,6 +449,27 @@ const BUILD_EXTRA: &[&str] = &[
     // (for `-ftime-report` and internal accounting); without it the
     // compiler dies with SIGSYS before producing any object code.
     "getrusage",
+
+    // timer / alarm family. Autotools and gnulib conftests use
+    // alarm(60) (or alarm(2)) as a per-conftest watchdog so a buggy
+    // libc cannot hang the configure run. Bisected by pkg-build's
+    // patch build against gnulib's gl_cv_func_working_mktime and
+    // gl_cv_func_localtime_works -- the kernel's SIGSYS siginfo on
+    // the conftest core dump named si_syscall=37 (alarm) directly.
+    // setitimer / getitimer carry alarm() on archs that dropped
+    // SYS_alarm (aarch64, riscv64), plus serve SIGVTALRM / SIGPROF
+    // timers used by some profilers and test runners. The POSIX
+    // timer_* family and the fd-based timerfd_* family are added
+    // pre-emptively: niche but cheap to allow, and a build hitting
+    // them today fails with SIGSYS rather than a clean ENOSYS that
+    // upstream code can branch on. All are metadata-only against
+    // the calling process; landlock + netns + uid map continue to
+    // gate every escape vector that would actually matter.
+    #[cfg(target_arch = "x86_64")] "alarm",
+    "setitimer", "getitimer",
+    "timer_create", "timer_settime", "timer_gettime",
+    "timer_delete", "timer_getoverrun",
+    "timerfd_create", "timerfd_settime", "timerfd_gettime",
 
     // large-file copy primitives used by GNU coreutils install/cp.
     // copy_file_range is the modern path (kernel chooses per-fs);

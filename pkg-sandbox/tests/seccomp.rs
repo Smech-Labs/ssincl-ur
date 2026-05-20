@@ -301,6 +301,49 @@ fn build_profile_allows_getgroups_so_gawk_can_run() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn build_profile_allows_alarm_so_autotools_conftests_survive() {
+    // Autotools/gnulib conftests use alarm(60) (or alarm(2)) as a
+    // per-conftest watchdog so a buggy libc cannot hang the configure
+    // run. Bisected by pkg-build's patch build: gnulib's
+    // gl_cv_func_working_mktime and gl_cv_func_localtime_works both
+    // call alarm() in main() prologue and die with SIGSYS without
+    // this allowlist entry. The kernel SIGSYS siginfo on the conftest
+    // core dump named si_syscall=37 (alarm) directly. The probe
+    // invokes alarm(0) -- a no-op that cancels any pending alarm and
+    // returns 0 -- so it survives cleanly under Build. Pins this
+    // autotools-critical syscall against future accidental removal.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("alarm")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=alarm"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let alarm through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "alarm must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn custom_profile_resolves_all_x86_legacy_names() {
     // The name_to_nr table includes x86_64 legacy syscall names that the
     // standard profiles also use (creat, link, mknod, renameat, getdents,
