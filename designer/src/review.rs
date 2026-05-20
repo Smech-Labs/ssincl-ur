@@ -54,6 +54,27 @@ use autobuilder_api::BuildMode;
 /// accept/reject. Stable so journal_query can pivot on it.
 pub const DECIDED_BY: &str = "tui";
 
+/// Read `<attempt_recipe_path>/recipe.toml` for just the
+/// `[recipe].version` and `[recipe].release` fields. Returns
+/// `None` for any read or parse failure -- the contents overlay
+/// caller falls back to the unfiltered listing in that case,
+/// which is the existing behaviour rather than a regression.
+fn recipe_version_release(attempt_recipe_path: &str) -> Option<(String, u32)> {
+    #[derive(serde::Deserialize)]
+    struct RecipeShell {
+        recipe: RecipeFields,
+    }
+    #[derive(serde::Deserialize)]
+    struct RecipeFields {
+        version: String,
+        release: u32,
+    }
+    let recipe_toml = std::path::PathBuf::from(attempt_recipe_path).join("recipe.toml");
+    let bytes = std::fs::read_to_string(&recipe_toml).ok()?;
+    let parsed: RecipeShell = toml::from_str(&bytes).ok()?;
+    Some((parsed.recipe.version, parsed.recipe.release))
+}
+
 /// Top-level entry. Sets up the terminal, runs the event loop,
 /// always restores the terminal afterwards (even on error).
 ///
@@ -662,8 +683,20 @@ pub fn apply_action(
                     .as_ref()
                     .map(|t| t.name.clone())
                     .unwrap_or_else(|| pv.proposal.target_id.as_str().to_string());
+                // Pin the listing to the proposal's winning attempt's
+                // version+release so iterative rebuilds on disk
+                // (release=1, 2, 3, ...) don't pollute one proposal's
+                // review.
+                let filter = pv
+                    .attempt
+                    .as_ref()
+                    .and_then(|a| recipe_version_release(&a.recipe_path));
                 let (title, content) = match state.scratch_stage_repo_root.as_deref() {
-                    Some(root) => crate::contents::build_contents_view(root, &target_name),
+                    Some(root) => crate::contents::build_contents_view_filtered(
+                        root,
+                        &target_name,
+                        filter.as_ref().map(|(v, r)| (v.as_str(), *r)),
+                    ),
                     None => (
                         format!("contents view -- {target_name}"),
                         "(no scratch_stage_repo_root configured -- set it in \

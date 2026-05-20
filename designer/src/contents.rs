@@ -7,13 +7,14 @@
 //! [<subpkg>]  <mode>  <size>  <path>[ -> <target>]
 //! ```
 //!
-//! No assumption about which version/release is on disk -- we
-//! show every published subpackage rooted at the target name.
-//! In the dev stage repo that's exactly one version per build;
-//! once multi-version dev workflows land we'll need a way to pin
-//! the listing to the proposal's winning attempt, but that's
-//! orthogonal to the current "let me eyeball what got built"
-//! review need.
+//! When the caller passes `filter = Some((version, release))` the
+//! walk only collects pkg-meta files under
+//! `pkgs/<name>/<sub>/<version>/<release>/` -- this pins the
+//! listing to the proposal's winning attempt so iterative
+//! rebuilds (release=1, 2, 3, ...) on disk don't pollute one
+//! proposal's review. `filter = None` keeps the legacy behaviour
+//! (every version + release of the target shows up); callers
+//! without a proposal context use that form.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +25,20 @@ use pkg_format::{FileEntry, Manifest};
 /// surface as inline placeholders so the operator can still read
 /// past them.
 pub fn build_contents_view(stage_root: &Path, target_name: &str) -> (String, String) {
-    let title = format!("contents view -- {target_name}");
+    build_contents_view_filtered(stage_root, target_name, None)
+}
+
+/// Filtered variant. `filter = Some((version, release))` shows only
+/// the pkg-meta files matching exactly that coordinate.
+pub fn build_contents_view_filtered(
+    stage_root: &Path,
+    target_name: &str,
+    filter: Option<(&str, u32)>,
+) -> (String, String) {
+    let title = match filter {
+        Some((v, r)) => format!("contents view -- {target_name}-{v}-{r}"),
+        None => format!("contents view -- {target_name}"),
+    };
     let pkgs_root = stage_root.join("pkgs").join(target_name);
     if !pkgs_root.is_dir() {
         return (
@@ -39,7 +53,34 @@ pub fn build_contents_view(stage_root: &Path, target_name: &str) -> (String, Str
     let mut manifests: Vec<Manifest> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
-    collect_pkg_meta_paths(&pkgs_root, &mut paths);
+    match filter {
+        Some((version, release)) => {
+            // Only collect pkg-meta at
+            // pkgs/<name>/<sub>/<version>/<release>/<arch>/pkg-meta.
+            // Walking the whole pkgs/<name>/ subtree would pull in
+            // stale releases the operator isn't reviewing.
+            let Ok(rd) = std::fs::read_dir(&pkgs_root) else {
+                return (
+                    title,
+                    format!("(read_dir {} failed)", pkgs_root.display()),
+                );
+            };
+            for sub_entry in rd.flatten() {
+                let sub_dir = sub_entry.path();
+                if !sub_dir.is_dir() {
+                    continue;
+                }
+                let ver_dir = sub_dir.join(version).join(release.to_string());
+                if !ver_dir.is_dir() {
+                    continue;
+                }
+                collect_pkg_meta_paths(&ver_dir, &mut paths);
+            }
+        }
+        None => {
+            collect_pkg_meta_paths(&pkgs_root, &mut paths);
+        }
+    }
     paths.sort();
     for p in &paths {
         match std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display())) {
@@ -303,6 +344,70 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(body.contains("/usr/bin/h -> /usr/bin/hello"), "{body}");
         // Footer.
         assert!(body.contains("1 subpackage"), "{body}");
+    }
+
+    /// Helper to write a pkg-meta at an arbitrary release (the
+    /// existing write_meta hardcodes release=1). Uses minimal_meta
+    /// as the body template with a one-line release substitution
+    /// so the schema stays in sync.
+    fn write_meta_release(
+        dir: &Path,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+    ) {
+        let body = minimal_meta(subpkg, version)
+            .replace("release = 1", &format!("release = {release}"));
+        let p = dir
+            .join("pkgs")
+            .join("hello")
+            .join(subpkg)
+            .join(version)
+            .join(release.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn filtered_view_isolates_one_release_when_many_exist_on_disk() {
+        // Simulates the libxcrypt scenario: same target with three
+        // releases on disk. Unfiltered shows all three; filtered to
+        // release=2 shows only release 2.
+        let tmp = tempfile::tempdir().unwrap();
+        for r in [1u32, 2, 3] {
+            write_meta_release(tmp.path(), "main", "4.5.2", r);
+            write_meta_release(tmp.path(), "devel", "4.5.2", r);
+        }
+        // Unfiltered: all 6 (3 releases x 2 subpkgs) subpackages.
+        let (_, all_body) = build_contents_view(tmp.path(), "hello");
+        assert!(all_body.contains("6 subpackages"), "got: {all_body}");
+
+        // Filtered to release=2: exactly 2 subpackages, both at -2.
+        let (title, body) = build_contents_view_filtered(
+            tmp.path(),
+            "hello",
+            Some(("4.5.2", 2)),
+        );
+        assert!(title.contains("4.5.2-2"), "title: {title}");
+        assert!(body.contains("2 subpackages"), "got: {body}");
+        assert!(body.contains("4.5.2-2.x86_64"), "got: {body}");
+        assert!(!body.contains("4.5.2-1.x86_64"), "release-1 leaked: {body}");
+        assert!(!body.contains("4.5.2-3.x86_64"), "release-3 leaked: {body}");
+    }
+
+    #[test]
+    fn filtered_view_returns_empty_when_filter_misses() {
+        // Filter on a release that doesn't exist -- the listing
+        // collapses to the "no parseable pkg-meta" placeholder.
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta_release(tmp.path(), "main", "4.5.2", 1);
+        let (_, body) = build_contents_view_filtered(
+            tmp.path(),
+            "hello",
+            Some(("4.5.2", 99)),
+        );
+        assert!(body.contains("no parseable pkg-meta"), "got: {body}");
     }
 
     #[test]
