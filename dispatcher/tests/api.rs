@@ -342,6 +342,72 @@ async fn get_job_returns_log_path_under_state_dir() {
 }
 
 #[tokio::test]
+async fn get_run_unknown_returns_404() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/runs/no-such-run")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_run_returns_recipe_path_for_scratch_dispatch() {
+    // Scratch builds carry recipe_path; dispatch-web reads this
+    // back to resolve the recipe NVR from <recipe_path>/recipe.toml
+    // when the recipe isn't in any registry. Lock the field's
+    // presence on the wire so the SPA can rely on it.
+    let fx = build_fixture();
+    let run = Run {
+        id: RunId::from("R-SCRATCH"),
+        trigger: Trigger::Manual { operator: "auke".into() },
+        mode: BuildMode::Release,
+        registry: RegistryName::from("_scratch"),
+        registry_sha: "0".repeat(64),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-05-20T10:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: Some("/abs/path/to/recipe/dir".into()),
+    };
+    fx.state.create_run(&run).unwrap();
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/runs/R-SCRATCH")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let got: Run = serde_json::from_slice(&body).unwrap();
+    assert_eq!(got.id, RunId::from("R-SCRATCH"));
+    assert_eq!(got.recipe_path.as_deref(), Some("/abs/path/to/recipe/dir"));
+    assert_eq!(got.registry, RegistryName::from("_scratch"));
+}
+
+#[tokio::test]
+async fn get_run_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/runs/anything")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn list_registries_returns_configured() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Viewer);

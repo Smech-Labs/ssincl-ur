@@ -73,6 +73,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
+        .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -308,6 +309,29 @@ async fn get_job(
         .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
     annotate_log_path(&app, &mut job);
     Ok(Json(job))
+}
+
+/// GET /api/v1/runs/{id} -- return one Run record.
+///
+/// Scratch builds carry a `recipe_path` pointing at the directory
+/// the dispatcher read `recipe.toml` from. dispatch-web uses this
+/// to resolve a recipe's name-version-release when it isn't yet
+/// in any registry (the registry-recipes API is the SPA's normal
+/// NVR fallback, so scratch dispatches would otherwise display
+/// as a bare recipe name).
+async fn get_run(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Run>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let run_id = RunId::from(id.as_str());
+    let run = app
+        .store
+        .get_run(&run_id)
+        .map_err(ApiErr::from)?
+        .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("run {id}")))?;
+    Ok(Json(run))
 }
 
 /// Fill `job.log_path` with the on-disk path the worker
