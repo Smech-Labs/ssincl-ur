@@ -1846,10 +1846,16 @@
           const recipeCell = t.has_recipe_path
             ? h("td", null, "yes")
             : h("td", { class: "empty", title: "no recipe_path -- auto-seeded stub" }, "stub");
+          // Surface name as name-version-release when the recipe
+          // is parseable, so the operator can tell which patch
+          // (e.g. patch-2.8-3) is in flight. Bare name otherwise.
+          const label = (t.version != null && t.release != null)
+            ? `${t.name}-${t.version}-${t.release}`
+            : t.name;
           return h(
             "tr",
             null,
-            h("td", null, t.name),
+            h("td", { title: t.name }, label),
             h("td", { class: stateClass(t.state) }, t.state),
             h("td", null, String(t.topo_rank)),
             recipeCell,
@@ -1981,27 +1987,41 @@
           null,
           h("th", null, "when"),
           h("th", null, "kind"),
-          h("th", null, "summary"),
           h("th", null, "target"),
+          h("th", null, "summary"),
         ),
       ),
       h(
         "tbody",
         null,
-        blocks.map((b) =>
-          h(
+        blocks.map((b) => {
+          // Prefer target_name (joined from targets.name) over the
+          // opaque target_id ULID. When the join finds a recipe
+          // too, append -version-release so a block surfaces as
+          // "patch-2.8-3" rather than "01KS10..." or bare "patch".
+          let label;
+          if (b.target_name) {
+            label = (b.target_version != null && b.target_release != null)
+              ? `${b.target_name}-${b.target_version}-${b.target_release}`
+              : b.target_name;
+          } else {
+            label = b.target_id
+              ? `${b.target_id.slice(0, 10)}...`
+              : "--";
+          }
+          const targetTitle = [
+            b.target_name || null,
+            b.target_id ? `id=${b.target_id}` : null,
+          ].filter(Boolean).join(" ");
+          return h(
             "tr",
             null,
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
+            h("td", { title: targetTitle }, label),
             h("td", { class: "summary", title: b.summary || "" }, b.summary),
-            h(
-              "td",
-              { class: "sha", title: b.target_id || "" },
-              b.target_id ? b.target_id.slice(0, 10) + "..." : "--",
-            ),
-          ),
-        ),
+          );
+        }),
       ),
     );
   }

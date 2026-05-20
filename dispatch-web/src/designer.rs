@@ -104,6 +104,12 @@ pub struct TargetView {
     pub attempts_used: i64,
     pub blocked_on: Option<String>,
     pub updated_at: String,
+    /// Version + release lifted from `<recipe_path>/recipe.toml`
+    /// when `recipe_path` is set and the file is parseable.
+    /// `None` for auto-seeded rows that haven't received a recipe
+    /// yet, or when the recipe doesn't parse.
+    pub version: Option<String>,
+    pub release: Option<u32>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -162,6 +168,14 @@ pub struct BlockView {
     pub summary: String,
     pub state: String,
     pub created_at: String,
+    /// Target name + NVR resolved from the targets table for the
+    /// block's `target_id`. `target_name` is `None` only when the
+    /// block has no `target_id` or the join misses (orphan row).
+    /// `target_version` / `target_release` are populated when the
+    /// target's `recipe_path` is set and the recipe parses.
+    pub target_name: Option<String>,
+    pub target_version: Option<String>,
+    pub target_release: Option<u32>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -177,6 +191,30 @@ pub struct AttemptView {
 }
 
 const RECENT_LIMIT: usize = 50;
+
+/// Read `<recipe_path>/recipe.toml` and pluck `[recipe] version`
+/// and `release`. Returns `None` when the file is absent or
+/// unparseable -- the caller surfaces v/r as optional, and a
+/// missing recipe just collapses the name-v-r label back to a
+/// bare name. We use a private `toml`-shaped shell rather than
+/// pulling in pkg-build's types; the recipe schema for these
+/// three fields is stable enough that the read endpoint can
+/// chase it directly.
+fn read_recipe_nvr(recipe_path: &str) -> Option<(String, u32)> {
+    #[derive(serde::Deserialize)]
+    struct RecipeShell {
+        recipe: RecipeFields,
+    }
+    #[derive(serde::Deserialize)]
+    struct RecipeFields {
+        version: String,
+        release: u32,
+    }
+    let p = std::path::PathBuf::from(recipe_path).join("recipe.toml");
+    let bytes = std::fs::read_to_string(&p).ok()?;
+    let parsed: RecipeShell = toml::from_str(&bytes).ok()?;
+    Some((parsed.recipe.version, parsed.recipe.release))
+}
 
 pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
     if !journal_path.is_file() {
@@ -289,7 +327,7 @@ fn load_targets_grouped(
 ) -> rusqlite::Result<std::collections::HashMap<String, Vec<TargetView>>> {
     let mut stmt = conn.prepare(
         "SELECT closure_id, id, name, state, topo_rank,
-                recipe_path IS NOT NULL,
+                recipe_path,
                 attempts_used, blocked_on, updated_at
          FROM targets
          ORDER BY closure_id ASC,
@@ -306,15 +344,23 @@ fn load_targets_grouped(
     )?;
     let rows = stmt.query_map([], |row| {
         let closure_id: String = row.get(0)?;
+        let recipe_path: Option<String> = row.get(5)?;
+        let (version, release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
         let target = TargetView {
             id: row.get(1)?,
             name: row.get(2)?,
             state: row.get(3)?,
             topo_rank: row.get(4)?,
-            has_recipe_path: row.get(5)?,
+            has_recipe_path: recipe_path.is_some(),
             attempts_used: row.get(6)?,
             blocked_on: row.get(7)?,
             updated_at: row.get(8)?,
+            version,
+            release,
         };
         Ok((closure_id, target))
     })?;
@@ -456,12 +502,22 @@ fn load_curated_rules(conn: &Connection) -> rusqlite::Result<Vec<RuleView>> {
 
 fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
     let mut stmt = conn.prepare(
-        "SELECT id, target_id, closure_id, kind, summary, state, created_at
-         FROM blocks
-         WHERE state = 'open'
-         ORDER BY kind ASC, created_at DESC",
+        "SELECT b.id, b.target_id, b.closure_id, b.kind, b.summary,
+                b.state, b.created_at,
+                t.name, t.recipe_path
+         FROM blocks b
+         LEFT JOIN targets t ON t.id = b.target_id
+         WHERE b.state = 'open'
+         ORDER BY b.kind ASC, b.created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
+        let target_name: Option<String> = row.get(7)?;
+        let recipe_path: Option<String> = row.get(8)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
         Ok(BlockView {
             id: row.get(0)?,
             target_id: row.get(1)?,
@@ -470,6 +526,9 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
             summary: row.get(4)?,
             state: row.get(5)?,
             created_at: row.get(6)?,
+            target_name,
+            target_version,
+            target_release,
         })
     })?;
     rows.collect()
@@ -762,5 +821,172 @@ mod tests {
         // Pending row leaves decision fields None even when surfaced.
         assert!(v.pending_suggestions[0].decided_at.is_none());
         assert!(v.pending_suggestions[0].decided_by.is_none());
+    }
+
+    /// When a target has a `recipe_path` pointing at a parseable
+    /// recipe.toml on disk, the target row carries the version
+    /// and release. SPA renders the row as `name-version-release`
+    /// instead of bare `name` so the operator can tell which
+    /// version of e.g. "patch" is currently in flight.
+    #[test]
+    fn target_view_carries_nvr_from_recipe_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe_dir = tmp.path().join("patch-recipe");
+        std::fs::create_dir(&recipe_dir).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name    = "patch"
+version = "2.8"
+release = 3
+"#,
+        )
+        .unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (9, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path)
+                     VALUES ('patch', 'c1', 'patch', 'proposed', '{}');
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('tar',   'c1', 'tar',   'pending');",
+                recipe_dir.display(),
+            ))
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let c = &v.closures[0];
+        let by_name: std::collections::HashMap<&str, &TargetView> =
+            c.targets.iter().map(|t| (t.name.as_str(), t)).collect();
+        assert_eq!(by_name["patch"].version.as_deref(), Some("2.8"));
+        assert_eq!(by_name["patch"].release, Some(3));
+        assert!(by_name["patch"].has_recipe_path);
+        // Auto-seeded row without recipe_path leaves NVR None.
+        assert_eq!(by_name["tar"].version, None);
+        assert_eq!(by_name["tar"].release, None);
+        assert!(!by_name["tar"].has_recipe_path);
+    }
+
+    /// When the recipe.toml is missing or unparseable, the v/r
+    /// fields fall back to None rather than failing the whole
+    /// view. has_recipe_path stays true (the path is set, just
+    /// unreadable) so the SPA can still tell stub from real.
+    #[test]
+    fn target_view_nvr_is_none_when_recipe_toml_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing_dir = tmp.path().join("no-such-dir");
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (9, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path)
+                     VALUES ('x', 'c1', 'x', 'pending', '{}');",
+                missing_dir.display(),
+            ))
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let t = &v.closures[0].targets[0];
+        assert!(t.has_recipe_path);
+        assert_eq!(t.version, None);
+        assert_eq!(t.release, None);
+    }
+
+    /// Blocks join with the targets table so the SPA can render
+    /// the human-readable target name (and NVR when available)
+    /// next to "novel_failure" instead of a truncated ULID. A
+    /// block whose target has no recipe_path still gets the
+    /// name; only v/r fall back to None.
+    #[test]
+    fn block_view_carries_target_name_and_nvr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe_dir = tmp.path().join("patch-recipe");
+        std::fs::create_dir(&recipe_dir).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name    = "patch"
+version = "2.8"
+release = 1
+"#,
+        )
+        .unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (9, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path)
+                     VALUES ('patch', 'c1', 'patch', 'building', '{}');
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('libfoo', 'c1', 'libfoo', 'pending');
+                 INSERT INTO blocks VALUES ('b1', 'patch',  'c1', 'novel_failure', 'configure crash', 'open', '2026-05-19T10:00:00Z');
+                 INSERT INTO blocks VALUES ('b2', 'libfoo', 'c1', 'novel_failure', 'no recipe yet',   'open', '2026-05-19T11:00:00Z');
+                 INSERT INTO blocks VALUES ('b3', NULL,     'c1', 'closure_stuck', 'orphan',          'open', '2026-05-19T12:00:00Z');",
+                recipe_dir.display(),
+            ))
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let by_id: std::collections::HashMap<&str, &BlockView> =
+            v.open_blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+
+        // b1: target with recipe -> name + NVR populated.
+        assert_eq!(by_id["b1"].target_name.as_deref(), Some("patch"));
+        assert_eq!(by_id["b1"].target_version.as_deref(), Some("2.8"));
+        assert_eq!(by_id["b1"].target_release, Some(1));
+
+        // b2: target without recipe_path -> name yes, NVR no.
+        assert_eq!(by_id["b2"].target_name.as_deref(), Some("libfoo"));
+        assert_eq!(by_id["b2"].target_version, None);
+        assert_eq!(by_id["b2"].target_release, None);
+
+        // b3: no target_id at all -> name itself is None.
+        assert_eq!(by_id["b3"].target_name, None);
+        assert_eq!(by_id["b3"].target_version, None);
     }
 }
