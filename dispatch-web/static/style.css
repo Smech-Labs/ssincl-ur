@@ -82,6 +82,28 @@ table.meta td { white-space: normal; overflow: visible; text-overflow: clip; }
 th { background: #f1f1f1; font-weight: 600; }
 tr:hover td { background: #f8f8f8; }
 
+/* Data tables with widely varying column widths (short
+   counters / IDs / numbers next to long paths / descriptions /
+   free-text) all opt out of the universal fixed-layout rule.
+   Fixed layout was giving every column the same horizontal
+   share; the useful columns truncated to a few characters while
+   the narrow ones bathed in whitespace. The nowrap + ellipsis
+   rules still kick in per cell, so overflowing content still
+   truncates -- it just truncates from the long column, not the
+   short one. Builds/designer have their own opt-out blocks
+   further down for the same reason. */
+table.registries,
+table.recipes,
+table.audit,
+table.packages,
+table.scratch,
+table.trust-roles,
+table.catalog-list,
+table.build-failures-table,
+table.layer-jobs {
+  table-layout: auto;
+}
+
 /* Builds list: opt out of the universal fixed-width layout.
    Most columns here are very short ("duration", "jobs", a status
    strip) and a single wide column (packages hint) should take the
@@ -130,7 +152,6 @@ table.meta td { border-bottom: none; }
   margin-bottom: 0.8em;
 }
 .build-failures h2 { margin-top: 0; color: var(--fail); }
-table.build-failures-table { table-layout: auto; }
 table.build-failures-table td.log-path {
   font-family: var(--mono);
   color: var(--fg-mute);
@@ -155,7 +176,6 @@ table.build-failures-table td.log-path {
   padding: 0.6em 0.8em;
 }
 .layer h2 { margin-top: 0; }
-table.layer-jobs { table-layout: auto; }
 table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
 
 /* State colouring */
@@ -222,12 +242,13 @@ pre.log {
   font-weight: 600;
 }
 table.audit td.action { font-weight: 600; }
-table.audit td.target { color: var(--fg-mute); }
+table.audit td.target { color: var(--fg-mute); width: 100%; }
 
 /* Recipes view */
 table.recipes td.desc {
   color: var(--fg-mute);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  width: 100%;
 }
 .recipe-detail pre.toml {
   background: #fcfcfc;
@@ -245,7 +266,7 @@ table.recipes td.desc {
 
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
-.catalog-detail td.url { color: var(--fg-mute); }
+.catalog-detail td.url { color: var(--fg-mute); width: 100%; }
 
 /* Activity feed */
 .activity-status {
