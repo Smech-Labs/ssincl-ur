@@ -313,6 +313,82 @@ fn serve_data_dir_local_trust_404_when_absent() {
 }
 
 #[test]
+fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
+    // Spin up dispatch-web with a data-dir, drop a recipe.toml
+    // into a sibling temp dir, and hit /local/recipe-nvr with
+    // its absolute path. The handler doesn't care about the
+    // data-dir; the path comes from the query string.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let recipe_dir = tmp.path().join("scratch-recipe");
+    std::fs::create_dir_all(&recipe_dir).unwrap();
+    std::fs::write(
+        recipe_dir.join("recipe.toml"),
+        "[recipe]\nname    = \"tar\"\nversion = \"1.35\"\nrelease = 2\n",
+    )
+    .unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let q = format!(
+        "/local/recipe-nvr?path={}",
+        urlencode(recipe_dir.to_str().unwrap()),
+    );
+
+    // First wait for the server to come up via a path it always
+    // serves (the static index), then issue the real request --
+    // wait_for_status can't carry the query string we need below.
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+
+    let result = (|| -> Result<String, String> {
+        let mut last_err = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match try_get(&listen, &q) {
+                Ok((200, body)) => return Ok(body),
+                Ok((s, b)) => last_err = format!("status {s}, body {b}"),
+                Err(e) => last_err = e,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(last_err)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let body = result.expect("/local/recipe-nvr");
+    assert!(body.contains("\"name\":\"tar\""), "body={body}");
+    assert!(body.contains("\"version\":\"1.35\""), "body={body}");
+    assert!(body.contains("\"release\":2"), "body={body}");
+}
+
+/// Minimal URL-encoder for the test's `path=` query value. Only
+/// percent-encodes the characters likely to appear in tempdir
+/// paths (`/` is allowed in the query string; the slashes here
+/// are intentional). Keeps the smoke tests free of pulling in a
+/// urlencoding crate.
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'
+            | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+#[test]
 fn serve_explicit_config_local_catalog_404() {
     // Explicit-config form has no data-dir -> /local/catalog 404.
     let port = ephemeral_port();

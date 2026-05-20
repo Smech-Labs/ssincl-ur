@@ -6,10 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
+use serde::Deserialize;
 
 use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
@@ -18,6 +19,7 @@ use crate::designer::{LocalDesigner, load_view as load_designer_view};
 use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
+use crate::recipe_nvr::load_nvr as load_recipe_nvr;
 use crate::scratch::{LocalScratch, load_view as load_scratch_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -190,6 +192,8 @@ fn router(
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
         .with_state(local_trust);
+    let local_rnvr = Router::new()
+        .route("/local/recipe-nvr", get(serve_local_recipe_nvr));
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -200,6 +204,7 @@ fn router(
         .merge(local_pkg)
         .merge(local_scr)
         .merge(local_tst)
+        .merge(local_rnvr)
         .fallback(get(not_found))
 }
 
@@ -256,6 +261,25 @@ async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
     match load_scratch_view(root) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RecipeNvrQuery {
+    path: String,
+}
+
+/// GET /local/recipe-nvr?path=<absolute dir> -- read recipe.toml
+/// under <path> and return its `[recipe] name / version / release`.
+/// Pairs with the dispatcher's `GET /api/v1/runs/{id}` -- the SPA
+/// passes the Run's `recipe_path` here so a scratch-dispatched
+/// recipe (which is by definition not in any registry) can still
+/// be rendered as `name-version-release` on the build-detail page.
+async fn serve_local_recipe_nvr(Query(q): Query<RecipeNvrQuery>) -> Response {
+    let p = Path::new(&q.path);
+    match load_recipe_nvr(p) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
     }
 }
 

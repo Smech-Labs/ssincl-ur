@@ -970,12 +970,24 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const [jobs, recipeMap] = await Promise.all([
+      const [jobs, recipeMap, run] = await Promise.all([
         api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
         fetchRecipeNvrMap(),
+        api(`/api/v1/runs/${encodeURIComponent(buildId)}`).catch(() => null),
       ]);
+      // Scratch-dispatch fallback: if any job didn't pick up
+      // n-v-r from artifacts or the registry recipeMap (typical
+      // for scratch builds where the recipe lives outside any
+      // registry), resolve recipe.toml under the Run's
+      // recipe_path via the dispatch-web /local/recipe-nvr
+      // helper. Mutates the recipeMap so the same fallback
+      // chain (jobNvrLabel) covers header, failures, and the
+      // layer grid uniformly.
+      if (run && run.recipe_path && jobs.some((j) => jobNvrParts(j, recipeMap) == null)) {
+        await augmentRecipeMapFromRecipePath(run.recipe_path, recipeMap);
+      }
       clear(slot);
-      slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap));
+      slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap, run));
       const failed = jobs.filter((j) => j.state === "failed" || j.state === "cancelled");
       if (failed.length > 0) {
         slot.appendChild(renderBuildFailures(failed, recipeMap));
@@ -988,14 +1000,38 @@
     return root;
   }
 
-  // Build-detail header. Mirrors what the operator already saw on
-  // the builds *list* row (status strip + started + packages
-  // count) so navigating into a build doesn't drop context. The
-  // per-job started_at/finished_at on the dispatcher is still
-  // not populated (FIXME upstream), so we anchor "started" on
-  // the run_id ULID and skip elapsed-duration entirely until
-  // those fields land.
-  function renderBuildHeader(buildId, jobs, recipeMap) {
+  // Resolve a scratch-recipe's NVR via dispatch-web's
+  // /local/recipe-nvr helper and graft it into the recipeMap so
+  // jobNvrLabel reports name-v-r for those jobs. Best-effort:
+  // every step degrades to a no-op on miss, because the worst
+  // outcome is just the existing "bare recipe name" rendering
+  // -- no information lost.
+  async function augmentRecipeMapFromRecipePath(recipePath, recipeMap) {
+    try {
+      const r = await fetch(
+        `/local/recipe-nvr?path=${encodeURIComponent(recipePath)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (!r.ok) return;
+      const nvr = await r.json();
+      if (nvr && nvr.name && nvr.version && nvr.release != null) {
+        recipeMap.set(nvr.name, { version: nvr.version, release: nvr.release });
+      }
+    } catch (_e) {
+      // ignore -- bare-name fallback still works.
+    }
+  }
+
+  // Build-detail header. Pulls together everything the operator
+  // needs to triage the build at a glance: status mix, real
+  // start/finish times (from the Run record when reachable;
+  // ULID-derived fallback otherwise), elapsed, registry +
+  // stage_repo + trigger, the scratch recipe_path when present,
+  // and the n-v-r list of attempted packages. Per-job
+  // started/finished are still not populated by the dispatcher
+  // (existing FIXME) -- when they land, the layer grid is the
+  // natural consumer.
+  function renderBuildHeader(buildId, jobs, recipeMap, run) {
     const states = {
       pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0,
     };
@@ -1009,22 +1045,61 @@
         recipes.push(label);
       }
     }
-    const startedIso = ulidTimestamp(buildId);
+    const startedIso = (run && run.started_at) || ulidTimestamp(buildId);
+    const finishedIso = run ? run.finished_at : null;
+    const elapsed = computeElapsedSeconds(startedIso, finishedIso);
+    const trigger = run && run.trigger
+      ? formatTrigger(run.trigger)
+      : null;
+    const rows = [
+      metaRow("status", renderBuildStatusStrip(states)),
+      metaRow("started", startedIso ? `${fmtAgo(startedIso)} (${startedIso})` : "--"),
+      finishedIso && metaRow("finished", `${fmtAgo(finishedIso)} (${finishedIso})`),
+      elapsed != null && metaRow("elapsed", fmtDuration(elapsed)),
+      metaRow("jobs", String(jobs.length)),
+      metaRow(
+        "packages",
+        recipes.length > 0
+          ? h("span", { title: recipes.join(", ") }, recipes.join(", "))
+          : "--",
+      ),
+      run && metaRow("registry", String(run.registry || "--")),
+      run && metaRow("stage", String(run.stage_repo || "--")),
+      run && metaRow("mode", String(run.mode || "--")),
+      trigger && metaRow("trigger", trigger),
+      run && run.recipe_path && metaRow(
+        "recipe path",
+        h("span", { class: "sha", title: run.recipe_path }, run.recipe_path),
+      ),
+    ].filter(Boolean);
     return h(
       "table",
       { class: "meta build-meta" },
-      h("tbody", null,
-        metaRow("status", renderBuildStatusStrip(states)),
-        metaRow("started", startedIso ? `${fmtAgo(startedIso)} (${startedIso})` : "--"),
-        metaRow("jobs", String(jobs.length)),
-        metaRow(
-          "packages",
-          recipes.length > 0
-            ? h("span", { title: recipes.join(", ") }, recipes.join(", "))
-            : "--",
-        ),
-      ),
+      h("tbody", null, rows),
     );
+  }
+
+  // Trigger shapes (per autobuilder-api types.rs):
+  //   { kind: "registry-push", git_sha: "..." }
+  //   { kind: "scheduled" }
+  //   { kind: "manual", operator: "..." }
+  function formatTrigger(t) {
+    if (!t || typeof t !== "object" || !t.kind) return null;
+    switch (t.kind) {
+      case "manual":     return `manual (${t.operator || "?"})`;
+      case "scheduled":  return "scheduled";
+      case "registry-push": return `registry-push (${(t.git_sha || "").slice(0, 10)})`;
+      default:           return t.kind;
+    }
+  }
+
+  function computeElapsedSeconds(startedIso, finishedIso) {
+    if (!startedIso) return null;
+    const start = Date.parse(startedIso);
+    if (isNaN(start)) return null;
+    const end = finishedIso ? Date.parse(finishedIso) : Date.now();
+    if (isNaN(end) || end < start) return null;
+    return Math.floor((end - start) / 1000);
   }
 
   // Failed-job call-out. The layer grid still shows every job

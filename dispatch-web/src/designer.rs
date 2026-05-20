@@ -192,29 +192,7 @@ pub struct AttemptView {
 
 const RECENT_LIMIT: usize = 50;
 
-/// Read `<recipe_path>/recipe.toml` and pluck `[recipe] version`
-/// and `release`. Returns `None` when the file is absent or
-/// unparseable -- the caller surfaces v/r as optional, and a
-/// missing recipe just collapses the name-v-r label back to a
-/// bare name. We use a private `toml`-shaped shell rather than
-/// pulling in pkg-build's types; the recipe schema for these
-/// three fields is stable enough that the read endpoint can
-/// chase it directly.
-fn read_recipe_nvr(recipe_path: &str) -> Option<(String, u32)> {
-    #[derive(serde::Deserialize)]
-    struct RecipeShell {
-        recipe: RecipeFields,
-    }
-    #[derive(serde::Deserialize)]
-    struct RecipeFields {
-        version: String,
-        release: u32,
-    }
-    let p = std::path::PathBuf::from(recipe_path).join("recipe.toml");
-    let bytes = std::fs::read_to_string(&p).ok()?;
-    let parsed: RecipeShell = toml::from_str(&bytes).ok()?;
-    Some((parsed.recipe.version, parsed.recipe.release))
-}
+use crate::recipe_nvr::read_recipe_vr as read_recipe_nvr;
 
 pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
     if !journal_path.is_file() {
