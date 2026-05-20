@@ -1,6 +1,7 @@
 mod common;
 
-use common::write_proc_pid;
+use common::{write_proc_pid, write_proc_pid_deleted};
+use std::path::PathBuf;
 use tempfile::tempdir;
 
 #[test]
@@ -77,4 +78,43 @@ fn pid_dir_without_maps_is_skipped() {
     // simulates a pid that exited between read_dir and read_to_string
     let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
     assert!(entries.is_empty());
+}
+
+#[test]
+fn deleted_suffix_is_stripped_from_mapped_paths() {
+    // Regression: the Linux kernel marks a mapping whose backing file
+    // has been unlinked or replaced with a " (deleted)" suffix on the
+    // /proc/<pid>/maps line. Pre-fix, parse_line kept the suffix in the
+    // PathBuf -- every downstream consumer (check_removable's
+    // process_blocker, needs_restart) compared mapped_paths to clean
+    // manifest paths and got no match for the exact upgrade-pinned-
+    // process case the scanners are built to surface. The fix strips
+    // the suffix so set membership against manifest paths works.
+    let dir = tempdir().unwrap();
+    let proc_dir = dir.path().join("proc");
+    write_proc_pid_deleted(
+        &proc_dir,
+        4321,
+        "stale-app",
+        &["/usr/lib64/libfoo.so.1", "/usr/bin/stale-app"],
+    );
+
+    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
+    assert_eq!(entries.len(), 1);
+    let paths = &entries[0].mapped_paths;
+    assert!(
+        paths.contains(&PathBuf::from("/usr/lib64/libfoo.so.1")),
+        "expected clean path, got {paths:?}"
+    );
+    assert!(
+        paths.contains(&PathBuf::from("/usr/bin/stale-app")),
+        "expected clean path, got {paths:?}"
+    );
+    // Belt-and-suspenders: ensure no path retained the suffix.
+    for p in paths {
+        assert!(
+            !p.to_string_lossy().contains("(deleted)"),
+            "suffix leaked through into PathBuf: {p:?}"
+        );
+    }
 }

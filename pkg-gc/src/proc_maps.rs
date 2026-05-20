@@ -87,5 +87,13 @@ fn parse_line(line: &str) -> Option<PathBuf> {
     if rest.starts_with("anon_inode:") {
         return None;
     }
-    Some(PathBuf::from(rest))
+    // The Linux kernel appends " (deleted)" to a mapping whose backing
+    // file has been unlinked or replaced -- precisely the case
+    // check_removable's process_blocker and needs_restart exist to
+    // surface (an upgrade replaces a library while a process still
+    // has the old inode mapped). Strip the suffix here so that
+    // downstream set-membership checks against clean manifest paths
+    // still match.
+    let path = rest.strip_suffix(" (deleted)").unwrap_or(&rest);
+    Some(PathBuf::from(path))
 }

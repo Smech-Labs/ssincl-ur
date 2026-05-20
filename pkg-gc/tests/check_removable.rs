@@ -2,6 +2,7 @@ mod common;
 
 use common::{
     build_elf_with_needed, manifest, place_file, regular, write_proc_modules, write_proc_pid,
+    write_proc_pid_deleted,
 };
 use std::collections::BTreeSet;
 
@@ -105,6 +106,52 @@ fn refuses_when_running_process_maps_a_file() {
             assert_eq!(mapped_path.to_str().unwrap(), "/usr/lib64/libfoo.so.1");
         }
         other => panic!("expected RunningProcessHolds, got {other:?}"),
+    }
+}
+
+#[test]
+fn refuses_when_running_process_holds_a_deleted_inode() {
+    // Regression: the upgrade case. When a package upgrade replaces a
+    // library file, processes that still have the old inode mapped
+    // show the path with a " (deleted)" suffix in /proc/<pid>/maps.
+    // Pre-fix, proc_maps kept the suffix in the PathBuf, so set
+    // membership against the clean manifest path silently missed --
+    // and check_removable returned Ok despite a process holding the
+    // file. That left the upgrade-pinned-process case (the canonical
+    // thing the scanner is built to surface) entirely invisible.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib64/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+    );
+    write_proc_pid_deleted(
+        proc_dir.path(),
+        7777,
+        "stale-app",
+        &["/usr/lib64/libfoo.so.1"],
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .unwrap_err();
+    match err {
+        RemoveBlocker::RunningProcessHolds { pid, mapped_path } => {
+            assert_eq!(pid, 7777);
+            // The clean path: the deleted suffix must NOT survive
+            // into the blocker payload either.
+            assert_eq!(mapped_path.to_str().unwrap(), "/usr/lib64/libfoo.so.1");
+        }
+        other => panic!("expected RunningProcessHolds for deleted mapping, got {other:?}"),
     }
 }
 

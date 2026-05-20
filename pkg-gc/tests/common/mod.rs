@@ -107,6 +107,26 @@ pub fn write_proc_pid(proc_dir: &Path, pid: i32, command: &str, mapped: &[&str])
     fs::write(dir.join("maps"), maps).unwrap();
 }
 
+/// Like `write_proc_pid` but appends " (deleted)" to each mapped
+/// path -- the form Linux uses for mappings whose backing file has
+/// been unlinked or replaced (the upgrade-pinned-process case).
+pub fn write_proc_pid_deleted(proc_dir: &Path, pid: i32, command: &str, mapped: &[&str]) {
+    let dir = proc_dir.join(pid.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("comm"), format!("{}\n", command)).unwrap();
+    let mut maps = String::new();
+    for (i, path) in mapped.iter().enumerate() {
+        maps.push_str(&format!(
+            "7f0c{:08x}-7f0c{:08x} r-xp 00000000 fd:00 {}     {} (deleted)\n",
+            i * 0x1000,
+            i * 0x1000 + 0x1000,
+            1000 + i,
+            path
+        ));
+    }
+    fs::write(dir.join("maps"), maps).unwrap();
+}
+
 /// Minimal ELF64 little-endian shared-object with the requested DT_SONAME and
 /// DT_NEEDED entries. Suitable input for the dynamic-section parser; not
 /// runnable.

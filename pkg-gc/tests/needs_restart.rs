@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use common::{manifest, regular, write_proc_pid};
+use common::{manifest, regular, write_proc_pid, write_proc_pid_deleted};
 use pkg_gc::Scanner;
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
@@ -47,6 +47,37 @@ fn empty_updated_set_yields_empty_result() {
     let scanner = Scanner::new("/", proc_dir.path());
     let updated: BTreeSet<PathBuf> = BTreeSet::new();
     assert!(scanner.needs_restart_for_paths(&updated).is_empty());
+}
+
+#[test]
+fn flags_pid_holding_deleted_inode_of_updated_path() {
+    // Regression: the upgrade-in-progress shape. After an upgrade
+    // promotes a new library onto rootfs, processes that started
+    // against the old version show the old library path with a
+    // " (deleted)" suffix in /proc/<pid>/maps. needs_restart must
+    // still match the suffixed mapping against the (clean) updated
+    // path so the operator gets told which processes to restart;
+    // pre-fix the set-membership lookup never matched and the
+    // restart list came back empty for this canonical case.
+    let proc_dir = tempdir().unwrap();
+    write_proc_pid_deleted(
+        proc_dir.path(),
+        222,
+        "sshd",
+        &["/usr/lib64/libcrypto.so.3"],
+    );
+
+    let scanner = Scanner::new("/", proc_dir.path());
+    let updated: BTreeSet<PathBuf> =
+        [PathBuf::from("/usr/lib64/libcrypto.so.3")].into_iter().collect();
+    let restart = scanner.needs_restart_for_paths(&updated);
+    assert_eq!(restart.len(), 1, "expected one needs-restart entry, got {restart:?}");
+    assert_eq!(restart[0].pid, 222);
+    assert_eq!(
+        restart[0].stale_mappings,
+        vec![PathBuf::from("/usr/lib64/libcrypto.so.3")],
+        "the deleted suffix must not survive into the report payload"
+    );
 }
 
 #[test]

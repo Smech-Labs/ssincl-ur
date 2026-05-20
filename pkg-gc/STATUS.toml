@@ -2,9 +2,39 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-05-10"
+last_updated = "2026-05-20"
 notes = """
-2026-05-10 (latest): four pending items closed; coverage past MVP gate.
+2026-05-20 (latest): strip " (deleted)" from /proc/<pid>/maps paths.
+
+The Linux kernel appends " (deleted)" to a mapping whose backing
+file has been unlinked or replaced -- exactly the upgrade case
+both check_removable and needs_restart exist to detect. Pre-fix,
+parse_line kept the suffix in the PathBuf, so the set-membership
+lookup against clean manifest paths silently missed. The two
+safety scanners were blind to their canonical case (running
+process pinned to a library that's about to be replaced) and
+returned "all clear" when they shouldn't have.
+
+Fix: one-line strip_suffix in parse_line. process_blocker and
+needs_restart_for_paths now match suffixed mappings against the
+clean manifest path. The optional "track deleted as a separate
+field on ProcEntry" refinement is deferred -- no in-tree consumer
+needs to distinguish live-vs-deleted for blocker classification.
+
+Three regression tests added:
+  proc_maps::deleted_suffix_is_stripped_from_mapped_paths
+    Asserts the parse strips the suffix on the way out.
+  check_removable::refuses_when_running_process_holds_a_deleted_inode
+    Full end-to-end: install a library, write a /proc/<pid>/maps
+    line with the deleted suffix referencing that library, expect
+    RemoveBlocker::RunningProcessHolds.
+  needs_restart::flags_pid_holding_deleted_inode_of_updated_path
+    Same shape for needs_restart_for_paths.
+
+tests/common gained a write_proc_pid_deleted helper that mirrors
+write_proc_pid but appends " (deleted)" to each path.
+
+2026-05-10 (previous): four pending items closed; coverage past MVP gate.
 
   * sanitize_modname rewrite: previous chained strip_suffix unwrap_or
     cascade was broken for compressed kernel modules (foo.ko.zst would

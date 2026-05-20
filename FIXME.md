@@ -54,9 +54,14 @@ the full entry below.
 7. **pkg-install: upgrade-old side gets no GC checks.** Every upgrade
    silently strands running processes that have the old library mapped.
    The `--force` mechanism is unreachable for this case.
-8. **pkg-gc: /proc/<pid>/maps "(deleted)" suffix invisible.** Both
-   `check_removable` and `needs_restart` blind to the upgrade-pinned-process
-   case -- the canonical thing the scanners exist to surface.
+8. ~~**pkg-gc: /proc/<pid>/maps "(deleted)" suffix invisible.**~~ Fixed:
+   `parse_line` now strips a trailing `" (deleted)"` from each
+   mapped-path before returning it, so both `process_blocker` and
+   `needs_restart_for_paths` match the canonical upgrade-pinned-
+   process case against clean manifest paths. Regression tests:
+   `pkg-gc/tests/proc_maps.rs::deleted_suffix_is_stripped_from_mapped_paths`,
+   `pkg-gc/tests/check_removable.rs::refuses_when_running_process_holds_a_deleted_inode`,
+   `pkg-gc/tests/needs_restart.rs::flags_pid_holding_deleted_inode_of_updated_path`.
 9. **compose-fhs: GC pre-flight bypassed for online installs.** The
    FhsComposer system-install path silently skips the entire pkg-gc safety
    net; `--force`/`overridden_blockers` machinery becomes unreachable.
@@ -449,29 +454,20 @@ covers the new accessor.
 - **Severity:** bug -- security/safety regression vs the direct
   pkg-install path that the system-install constructor claims to equal.
 
-### pkg-gc: /proc/<pid>/maps "(deleted)" suffix breaks the exact case GC exists to catch
+### ~~pkg-gc: /proc/<pid>/maps "(deleted)" suffix breaks the exact case GC exists to catch~~ (FIXED)
 
-- **Files:** `pkg-gc/src/proc_maps.rs` (parse_line),
-  `pkg-gc/src/check.rs` (process_blocker),
-  `pkg-gc/src/restart.rs` (needs_restart_for_paths).
-- **Issue:** When a process has a file mapped that has subsequently been
-  unlinked or replaced (the upgrade case), the Linux kernel appends
-  " (deleted)" to the path in `/proc/<pid>/maps`. `parse_line` keeps the
-  whole post-column-5 string as the path, so `mapped_paths` ends up
-  containing `/usr/lib/libfoo.so.1 (deleted)` as a PathBuf. Both
-  consumers (`check_removable`'s process_blocker and `needs_restart_for_paths`)
-  test set-membership against manifest paths, which lack the suffix.
-  Result: the canonical "you replaced a library that a running process
-  still has mapped" scenario is invisible to both GC and needs-restart.
-  pkg-install's `--force` machinery is built to surface these; here they
-  never even appear.
-- **Fix:** in `parse_line`, strip a trailing " (deleted)" suffix from the
-  path before returning the PathBuf. Optional refinement: track the
-  "deleted" status as a separate field on `ProcEntry` so consumers can
-  treat it as more urgent (the file is gone, the process is the only
-  thing keeping the inode alive).
-- **Severity:** bug -- both safety scanners are blind to the most
-  important case they were built for.
+Resolved by stripping a trailing `" (deleted)"` from each mapped
+path inside `parse_line` before constructing the PathBuf. Both
+`check_removable`'s `process_blocker` and
+`needs_restart_for_paths` now match the upgrade-pinned-process
+case against clean manifest paths and surface the right blocker.
+The fix is a single suffix strip; the optional "track deleted as
+a separate field on ProcEntry" refinement is deferred -- no
+in-tree consumer cares about deleted-vs-live for blocker
+classification today. Regression tests:
+`pkg-gc/tests/proc_maps.rs::deleted_suffix_is_stripped_from_mapped_paths`,
+`pkg-gc/tests/check_removable.rs::refuses_when_running_process_holds_a_deleted_inode`,
+`pkg-gc/tests/needs_restart.rs::flags_pid_holding_deleted_inode_of_updated_path`.
 
 ### pkg-build: plan.sysroot is silently dropped on the floor
 
