@@ -4,7 +4,51 @@ spec = "docs/components/pkg-tar.md"
 progress_pct = 80
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): write_bundle now rejects uppercase hex in
+2026-05-20 (latest): extract_to_repo atomicity contract made
+honest.
+
+The previous extract_to_repo doc claimed "on I/O failure
+mid-extract every staged tmp is unlinked and dest retains only
+files that were already there before the call." Reality matched
+that only for failures BEFORE commit_all started renaming.
+Once rename(2) calls began, the first N-1 finals are already in
+dest -- rename(2) is one-way, we don't snapshot pre-existing
+files, and CleanupGuard's Drop only unlinks the remaining tmps.
+
+The fix is contract-honest, not contract-stricter: solving the
+multi-rename torn window across files would need overlayfs /
+btrfs subvolume swap, which doesn't belong in a bundle
+extractor. pkg-state's commit and pkg-install's promote step
+carry the same fundamental limitation.
+
+Changes:
+  - Doc on BundleReader::extract_to_repo rewritten to describe
+    the two regimes (pre-commit -> rolled back via Drop;
+    mid-commit -> best-effort, surfaces typed error).
+  - New Error::ExtractCommitFailed { target, committed_count,
+    source } variant. commit_all now returns it on rename
+    failure with the path that failed and the count of files
+    that already landed; operators can list dest to see exactly
+    what's there.
+  - CleanupGuard's commit_all reverses then pops so the
+    unstarted entries remain in self.staged for Drop to unlink
+    on the error path. Pre-fix `for s in self.staged.drain(..)`
+    would have left the guard with an empty Vec on early return,
+    losing the cleanup for the unstarted entries; the new shape
+    preserves them.
+
+Regression test (src/read.rs::cleanup_guard_tests, unit-level
+because the guard type is pub(crate)):
+  commit_all_mid_failure_surfaces_extract_commit_failed_with_count
+    Stages three renames where the second targets a path under
+    a non-existent parent (rename(2) returns ENOENT mid-loop),
+    asserts committed_count == 1, target is the failing entry,
+    the first final is still in dest (no rollback), and the
+    unstarted third tmp got cleaned by the guard.
+
+Test totals: 56 (was 55, one new unit test).
+
+2026-05-20: write_bundle now rejects uppercase hex in
 manifest payload.sha256.
 
 Pre-fix, decode_payload_sha256 used is_ascii_hexdigit() which

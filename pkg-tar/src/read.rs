@@ -398,11 +398,37 @@ impl<R: Read> BundleReader<R> {
     ///
     /// All bytes are already verified by [`read_bundle`], so this
     /// method is pure I/O. Each file is staged through a sibling
-    /// `<name>.pkgtar-tmp.<n>` and atomically renamed onto its final
-    /// path only after every staged write has succeeded; on I/O
-    /// failure mid-extract every staged tmp is unlinked and `dest`
-    /// retains only files that were already there before the call. No
-    /// partial-extract is ever visible.
+    /// `<name>.pkgtar-tmp.<n>` and renamed onto its final path only
+    /// after every staged write has succeeded.
+    ///
+    /// # Atomicity
+    ///
+    /// The atomicity story has two regimes:
+    ///
+    /// - **Pre-commit failure** (write to tmp, write to next tmp, ...,
+    ///   one of those write_all calls fails): no `rename(2)` has been
+    ///   issued yet. The `CleanupGuard`'s `Drop` impl unlinks every
+    ///   staged tmp and `dest` retains only files that were already
+    ///   there before the call.
+    /// - **Mid-commit failure** (every tmp wrote cleanly, but rename N
+    ///   of M failed): renames 0..N-1 are already in `dest` and
+    ///   cannot be rolled back -- `rename(2)` is a one-way operation
+    ///   without a recorded backup, and we deliberately don't keep
+    ///   pre-existing files around for that purpose. The remaining
+    ///   tmps are unlinked by the guard, but the files that already
+    ///   committed remain visible. This is the same multi-rename
+    ///   torn-window pkg-state's commit and pkg-install's promote
+    ///   step carry; resolving it in full requires OS-specific
+    ///   mechanisms (overlayfs / btrfs subvolume swap) that don't
+    ///   belong in a bundle extractor.
+    ///
+    /// The mid-commit case surfaces as [`Error::ExtractCommitFailed`]
+    /// which names the path whose rename failed and reports how many
+    /// committed before it; the operator can list `dest` to see
+    /// exactly what landed. The pre-commit case surfaces as a generic
+    /// [`Error::Io`] from the staged-write phase. Callers that need
+    /// stronger guarantees should extract into a fresh subdirectory
+    /// they own.
     pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error> {
         std::fs::create_dir_all(dest)?;
         let mut guard = CleanupGuard::arm();
@@ -502,8 +528,31 @@ impl CleanupGuard {
         self.staged.push(StagedRename { tmp, final_path });
     }
     fn commit_all(mut self) -> Result<(), Error> {
-        for s in self.staged.drain(..) {
-            std::fs::rename(&s.tmp, &s.final_path)?;
+        let mut committed_count: usize = 0;
+        // Pop from the back so the entries we haven't tried yet
+        // remain in self.staged in the order they were queued.
+        // On a mid-commit failure we surface a typed error AND
+        // leave the unstarted tmps in self.staged so Drop's
+        // cleanup phase (guard stays armed) can unlink them.
+        // Reverse the queue so we can pop from the back and
+        // commit in the original order.
+        self.staged.reverse();
+        while let Some(s) = self.staged.pop() {
+            if let Err(source) = std::fs::rename(&s.tmp, &s.final_path) {
+                // The failing entry is consumed (its tmp may or may
+                // not still exist on disk depending on what kind of
+                // failure rename(2) is reporting); the entries
+                // remaining in self.staged are the unstarted ones.
+                // Un-reverse so Drop unlinks them in queue order
+                // (cosmetic, but easier to read in a strace).
+                self.staged.reverse();
+                return Err(Error::ExtractCommitFailed {
+                    target: s.final_path,
+                    committed_count,
+                    source,
+                });
+            }
+            committed_count += 1;
         }
         self.armed = false;
         Ok(())
@@ -556,5 +605,64 @@ mod cleanup_guard_tests {
 
         assert!(final_a.exists());
         assert!(std::fs::read(&final_a).unwrap() == b"a");
+    }
+
+    #[test]
+    fn commit_all_mid_failure_surfaces_extract_commit_failed_with_count() {
+        // Regression: pre-fix, commit_all returned a generic
+        // Error::Io and the caller had no way to know how far through
+        // the rename loop the failure occurred -- which matters
+        // because the already-renamed files are still in dest with
+        // no rollback. Doc-claim was "all-or-nothing"; reality was
+        // "some-renamed, some-tmp, surprise."
+        //
+        // Now the typed Error::ExtractCommitFailed names the failing
+        // target and reports committed_count. Drive a mid-loop
+        // failure by staging three renames where the SECOND one has
+        // a non-existent parent so rename(2) fails with ENOENT,
+        // then assert: committed_count == 1, target points to the
+        // failing entry, the remaining staged tmps get unlinked by
+        // the guard's drop, and the first file is committed (and
+        // stays in dest -- mid-commit failures don't roll back).
+        let tmp_dir = TempDir::new().unwrap();
+
+        let tmp_a = tmp_dir.path().join("a.pkgtar-tmp.0");
+        let final_a = tmp_dir.path().join("a");
+        std::fs::write(&tmp_a, b"a").unwrap();
+
+        let tmp_b = tmp_dir.path().join("b.pkgtar-tmp.1");
+        // Target a path whose parent does not exist; rename(2)
+        // returns ENOENT mid-loop. The tmp itself exists.
+        let final_b = tmp_dir.path().join("nonexistent-parent/b");
+        std::fs::write(&tmp_b, b"b").unwrap();
+
+        let tmp_c = tmp_dir.path().join("c.pkgtar-tmp.2");
+        let final_c = tmp_dir.path().join("c");
+        std::fs::write(&tmp_c, b"c").unwrap();
+
+        let mut guard = CleanupGuard::arm();
+        guard.stage(tmp_a.clone(), final_a.clone());
+        guard.stage(tmp_b.clone(), final_b.clone());
+        guard.stage(tmp_c.clone(), final_c.clone());
+
+        let err = guard.commit_all().unwrap_err();
+        match err {
+            Error::ExtractCommitFailed { target, committed_count, .. } => {
+                assert_eq!(target, final_b, "must name the failing target");
+                assert_eq!(
+                    committed_count, 1,
+                    "must report exactly one rename succeeded before the failure"
+                );
+            }
+            other => panic!("expected ExtractCommitFailed, got {other:?}"),
+        }
+
+        // First entry stays committed -- can't roll back rename(2).
+        assert!(final_a.exists(), "the pre-failure commit must remain");
+        // The unstarted third entry's tmp is unlinked by guard Drop.
+        assert!(!tmp_c.exists(), "remaining tmps must be cleaned");
+        // The failed entry's tmp may or may not be present depending
+        // on rename(2) semantics; we don't assert either way.
+        let _ = tmp_b;
     }
 }

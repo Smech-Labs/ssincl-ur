@@ -142,9 +142,18 @@ the full entry below.
     `blob_path` and verbatim manifest hex) now agree byte-for-byte.
     Regression test:
     `pkg-tar/tests/write.rs::uppercase_hex_payload_sha256_rejected`.
-15. **pkg-tar: extract_to_repo atomicity claim is false.** Mid-commit
-    rename failure leaves partial extracts visible despite documented
-    "all or nothing."
+15. ~~**pkg-tar: extract_to_repo atomicity claim is false.**~~ Fixed
+    by relaxing the doc to honestly describe the two regimes
+    (pre-commit failure is rolled back via Drop; mid-commit failure
+    is best-effort and surfaces a typed error with the rename
+    target and committed count) and adding the
+    `Error::ExtractCommitFailed { target, committed_count, source }`
+    variant so operators know exactly how far the commit got. The
+    underlying multi-rename torn window is shared with pkg-state's
+    commit and pkg-install's promote step; solving it across files
+    requires OS-specific mechanisms (overlayfs / btrfs subvolume
+    swap) that don't belong in a bundle extractor. Regression test:
+    `pkg-tar/src/read.rs::cleanup_guard_tests::commit_all_mid_failure_surfaces_extract_commit_failed_with_count`.
 16. **pkg-tar: write_bundle silently includes orphan blobs.** Closure
     bytes that no manifest references are emitted into the self-verifying
     bundle.
@@ -334,25 +343,32 @@ the declared header size. Regression tests:
 `default_caps_pass_a_good_bundle_unchanged`,
 `default_cap_constants_are_advertised_for_cli_surfacing`.
 
-### pkg-tar: extract_to_repo is not atomic across mid-commit failures
+### ~~pkg-tar: extract_to_repo is not atomic across mid-commit failures~~ (FIXED)
 
-- **File:** `pkg-tar/src/read.rs`, fn `BundleReader::extract_to_repo` /
-  `CleanupGuard::commit_all`
-- **Issue:** Doc claims "on I/O failure mid-extract every staged tmp is
-  unlinked and `dest` retains only files that were already there before the
-  call." Actually true only for *pre-commit* failures. Once `commit_all` is
-  iterating renames, an error mid-loop leaves the already-renamed files in
-  place; only the remaining tmps are unlinked by Drop. The `self.armed` flag
-  is only cleared after the whole loop succeeds, but rollback has no way to
-  rename committed-finals back. Result: partial extracts can become visible
-  in `dest` after a documented-atomic call.
-- **Fix:** either (a) stage the whole bundle into a single tmp subdir under
-  `dest` and rename that subdir into place at the end -- but only one entry
-  is atomic per `rename(2)`, so this still tears across multiple top-level
-  targets unless the bundle uses a single common root, or (b) relax the doc
-  claim to "atomic before the first rename; partial after that, callers
-  should restage on error."
-- **Severity:** bug (doc/code drift on a safety-critical claim).
+Resolved as option (b) -- the doc is now honest about the two
+regimes:
+
+  - pre-commit (write_all to one of the tmps fails): the
+    CleanupGuard's Drop unlinks every staged tmp and dest retains
+    only files that were already there before the call. This is
+    the "all-or-nothing" regime the original doc claimed for
+    everything.
+  - mid-commit (every tmp wrote, but rename N of M failed): the
+    first N-1 renames are in dest with no rollback path
+    (rename(2) is one-way, no backup recorded). The remaining
+    tmps are unlinked by the guard, but the committed finals
+    stay. Surfaces as the new
+    `Error::ExtractCommitFailed { target, committed_count, source }`
+    so the operator knows exactly how far the commit got and
+    what's in dest.
+
+Solving the multi-rename torn window across files would need
+OS-specific mechanisms (overlayfs / btrfs subvolume swap) that
+don't belong in a bundle extractor; pkg-state's commit and
+pkg-install's promote step carry the same limitation. The
+honest doc + typed error is the right contract surface here.
+Regression test:
+`pkg-tar/src/read.rs::cleanup_guard_tests::commit_all_mid_failure_surfaces_extract_commit_failed_with_count`.
 
 ### pkg-payload: manifest CurDir components vs normalized tar paths mismatch
 

@@ -120,4 +120,24 @@ pub enum Error {
     /// [`crate::MAX_ENTRIES`] for the default.
     #[error("bundle has more than {max} tar entries")]
     TooManyEntries { max: u64 },
+
+    /// `BundleReader::extract_to_repo` failed midway through the
+    /// commit (rename) phase. `committed_count` files reached their
+    /// final paths in `dest` before rename of `target` failed; those
+    /// files remain visible. The remaining staged tmps were cleaned
+    /// up by the guard, but the committed ones cannot be rolled
+    /// back -- `rename(2)` is one-way and we don't snapshot
+    /// pre-existing files. Callers should treat any
+    /// `ExtractCommitFailed` as "the destination is in an undefined
+    /// state and a fresh extraction into a clean directory is the
+    /// recovery path."
+    #[error(
+        "extract_to_repo: rename of {target:?} failed after {committed_count} files committed: {source}"
+    )]
+    ExtractCommitFailed {
+        target: std::path::PathBuf,
+        committed_count: usize,
+        #[source]
+        source: std::io::Error,
+    },
 }
