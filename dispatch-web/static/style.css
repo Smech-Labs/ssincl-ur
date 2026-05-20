@@ -116,6 +116,31 @@ table.meta th {
 }
 table.meta td { border-bottom: none; }
 
+/* Build-detail header: same shape as table.meta. */
+.build-meta { margin-bottom: 0.8em; }
+
+/* Build-detail failures call-out. Sits above the layer grid so
+   the operator sees the actionable rows without scanning every
+   layer for the red brick. */
+.build-failures {
+  background: var(--bg-panel);
+  border: 1px solid var(--fail);
+  border-radius: 4px;
+  padding: 0.6em 0.8em;
+  margin-bottom: 0.8em;
+}
+.build-failures h2 { margin-top: 0; color: var(--fail); }
+table.build-failures-table { table-layout: auto; }
+table.build-failures-table td.log-path {
+  font-family: var(--mono);
+  color: var(--fg-mute);
+  width: 100%;
+}
+
+/* Job ULID tail inside the layer grid -- truncates to 8 chars,
+   muted, so the prominent label stays the n-v-r. */
+.job .job-id { margin-left: 0.4em; font-size: 0.85em; }
+
 /* Run-detail layer grid */
 .layers { display: flex; flex-direction: column; gap: 0.8em; }
 .layer {

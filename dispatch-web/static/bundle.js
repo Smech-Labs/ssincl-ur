@@ -975,12 +975,100 @@
         fetchRecipeNvrMap(),
       ]);
       clear(slot);
+      slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap));
+      const failed = jobs.filter((j) => j.state === "failed" || j.state === "cancelled");
+      if (failed.length > 0) {
+        slot.appendChild(renderBuildFailures(failed, recipeMap));
+      }
       slot.appendChild(renderLayerGrid(jobs, recipeMap));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
     }
     return root;
+  }
+
+  // Build-detail header. Mirrors what the operator already saw on
+  // the builds *list* row (status strip + started + packages
+  // count) so navigating into a build doesn't drop context. The
+  // per-job started_at/finished_at on the dispatcher is still
+  // not populated (FIXME upstream), so we anchor "started" on
+  // the run_id ULID and skip elapsed-duration entirely until
+  // those fields land.
+  function renderBuildHeader(buildId, jobs, recipeMap) {
+    const states = {
+      pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0,
+    };
+    const recipes = [];
+    const seen = new Set();
+    for (const j of jobs) {
+      if (states[j.state] != null) states[j.state]++;
+      const label = jobNvrLabel(j, recipeMap);
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        recipes.push(label);
+      }
+    }
+    const startedIso = ulidTimestamp(buildId);
+    return h(
+      "table",
+      { class: "meta build-meta" },
+      h("tbody", null,
+        metaRow("status", renderBuildStatusStrip(states)),
+        metaRow("started", startedIso ? `${fmtAgo(startedIso)} (${startedIso})` : "--"),
+        metaRow("jobs", String(jobs.length)),
+        metaRow(
+          "packages",
+          recipes.length > 0
+            ? h("span", { title: recipes.join(", ") }, recipes.join(", "))
+            : "--",
+        ),
+      ),
+    );
+  }
+
+  // Failed-job call-out. The layer grid still shows every job
+  // including failures, but a build with a few hundred jobs and
+  // one red brick buries the actionable detail. This block
+  // hoists the failures with their full n-v-r, job link, and
+  // log_path (the worker's combined stdout+stderr file on the
+  // dispatcher host).
+  function renderBuildFailures(failed, recipeMap) {
+    return h(
+      "div",
+      { class: "build-failures" },
+      h("h2", null, `failures (${failed.length})`),
+      h(
+        "table",
+        { class: "build-failures-table" },
+        h("thead", null,
+          h("tr", null,
+            h("th", null, "package"),
+            h("th", null, "layer"),
+            h("th", null, "state"),
+            h("th", null, "job"),
+            h("th", null, "log"),
+          ),
+        ),
+        h("tbody", null,
+          failed.map((j) =>
+            h("tr", null,
+              h("td", null,
+                h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
+              ),
+              h("td", null, String(j.layer)),
+              h("td", { class: stateClass(j.state) }, j.state),
+              h("td", { class: "sha", title: j.id },
+                h("a", { href: `#/jobs/${j.id}` }, j.id.slice(0, 10) + "..."),
+              ),
+              h("td", { class: "log-path", title: j.log_path || "" },
+                j.log_path || "--",
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   function renderLayerGrid(jobs, recipeMap) {
@@ -1012,11 +1100,13 @@
             items.map((j) =>
               h(
                 "li",
-                { class: `job ${stateClass(j.state)}` },
+                { class: `job ${stateClass(j.state)}`, title: `job ${j.id}` },
                 h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
                 " ",
                 h("span", { class: "state" }, j.state),
                 j.duration_s != null && [" ", h("span", { class: "dur" }, fmtDuration(j.duration_s))],
+                " ",
+                h("span", { class: "job-id sha" }, j.id.slice(0, 8)),
               ),
             ),
           ),
