@@ -20,6 +20,53 @@ fn invalid_manifest_path_rejected_in_writer() {
 }
 
 #[test]
+fn curdir_segment_in_manifest_rejected() {
+    // Regression: pre-fix, `/foo/./bar` slipped past manifest_to_relative
+    // (only ParentDir / Prefix / RootDir were rejected) but the tar-side
+    // normalize_tar_path stripped the `.` segment. The desync made
+    // by_path lookup miss and surface as ExtraTarEntry / MissingTarEntry
+    // instead of the correct InvalidManifestPath -- a misleading error
+    // for a manifest format that should refuse non-canonical paths up
+    // front. The writer's manifest_to_relative validates every entry
+    // upfront, so this test pins the rejection there. The reader gains
+    // the same upfront pass; both directions agree.
+    let staging = tempdir().unwrap();
+    let manifest = make_manifest(vec![FileEntry::Regular(RegularFile {
+        path: "/usr/./bin/foo".into(),
+        mode: 0o644,
+        sha256: sha256_hex(b""),
+        size: 0,
+    })]);
+    let mut buf: Vec<u8> = Vec::new();
+    let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidManifestPath(_)),
+        "expected InvalidManifestPath for `.` segment, got {err:?}"
+    );
+}
+
+#[test]
+fn curdir_segment_rejected_on_reader_upfront() {
+    // The reader runs the same validation upfront before opening the
+    // zstd decoder, so a manifest with a `.` segment fails fast
+    // without ever allocating the OuterHasher.
+    let manifest = make_manifest(vec![FileEntry::Regular(RegularFile {
+        path: "/usr/./bin/foo".into(),
+        mode: 0o644,
+        sha256: sha256_hex(b""),
+        size: 0,
+    })]);
+    let dest = tempdir().unwrap();
+    let err = open(&[][..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidManifestPath(_)),
+        "expected InvalidManifestPath on reader path, got {err:?}"
+    );
+}
+
+#[test]
 fn parent_dir_in_manifest_rejected() {
     let staging = tempdir().unwrap();
     let manifest = make_manifest(vec![FileEntry::Regular(RegularFile {

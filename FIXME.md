@@ -163,9 +163,19 @@ the full entry below.
     structural error rather than a downstream "smuggled into a
     self-verifying bundle" outcome. Regression test:
     `pkg-tar/tests/write.rs::orphan_blob_in_data_blobs_rejected`.
-17. **pkg-payload: manifest CurDir vs normalized tar path mismatch.**
-    Manifest with `/foo/./bar` fails extraction with MissingTarEntry on a
-    perfectly valid payload.
+17. ~~**pkg-payload: manifest CurDir vs normalized tar path mismatch.**~~ Fixed:
+    `manifest_to_relative` now rebuilds the canonical form from
+    `Path::components` and rejects any input that differs (mid-path
+    `./`, `//`, leading `./`, trailing `/`, etc.) with
+    `Error::InvalidManifestPath`. `Path::components` silently
+    swallows mid-path `.` segments, so a direct `Component::CurDir`
+    arm match wouldn't have caught the case the FIXME described;
+    the rebuild-and-compare pattern catches all non-canonical
+    forms structurally. The reader runs the same check upfront
+    before opening the zstd decoder so manifests with bad paths
+    fail fast. Regression tests:
+    `pkg-payload/tests/path_safety.rs::curdir_segment_in_manifest_rejected`,
+    `curdir_segment_rejected_on_reader_upfront`.
 18. **pkg-payload: extract_regular fails on stale tmp; symlink/hardlink
     silently overwrites.** Asymmetric tmp policies; retries behave
     differently per file type.
@@ -376,24 +386,33 @@ honest doc + typed error is the right contract surface here.
 Regression test:
 `pkg-tar/src/read.rs::cleanup_guard_tests::commit_all_mid_failure_surfaces_extract_commit_failed_with_count`.
 
-### pkg-payload: manifest CurDir components vs normalized tar paths mismatch
+### ~~pkg-payload: manifest CurDir components vs normalized tar paths mismatch~~ (FIXED)
 
-- **Files:** `pkg-payload/src/path.rs`, `pkg-payload/src/reader.rs`
-- **Issue:** `normalize_tar_path` strips `Component::CurDir` (skips `.`
-  segments). `manifest_to_relative` accepts `CurDir` without stripping. The
-  reader keys `seen` by the *normalized tar path* and then checks completeness
-  via `manifest_to_relative`. Result: a manifest entry whose path contains a
-  `.` component (e.g. `/foo/./bar`) is matched to its tar entry by the
-  `by_path` lookup (which is keyed by raw `fe.path()`), then `seen.insert`
-  stores the normalized form `foo/bar`, then the completeness check looks for
-  `foo/./bar` in `seen` -- and reports `MissingTarEntry`. Extraction fails on
-  a perfectly valid manifest.
-- **Fix:** normalize both directions through the same function, or have
-  `manifest_to_relative` reject `CurDir` (cleanest: a well-formed manifest path
-  should not contain `.`).
-- **Severity:** latent bug -- triggers whenever a manifest contains a `.`
-  segment. Whether pkg-format produces such manifests today is what makes this
-  latent rather than active.
+Resolved by making `manifest_to_relative` validate that the input
+is already in canonical form: it rebuilds the path from
+`Path::components()` (Normal segments joined by '/') and rejects
+any input that differs as `Error::InvalidManifestPath`. This
+catches `/foo/./bar`, `/foo//bar`, leading `./`, trailing `/`,
+and any other normalize-equivalent input -- structurally, in one
+place. The earlier attempt to match `Component::CurDir` directly
+wouldn't have caught the FIXME case because `Path::components`
+silently swallows mid-path `.` segments before the iterator
+yields anything; the rebuild-and-compare pattern is the
+language-level workaround.
+
+The reader runs the same validation upfront before opening the
+OuterHasher or zstd decoder, so manifests with non-canonical
+paths fail fast with the right error type rather than surfacing
+as a downstream `MissingTarEntry` / `ExtraTarEntry` confusion.
+
+The "no silent reconciliation" mandate in pkg-payload's CLAUDE.md
+is the rationale -- two byte-distinct representations of the
+same install location are an ambiguity the writer should refuse.
+
+Regression tests:
+`pkg-payload/tests/path_safety.rs::curdir_segment_in_manifest_rejected`
+covers the writer path;
+`curdir_segment_rejected_on_reader_upfront` covers the reader.
 
 ### ~~pkg-payload: outer-payload SHA-256 authenticates only a prefix~~ (FIXED)
 

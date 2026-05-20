@@ -4,7 +4,46 @@ spec = "docs/components/pkg-payload.md"
 progress_pct = 92
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): outer-payload SHA-256 now covers the WHOLE
+2026-05-20 (latest): manifest_to_relative now refuses non-canonical
+paths.
+
+Pre-fix, normalize_tar_path (used by the reader on tar entries)
+stripped `.` segments and collapsed `//`, but manifest_to_relative
+(used both on the writer side and in the reader's completeness
+check) accepted them silently. The seen-set in the reader was
+keyed by normalized tar paths; the completeness loop looked up
+raw manifest paths -- so a manifest with `/foo/./bar` would
+match tar's `foo/./bar` in by_path via fe.path() but miss in
+the seen lookup because seen had `foo/bar`. Result was
+MissingTarEntry on an otherwise valid payload, with the wrong
+error type for what was structurally an invalid manifest path.
+
+Fix: rebuild a canonical string from Path::components() in
+manifest_to_relative -- joining only Normal segments by '/' --
+and reject if the result differs from the input. This catches
+mid-path `./`, double slashes, leading `./`, trailing `/`, and
+any other normalize-equivalent input as Error::InvalidManifestPath.
+A direct Component::CurDir match arm wouldn't have caught it
+because Path::components silently swallows mid-path `.` before
+yielding anything; the rebuild-and-compare pattern is the
+structural workaround.
+
+The reader runs the same check upfront before opening the
+OuterHasher / zstd decoder, so non-canonical manifests fail fast
+without allocating either.
+
+This aligns with the crate's "Strict tar / manifest correspondence,
+no silent reconciliation" mandate (CLAUDE.md): two byte-distinct
+representations of the same install location are an ambiguity the
+writer refuses at the entry point rather than papering over.
+
+Regression tests (tests/path_safety.rs):
+  curdir_segment_in_manifest_rejected  -- writer
+  curdir_segment_rejected_on_reader_upfront  -- reader
+
+Test totals: 50 (was 48, two new).
+
+2026-05-20: outer-payload SHA-256 now covers the WHOLE
 wire payload, not just the zstd frame prefix.
 
 Pre-fix, the read chain was

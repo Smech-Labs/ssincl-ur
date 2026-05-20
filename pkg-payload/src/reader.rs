@@ -72,6 +72,20 @@ impl Drop for CleanupGuard {
 }
 
 fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Result<(), Error> {
+    // Validate every manifest path upfront before opening the
+    // decoder. Pre-fix, a manifest entry with a Component::CurDir
+    // (e.g. `/foo/./bar`) would survive the by_path build because
+    // by_path uses raw fe.path() as keys; the tar-side normalizer
+    // strips CurDir, so the lookup would miss and surface as
+    // ExtraTarEntry / MissingTarEntry instead of the correct
+    // InvalidManifestPath. Front-loading the check means
+    // non-canonical manifest paths always surface as the right
+    // error and at the earliest possible point, without ever
+    // allocating the OuterHasher or zstd decoder.
+    for fe in &manifest.files {
+        manifest_to_relative(fe.path())?;
+    }
+
     let outer = OuterHasher::new(reader, manifest.payload.size);
     let mut decoder = zstd::stream::read::Decoder::new(outer)?;
 
