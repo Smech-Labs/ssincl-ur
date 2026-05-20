@@ -366,7 +366,22 @@ table.packages td.subs {
 }
 
 /* Designer view */
-.designer-detail table { margin-bottom: 0.8em; }
+/* Designer tables have wildly different column shapes -- short
+   counters next to long free-text "summary" / "detail" /
+   "rationale" / "description" cells. Fixed layout from the
+   universal rule was giving every column the same share, so the
+   text columns truncated to a few characters while the counters
+   bathed in whitespace. Same rationale as table.builds further
+   up. The nowrap + ellipsis rules above still kick in per cell. */
+.designer-detail table { margin-bottom: 0.8em; table-layout: auto; }
+.designer-detail td.rationale,
+.designer-detail td.summary,
+.designer-detail td.detail,
+.designer-detail td.desc {
+  /* Free-text columns -- let them eat the leftover horizontal
+     space. They're the reason we opted out of fixed layout. */
+  width: 100%;
+}
 .designer-detail td.rationale,
 .designer-detail td.summary,
 .designer-detail td.detail {
