@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use pkg_sandbox::{FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
+use pkg_sandbox::{Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
 
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
 use crate::error::Error;
@@ -57,6 +57,7 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         };
         let spec = phase_spec(phase, plan.net, &plan.source_tree, staging, phase_env);
         log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
+        write_phase_trace(&mut log, &spec.env, cmd);
         let out = spawn_command(spec, cmd.clone()).map_err(Error::SandboxLaunch)?;
         log.extend_from_slice(&out.stdout);
         log.extend_from_slice(&out.stderr);
@@ -77,6 +78,58 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         log,
         env_hash: env_h,
     })
+}
+
+/// Append a `set -x` style trace block for one phase to `log`:
+/// the resolved environment (one `+ NAME=value` line per var, in the
+/// order they will be seen by the child), followed by the command
+/// line itself (`+ program arg1 arg2 ...`). Each value is POSIX-shell
+/// quoted on demand so the log is copy-pasteable into a real shell.
+fn write_phase_trace(log: &mut Vec<u8>, env: &[(String, String)], cmd: &Command) {
+    for (k, v) in env {
+        log.extend_from_slice(b"+ ");
+        log.extend_from_slice(k.as_bytes());
+        log.extend_from_slice(b"=");
+        log.extend_from_slice(shell_quote(v).as_bytes());
+        log.push(b'\n');
+    }
+    log.extend_from_slice(b"+ ");
+    log.extend_from_slice(shell_quote(&cmd.program.to_string_lossy()).as_bytes());
+    for arg in &cmd.args {
+        log.push(b' ');
+        log.extend_from_slice(shell_quote(arg).as_bytes());
+    }
+    log.push(b'\n');
+}
+
+/// POSIX shell quote: if the input is empty or contains anything outside
+/// a safe-bare character class, wrap it in single quotes (with `'\''`
+/// for embedded apostrophes). Otherwise return it as-is. Matches the
+/// shape of `bash -x` output closely enough for grep/copy-paste use.
+fn shell_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".into();
+    }
+    let safe = s.bytes().all(|b| {
+        matches!(b,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+            | b'_' | b'-' | b'.' | b'/' | b':' | b'+' | b',' | b'%' | b'@' | b'='
+        )
+    });
+    if safe {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn phase_spec(
@@ -484,5 +537,54 @@ mod tests {
             lua_map.uid_ranges[0].inside, lua_map.uid_ranges[0].outside,
             "lua phase must be identity-mapped"
         );
+    }
+
+    #[test]
+    fn shell_quote_passes_through_safe_words() {
+        assert_eq!(shell_quote("hello"), "hello");
+        assert_eq!(shell_quote("/usr/bin/cc"), "/usr/bin/cc");
+        assert_eq!(shell_quote("-Wall"), "-Wall");
+        assert_eq!(shell_quote("CFLAGS=-O2"), "CFLAGS=-O2");
+        assert_eq!(shell_quote("a.b-c_d/e:f+g,h%i@j"), "a.b-c_d/e:f+g,h%i@j");
+    }
+
+    #[test]
+    fn shell_quote_wraps_values_with_special_chars() {
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("with space"), "'with space'");
+        assert_eq!(shell_quote("a*b"), "'a*b'");
+        assert_eq!(shell_quote("$HOME"), "'$HOME'");
+        assert_eq!(shell_quote("a;b|c"), "'a;b|c'");
+        assert_eq!(shell_quote("she said 'hi'"), "'she said '\\''hi'\\'''");
+    }
+
+    #[test]
+    fn write_phase_trace_emits_env_then_command() {
+        let env = vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("SOURCE_DATE_EPOCH".into(), "1234567890".into()),
+            ("CFLAGS".into(), "-O2 -g".into()),
+        ];
+        let cmd = Command::new("/bin/sh").arg("-c").arg("echo hi");
+        let mut log = Vec::new();
+        write_phase_trace(&mut log, &env, &cmd);
+        let out = String::from_utf8(log).unwrap();
+        assert_eq!(
+            out,
+            "\
++ PATH=/usr/bin:/bin
++ SOURCE_DATE_EPOCH=1234567890
++ CFLAGS='-O2 -g'
++ /bin/sh -c 'echo hi'
+",
+        );
+    }
+
+    #[test]
+    fn write_phase_trace_handles_empty_env_and_no_args() {
+        let cmd = Command::new("/usr/bin/true");
+        let mut log = Vec::new();
+        write_phase_trace(&mut log, &[], &cmd);
+        assert_eq!(String::from_utf8(log).unwrap(), "+ /usr/bin/true\n");
     }
 }

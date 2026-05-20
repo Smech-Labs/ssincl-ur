@@ -2,7 +2,7 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-12"
+last_updated = "2026-05-20"
 notes = """
 2026-05-12: cmake_reproducibility_gate_n_3 and
 meson_reproducibility_gate_n_3 added alongside the autotools gate.
@@ -132,6 +132,28 @@ and nil-stamping pcall/xpcall/load/loadfile/dofile/print.
 Tests: 53 unit + 21 real-kernel integration green, 1 #[ignore]
 (cargo MVP fixture behind /usr/bin/cargo absence). Coverage holds
 at 93.95 / 91.82 / 93.94 -- comfortably above the 90% gate.
+
+2026-05-20: per-phase set -x style trace lines added to the
+build log. Immediately after the `=== phase: <name> ===` banner
+the runner now emits one `+ KEY=value` line per env var (in the
+order the child will see them -- canonical_base_env() entries
+first, then plan.env overlays, then the Install-phase DESTDIR
+overlay if applicable) followed by `+ <program> <arg1> ...` for
+the command itself. Values and args are POSIX-shell quoted on
+demand via a `shell_quote` helper: a bare value containing only
+[A-Za-z0-9_-./:+,%@=] passes through verbatim; anything outside
+that class is wrapped in single quotes with embedded apostrophes
+escaped as `'\\''`. The empty string renders as `''`. Format
+choice: bash -x format ("HOME=/var bash -...") would collapse
+30+ env vars onto one unscannable line, so we split env out into
+its own block (matching set -x's per-line look) and then put the
+command on its own `+` line. Existing log assertions that pin
+`=== phase: build ===` are unaffected -- the new lines come
+after the banner. Tests added in src/run.rs: shell_quote_passes_through_safe_words,
+shell_quote_wraps_values_with_special_chars, write_phase_trace_emits_env_then_command,
+write_phase_trace_handles_empty_env_and_no_args. All 21
+integration tests (autotools/cmake/meson/real-toolchain
+pipelines + repro gates) still green.
 """
 
 [blockers]
