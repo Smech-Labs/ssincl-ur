@@ -3,8 +3,47 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-19"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20: show "name-version-release" everywhere a job
+identifies a built package.
+
+Job.artifacts[] carries (name, version, release) per
+subpackage; within one job they all share the parent build's
+n-v-r, so the first artifact is representative. Added two
+helpers, jobNvrParts(j) / jobNvrLabel(j), and routed the four
+places that previously rendered just j.recipe through them:
+
+  - renderBuildsTable "packages" column -- groupBuilds now
+    keys recipe_seen by the nvr label, so each build row lists
+    e.g. "tar-1.35-1, gzip-1.13-2" instead of just "tar, gzip".
+  - renderLayerGrid -- per-job tiles under a build show the
+    nvr label and sort by it.
+  - renderJobMeta -- the recipe row now links to the package
+    detail (#/packages/<n>/<v>/<r>) when artifacts exist; two
+    new rows (version, release) appear alongside.
+  - eventsFromJobs (activity feed) -- prefers the job's own
+    artifacts over the global latestPkg map, so older runs
+    show their actual built nvr instead of whatever the
+    current "latest" happens to be.
+
+Fallback for every site: when artifacts are absent (pending /
+running / pre-publish failure) the label stays the bare recipe
+name, same as before.
+
+Deliberately left alone:
+  - recipe registry table (already splits name/version/release
+    into three sortable columns).
+  - catalog stage_repo / release_repo / *_registries tables
+    (those names are registry/repo names, not package nvrs).
+  - TUF root role names (root/snapshot/timestamp/targets).
+  - designer closures / targets / suggestions (designer knows
+    only the recipe name pre-build; v/r is not in scope until
+    the dispatcher publishes).
+
+Tests: 38 lib + 18 smoke + 8 proxy still green. No wire-shape
+changes; everything stays in static/bundle.js.
+
 2026-05-19 (latest): drop the top "metrics" key/value block from
 the Packages and Designer views.
 

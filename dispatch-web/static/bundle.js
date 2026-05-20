@@ -97,6 +97,27 @@
     return `s-${s}`;
   }
 
+  // Pull n-v-r from a job's artifacts. Within a single job all
+  // ArtifactRefs share the same parent build name + version +
+  // release (only the subpkg and arch vary), so any artifact is
+  // representative. Returns null for jobs that haven't published
+  // any artifacts yet (pending / running / failed-pre-publish).
+  function jobNvrParts(j) {
+    if (!j || !Array.isArray(j.artifacts) || j.artifacts.length === 0) {
+      return null;
+    }
+    const a = j.artifacts[0];
+    if (!a || !a.version || a.release == null) return null;
+    return { name: a.name || j.recipe, version: a.version, release: a.release };
+  }
+  // Display label: "name-version-release" when artifacts are
+  // present, otherwise just the recipe name (the only identity
+  // available before the build publishes).
+  function jobNvrLabel(j) {
+    const p = jobNvrParts(j);
+    return p ? `${p.name}-${p.version}-${p.release}` : (j ? j.recipe : "");
+  }
+
   // -- View: error / loading -----------------------------------------
 
   function renderError(e) {
@@ -450,12 +471,20 @@
     for (const j of jobs) {
       const ts = ulidTimestamp(j.id);
       if (!ts) continue;
+      const nvr = jobNvrParts(j);
+      const entity = nvr
+        ? {
+            kind: "package",
+            label: `${nvr.name}-${nvr.version}-${nvr.release}`,
+            href: nvrHref(nvr.name, nvr.version, nvr.release),
+          }
+        : recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id);
       out.push({
         ts,
         source: "job",
         outcome: outcomeFromState(j.state),
         kind: "build",
-        entity: recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id),
+        entity,
         href: `#/jobs/${encodeURIComponent(j.id)}`,
         tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
       });
@@ -740,9 +769,14 @@
       if (j.state === "pending" || j.state === "running") {
         r.any_unfinished = true;
       }
-      if (j.recipe && !r.recipe_seen.has(j.recipe)) {
-        r.recipe_seen.add(j.recipe);
-        r.recipes.push(j.recipe);
+      // Prefer the artifact-derived "name-version-release" label
+      // so the builds list mirrors how the package shows up in the
+      // packages view. Fall back to the bare recipe name for jobs
+      // that haven't published artifacts yet.
+      const label = jobNvrLabel(j);
+      if (label && !r.recipe_seen.has(label)) {
+        r.recipe_seen.add(label);
+        r.recipes.push(label);
       }
       byRun.set(j.run_id, r);
     }
@@ -903,7 +937,7 @@
       { class: "layers" },
       keys.map((k) => {
         const items = layers.get(k);
-        items.sort((a, b) => a.recipe.localeCompare(b.recipe));
+        items.sort((a, b) => jobNvrLabel(a).localeCompare(jobNvrLabel(b)));
         return h(
           "div",
           { class: "layer" },
@@ -915,7 +949,7 @@
               h(
                 "li",
                 { class: `job ${stateClass(j.state)}` },
-                h("a", { href: `#/jobs/${j.id}` }, j.recipe),
+                h("a", { href: `#/jobs/${j.id}` }, jobNvrLabel(j)),
                 " ",
                 h("span", { class: "state" }, j.state),
                 j.duration_s != null && [" ", h("span", { class: "dur" }, fmtDuration(j.duration_s))],
@@ -1016,11 +1050,21 @@
   }
 
   function renderJobMeta(j) {
+    const nvr = jobNvrParts(j);
+    const recipeCell = nvr
+      ? h(
+          "a",
+          { href: nvrHref(nvr.name, nvr.version, nvr.release) },
+          `${nvr.name}-${nvr.version}-${nvr.release}`,
+        )
+      : j.recipe;
     return h(
       "table",
       { class: "meta" },
       h("tbody", null,
-        metaRow("recipe", j.recipe),
+        metaRow("recipe", recipeCell),
+        nvr && metaRow("version", nvr.version),
+        nvr && metaRow("release", String(nvr.release)),
         metaRow("build", h("a", { href: `#/builds/${j.run_id}` }, j.run_id)),
         metaRow("layer", String(j.layer)),
         metaRow("state", h("span", { class: stateClass(j.state) }, j.state)),
