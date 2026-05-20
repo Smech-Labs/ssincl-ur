@@ -406,6 +406,11 @@ table.packages td.subs {
   color: var(--fg-mute);
   font-family: var(--mono);
 }
+/* Package detail: subpackage column repeats only when it
+   changes (blank otherwise). Bold the label so the grouping
+   stays visible even though the cell is empty for follow-on
+   arches of the same subpackage. */
+.packages-detail table.packages td.subpkg { font-weight: 600; }
 
 /* Designer view */
 /* Designer tables have wildly different column shapes -- short

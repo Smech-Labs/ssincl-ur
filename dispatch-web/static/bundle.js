@@ -2533,7 +2533,10 @@
 
   // Filter a package to just the subpackages + arches present at
   // a specific (version, release). Mirrors flattenBuilds but
-  // scoped to one build.
+  // scoped to one build. Sort: 'main' (the source package) first,
+  // 'lang/*' locale slices last, everything else alphabetical
+  // between. RPM convention -- the main package is the headline
+  // of the build; locale shards are the bulky tail.
   function extractBuild(pkg, version, release) {
     const subpackages = [];
     for (const sub of pkg.subpackages || []) {
@@ -2544,8 +2547,15 @@
         subpackages.push({ name: sub.name, arches: matches });
       }
     }
-    subpackages.sort((a, b) => a.name.localeCompare(b.name));
+    subpackages.sort((a, b) => subpackageOrder(a.name) - subpackageOrder(b.name)
+      || a.name.localeCompare(b.name));
     return { subpackages };
+  }
+
+  function subpackageOrder(name) {
+    if (name === "main") return 0;
+    if (name === "lang" || name.startsWith("lang/")) return 2;
+    return 1;
   }
 
   function renderPackageDetail(d, name, version, release, build) {
@@ -2565,43 +2575,51 @@
         ),
       ),
     );
+    // One table for the whole build. Each row is one (subpkg,
+    // arch) shard; subpackage column repeats only when it
+    // changes. Ordering: main first, locale (lang/*) last
+    // (extractBuild has already applied this).
+    const rows = [];
+    let lastSub = null;
     build.subpackages.forEach((sub) => {
-      wrap.appendChild(h("h2", null, sub.name));
-      wrap.appendChild(
-        h(
-          "table",
-          { class: "packages" },
+      sub.arches.forEach((v) => {
+        const showSub = sub.name !== lastSub;
+        lastSub = sub.name;
+        rows.push(
           h(
-            "thead",
+            "tr",
             null,
+            h("td", { class: "subpkg" }, showSub ? sub.name : ""),
+            h("td", null, v.arch),
+            h("td", null, fmtBytes(v.size)),
             h(
-              "tr",
-              null,
-              h("th", null, "arch"),
-              h("th", null, "size"),
-              h("th", null, "sha256"),
+              "td",
+              { class: "sha", title: v.sha256 || "" },
+              (v.sha256 || "--").slice(0, 12),
             ),
           ),
+        );
+      });
+    });
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "packages" },
+        h(
+          "thead",
+          null,
           h(
-            "tbody",
+            "tr",
             null,
-            sub.arches.map((v) =>
-              h(
-                "tr",
-                null,
-                h("td", null, v.arch),
-                h("td", null, fmtBytes(v.size)),
-                h(
-                  "td",
-                  { class: "sha", title: v.sha256 || "" },
-                  (v.sha256 || "--").slice(0, 12),
-                ),
-              ),
-            ),
+            h("th", null, "subpackage"),
+            h("th", null, "arch"),
+            h("th", null, "size"),
+            h("th", null, "sha256"),
           ),
         ),
-      );
-    });
+        h("tbody", null, rows),
+      ),
+    );
     return wrap;
   }
 
