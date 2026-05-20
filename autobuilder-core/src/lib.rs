@@ -17,6 +17,7 @@
 mod dispatch;
 mod error;
 mod fetch;
+mod license_install;
 mod overrides;
 mod pipeline;
 mod probe;

@@ -161,7 +161,7 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
-    let subpackages = classify_outputs(&outputs, &tree.overrides.classify);
+    let mut subpackages = classify_outputs(&outputs, &tree.overrides.classify);
 
     let licenses = discover_licenses(&config.work_root)?;
 
@@ -173,8 +173,29 @@ pub fn run(
         &config.work_root,
         stripped_prefix.as_deref(),
     )?;
-    let (mut manifests, payloads) =
-        emit_manifests(&identity, &subpackages, &licenses, &merged_root, &tree.overrides)?;
+
+    // Materialize discovered license files into the main
+    // subpackage as actual installable artifacts under
+    // /usr/share/pkg-licenses/<pkgname>/. Without this step the
+    // manifest's [license].files carries bare source-tree paths
+    // (e.g. "COPYING") and pkg-format::parse later rejects them
+    // as non-absolute.
+    let license_remap = crate::license_install::inject_license_install(
+        &merged_root,
+        &config.work_root,
+        &identity.name,
+        &licenses,
+        &mut subpackages,
+    )?;
+
+    let (mut manifests, payloads) = emit_manifests(
+        &identity,
+        &subpackages,
+        &licenses,
+        &license_remap,
+        &merged_root,
+        &tree.overrides,
+    )?;
 
     let mut warnings = Vec::new();
     if let Some(key) = signing_key {
@@ -369,6 +390,7 @@ fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
     licenses: &LicenseReport,
+    license_remap: &std::collections::HashMap<std::path::PathBuf, String>,
     merged_root: &Path,
     overrides: &crate::overrides::OverridesToml,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
@@ -386,14 +408,30 @@ fn emit_manifests(
 
         let license = License {
             spdx: licenses.aggregate.as_str().to_string(),
-            files: licenses
-                .per_file
-                .iter()
-                .map(|(p, spdx)| LicenseFileEntry {
-                    path: p.to_string_lossy().into_owned(),
-                    spdx: spdx.as_str().to_string(),
-                })
-                .collect(),
+            files: {
+                // Source-relative paths come out of askalono; the
+                // license_install pass produced a remap to the
+                // absolute /usr/share/pkg-licenses/<pkg>/ form.
+                // Fall back to source-relative only if the remap
+                // is missing the key (shouldn't happen in
+                // practice; treat as defensive).
+                let mut entries: Vec<LicenseFileEntry> = licenses
+                    .per_file
+                    .iter()
+                    .map(|(p, spdx)| {
+                        let install = license_remap
+                            .get(p)
+                            .cloned()
+                            .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                        LicenseFileEntry {
+                            path: install,
+                            spdx: spdx.as_str().to_string(),
+                        }
+                    })
+                    .collect();
+                entries.sort_by(|a, b| a.path.cmp(&b.path));
+                entries
+            },
         };
 
         let mut manifest = Manifest {
