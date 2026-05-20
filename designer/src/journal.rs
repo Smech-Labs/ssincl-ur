@@ -639,9 +639,27 @@ impl Journal {
                 reason: "suggestion not found or already decided".into(),
             });
         }
-        self.get_suggestion(id)?.ok_or_else(|| {
+        let row = self.get_suggestion(id)?.ok_or_else(|| {
             Error::NotImplemented("suggestion disappeared between update and read")
-        })
+        })?;
+        // If this suggestion was emitted by a classification rule,
+        // bump that rule's success / failure counter so dead /
+        // misfiring rules accumulate visible evidence for the
+        // operator's retirement pass.
+        if let Some(rule_id) = row.derived_from_rule_id.as_ref() {
+            let column = match state {
+                SuggestionState::Accepted => Some("successes"),
+                SuggestionState::Rejected => Some("failures"),
+                _ => None,
+            };
+            if let Some(col) = column {
+                self.conn.execute(
+                    &format!("UPDATE knowledge_rules SET {col} = {col} + 1 WHERE id = ?1"),
+                    params![rule_id],
+                )?;
+            }
+        }
+        Ok(row)
     }
 
     /// Increment `attempts_used`. Designer calls this each time it
@@ -2239,6 +2257,101 @@ mod tests {
         let accepted = j.list_suggestions_by_state(SuggestionState::Accepted).unwrap();
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].name, "a");
+    }
+
+    #[test]
+    fn accept_derived_suggestion_bumps_rule_successes() {
+        let j = open();
+        // Insert a classification rule.
+        let rid = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "test-rule".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
+                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        // Emit a suggestion linked to the rule.
+        let sid = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: None,
+                derived_from_rule_id: Some(rid.clone()),
+            })
+            .unwrap();
+        // Counters start at zero.
+        let before = j.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(before.successes, 0);
+        assert_eq!(before.failures, 0);
+        // Accept -> successes++.
+        j.accept_suggestion(&sid, "tui", None).unwrap();
+        let after = j.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(after.successes, 1);
+        assert_eq!(after.failures, 0);
+    }
+
+    #[test]
+    fn reject_derived_suggestion_bumps_rule_failures() {
+        let j = open();
+        let rid = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "test-rule".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
+                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let sid = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: None,
+                derived_from_rule_id: Some(rid.clone()),
+            })
+            .unwrap();
+        j.reject_suggestion(&sid, "tui", Some("not actually missing")).unwrap();
+        let after = j.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(after.successes, 0);
+        assert_eq!(after.failures, 1);
+    }
+
+    #[test]
+    fn decide_undirived_suggestion_does_not_touch_any_rule() {
+        // A suggestion without a derived_from_rule_id must not
+        // cause any rule counter to change. (Guard against an
+        // accidental UPDATE-all in decide_suggestion.)
+        let j = open();
+        let rid = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "untouched".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
+                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let sid = insert_basic_suggestion(&j, "ncurses");
+        j.accept_suggestion(&sid, "tui", None).unwrap();
+        let r = j.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(r.successes, 0);
+        assert_eq!(r.failures, 0);
     }
 
     #[test]

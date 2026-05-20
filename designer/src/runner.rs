@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::dispatcher::DispatcherClient;
 use crate::error::Error;
-use crate::id::{BlockId, ClosureId, ProposalId, RuleId, TargetId};
+use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 
@@ -51,7 +51,7 @@ struct DispatchOutcome {
 }
 use crate::manifest_scan;
 use crate::model::{
-    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleState, SuggestionConfidence,
+    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState, SuggestionConfidence,
     SuggestionSource, TargetState,
 };
 use crate::rows::{KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion, Target};
@@ -427,6 +427,20 @@ impl Runner {
                         });
                     }
                     let _ = fresh_target;
+                    // Classification rules fire first: emit any
+                    // suggestions named by curated patterns. They
+                    // accumulate for review and don't pre-empt
+                    // mutation rules from also acting on the same
+                    // attempt -- a graduated rule will become a
+                    // mutation rule, at which point this fan-out
+                    // stops naturally.
+                    let _ = self.try_emit_classification_suggestions(
+                        &fresh_target,
+                        &attempt_id,
+                        verdict,
+                        error_excerpt.as_deref(),
+                        log_path.as_deref(),
+                    )?;
                     if let Some(applied) = self.try_apply_curated_rule(
                         &fresh_target,
                         &attempt_id,
@@ -583,12 +597,14 @@ impl Runner {
         Ok(inserted)
     }
 
-    /// Iterate curated rules in journal order; return the first
-    /// whose `condition` JSON matches this attempt's (verdict,
-    /// error_excerpt). Returns `None` when no rule matches or the
-    /// rule body is malformed (malformed rules log nothing and
-    /// stay candidates for the operator to fix; the attempt
-    /// falls through to NovelFailure).
+    /// Iterate curated mutation rules in journal order; return
+    /// the first whose `condition` JSON matches this attempt's
+    /// (verdict, error_excerpt). Classification-kind rules are
+    /// skipped here -- they fire via a separate path that emits
+    /// suggestions instead of acting on the recipe. Returns
+    /// `None` when no rule matches or the rule body is malformed
+    /// (malformed rules log nothing and stay candidates for the
+    /// operator to fix; the attempt falls through to NovelFailure).
     fn select_matching_rule(
         &self,
         verdict: AttemptVerdict,
@@ -596,6 +612,9 @@ impl Runner {
     ) -> Result<Option<KnowledgeRule>, Error> {
         let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
         for rule in curated {
+            if rule.kind != RuleKind::Mutation {
+                continue;
+            }
             let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
                 continue;
             };
@@ -604,6 +623,95 @@ impl Runner {
             }
         }
         Ok(None)
+    }
+
+    /// Walk every curated `classification` rule and emit a
+    /// `seed_suggestion` for each one that matches the just-
+    /// failed attempt's verdict + log slice. Returns the ids of
+    /// every suggestion inserted (typically zero or one, but
+    /// nothing prevents multiple rules from matching the same
+    /// log).
+    ///
+    /// Robustness contract: any single malformed rule (bad
+    /// condition JSON, unparseable emit body, missing capture in
+    /// template, empty name after expansion) is silently skipped
+    /// so a bad rule never breaks the runner loop. The operator
+    /// retires bad rules via the existing `rule_retire` flow.
+    ///
+    /// Dedupe: a pending suggestion with the same `name` already
+    /// in flight blocks a duplicate emission -- the existing
+    /// `pending_suggestion_exists_for_name` is the dedupe gate.
+    fn try_emit_classification_suggestions(
+        &self,
+        target: &Target,
+        attempt_id: &AttemptId,
+        verdict: AttemptVerdict,
+        error_excerpt: Option<&str>,
+        log_path: Option<&str>,
+    ) -> Result<Vec<SuggestionId>, Error> {
+        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
+        let log_full: Option<String> = log_path
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let mut emitted = Vec::new();
+        for rule in curated {
+            if rule.kind != RuleKind::Classification {
+                continue;
+            }
+            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
+                continue;
+            };
+            let scope = cond.get("log_scope").and_then(|v| v.as_str());
+            let slice: Option<&str> = match log_full.as_deref() {
+                Some(full) => phase_slice(full, scope),
+                None => {
+                    // No full log; fall back to the error excerpt
+                    // only when the rule didn't ask for a specific
+                    // phase (or asked for "any").
+                    match scope.unwrap_or("any") {
+                        "any" => error_excerpt,
+                        _ => None,
+                    }
+                }
+            };
+            let Some(m) = rule_condition_matches(&cond, verdict, slice) else {
+                continue;
+            };
+            let Ok(emit) = parse_emit_suggestion(&rule.mutation) else {
+                continue;
+            };
+            let name = expand_template(&emit.name_template, &m);
+            if name.is_empty() {
+                continue;
+            }
+            // Skip if a pending suggestion for this name already
+            // exists -- two rules firing in the same loop tick or
+            // a stale match from a prior attempt.
+            if self.journal.pending_suggestion_exists_for_name(&name)? {
+                continue;
+            }
+            let detail = if emit.detail.is_empty() {
+                format!(
+                    "classification rule {:?} matched on {} (attempt {})",
+                    rule.slug,
+                    verdict.as_str(),
+                    attempt_id.as_str(),
+                )
+            } else {
+                expand_template(&emit.detail, &m)
+            };
+            let sid = self.journal.insert_suggestion(&NewSeedSuggestion {
+                name,
+                detail,
+                source_kind: emit.source_kind,
+                source_attempt_id: Some(attempt_id.clone()),
+                confidence: emit.confidence,
+                version: None,
+                closure_id: Some(target.closure_id.clone()),
+                derived_from_rule_id: Some(rule.id.clone()),
+            })?;
+            emitted.push(sid);
+        }
+        Ok(emitted)
     }
 
     /// On a matching curated rule, clone the recipe with the
@@ -911,6 +1019,112 @@ pub(crate) fn rule_condition_matches(
         return None;
     }
     Some(result)
+}
+
+/// Extract the slice of `log` that pkg-build emitted for one
+/// build phase. The recognized scope names are:
+///
+/// - `"configure"`, `"build"`, `"install"`, `"check"` -- match
+///   pkg-build's `=== phase: <name> ===` banners.
+/// - `"link"` -- aliased to the `build` phase for now; linker
+///   errors appear inside the build phase's stderr. The
+///   classifier rule's pattern is responsible for picking out
+///   ld-specific lines.
+/// - `"any"` -- the whole log; `None` is also treated as `any`.
+///
+/// Returns `None` when the named phase has no banner in `log`,
+/// so a rule scoped to a phase that never ran simply fails to
+/// match (rather than firing against unrelated text).
+pub(crate) fn phase_slice<'a>(log: &'a str, scope: Option<&str>) -> Option<&'a str> {
+    let scope = scope.unwrap_or("any");
+    if scope == "any" {
+        return Some(log);
+    }
+    let resolved = if scope == "link" { "build" } else { scope };
+    // Find the banner. pkg-build emits two shapes:
+    //   "=== phase: configure ==="
+    //   "=== phase: lua (script) ==="
+    // For named phases we match the first form exactly; lua
+    // scripts are out of scope for this slicer.
+    let needle = format!("=== phase: {resolved} ===");
+    let start = log.find(&needle)?;
+    let after_banner = start + needle.len();
+    // The phase ends at the next banner (any phase) or EOF.
+    let rest = &log[after_banner..];
+    let end_rel = rest.find("=== phase: ").unwrap_or(rest.len());
+    Some(&log[after_banner..after_banner + end_rel])
+}
+
+/// Parsed shape of a classification rule's `mutation` body.
+/// Today's classification rules emit a single suggestion per
+/// match; future multi-emit shapes can extend this struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmitSuggestion {
+    pub name_template: String,
+    /// May be empty; the caller substitutes a synthesized line
+    /// citing the rule slug + verdict.
+    pub detail: String,
+    pub confidence: SuggestionConfidence,
+    pub source_kind: SuggestionSource,
+}
+
+/// Parse a classification rule's mutation JSON. Shape:
+///
+/// ```json
+/// {
+///   "emit_suggestion": {
+///     "name_template": "${cap1}",
+///     "detail":        "linker can't resolve -l${cap1}",
+///     "confidence":    "medium",
+///     "source_kind":   "attempt_dep"
+///   }
+/// }
+/// ```
+///
+/// `name_template` is required. `detail`, `confidence`, and
+/// `source_kind` are optional with safe defaults
+/// (`""`, `High`, `AttemptDep`). Unrecognised confidence /
+/// source values are errors -- the rule cannot fire until the
+/// operator fixes the body.
+pub(crate) fn parse_emit_suggestion(mutation_json: &str) -> Result<EmitSuggestion, Error> {
+    use std::str::FromStr;
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    let body = v.get("emit_suggestion").ok_or_else(|| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: "classification rule mutation missing 'emit_suggestion'".into(),
+    })?;
+    let name_template = body
+        .get("name_template")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "rule.mutation.emit_suggestion.name_template",
+            reason: "missing or not a string".into(),
+        })?
+        .to_string();
+    let detail = body.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let confidence = match body.get("confidence").and_then(|v| v.as_str()) {
+        Some(s) => SuggestionConfidence::from_str(s).map_err(|e| Error::ConfigInvalid {
+            field: "rule.mutation.emit_suggestion.confidence",
+            reason: e,
+        })?,
+        None => SuggestionConfidence::High,
+    };
+    let source_kind = match body.get("source_kind").and_then(|v| v.as_str()) {
+        Some(s) => SuggestionSource::from_str(s).map_err(|e| Error::ConfigInvalid {
+            field: "rule.mutation.emit_suggestion.source_kind",
+            reason: e,
+        })?,
+        None => SuggestionSource::AttemptDep,
+    };
+    Ok(EmitSuggestion {
+        name_template,
+        detail,
+        confidence,
+        source_kind,
+    })
 }
 
 /// Expand `${cap0}`, `${capN}`, and `${name}` against captures
@@ -1623,6 +1837,110 @@ recipe_path = "/abs/b"
         assert!(
             rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")).is_none()
         );
+    }
+
+    // ---- phase_slice ----
+
+    const SAMPLE_LOG: &str = "\
+=== phase: configure ===
++ LANG=C.UTF-8
++ /abs/configure --prefix=/usr
+checking for readline... no
+=== phase: build ===
++ /usr/bin/make
+gcc: error: cannot find -lreadline
+=== phase: install ===
++ /usr/bin/make install
+done.
+";
+
+    #[test]
+    fn phase_slice_isolates_configure() {
+        let s = phase_slice(SAMPLE_LOG, Some("configure")).unwrap();
+        assert!(s.contains("checking for readline... no"));
+        assert!(!s.contains("cannot find -lreadline"));
+        assert!(!s.contains("make install"));
+    }
+
+    #[test]
+    fn phase_slice_isolates_build() {
+        let s = phase_slice(SAMPLE_LOG, Some("build")).unwrap();
+        assert!(s.contains("cannot find -lreadline"));
+        assert!(!s.contains("checking for readline"));
+        assert!(!s.contains("make install"));
+    }
+
+    #[test]
+    fn phase_slice_link_aliases_to_build() {
+        let s_build = phase_slice(SAMPLE_LOG, Some("build")).unwrap();
+        let s_link = phase_slice(SAMPLE_LOG, Some("link")).unwrap();
+        assert_eq!(s_build, s_link);
+    }
+
+    #[test]
+    fn phase_slice_any_returns_whole_log() {
+        assert_eq!(phase_slice(SAMPLE_LOG, Some("any")).unwrap(), SAMPLE_LOG);
+        assert_eq!(phase_slice(SAMPLE_LOG, None).unwrap(), SAMPLE_LOG);
+    }
+
+    #[test]
+    fn phase_slice_missing_phase_returns_none() {
+        // No 'check' banner in SAMPLE_LOG.
+        assert!(phase_slice(SAMPLE_LOG, Some("check")).is_none());
+    }
+
+    #[test]
+    fn phase_slice_last_phase_runs_to_eof() {
+        let s = phase_slice(SAMPLE_LOG, Some("install")).unwrap();
+        assert!(s.contains("make install"));
+        assert!(s.contains("done."));
+    }
+
+    // ---- emit_suggestion parser ----
+
+    #[test]
+    fn parse_emit_suggestion_minimal_uses_defaults() {
+        let body = r#"{"emit_suggestion": {"name_template": "readline"}}"#;
+        let e = parse_emit_suggestion(body).unwrap();
+        assert_eq!(e.name_template, "readline");
+        assert_eq!(e.detail, "");
+        assert_eq!(e.confidence, SuggestionConfidence::High);
+        assert_eq!(e.source_kind, SuggestionSource::AttemptDep);
+    }
+
+    #[test]
+    fn parse_emit_suggestion_full_shape() {
+        let body = r#"{"emit_suggestion": {
+            "name_template": "${cap1}",
+            "detail": "missing -l${cap1}",
+            "confidence": "low",
+            "source_kind": "attempt_optional"
+        }}"#;
+        let e = parse_emit_suggestion(body).unwrap();
+        assert_eq!(e.name_template, "${cap1}");
+        assert_eq!(e.detail, "missing -l${cap1}");
+        assert_eq!(e.confidence, SuggestionConfidence::Low);
+        assert_eq!(e.source_kind, SuggestionSource::AttemptOptional);
+    }
+
+    #[test]
+    fn parse_emit_suggestion_rejects_missing_name_template() {
+        let body = r#"{"emit_suggestion": {"detail": "no name"}}"#;
+        assert!(parse_emit_suggestion(body).is_err());
+    }
+
+    #[test]
+    fn parse_emit_suggestion_rejects_unknown_confidence() {
+        let body =
+            r#"{"emit_suggestion": {"name_template": "x", "confidence": "stratospheric"}}"#;
+        assert!(parse_emit_suggestion(body).is_err());
+    }
+
+    #[test]
+    fn parse_emit_suggestion_rejects_non_classification_body() {
+        // A mutation-rule body shape -- no emit_suggestion key.
+        let body = r#"{"add_build_deps": ["readline"]}"#;
+        assert!(parse_emit_suggestion(body).is_err());
     }
 
     #[test]
@@ -2710,5 +3028,260 @@ recipe_path = "/abs/readline"
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
             .unwrap();
         assert!(pending.is_empty(), "readline is already a target -> no suggestion");
+    }
+
+    // ---- classification rule firing ----
+
+    /// Seed a journal with a closure, target, and failed attempt
+    /// and return their ids plus the Runner. The attempt carries
+    /// an on-disk log file with one phase-scoped marker so we can
+    /// drive `phase_slice`-based classification rules through the
+    /// firing path end-to-end.
+    fn classification_fixture(
+        tmp: &tempfile::TempDir,
+        log_body: &str,
+    ) -> (Runner, Target, AttemptId) {
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let cid = journal
+            .insert_closure(&crate::rows::NewClosure {
+                name: "stage1".into(),
+                spec_path: "".into(),
+            })
+            .unwrap();
+        let t = journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: cid,
+                name: "bash".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+        let a = journal
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "/abs".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let log_path = tmp.path().join("attempt.log");
+        std::fs::write(&log_path, log_body).unwrap();
+        journal
+            .attempt_finish(
+                &a,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(log_path.to_str().unwrap()),
+            )
+            .unwrap();
+        let socket = tmp.path().join("d.sock");
+        let target = journal.get_target(&t).unwrap().unwrap();
+        let runner = Runner {
+            journal,
+            dispatcher: DispatcherClient::new(&socket, "tok"),
+            dirs,
+            config: Config {
+                dispatcher_socket: socket.to_string_lossy().into(),
+                scratch_stage_repo: "stage-dev".into(),
+                canonical_recipes_root: None,
+                scratch_stage_repo_root: None,
+                dispatcher_token: TokenSource::Inline { token: "tok".into() },
+                max_parallel_targets: 1,
+                explore_budget: ExploreBudget::default(),
+                rule_retirement: crate::config::RuleRetirement::default(),
+            },
+            params: LoopParams::default(),
+        };
+        (runner, target, a)
+    }
+
+    fn seed_curated_classification_rule(
+        j: &Journal,
+        slug: &str,
+        condition_json: &str,
+        emit_json: &str,
+    ) -> RuleId {
+        let id = j
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: slug.into(),
+                description: format!("test rule {slug}"),
+                condition: condition_json.into(),
+                mutation: emit_json.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        j.promote_rule(&id, "tui").unwrap();
+        id
+    }
+
+    const LINK_FAILURE_LOG: &str = "\
+=== phase: configure ===
++ /abs/configure --prefix=/usr
+checking for sh... yes
+=== phase: build ===
++ /usr/bin/make
+ld: error: cannot find -lreadline
+";
+
+    #[test]
+    fn classification_firing_emits_suggestion_with_regex_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _rid = seed_curated_classification_rule(
+            &runner.journal,
+            "link-error-generic-l",
+            r#"{"verdict":"fail_link","log_scope":"build","match_kind":"regex","pattern":"cannot find -l(?P<lib>\\S+)"}"#,
+            r#"{"emit_suggestion":{"name_template":"${lib}","detail":"linker missing -l${lib}","confidence":"medium"}}"#,
+        );
+
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(sugs.len(), 1);
+        let s = runner.journal.get_suggestion(&sugs[0]).unwrap().unwrap();
+        assert_eq!(s.name, "readline");
+        assert_eq!(s.detail, "linker missing -lreadline");
+        assert_eq!(s.confidence, SuggestionConfidence::Medium);
+        assert_eq!(s.source_attempt_id.as_ref(), Some(&attempt_id));
+        assert!(s.derived_from_rule_id.is_some());
+    }
+
+    #[test]
+    fn classification_firing_skips_mutation_rules() {
+        // A curated MUTATION rule with a matching condition must
+        // not fire as a classification (no suggestion emitted).
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let id = runner
+            .journal
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: "mut-rule".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_link","log_match":"cannot find"}"#.into(),
+                mutation: r#"{"add_build_deps":["readline"]}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Mutation),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        runner.journal.promote_rule(&id, "tui").unwrap();
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(sugs.is_empty());
+    }
+
+    #[test]
+    fn classification_firing_respects_log_scope() {
+        // The rule scopes to "configure" but the failure text
+        // appears in "build". No match.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "wrong-scope",
+            r#"{"verdict":"fail_link","log_scope":"configure","pattern":"cannot find -lreadline"}"#,
+            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        );
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(sugs.is_empty());
+    }
+
+    #[test]
+    fn classification_firing_dedupes_already_pending_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "link-readline",
+            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        );
+        // Pre-emit a pending suggestion for "readline".
+        runner
+            .journal
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "manually filed".into(),
+                source_kind: SuggestionSource::Operator,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: None,
+                derived_from_rule_id: None,
+            })
+            .unwrap();
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(sugs.is_empty(), "dedupe should block; got {sugs:?}");
+    }
+
+    #[test]
+    fn classification_firing_ignores_malformed_rule() {
+        // Bad condition JSON + bad emit JSON: the runner must
+        // soldier on, not panic, not error.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "bad-cond",
+            "this is not json",
+            r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        );
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "bad-emit",
+            r#"{"verdict":"fail_link","pattern":"cannot find"}"#,
+            "also not json",
+        );
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(sugs.is_empty());
     }
 }
