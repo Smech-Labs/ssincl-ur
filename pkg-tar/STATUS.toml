@@ -4,7 +4,29 @@ spec = "docs/components/pkg-tar.md"
 progress_pct = 80
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): bounded read path -- read_bundle now refuses
+2026-05-20 (latest): write_bundle now rejects uppercase hex in
+manifest payload.sha256.
+
+Pre-fix, decode_payload_sha256 used is_ascii_hexdigit() which
+accepts both cases. The two representations of the same hash
+in the emitted bundle disagreed: the data/<sha>/<sha>/<sha>
+blob_path was always lowercase (hex::encode), while the manifest
+hex was written into the tar verbatim by
+pkg_format::canonical_bytes. An uppercase or mixed-case
+manifest sha used to slip past validation, leaving the bundle
+internally inconsistent.
+
+Fix: tighten the per-byte predicate to "ASCII digit or
+lowercase a..f" before the hex::decode call. Regression test
+write::uppercase_hex_payload_sha256_rejected ships a manifest
+with a mixed-case payload.sha256 and asserts
+InvalidPayloadSha256Hex.
+
+A broader "pkg-format manifests must be lowercase-hex" invariant
+would belong upstream in pkg-format and is left as a separate
+follow-up if it ever becomes a multi-crate concern.
+
+2026-05-20: bounded read path -- read_bundle now refuses
 hostile bundles before allocation.
 
 Pre-fix, read_bundle had no caps on per-entry size, total bytes,

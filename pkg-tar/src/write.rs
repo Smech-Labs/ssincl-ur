@@ -87,7 +87,20 @@ fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
 }
 
 fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
-    if hex_str.len() != 64 || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // The blob_path layout (`data/<sha[:2]>/<sha[2:4]>/<sha>`) is
+    // always lowercase-hex because hex::encode emits lowercase. The
+    // bundle's manifest is written verbatim into the tar via
+    // pkg_format::canonical_bytes -- so if we accepted uppercase hex
+    // here the bundle would end up internally inconsistent: a
+    // lowercase blob path with an uppercase manifest reference to
+    // the same content. Reject uppercase up front (and any other
+    // non-lowercase-hex character) so the bundle's two
+    // representations of the same hash always agree byte-for-byte.
+    if hex_str.len() != 64
+        || !hex_str
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(Error::InvalidPayloadSha256Hex {
             value: hex_str.to_string(),
         });

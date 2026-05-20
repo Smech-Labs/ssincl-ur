@@ -135,8 +135,13 @@ the full entry below.
 
 ### P2 -- medium, correctness / reproducibility
 
-14. **pkg-tar: write_bundle accepts uppercase hex.** Self-inconsistent
-    bundles emitted (lowercase blob paths + uppercase manifest hex).
+14. ~~**pkg-tar: write_bundle accepts uppercase hex.**~~ Fixed:
+    `decode_payload_sha256` now tightens the per-byte predicate from
+    `is_ascii_hexdigit()` to "ascii digit or lowercase a-f". The
+    bundle's two representations of the same hash (lowercase
+    `blob_path` and verbatim manifest hex) now agree byte-for-byte.
+    Regression test:
+    `pkg-tar/tests/write.rs::uppercase_hex_payload_sha256_rejected`.
 15. **pkg-tar: extract_to_repo atomicity claim is false.** Mid-commit
     rename failure leaves partial extracts visible despite documented
     "all or nothing."
@@ -269,21 +274,18 @@ landing one targeted PR per seam.
   populated it yet" from "in-flight, not started yet". Every consumer
   silently degrades to `--`.
 
-### pkg-tar: write_bundle accepts uppercase hex in manifest payload.sha256
+### ~~pkg-tar: write_bundle accepts uppercase hex in manifest payload.sha256~~ (FIXED)
 
-- **File:** `pkg-tar/src/write.rs`, fn `decode_payload_sha256`
-- **Issue:** The hex check uses `is_ascii_hexdigit()`, which accepts uppercase.
-  Bundle docs (`bundle.rs` and `error.rs`) and the canonical `blob_path`
-  layout both stipulate lowercase. A manifest with uppercase `payload.sha256`
-  is validated, then emitted verbatim into the tar via
-  `pkg_format::canonical_bytes`, while the corresponding `data/...` blob path
-  is lowercase (`hex::encode` always emits lowercase). The bundle is therefore
-  internally inconsistent in a way that round-trip readers may or may not
-  catch.
-- **Fix:** reject uppercase at validation time, or normalize the manifest's
-  hex to lowercase before serialization. Easier: reject. Likely belongs as a
-  pkg-format invariant rather than a pkg-tar local check.
-- **Severity:** bug -- silent emission of self-inconsistent bundles.
+Resolved by tightening the per-byte predicate in
+`decode_payload_sha256` from `is_ascii_hexdigit()` to "ASCII digit
+or lowercase a..f". The bundle's two representations of the same
+hash (lowercase `data/<sha>/<sha>/<sha>` blob_path and the manifest
+hex preserved verbatim via `pkg_format::canonical_bytes`) now
+agree byte-for-byte. Caught locally in pkg-tar; a broader
+"pkg-format manifests are lowercase-hex by invariant" enforcement
+would belong upstream in pkg-format and is left as a separate
+follow-up if it ever becomes a multi-crate concern. Regression
+test: `pkg-tar/tests/write.rs::uppercase_hex_payload_sha256_rejected`.
 
 ### pkg-tar: write_bundle silently includes orphan blobs
 

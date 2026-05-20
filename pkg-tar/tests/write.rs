@@ -166,6 +166,29 @@ fn invalid_payload_sha256_hex_rejected() {
 }
 
 #[test]
+fn uppercase_hex_payload_sha256_rejected() {
+    // Regression: pre-fix, decode_payload_sha256 used
+    // `is_ascii_hexdigit()` which accepts both upper- and lowercase
+    // hex. The data/<sha>/... blob_path layout always uses lowercase
+    // (hex::encode emits lowercase); the manifest, however, is
+    // written verbatim into the tar via pkg_format::canonical_bytes.
+    // So an uppercase-hex manifest sha used to slip past validation
+    // and the bundle ended up internally inconsistent: a lowercase
+    // blob path referenced by an uppercase manifest hex string.
+    // Reject uppercase up front so both representations agree.
+    let (mut closure, _) = good_closure();
+    let mixed_case = "AABBCCDDEEFF00112233445566778899aabbccddeeff00112233445566778899";
+    closure.manifests[0].payload.sha256 = mixed_case.to_string();
+    let snap = valid_snapshot();
+    let mut out = Vec::new();
+    match write_bundle(&closure, &snap, &mut out) {
+        Err(Error::InvalidPayloadSha256Hex { value }) => assert_eq!(value, mixed_case),
+        other => panic!("uppercase hex should be rejected, got {other:?}"),
+    }
+    assert!(out.is_empty(), "no bytes emitted on validation error");
+}
+
+#[test]
 fn wrong_length_but_all_hex_payload_sha256_rejected_cleanly() {
     // 62 hex chars decode to 31 bytes; if the length-vs-hex guard's
     // `||` were weakened to `&&`, the early `Err` path would be
