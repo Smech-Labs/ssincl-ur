@@ -37,10 +37,14 @@ the full entry below.
    with PublicKey/Signature. Updated the three known callers (pkg-sign
    sign_verify test, pkg-cli e2e tests). Regression test:
    `pkg-sign/tests/sign_verify.rs::private_key_to_bytes_returns_zeroizing_wrapper`.
-5. **pkg-install: payload extraction writes to rootfs directly.** Mid-closure
-   crash or hash-mismatch leaves files-new + metadata-old on disk with no
-   recovery; contradicts the stated "staging area" invariant that the rest
-   of the install model assumes.
+5. ~~**pkg-install: payload extraction writes to rootfs directly.**~~ Fixed:
+   `apply_with` now stages every payload extract under
+   `<rootfs>/.pkg-install-staging` (same-FS by construction, so the
+   per-file rename in the promote step is POSIX-atomic) and promotes
+   onto rootfs only after every payload has been hashed and accepted.
+   A hash mismatch mid-closure wipes the staging dir via a
+   StagingGuard RAII drop and rootfs stays clean. Regression test:
+   `pkg-install/tests/install_apply.rs::closure_with_one_bad_payload_leaves_rootfs_clean`.
 
 ### P1 -- high, security/safety-relevant, silent
 
@@ -482,33 +486,27 @@ covers the new accessor.
   One-line change.
 - **Severity:** bug -- a documented API option is non-functional.
 
-### pkg-install: payload extraction writes to rootfs directly, contradicting "staging area" invariant
+### ~~pkg-install: payload extraction writes to rootfs directly~~ (FIXED)
 
-- **File:** `pkg-install/src/engine.rs`, fn `apply_with` (lines 164-181).
-- **Issue:** The CLAUDE.md states:
-  > All payload extraction verified before commit. Payload bytes land in a
-  > staging area; the metadata commit only fires once every file in the
-  > closure is hashed and accepted.
-  The implementation calls `payload.extract_to(&self.rootfs)` directly. There
-  is no closure-wide staging area: pkg-payload's per-file tmp+rename gives
-  per-manifest atomicity, but across multiple manifests in the same closure
-  the rootfs is mutated incrementally. A hash mismatch in the third
-  payload, or a crash at `after-extract-before-commit` (the fail-point
-  literally wired for this), leaves files-new + metadata-old on disk.
-  Recovery via `pkg-state::recover_orphan_txns` works at the metadata
-  level only; the filesystem changes pkg-payload already made are visible
-  forever.
-- **Fix:** extract each payload into a per-transaction staging subtree
-  (e.g. `<state_root>/extract.staging/<txn-id>/`), then on commit
-  rename-merge the staged tree onto rootfs. Cross-filesystem trouble:
-  the staging dir must live on the same filesystem as rootfs (same
-  invariant pkg-state already enforces). For full closure atomicity,
-  the rename-merge has the same multi-rename torn-window problem
-  pkg-tar's `extract_to_repo` and pkg-state's `commit` have -- accept it
-  as best-effort or use OverlayFS / btrfs subvolume swap if the target FS
-  supports it.
-- **Severity:** bug -- the stated MVP-defining invariant of pkg-install
-  is not held.
+Resolved by staging every payload extract under
+`<rootfs>/.pkg-install-staging` and promoting onto rootfs only after
+every payload has been hashed and accepted. The staging dir lives
+under rootfs so the per-file rename in the promote step is guaranteed
+same-filesystem (POSIX-atomic). A new `StagingGuard` RAII type wipes
+the staging dir on any early return from apply_with -- a hash mismatch
+mid-closure now leaves rootfs untouched. A new
+`promote_staging_to_rootfs` helper walks the staging tree top-down,
+recreates missing parent dirs with the staged mode, and renames each
+file/symlink into place; existing rootfs dirs are left alone so
+co-owned shared paths (`/usr/bin`, `/usr/lib`) aren't bounced per
+install. Cross-closure atomicity (the multi-rename torn window across
+promote calls within one closure) is still best-effort; resolving
+that needs overlayfs / btrfs subvolume swap that doesn't belong in
+this crate. Regression test:
+`pkg-install/tests/install_apply.rs::closure_with_one_bad_payload_leaves_rootfs_clean`
+sets up a two-manifest closure where the second payload has a
+tampered outer hash, applies, and asserts both manifests' files are
+absent from rootfs after the failure.
 
 ### pkg-install: upgrade-old side gets no GC checks
 

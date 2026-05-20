@@ -161,6 +161,36 @@ impl<'r, 's> Engine<'r, 's> {
             to_remove.push((id, manifest));
         }
 
+        // Stage every payload extract into a per-rootfs scratch tree
+        // FIRST, then promote to rootfs after every extract has been
+        // hashed and accepted. The CLAUDE.md invariant ("payload bytes
+        // land in a staging area; the metadata commit only fires once
+        // every file in the closure is hashed and accepted") is now
+        // honored across the whole closure: a hash mismatch on payload
+        // N leaves payloads 1..N-1 inside the scratch tree (which we
+        // wipe on error) rather than visible on rootfs. The scratch
+        // tree lives directly under rootfs so the per-file renames in
+        // the promote step are guaranteed same-filesystem -- and
+        // therefore POSIX-atomic per file.
+        //
+        // Cross-closure atomicity (the multi-rename torn window
+        // between the first and last promote rename) is still
+        // best-effort: a crash mid-promote can leave rootfs partially
+        // updated. That's the same multi-rename problem pkg-state and
+        // pkg-tar carry; resolving it needs OS-specific tricks
+        // (overlayfs / btrfs subvolume swap) that don't belong here.
+        let staging = self.rootfs.join(".pkg-install-staging");
+        let _staging_guard = StagingGuard::arm(&staging);
+        // Wipe any leftover from a previously-crashed apply: pre-fix
+        // there might be partial state from a failed extract that
+        // shipped real files onto rootfs; we cannot recover those, but
+        // we can at least start clean.
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).map_err(|source| Error::Store {
+            sha256: String::new(),
+            source,
+        })?;
+
         for fetch in &plan.fetches {
             let manifest = repo_manifest(self.repo, &fetch.selected)
                 .ok_or_else(|| Error::ManifestMissing(fetch.selected.clone()))?;
@@ -173,12 +203,20 @@ impl<'r, 's> Engine<'r, 's> {
                 })?;
             let mut payload = pkg_payload::open(reader, manifest);
             payload
-                .extract_to(&self.rootfs)
+                .extract_to(&staging)
                 .map_err(|source| Error::Payload {
                     selected: fetch.selected.clone(),
                     source,
                 })?;
         }
+
+        // All payloads extracted and hashed against their manifests.
+        // Promote staged files into rootfs.
+        promote_staging_to_rootfs(&staging, &self.rootfs)?;
+        // Successful promote: disarm the guard so we don't wipe the
+        // (now-empty) staging dir during normal return -- the dir is
+        // gone anyway because the walk removed it.
+        _staging_guard.disarm();
 
         maybe_crash_at("after-extract-before-commit");
 
@@ -409,6 +447,111 @@ fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
     let bytes = pkg_format::canonical_bytes(manifest);
     let digest = sha2::Sha256::digest(&bytes);
     hex::encode(digest)
+}
+
+/// RAII guard that wipes the staging directory on Drop unless
+/// `disarm` is called first. Used during `apply_with` so that any
+/// early return from the extract or promote phases leaves rootfs in
+/// its pre-apply shape and not littered with half-extracted files.
+struct StagingGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingGuard {
+    fn arm(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            armed: true,
+        }
+    }
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Walk `staging` top-down, recreate any missing parent directories
+/// on `rootfs`, and rename every file/symlink from staging onto its
+/// final rootfs path. Directories in staging are mirrored as
+/// `create_dir` + mode-copy on rootfs when missing; an existing
+/// rootfs directory is left untouched so co-owned shared dirs
+/// (`/usr/bin`, `/usr/lib`) don't bounce on every install.
+///
+/// `rename(2)` is POSIX-atomic per file when source and destination
+/// share a filesystem; pkg-install's staging is under rootfs to
+/// guarantee that. Cross-file atomicity is not promised here -- a
+/// crash partway through the walk leaves rootfs with the prefix of
+/// files already renamed; the remaining staging is cleaned up by the
+/// next apply_with (which wipes the staging dir up front).
+fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error> {
+    promote_dir(staging, rootfs, staging).map_err(|source| Error::Store {
+        sha256: String::new(),
+        source,
+    })?;
+    // The walk removes every staging directory after draining it; a
+    // final remove_dir on the now-empty root catches the top.
+    let _ = std::fs::remove_dir(staging);
+    return Ok(());
+
+    fn promote_dir(
+        staging_root: &Path,
+        rootfs_root: &Path,
+        current: &Path,
+    ) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // Collect entries up front so the directory iterator doesn't
+        // race against our own remove_dir at the end.
+        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(current)?
+            .collect::<std::io::Result<Vec<_>>>()?;
+        // Sort for deterministic promote order: parents-before-
+        // children is already enforced by the recursion shape, so we
+        // only need a stable order within a single dir.
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let staging_path = entry.path();
+            let rel = staging_path.strip_prefix(staging_root).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!("entry escaped staging root: {staging_path:?}"),
+                )
+            })?;
+            let rootfs_path = rootfs_root.join(rel);
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                if !rootfs_path.exists() {
+                    std::fs::create_dir(&rootfs_path)?;
+                    let mode = entry.metadata()?.permissions().mode();
+                    std::fs::set_permissions(
+                        &rootfs_path,
+                        std::fs::Permissions::from_mode(mode & 0o7777),
+                    )?;
+                }
+                promote_dir(staging_root, rootfs_root, &staging_path)?;
+                // Drained: remove the staging dir so the final cleanup
+                // doesn't have to walk again.
+                let _ = std::fs::remove_dir(&staging_path);
+            } else {
+                // File or symlink: atomic rename. Auto-replaces if a
+                // file is already at the dest path (upgrade case).
+                if let Some(parent) = rootfs_path.parent() {
+                    if !parent.exists() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::rename(&staging_path, &rootfs_path)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

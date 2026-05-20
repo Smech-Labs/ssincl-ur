@@ -2,13 +2,63 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-05-14"
+last_updated = "2026-05-20"
 notes = """
-2026-05-14 (2): ApplyOptions gains skip_triggers per maintainer-
-approved compose-fhs ask. apply_with(plan, opts) bypasses the
-post-commit dispatch_triggers call when opts.skip_triggers is
-true; metadata commit still happens, TxResult.triggers_run comes
-back empty. Default is false; Engine::apply (no opts) is unchanged.
+2026-05-20 (latest): stage payload extracts before promoting to
+rootfs.
+
+Pre-fix, apply_with called payload.extract_to(&self.rootfs) for
+each FetchSpec in sequence. pkg-payload's per-file tmp+rename
+gave per-manifest atomicity, but across manifests in the same
+closure the rootfs mutated incrementally: a hash mismatch on
+payload N or a crash at \"after-extract-before-commit\" (the
+fail-point literally wired for this) left payloads 1..N-1 visible
+on rootfs with no metadata commit, no recovery, and no way for
+pkg-state's recover_orphan_txns (which works at the metadata
+layer only) to put them back. That violated the CLAUDE.md
+invariant \"Payload bytes land in a staging area; the metadata
+commit only fires once every file in the closure is hashed and
+accepted.\"
+
+Fix: introduce <rootfs>/.pkg-install-staging as a per-Transaction
+scratch tree, extract every payload there first, then promote to
+rootfs after every payload has been hashed and accepted. The
+staging dir lives under rootfs so the per-file rename in the
+promote step is guaranteed same-filesystem and therefore POSIX-
+atomic. A new StagingGuard RAII wipes the staging dir on any
+early return from apply_with (a hash mismatch mid-closure no
+longer touches rootfs). A new promote_staging_to_rootfs helper
+walks staging top-down: missing directories are mirrored with the
+staged mode, existing ones are left alone so co-owned shared
+paths (`/usr/bin`, `/usr/lib`) don't bounce per install, and
+files / symlinks are renamed atomically into place.
+
+Cross-closure atomicity (the multi-rename torn window across
+promote calls within one closure) is still best-effort: a crash
+mid-promote leaves rootfs with the prefix of files renamed so
+far. Resolving that needs overlayfs / btrfs subvolume swap that
+doesn't belong in this crate; same multi-rename problem as
+pkg-state's commit() and pkg-tar's extract_to_repo, accepted for
+MVP.
+
+Regression test (tests/install_apply.rs):
+  closure_with_one_bad_payload_leaves_rootfs_clean -- sets up a
+    two-manifest closure where the second payload's outer bytes
+    are byte-flipped after build_payload. apply() returns
+    Error::Payload, asserts BOTH manifests' files are absent from
+    rootfs (good's file used to leak pre-fix because its extract
+    succeeded before bad's failure), asserts the staging dir is
+    cleaned up by the StagingGuard, and asserts no metadata
+    committed.
+
+Existing 16 install_apply tests still pass unchanged.
+
+2026-05-14 (previous): ApplyOptions gains skip_triggers per
+maintainer-approved compose-fhs ask. apply_with(plan, opts)
+bypasses the post-commit dispatch_triggers call when
+opts.skip_triggers is true; metadata commit still happens,
+TxResult.triggers_run comes back empty. Default is false;
+Engine::apply (no opts) is unchanged.
 
   pub struct ApplyOptions {
       pub force: bool,

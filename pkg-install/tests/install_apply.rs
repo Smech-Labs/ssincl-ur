@@ -892,3 +892,96 @@ fn install_plus_remove_in_same_transaction_preserves_collision() {
     assert_eq!(result.installed.len(), 1);
     assert_eq!(result.removed.len(), 1);
 }
+
+#[test]
+fn closure_with_one_bad_payload_leaves_rootfs_clean() {
+    // Regression: pre-fix, apply_with called payload.extract_to(&rootfs)
+    // for each FetchSpec sequentially. The first manifest's files
+    // landed on rootfs *immediately*; a hash failure on the second
+    // manifest then returned Err, leaving rootfs with the first
+    // manifest's files visible despite no metadata commit ever
+    // happening. That violated the CLAUDE.md invariant
+    // "Payload bytes land in a staging area; the metadata commit only
+    // fires once every file in the closure is hashed and accepted."
+    //
+    // The fix stages all extracts under <rootfs>/.pkg-install-staging
+    // and only promotes onto rootfs after every payload has been
+    // hashed and accepted. A hash failure mid-closure now wipes the
+    // staging dir without touching rootfs.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+
+    let good_content = b"good-bytes";
+    let bad_content = b"bad-bytes";
+
+    let (good_manifest, good_payload) = build_payload(
+        manifest_with_one_file("good", "1.0.0", "/usr/bin/good", good_content),
+        "/usr/bin/good",
+        good_content,
+    );
+    let (mut bad_manifest, mut bad_payload) = build_payload(
+        manifest_with_one_file("bad", "1.0.0", "/usr/bin/bad", bad_content),
+        "/usr/bin/bad",
+        bad_content,
+    );
+    // Tamper the bad payload after build_payload finalized the
+    // manifest's outer sha. Keep manifest.payload.sha256 unchanged so
+    // the store returns bytes that hash to *something else* than the
+    // manifest declares -- pkg-payload catches the mismatch during
+    // its outer-hash check. Flip a byte past the zstd magic.
+    let mid = bad_payload.len() / 2;
+    bad_payload[mid] ^= 0xff;
+    // Force the resolver to pick "bad" alphabetically AFTER "good"
+    // so the order is good-then-bad; this proves rootfs stays clean
+    // even though good would have extracted successfully on its own.
+    bad_manifest.package.name = "zbad".into();
+
+    let store = MapStore::new();
+    store.insert(good_manifest.payload.sha256.clone(), good_payload);
+    store.insert(bad_manifest.payload.sha256.clone(), bad_payload);
+
+    let repo = RepoIndex::from_manifests([good_manifest, bad_manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[
+            Goal::Install(PackageSpec::any(PackageId::new("good", "main"))),
+            Goal::Install(PackageSpec::any(PackageId::new("zbad", "main"))),
+        ])
+        .unwrap();
+    let err = engine.apply(plan).unwrap_err();
+    assert!(matches!(err, Error::Payload { .. }), "got {err:?}");
+
+    // Good's files must NOT be visible on rootfs: extract was staged.
+    let good_path = rootfs.path().join("usr/bin/good");
+    assert!(
+        !good_path.exists(),
+        "good's file leaked to rootfs despite the closure failing: {good_path:?}"
+    );
+    let bad_path = rootfs.path().join("usr/bin/bad");
+    assert!(!bad_path.exists(), "bad's file leaked to rootfs: {bad_path:?}");
+
+    // Staging dir wiped by the StagingGuard on error.
+    let staging = rootfs.path().join(".pkg-install-staging");
+    assert!(!staging.exists(), "staging dir left behind: {staging:?}");
+
+    // No metadata committed for either package.
+    assert!(
+        !state_root
+            .path()
+            .join("installed/good/main/manifest.toml")
+            .exists()
+    );
+    assert!(
+        !state_root
+            .path()
+            .join("installed/zbad/main/manifest.toml")
+            .exists()
+    );
+}
