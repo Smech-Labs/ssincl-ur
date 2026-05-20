@@ -1,0 +1,93 @@
+# SYSTEMD.md -- urlinux dev-loop user units
+
+Background processes for the urlinux dev loop run as systemd **user** units, not as ad-hoc shell scripts. Unit files live in this repo under [`systemd/`](systemd/) and are symlinked into `~/.local/share/systemd/user/` so `systemctl --user` finds them.
+
+## Why systemd
+
+- One supervisor we already have. No reinventing restart logic, log capture, dependency ordering.
+- `journalctl --user -u <name> -f` replaces ad-hoc `tail -F` on pidfiles.
+- Crash-loop, restart, and dependency relationships are declarative and inspectable.
+- Cheap to swap to a custom supervisor (`urlinuxd`) later; the unit files document the topology we'd need to re-implement.
+
+## Unit inventory
+
+| Unit                   | Function                                              | Depends on        | Listen / socket                                 |
+|------------------------|-------------------------------------------------------|-------------------|-------------------------------------------------|
+| `dispatcher.service`   | Scratch build orchestrator. Owns the UDS API.         | --                | UDS from `data/config/dispatch.toml`            |
+| `dispatch-web.service` | Read-only web UI over dispatcher + designer journals. | dispatcher (soft) | `192.168.1.200:8081`                            |
+| `designer-run.service` | Autonomous recipe-crafting runner loop.               | dispatcher (soft) | --                                              |
+
+"Soft" dependency = `Wants=` + `After=` -- order is enforced at start, but restarting dispatcher does not cascade and tear down dispatch-web / designer-run.
+
+## How they're wired
+
+All three units share:
+
+- `WorkingDirectory=/home/sofar/git/urlinux`
+- `ExecStart=/usr/bin/cargo run -p <crate> --bin <bin> -- <args>` -- intentional. We're still iterating on these crates, so each unit start re-compiles. Once a crate is stable, flip to a release binary path.
+- `Restart=on-failure`, `RestartSec=2`
+- `Environment=RUST_BACKTRACE=1`
+- `KillSignal=SIGTERM`, `TimeoutStopSec=10`
+
+All `data/...` paths in `ExecStart` are relative to `WorkingDirectory`, so the repo is self-contained: clone, symlink units, start.
+
+## Daily usage
+
+```
+systemctl --user start dispatcher.service
+systemctl --user start dispatch-web.service designer-run.service
+systemctl --user status dispatcher.service
+systemctl --user restart dispatcher.service
+systemctl --user stop designer-run.service
+
+journalctl --user -u dispatcher.service -f
+journalctl --user -u dispatch-web.service --since "10 min ago"
+```
+
+To bring up the whole dev stack in one go:
+
+```
+systemctl --user start dispatch-web.service designer-run.service
+```
+
+(dispatcher.service is pulled in by the `Wants=` lines.)
+
+To auto-start on login:
+
+```
+systemctl --user enable dispatcher.service dispatch-web.service designer-run.service
+loginctl enable-linger sofar    # only if you want them up before login (optional)
+```
+
+## Editing a unit
+
+Unit files are committed in this repo under `systemd/`. The user-units directory `~/.local/share/systemd/user/` only holds symlinks back to them. Workflow:
+
+1. Edit the file under `/home/sofar/git/urlinux/systemd/<name>.service`.
+2. `systemctl --user daemon-reload`.
+3. `systemctl --user restart <name>.service`.
+
+Never edit the symlink target via `systemctl --user edit` -- that creates a drop-in override under `~/.config/systemd/user/<name>.service.d/` that masks the repo file silently.
+
+## Adding a new unit
+
+1. Drop `<name>.service` in `/home/sofar/git/urlinux/systemd/`.
+2. `ln -s /home/sofar/git/urlinux/systemd/<name>.service ~/.local/share/systemd/user/`.
+3. `systemctl --user daemon-reload`.
+4. Add a row to the inventory table above.
+
+If the new unit needs the dispatcher, copy the `Wants=` + `After=` block from `dispatch-web.service`.
+
+## One-off scripts (not under systemd)
+
+These are foreground / interactive helpers, not background daemons. They keep their shell-script form:
+
+- `designer-review.sh` -- interactive TUI; runs in foreground in your terminal.
+- `designer-run.sh` -- the original ad-hoc runner script. Superseded by `designer-run.service` but kept for one-off "run designer in this terminal so I can watch stdout directly" use. Don't run both at once.
+- `designer-run.sh` and `designer-review.sh` will eventually be retired once the systemd units cover the workflows entirely.
+
+## Known limitations
+
+- `cargo run` keeps cargo as PID 1 of the cgroup; the actual binary is a child. Stop time is bounded by `TimeoutStopSec=10`. For release-mode runs, switch `ExecStart` to a direct path under `target/release/` and drop the cargo layer.
+- No health checks beyond "the process is running". Adding `Type=notify` + `sd_notify` from each daemon would tighten this -- deferred until we feel the pain.
+- dispatch-web binds to `192.168.1.200:8081` (LAN-visible). If your dev host's address changes, edit `dispatch-web.service` and restart.
