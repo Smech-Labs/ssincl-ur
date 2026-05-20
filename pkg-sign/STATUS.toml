@@ -2,8 +2,40 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-05-09"
-notes = "MVP acceptance criteria met: PublicKey/PrivateKey/Signature, sign/verify over canonical bytes (signature.value cleared), generate, encode/decode_pubkey. 12 round-trip fixtures, 31 negative tests, no-leak Debug for PrivateKey, zeroize on drop. llvm-cov: 98.66% region / 100% line / 100% function (>=95% crypto gate met). cargo-mutants: 29 tested -- 20 caught, 1 missed (PrivateKey Drop zeroize is post-drop and not observable from safe Rust), 8 unviable. Pending before stable: stored test-vector fixture (frozen wire format), and read docs/design/testing.md to confirm whether proptest/fuzz are required for crypto crates."
+last_updated = "2026-05-20"
+notes = """
+2026-05-20 (latest): PrivateKey::to_bytes now returns Zeroizing.
+
+Previously to_bytes(self) returned [u8; 32] by dereferencing the
+inner Zeroizing wrapper -- silently stripping the zero-on-drop
+guarantee at the API boundary. Every caller writing the bytes to
+disk or moving them into a Vec / String / struct field retained
+raw key material in memory across drops, which is exactly what the
+inner Zeroizing was supposed to prevent.
+
+Fixed by returning Zeroizing<[u8; 32]> from to_bytes. Callers
+writing to disk pass `.as_slice()` and the protection survives to
+the last in-memory copy. Callers who really need a raw [u8; 32]
+must deref explicitly (`*priv_key.to_bytes()`), making the opt-out
+visible. Also added as_bytes(&self) -> &[u8; 32] for symmetry
+with PublicKey::as_bytes / Signature::as_bytes; that path leaves
+the key owned and protected. Three known call sites updated
+(in-crate test plus two pkg-cli e2e tests). New regression test
+private_key_to_bytes_returns_zeroizing_wrapper anchors the return
+type by name so any future revert trips a compile error.
+
+2026-05-09 (previous): MVP acceptance criteria met:
+PublicKey/PrivateKey/Signature, sign/verify over canonical bytes
+(signature.value cleared), generate, encode/decode_pubkey. 12
+round-trip fixtures, 31 negative tests, no-leak Debug for
+PrivateKey, zeroize on drop. llvm-cov: 98.66% region / 100% line /
+100% function (>=95% crypto gate met). cargo-mutants: 29 tested --
+20 caught, 1 missed (PrivateKey Drop zeroize is post-drop and not
+observable from safe Rust), 8 unviable. Pending before stable:
+stored test-vector fixture (frozen wire format), and read
+docs/design/testing.md to confirm whether proptest/fuzz are
+required for crypto crates.
+"""
 
 [blockers]
 internal = []

@@ -29,9 +29,14 @@ the full entry below.
    accept-empty behavior was inverted into a regression test.
    Tests: `pkg-tuf/tests/target.rs::empty_hashes_map_is_rejected` and
    `empty_hashes_rejected_before_length_check`.
-4. **pkg-sign: PrivateKey::to_bytes strips Zeroize protection.** Every
-   downstream key persistence path gets raw bytes with no zero-on-drop. The
-   call-site list is the entire signing farm + bootstrap keystore.
+4. ~~**pkg-sign: PrivateKey::to_bytes strips Zeroize protection.**~~ Fixed:
+   `to_bytes` now returns `Zeroizing<[u8; 32]>` so the protection
+   survives the API boundary. Callers who need a raw array must deref
+   explicitly (`*priv_key.to_bytes()`), making the opt-out visible at
+   the call site. Added `as_bytes(&self) -> &[u8; 32]` for symmetry
+   with PublicKey/Signature. Updated the three known callers (pkg-sign
+   sign_verify test, pkg-cli e2e tests). Regression test:
+   `pkg-sign/tests/sign_verify.rs::private_key_to_bytes_returns_zeroizing_wrapper`.
 5. **pkg-install: payload extraction writes to rootfs directly.** Mid-closure
    crash or hash-mismatch leaves files-new + metadata-old on disk with no
    recovery; contradicts the stated "staging area" invariant that the rest
@@ -325,20 +330,21 @@ landing one targeted PR per seam.
   symlink/hardlink paths silently trample tmp state that could belong to
   another extraction.
 
-### pkg-sign: PrivateKey::to_bytes strips Zeroize protection
+### ~~pkg-sign: PrivateKey::to_bytes strips Zeroize protection~~ (FIXED)
 
-- **File:** `pkg-sign/src/lib.rs`, fn `PrivateKey::to_bytes`
-- **Issue:** Returns `[u8; 32]` by dereferencing `Zeroizing<[u8; 32]>`, so the
-  caller receives raw key bytes with no zero-on-drop guarantee. The
-  CLAUDE.md says key persistence is the caller's concern -- so callers will
-  use this API -- but the API hands them a footgun. Once the bytes have
-  escaped the Zeroize wrapper, every downstream copy (Vec push, String hex
-  encode, function arg, struct field) silently retains key material in
-  memory across drops.
-- **Fix:** change the signature to `pub fn to_bytes(self) -> Zeroizing<[u8; 32]>`
-  so the caller has to opt out of zeroize explicitly.
-- **Severity:** bug -- security-relevant. Key material lingering in dropped
-  memory is exactly what Zeroize is supposed to prevent.
+Resolved by changing the return type to `Zeroizing<[u8; 32]>`.
+Callers who write to disk (`std::fs::write(&path, priv_key.to_bytes().as_slice())`)
+keep the protection until the very last point the bytes exist in
+memory; callers who need a raw array must deref explicitly
+(`*priv_key.to_bytes()`), opting out at the call site rather than
+having the API strip protection silently. Added `as_bytes(&self) ->
+&[u8; 32]` for symmetry with PublicKey / Signature, so callers who
+just want to peek don't need to consume. Three known call sites
+updated (pkg-sign sign_verify test, pkg-cli e2e tests). Regression
+tests: `pkg-sign/tests/sign_verify.rs::private_key_to_bytes_returns_zeroizing_wrapper`
+anchors the return type by name so any future revert breaks at
+compile time; `private_key_as_bytes_borrows_without_consuming`
+covers the new accessor.
 
 ### autobuilder-patch: reverse-apply failure during rollback is silently swallowed
 

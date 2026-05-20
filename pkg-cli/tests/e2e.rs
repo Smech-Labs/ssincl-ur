@@ -108,7 +108,7 @@ fn sign_then_verify_sig_roundtrip() {
 
     let (_pub, priv_key) = pkg_sign::generate();
     let key_path = tmp.path().join("priv.key");
-    std::fs::write(&key_path, priv_key.to_bytes()).unwrap();
+    std::fs::write(&key_path, priv_key.to_bytes().as_slice()).unwrap();
 
     let sign_out = run(&[
         "sign",

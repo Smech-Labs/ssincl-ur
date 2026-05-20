@@ -39,9 +39,34 @@ fn signature_hex_round_trip() {
 #[test]
 fn private_key_to_from_bytes_round_trip() {
     let (pk, sk) = generate();
-    let bytes = sk.to_bytes();
+    // to_bytes returns Zeroizing<[u8; 32]>; dereferencing copies the
+    // inner array. The Zeroizing wrapper drops at end of expression
+    // and zeroes its own copy; from_bytes immediately re-wraps the
+    // copy in a fresh Zeroizing inside the new PrivateKey.
+    let bytes = *sk.to_bytes();
     let sk2 = PrivateKey::from_bytes(bytes);
     assert_eq!(sk2.public_key(), pk);
+}
+
+#[test]
+fn private_key_to_bytes_returns_zeroizing_wrapper() {
+    // Regression: to_bytes used to return raw [u8; 32], silently
+    // stripping the Zeroize protection at every caller. Anchor the
+    // protected return type by name so downgrading it back to a
+    // raw array trips this test at compile time.
+    let (_pk, sk) = generate();
+    let bytes: zeroize::Zeroizing<[u8; 32]> = sk.to_bytes();
+    assert_eq!(bytes.len(), 32);
+}
+
+#[test]
+fn private_key_as_bytes_borrows_without_consuming() {
+    // as_bytes mirrors PublicKey::as_bytes / Signature::as_bytes:
+    // a reference accessor that leaves the key owned and protected.
+    let (pk, sk) = generate();
+    let _peek: &[u8; 32] = sk.as_bytes();
+    // Still usable.
+    assert_eq!(sk.public_key(), pk);
 }
 
 #[test]

@@ -52,8 +52,24 @@ impl PrivateKey {
         PrivateKey(Zeroizing::new(bytes))
     }
 
-    pub fn to_bytes(self) -> [u8; 32] {
-        *self.0
+    /// Consume the key and return its inner bytes, still wrapped in
+    /// `Zeroizing` so the bytes are zeroed when the returned wrapper is
+    /// dropped. Callers who write the bytes to disk (the signing-farm
+    /// and bootstrap-keystore paths) pass `&*self.to_bytes()` or
+    /// `self.to_bytes().as_slice()` and the Zeroize protection survives
+    /// to the very last point at which the bytes exist in memory.
+    /// Callers who genuinely need an unprotected `[u8; 32]` must
+    /// deref-and-copy explicitly (`*self.to_bytes()`), which makes the
+    /// opt-out visible at the call site.
+    pub fn to_bytes(self) -> Zeroizing<[u8; 32]> {
+        self.0
+    }
+
+    /// Borrow the inner bytes without consuming the key. The reference
+    /// is tied to `self`'s lifetime, so the bytes remain protected
+    /// inside the `Zeroizing` wrapper.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     pub fn public_key(&self) -> PublicKey {
