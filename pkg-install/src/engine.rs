@@ -70,25 +70,40 @@ impl<'r, 's> Engine<'r, 's> {
     /// Compute a `Plan` for the given goals. Pure: nothing on disk
     /// changes. The returned plan is reviewable and can be passed to
     /// `apply` (or discarded).
-    ///
-    /// Scaffold scope: closure, fetches, gc_checks (for `closure.remove`
-    /// only), and estimated_disk (sum of payload bytes for the install
-    /// and upgrade-new sides) are real. Upgrade-side GC accounting --
-    /// where the new version may still satisfy the dependency the old
-    /// version was providing -- is left for the apply pass.
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error> {
         let view = state_view_from(&self.state);
         let resolver = Resolver::from_both(self.repo, &view);
         let closure = resolver.resolve(goals)?;
+        Ok(self.build_plan(closure))
+    }
+
+    /// Build a Plan from a pre-resolved `Closure`, running the same
+    /// pre-flight GC scan that `Engine::plan` does. Use this when the
+    /// closure has been computed elsewhere (typically by compose-core
+    /// at recipe-build time) but the install still goes through a live
+    /// `State` -- the system-install composition path routes through
+    /// here so the GC safety net (`RunningProcessHolds`,
+    /// `KernelModuleHolds`, upgrade-old scan) stays in play.
+    ///
+    /// `Plan::from_closure` remains the pure no-GC constructor for
+    /// callers that don't have a live `Engine` -- buildroot
+    /// materialization, slice / OCI / disk-image composition where
+    /// there is no `/proc` to scan and no installed-state to check
+    /// against.
+    pub fn plan_from_closure(&self, closure: Closure) -> Plan {
+        self.build_plan(closure)
+    }
+
+    fn build_plan(&self, closure: Closure) -> Plan {
         let fetches = derive_fetches(self.repo, &closure);
         let estimated_disk = sum_install_bytes(self.repo, &closure);
         let gc_checks = self.scan_remove_blockers(&closure);
-        Ok(Plan {
+        Plan {
             closure,
             fetches,
             gc_checks,
             estimated_disk,
-        })
+        }
     }
 
     /// Apply a plan strictly: any GC blockers in `plan.gc_checks`

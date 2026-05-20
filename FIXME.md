@@ -71,9 +71,14 @@ the full entry below.
    `pkg-gc/tests/proc_maps.rs::deleted_suffix_is_stripped_from_mapped_paths`,
    `pkg-gc/tests/check_removable.rs::refuses_when_running_process_holds_a_deleted_inode`,
    `pkg-gc/tests/needs_restart.rs::flags_pid_holding_deleted_inode_of_updated_path`.
-9. **compose-fhs: GC pre-flight bypassed for online installs.** The
-   FhsComposer system-install path silently skips the entire pkg-gc safety
-   net; `--force`/`overridden_blockers` machinery becomes unreachable.
+9. ~~**compose-fhs: GC pre-flight bypassed for online installs.**~~ Fixed:
+   `pkg-install` gained `Engine::plan_from_closure` (the closure-side
+   constructor with the same GC scan as `Engine::plan`); compose-fhs's
+   `finalize` now routes through it when `target_root == "/"`. Buildroot
+   composition (`target_root != "/"`) keeps using the no-GC
+   `Plan::from_closure` -- a buildroot has no live `/proc` to scan and
+   no installed-state to check against. Regression test:
+   `pkg-install/tests/install_apply.rs::plan_from_closure_runs_gc_scan`.
 10. **pkg-tuf: SPEC_VERSION never validated.** Forward-compat surprise --
     a v2.x role from the wild verifies cleanly and behavior diverges
     silently.
@@ -443,25 +448,21 @@ covers the new accessor.
   `Option<&Path>` for proc_dir and skips the scan on None.
 - **Severity:** bug -- buildroot composition output describes host state.
 
-### compose-fhs: GC pre-flight check is silently bypassed for online installs
+### ~~compose-fhs: GC pre-flight check is silently bypassed for online installs~~ (FIXED)
 
-- **File:** `compose-fhs/src/lib.rs`, fn `finalize` (line 179) +
-  `pkg-install/src/plan.rs:38-46` (`Plan::from_closure`).
-- **Issue:** `finalize` builds the plan via `Plan::from_closure`, which
-  explicitly sets `gc_checks: Vec::new()`. `apply_with` then sees no
-  blockers and proceeds, even when `target_root == "/"` (the canonical
-  online-install path). The pkg-install CLAUDE.md is explicit that
-  `--force`/`overridden_blockers` is the only override -- but
-  FhsComposer never produces blockers to override. So a system install
-  via FhsComposer skips the entire pkg-gc safety net (DT_NEEDED chain,
-  /proc/<pid>/maps, /proc/modules) and the --force machinery is
-  unreachable through this code path.
-- **Fix:** when `self.is_online()`, drive a real `Engine::plan(goals)`
-  rather than `Plan::from_closure(closure)` -- the resolver decision was
-  already made, but the GC scan still needs to run. Or: have
-  `Plan::from_closure` accept a `&State` and run the scan there.
-- **Severity:** bug -- security/safety regression vs the direct
-  pkg-install path that the system-install constructor claims to equal.
+Resolved by adding `Engine::plan_from_closure` to pkg-install -- the
+closure-side constructor that runs the same pre-flight GC scan as
+`Engine::plan` -- and routing `compose-fhs::finalize` through it
+when `is_online()`. Buildroot composition still uses the original
+`Plan::from_closure` (no GC) because there is no live `/proc` to
+scan against a buildroot tmpdir. The other compose-* backends
+(slice, OCI, disk-image) likewise stay on the no-GC path: they
+materialize closures into staged trees that no running process is
+referencing. Regression test:
+`pkg-install/tests/install_apply.rs::plan_from_closure_runs_gc_scan`
+pins the GC-on-closure-side behavior directly; a compose-fhs
+integration test against a controlled /proc waits on the
+companion proc-dir-control fix (FIXME P3 #21).
 
 ### ~~pkg-gc: /proc/<pid>/maps "(deleted)" suffix breaks the exact case GC exists to catch~~ (FIXED)
 

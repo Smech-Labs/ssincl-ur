@@ -2,8 +2,40 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-05-15"
+last_updated = "2026-05-20"
 notes = """
+2026-05-20 (latest): finalize now routes online installs through the
+GC-aware closure constructor.
+
+Pre-fix, finalize built the pkg-install Plan unconditionally via
+Plan::from_closure (the static no-GC constructor used by compose-
+slice / compose-oci / compose-disk for buildroot composition). For
+target_root == \"/\" that silently skipped the entire pkg-gc
+safety net -- the FhsComposer::open(...) system-install path,
+documented as 'equivalent in scope to invoking pkg-install
+directly', was in fact strictly weaker: no RunningProcessHolds /
+KernelModuleHolds checks ran, and the --force / overridden_blockers
+machinery (the whole point of GC integration in the install path)
+was unreachable.
+
+Fix: when self.is_online(), finalize now routes through the new
+pkg-install API engine.plan_from_closure(closure), which runs the
+same pre-flight GC scan that Engine::plan does. Buildroot
+composition (target_root != \"/\") still uses
+pkg_install::Plan::from_closure(repo, closure) -- a buildroot has
+no live /proc to scan and no installed-state to check, so a no-GC
+constructor is the right shape there. compose-slice / compose-oci
+/ compose-disk inherit the buildroot semantics unchanged.
+
+Regression coverage lives in pkg-install
+(install_apply::plan_from_closure_runs_gc_scan): pre-installs a
+library, pins it from a fake /proc/<pid>/maps line, calls
+engine.plan_from_closure with a remove closure, asserts the
+RunningProcessHolds blocker shows up on plan.gc_checks. The
+companion compose-fhs integration test against a controlled /proc
+waits on FIXME P3 #21 (hardcoded /proc inside FhsComposer::
+finalize prevents per-test proc-dir injection today).
+
 2026-05-15 (2): Live-fixture VM run done -- the last acceptance
 criterion is now confirmed end-to-end, not just gate-clean.
 

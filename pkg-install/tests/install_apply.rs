@@ -1086,3 +1086,67 @@ fn closure_with_one_bad_payload_leaves_rootfs_clean() {
             .exists()
     );
 }
+
+#[test]
+fn plan_from_closure_runs_gc_scan() {
+    // Engine::plan_from_closure is the closure-side constructor
+    // composition backends use when materializing onto a live rootfs.
+    // It must run the same pre-flight GC scan that Engine::plan does
+    // so the --force / overridden_blockers machinery stays in play
+    // for system installs. Pre-fix, callers (compose-fhs's
+    // FhsComposer::finalize) routed through Plan::from_closure which
+    // ALWAYS leaves gc_checks empty, silently skipping the entire
+    // safety net for the online path.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_path = "/usr/lib/libpin.so.1";
+    let content: &[u8] = b"\x7fELF\x02\x01\x01\x00mock";
+    let installed_manifest = manifest_with_one_file("pin", "1.0.0", lib_path, content);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        content,
+        installed_manifest.clone(),
+    );
+    let pid_dir = proc_dir.path().join("4242");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), "pinned\n").unwrap();
+    std::fs::write(
+        pid_dir.join("maps"),
+        format!(
+            "7f0000000000-7f0000001000 r-xp 00000000 fd:00 1000 {}\n",
+            lib_path
+        ),
+    )
+    .unwrap();
+
+    let store = MapStore::new();
+    let repo = RepoIndex::new();
+    let engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    // Build a closure that removes the pre-installed package.
+    let closure = pkg_resolve::Closure {
+        install: vec![],
+        remove: vec![pkg_resolve::Selected::from_manifest(&installed_manifest)],
+        upgrade: vec![],
+    };
+
+    let plan = engine.plan_from_closure(closure);
+    assert_eq!(
+        plan.gc_checks.len(),
+        1,
+        "plan_from_closure must surface the pinned-process blocker; got {:?}",
+        plan.gc_checks
+    );
+    assert!(matches!(
+        plan.gc_checks[0].reason,
+        BlockerReason::RunningProcessHolds { pid: 4242, .. }
+    ));
+}

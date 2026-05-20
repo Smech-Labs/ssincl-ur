@@ -4,7 +4,39 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-05-20"
 notes = """
-2026-05-20 (latest): GC pre-flight now scans upgrade-old side.
+2026-05-20 (latest): Engine::plan_from_closure exposes the GC-aware
+closure-side constructor.
+
+Plan::from_closure (static, no Engine) builds a Plan from a
+pre-resolved Closure but always leaves gc_checks empty -- the
+correct shape for buildroot/slice/OCI/disk composition where there
+is no live /proc to scan and no installed-state to check against.
+But compose-fhs's FhsComposer routes BOTH buildroot and online
+(target_root == \"/\") materializations through finalize, and
+finalize used Plan::from_closure for both. Online installs
+therefore skipped the entire pkg-gc safety net -- the --force
+machinery was unreachable for system installs via compose-fhs.
+
+New Engine::plan_from_closure(&self, closure) -> Plan runs the
+same pre-flight GC scan that Engine::plan does, returning a Plan
+with gc_checks populated. Internally Engine::plan and
+plan_from_closure share a build_plan helper. compose-fhs's
+finalize now chooses based on is_online():
+  online   -> engine.plan_from_closure(closure)
+  buildroot -> pkg_install::Plan::from_closure(repo, closure)
+
+Regression test:
+  install_apply::plan_from_closure_runs_gc_scan -- pre-installs a
+  library, writes a /proc/<pid>/maps line pinning that library,
+  builds a remove closure for the library's package, calls
+  engine.plan_from_closure(closure), and asserts the
+  RunningProcessHolds blocker surfaces on plan.gc_checks. The
+  pre-fix Plan::from_closure path would have returned an empty
+  gc_checks vector and silently proceeded.
+
+Test totals: 19 install_apply tests pass (was 18, one new).
+
+2026-05-20: GC pre-flight now scans upgrade-old side.
 
 scan_remove_blockers previously fed only closure.remove to
 pkg-gc. The upgrade-old side -- the manifest that is about to be

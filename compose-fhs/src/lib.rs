@@ -176,8 +176,6 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
             .take()
             .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core_owned())?;
 
-        let plan = pkg_install::Plan::from_closure(self.repo, closure);
-
         let mut engine = pkg_install::Engine::open_with(
             &self.state_root,
             self.repo,
@@ -186,6 +184,21 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
             PathBuf::from("/proc"),
         )
         .map_err(Error::from_pkg_install)?;
+
+        // Online installs (target_root == "/") materialize onto the
+        // live system and must respect pkg-install's GC safety net:
+        // running processes that pin the old version of an upgraded
+        // library, loaded kernel modules about to be replaced, etc.
+        // Plan::from_closure (the pure no-GC constructor) is the
+        // right tool for buildroot materialization where no live
+        // /proc applies; routing the online path through there
+        // silently skipped the entire --force machinery.
+        // Engine::plan_from_closure runs the same scan plan() does.
+        let plan = if self.is_online() {
+            engine.plan_from_closure(closure)
+        } else {
+            pkg_install::Plan::from_closure(self.repo, closure)
+        };
 
         let opts = pkg_install::ApplyOptions {
             force: false,
