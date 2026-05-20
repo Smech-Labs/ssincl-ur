@@ -30,6 +30,9 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 ulid = "1"
 ratatui = "0.29"
 crossterm = "0.28"
+# Classification rules support regex patterns with capture groups.
+# rust-lang/regex; mature, no fancy features used.
+regex = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"

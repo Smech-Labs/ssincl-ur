@@ -599,7 +599,7 @@ impl Runner {
             let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
                 continue;
             };
-            if rule_condition_matches(&cond, verdict, error_excerpt) {
+            if rule_condition_matches(&cond, verdict, error_excerpt).is_some() {
                 return Ok(Some(rule));
             }
         }
@@ -820,40 +820,129 @@ impl Runner {
 
 }
 
-/// True if a rule's parsed condition JSON matches this attempt's
-/// (verdict, error excerpt). V1 condition shape:
+/// Outcome of a rule condition match. Carries any capture groups
+/// pulled from a regex pattern so the caller can expand emission
+/// templates (e.g. `${cap1}` -> "readline"). For literal-match
+/// rules and bare verdict-only rules the captures collections are
+/// empty -- only the presence of `Some(MatchResult)` is meaningful.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MatchResult {
+    /// Positional captures from a regex match. `captures[0]` is
+    /// the whole match (when present); higher indices are
+    /// `\1`, `\2`, ... in pattern order.
+    pub captures: Vec<String>,
+    /// Named captures from a regex match -- maps `(?P<name>...)`
+    /// to its captured slice.
+    pub named: std::collections::HashMap<String, String>,
+}
+
+/// Returns `Some(MatchResult)` iff a rule's parsed condition JSON
+/// matches this attempt's (verdict, log slice). Condition shape:
 ///
 /// ```json
 /// {
-///   "verdict": "fail_compile",          // optional
-///   "log_match": "readline/readline.h"   // optional substring
+///   "verdict":    "fail_compile",       // optional; AttemptVerdict
+///   "log_scope":  "configure",          // optional; "configure"|"build"|"link"|"any"
+///                                       // (the caller is responsible for slicing the
+///                                       // log to match; this matcher does not slice)
+///   "match_kind": "regex",              // optional; "literal" (default) or "regex"
+///   "pattern":    "cannot find -l(\\S+)" // optional; preferred over legacy "log_match"
+///   "log_match":  "readline/readline.h"  // legacy; treated as literal `pattern`
 /// }
 /// ```
 ///
-/// Both fields are optional but at least one must be set for the
-/// rule to match anything; a totally-empty condition would match
-/// every failure, which is almost certainly a recipe bug -- the
-/// caller treats it as no-match.
+/// At least one of {verdict, pattern/log_match} must be set --
+/// otherwise the rule would match every failure, which is almost
+/// certainly a recipe bug, and the caller treats `None` as
+/// "no match".
+///
+/// `log_slice` is the substring of the build log the caller has
+/// already extracted per the condition's `log_scope`. Passing
+/// `None` is "log not available"; if the condition demands a
+/// pattern match the result is `None`.
 pub(crate) fn rule_condition_matches(
     cond: &Value,
     verdict: AttemptVerdict,
-    error_excerpt: Option<&str>,
-) -> bool {
+    log_slice: Option<&str>,
+) -> Option<MatchResult> {
     let needed_verdict = cond.get("verdict").and_then(|v| v.as_str());
     if let Some(v) = needed_verdict {
         if v != verdict.as_str() {
-            return false;
+            return None;
         }
     }
-    let log_match = cond.get("log_match").and_then(|v| v.as_str());
-    if let Some(needle) = log_match {
-        match error_excerpt {
-            Some(text) if text.contains(needle) => {}
-            _ => return false,
+    let pattern = cond
+        .get("pattern")
+        .and_then(|v| v.as_str())
+        .or_else(|| cond.get("log_match").and_then(|v| v.as_str()));
+    let match_kind = cond
+        .get("match_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("literal");
+    let mut result = MatchResult::default();
+    if let Some(needle) = pattern {
+        let Some(text) = log_slice else { return None };
+        match match_kind {
+            "regex" => {
+                let re = match regex::Regex::new(needle) {
+                    Ok(re) => re,
+                    Err(_) => return None,
+                };
+                let caps = re.captures(text)?;
+                for c in caps.iter() {
+                    result.captures.push(c.map(|m| m.as_str().to_string()).unwrap_or_default());
+                }
+                for name in re.capture_names().flatten() {
+                    if let Some(m) = caps.name(name) {
+                        result.named.insert(name.to_string(), m.as_str().to_string());
+                    }
+                }
+            }
+            _ => {
+                if !text.contains(needle) {
+                    return None;
+                }
+                result.captures.push(needle.to_string());
+            }
         }
     }
     // Refuse a totally-empty condition.
-    needed_verdict.is_some() || log_match.is_some()
+    if needed_verdict.is_none() && pattern.is_none() {
+        return None;
+    }
+    Some(result)
+}
+
+/// Expand `${cap0}`, `${capN}`, and `${name}` against captures
+/// from a `MatchResult`. Unknown references expand to the empty
+/// string, mirroring most shell-style template tools. Used by
+/// classification rules to template the emitted suggestion's
+/// `name` and `detail` fields against a regex's captures.
+pub(crate) fn expand_template(template: &str, m: &MatchResult) -> String {
+    let mut out = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            if let Some(end) = template[i + 2..].find('}') {
+                let key = &template[i + 2..i + 2 + end];
+                if let Some(rest) = key.strip_prefix("cap") {
+                    if let Ok(n) = rest.parse::<usize>() {
+                        if let Some(v) = m.captures.get(n) {
+                            out.push_str(v);
+                        }
+                    }
+                } else if let Some(v) = m.named.get(key) {
+                    out.push_str(v);
+                }
+                i += 2 + end + 1;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
 }
 
 /// Parse a rule's `mutation` JSON into a list of build_deps names
@@ -1423,46 +1512,134 @@ recipe_path = "/abs/b"
     #[test]
     fn rule_condition_matches_verdict_only() {
         let cond = json!({ "verdict": "fail_compile" });
-        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None));
-        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailLink, None));
+        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None).is_some());
+        assert!(rule_condition_matches(&cond, AttemptVerdict::FailLink, None).is_none());
     }
 
     #[test]
     fn rule_condition_matches_log_substring() {
         let cond = json!({ "log_match": "readline/readline.h" });
-        assert!(rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailCompile,
-            Some("fatal error: readline/readline.h: No such file"),
-        ));
-        assert!(!rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailCompile,
-            Some("some other failure"),
-        ));
-        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailCompile, None));
+        assert!(
+            rule_condition_matches(
+                &cond,
+                AttemptVerdict::FailCompile,
+                Some("fatal error: readline/readline.h: No such file"),
+            )
+            .is_some()
+        );
+        assert!(
+            rule_condition_matches(
+                &cond,
+                AttemptVerdict::FailCompile,
+                Some("some other failure"),
+            )
+            .is_none()
+        );
+        assert!(rule_condition_matches(&cond, AttemptVerdict::FailCompile, None).is_none());
     }
 
     #[test]
     fn rule_condition_matches_combined() {
         let cond = json!({ "verdict": "fail_compile", "log_match": "readline" });
-        assert!(rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailCompile,
-            Some("missing readline header"),
-        ));
+        assert!(
+            rule_condition_matches(
+                &cond,
+                AttemptVerdict::FailCompile,
+                Some("missing readline header"),
+            )
+            .is_some()
+        );
         // Verdict mismatch -> no match even with log match.
-        assert!(!rule_condition_matches(
-            &cond,
-            AttemptVerdict::FailLink,
-            Some("missing readline header"),
-        ));
+        assert!(
+            rule_condition_matches(
+                &cond,
+                AttemptVerdict::FailLink,
+                Some("missing readline header"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn rule_condition_empty_is_no_match() {
         let cond = json!({});
-        assert!(!rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")));
+        assert!(
+            rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")).is_none()
+        );
+    }
+
+    #[test]
+    fn rule_condition_matches_explicit_pattern_field() {
+        // The new 'pattern' field takes precedence over legacy
+        // 'log_match'. Same literal semantics by default.
+        let cond = json!({ "pattern": "GNU M4 1.4.6", "match_kind": "literal" });
+        assert!(
+            rule_condition_matches(
+                &cond,
+                AttemptVerdict::FailConfigure,
+                Some("configure: error: GNU M4 1.4.6 or later"),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn rule_condition_regex_captures_positional() {
+        let cond = json!({
+            "match_kind": "regex",
+            "pattern": r"cannot find -l(\S+)",
+        });
+        let m = rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailLink,
+            Some("ld: error: cannot find -lreadline"),
+        )
+        .expect("should match");
+        // captures[0] = whole match, captures[1] = first group.
+        assert_eq!(m.captures.get(0).map(String::as_str), Some("cannot find -lreadline"));
+        assert_eq!(m.captures.get(1).map(String::as_str), Some("readline"));
+    }
+
+    #[test]
+    fn rule_condition_regex_named_captures() {
+        let cond = json!({
+            "match_kind": "regex",
+            "pattern": r"No package '(?P<mod>[^']+)' found",
+        });
+        let m = rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailConfigure,
+            Some("configure: No package 'libxml-2.0' found"),
+        )
+        .expect("should match");
+        assert_eq!(m.named.get("mod").map(String::as_str), Some("libxml-2.0"));
+    }
+
+    #[test]
+    fn rule_condition_regex_invalid_pattern_returns_none() {
+        // Malformed regex is treated as no-match rather than
+        // panicking; a corrupt rule must not nuke the runner.
+        let cond = json!({ "match_kind": "regex", "pattern": "(unclosed" });
+        assert!(
+            rule_condition_matches(&cond, AttemptVerdict::FailCompile, Some("anything")).is_none()
+        );
+    }
+
+    #[test]
+    fn expand_template_handles_positional_named_and_missing() {
+        let mut m = MatchResult::default();
+        m.captures.push("FULL".into());
+        m.captures.push("first".into());
+        m.named.insert("lib".into(), "readline".into());
+        assert_eq!(expand_template("${cap0}", &m), "FULL");
+        assert_eq!(expand_template("${cap1}", &m), "first");
+        assert_eq!(expand_template("${lib}", &m), "readline");
+        assert_eq!(expand_template("${unknown}", &m), "");
+        assert_eq!(expand_template("plain text", &m), "plain text");
+        assert_eq!(
+            expand_template("missing ${lib} for ${cap1}", &m),
+            "missing readline for first"
+        );
     }
 
     // ---- mutation parser ----
