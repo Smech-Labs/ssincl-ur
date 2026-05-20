@@ -220,3 +220,33 @@ fn deterministic_across_runs() {
     assert_eq!(a.aggregate.as_str(), b.aggregate.as_str());
     assert_eq!(a.aggregate.as_str(), "Apache-2.0 AND BSD-3-Clause AND MIT");
 }
+
+#[test]
+fn per_file_iteration_order_is_byte_stable() {
+    // Regression: pre-fix, LicenseReport.per_file was a HashMap
+    // and its iteration order varied with Rust's per-process
+    // hash randomization. The crate's CLAUDE.md mandates
+    // "Same source tree -> same LicenseReport, byte-identical."
+    // Any consumer that serialized the report (a manifest emit,
+    // a debug dump, a digest) would see different bytes
+    // run-to-run for the same input. Swapping to BTreeMap makes
+    // the iteration order lexicographic and reproducible.
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSE-Z", &read_template("MIT"));
+    write(tmp.path(), "LICENSE-A", &read_template("Apache-2.0"));
+    write(tmp.path(), "LICENSE-M", &read_template("BSD-3-Clause"));
+
+    let a = detect(tmp.path()).unwrap();
+    let b = detect(tmp.path()).unwrap();
+
+    let a_keys: Vec<_> = a.per_file.keys().cloned().collect();
+    let b_keys: Vec<_> = b.per_file.keys().cloned().collect();
+    assert_eq!(a_keys, b_keys, "two runs must iterate per_file identically");
+
+    let mut sorted = a_keys.clone();
+    sorted.sort();
+    assert_eq!(
+        a_keys, sorted,
+        "per_file must iterate in lexicographic order (BTreeMap contract)"
+    );
+}

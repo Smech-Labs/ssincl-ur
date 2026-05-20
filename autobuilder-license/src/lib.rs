@@ -7,7 +7,7 @@
 //! (`<A> AND <B>` for distinct licenses), known-conflict pairs, and a list
 //! of low-confidence matches for human review.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod aggregate;
@@ -54,9 +54,16 @@ pub struct LicenseReport {
     /// `AND` alphabetically -- the consumer is meant to look at this and
     /// decide whether the combination is actually a problem.
     pub aggregate: SpdxExpression,
-    /// Per-file high-confidence matches. Paths are relative to the
-    /// `source_tree` argument passed to [`detect`].
-    pub per_file: HashMap<PathBuf, SpdxExpression>,
+    /// Per-file high-confidence matches keyed by relative path
+    /// (relative to the `source_tree` argument passed to [`detect`]).
+    ///
+    /// `BTreeMap` -- not `HashMap` -- so iteration order is
+    /// deterministic across runs and across hosts. HashMap's
+    /// per-process hash randomization would otherwise turn any
+    /// downstream serialization or hashing of the report into a
+    /// reproducibility hazard, violating the crate's "same source
+    /// tree -> same LicenseReport, byte-identical" mandate.
+    pub per_file: BTreeMap<PathBuf, SpdxExpression>,
     /// Pairs of licenses whose combination warrants explicit review.
     pub conflicts: Vec<Conflict>,
     /// Files with a license-shaped text whose best match scored between

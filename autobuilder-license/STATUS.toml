@@ -2,9 +2,43 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-05-11"
+last_updated = "2026-05-20"
 notes = """
-2026-05-11: MVP gates met locally; ready to join the workspace.
+2026-05-20 (latest): LicenseReport.per_file is now BTreeMap, not
+HashMap.
+
+CLAUDE.md mandates "Deterministic. Same source tree -> same
+LicenseReport, byte-identical." The internal detect_with_store
+build had always been a BTreeMap, but the final
+`.into_iter().collect()` into the report's HashMap field threw
+the iteration-order determinism away. HashMap's per-process hash
+randomization meant any consumer that serialized the report,
+hashed it, or compared two reports with order-sensitive equality
+would see different bytes run-to-run for the same input -- a
+direct violation of the stated invariant.
+
+Fix: change the field type to
+`BTreeMap<PathBuf, SpdxExpression>` and drop the conversion in
+detect.rs. The field IS the BTreeMap end to end now.
+
+Cross-crate ripple: autobuilder-core's license_install test
+fixture constructed LicenseReport with `HashMap::new()` (two
+call sites). Both swapped to `BTreeMap::new()` -- the crate's
+internal remap type (`HashMap<PathBuf, String>`, a different
+domain) is unchanged because it isn't a downstream-visible
+container.
+
+Regression test (tests/detect.rs):
+  per_file_iteration_order_is_byte_stable
+    Detect a tree, call detect() twice, assert both runs
+    produce identical per_file key iteration order, and assert
+    that order is lexicographic (BTreeMap contract).
+
+Test totals: 41 (was 40, one new). All clear under the
+in-isolation and workspace builds.
+
+2026-05-11 (previous): MVP gates met locally; ready to join
+the workspace.
 
 Public API: detect(source_tree) -> Result<LicenseReport, Error>;
 detect_with_store(source_tree, &Store) for injected corpora;

@@ -145,7 +145,7 @@ mod tests {
     use autobuilder_license::{LicenseReport, SpdxExpression};
 
     fn make_report(files: &[(&str, &str)]) -> LicenseReport {
-        let mut per_file = HashMap::new();
+        let mut per_file = BTreeMap::new();
         for (path, spdx) in files {
             per_file.insert(
                 PathBuf::from(*path),
@@ -166,7 +166,7 @@ mod tests {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         let report = LicenseReport {
             aggregate: SpdxExpression::parse("MIT").unwrap(),
-            per_file: HashMap::new(),
+            per_file: BTreeMap::new(),
             conflicts: Vec::new(),
             low_confidence: Vec::new(),
         };

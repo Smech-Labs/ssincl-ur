@@ -196,8 +196,16 @@ the full entry below.
     state-insert orderings now produce byte-identical closures.
     Regression test:
     `pkg-resolve/tests/multi_installable.rs::dep_satisfaction_from_state_picks_highest_regardless_of_insert_order`.
-20. **autobuilder-license: per_file HashMap contradicts determinism
-    invariant.** Same source tree -> different downstream artifact bytes.
+20. ~~**autobuilder-license: per_file HashMap contradicts determinism
+    invariant.**~~ Fixed: `LicenseReport.per_file` is now
+    `BTreeMap<PathBuf, SpdxExpression>` instead of `HashMap`. The
+    earlier `BTreeMap -> .into_iter().collect()` shim is gone; the
+    field IS the BTreeMap end to end. autobuilder-core's
+    `license_install` test fixture updated to match (two
+    `HashMap::new()` -> `BTreeMap::new()` swaps, the rest of the
+    module's internal remap type stays as HashMap because it's not
+    a downstream-visible container). Regression test:
+    `autobuilder-license/tests/detect.rs::per_file_iteration_order_is_byte_stable`.
 
 ### P3 -- localized, diagnostic, or narrow scope
 
@@ -516,24 +524,26 @@ covers the new accessor.
 - **Severity:** bug -- silently violates a documented invariant that
   downstream automation depends on.
 
-### autobuilder-license: per_file HashMap contradicts the determinism invariant
+### ~~autobuilder-license: per_file HashMap contradicts the determinism invariant~~ (FIXED)
 
-- **Files:** `autobuilder-license/src/lib.rs` (`LicenseReport.per_file`),
-  `autobuilder-license/src/detect.rs` (line 96).
-- **Issue:** The CLAUDE.md states "Deterministic. Same source tree -> same
-  LicenseReport, byte-identical." `detect_with_store` builds the per-file
-  map as `BTreeMap<PathBuf, SpdxExpression>` (deterministic) and then
-  collects it into `LicenseReport.per_file: HashMap<PathBuf, SpdxExpression>`
-  -- losing iteration-order determinism on output. Any consumer that
-  serializes the report, hashes it, or compares two reports with
-  order-sensitive equality sees nondeterministic results. The same source
-  tree produces byte-different downstream artifacts run-to-run, which
-  breaks the reproducibility-as-CI-gate workspace invariant.
-- **Fix:** change `LicenseReport.per_file` to
-  `BTreeMap<PathBuf, SpdxExpression>` and drop the conversion at line 96.
-  Per-file order is now stable across runs.
-- **Severity:** bug -- silently violates a stated invariant that downstream
-  reproducibility checks depend on.
+Resolved by changing `LicenseReport.per_file` from
+`HashMap<PathBuf, SpdxExpression>` to
+`BTreeMap<PathBuf, SpdxExpression>`. The internal build had
+always been a BTreeMap; only the final collect-into-HashMap was
+losing determinism. The field IS the BTreeMap end to end now.
+
+autobuilder-core's `license_install` test fixture was the only
+downstream consumer affected (two `HashMap::new()` calls
+constructing fixture reports); both swapped to `BTreeMap::new()`.
+The crate's internal remap type
+(`HashMap<PathBuf, String>`, a different domain) stays as HashMap
+because it isn't a downstream-visible container.
+
+Regression test:
+`autobuilder-license/tests/detect.rs::per_file_iteration_order_is_byte_stable`
+detects a tree, asserts two `detect()` calls produce identical
+key-iteration order, and asserts that order is lexicographic
+(the BTreeMap contract).
 
 ### autobuilder-deps: find_cycle can return a non-cyclic chain in the Cycle error
 
