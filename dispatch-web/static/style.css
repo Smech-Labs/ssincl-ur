@@ -82,6 +82,14 @@ table.meta td { white-space: normal; overflow: visible; text-overflow: clip; }
 th { background: #f1f1f1; font-weight: 600; }
 tr:hover td { background: #f8f8f8; }
 
+/* Builds list: opt out of the universal fixed-width layout.
+   Most columns here are very short ("duration", "jobs", a status
+   strip) and a single wide column (packages hint) should take the
+   leftover space. Fixed layout was giving every column the same
+   share, leaving "jobs" with absurd whitespace and clipping the
+   useful columns. The universal nowrap + ellipsis rules above
+   still apply, so overflowing content truncates per-cell. */
+table.builds { table-layout: auto; }
 table.builds td:first-child, table.builds th:first-child {
   font-family: var(--mono);
 }
