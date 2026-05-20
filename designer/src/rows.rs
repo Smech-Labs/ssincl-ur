@@ -142,8 +142,11 @@ pub struct NewBlock {
     pub waiting_for_target_id: Option<TargetId>,
 }
 
-/// `knowledge_rules` row -- a mutation pattern designer (or the
-/// operator) believes generalizes across recipes.
+/// `knowledge_rules` row -- a pattern designer (or the operator)
+/// believes generalizes across recipes. The `kind` discriminates
+/// what happens on match: `mutation` rewrites the recipe and
+/// fires a fresh attempt autonomously; `classification` emits a
+/// `seed_suggestion` for operator review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnowledgeRule {
     pub id: RuleId,
@@ -151,15 +154,22 @@ pub struct KnowledgeRule {
     /// (e.g. "add-readline-to-build-deps").
     pub slug: String,
     pub state: RuleState,
+    pub kind: RuleKind,
     pub description: String,
     /// JSON / TOML body describing when the rule applies. Parsed
     /// downstream; the journal treats it as opaque text.
     pub condition: String,
-    /// JSON / TOML body describing the mutation the rule emits.
+    /// JSON / TOML body describing the side effect on match.
+    /// Shape depends on `kind`: mutation rules carry
+    /// `{add_build_deps: [...]}` or similar; classification rules
+    /// carry an `emit_suggestion` body. Parsed downstream; the
+    /// journal treats it as opaque text.
     pub mutation: String,
     /// One of "default", "known_pattern", "known_pattern_2x",
     /// "expensive_build". The runner derives the next attempt's
-    /// budget from this string when the rule fires.
+    /// budget from this string when the rule fires. Only
+    /// meaningful for mutation-kind rules; classification rules
+    /// carry it for graduation back-compat but don't consult it.
     pub budget_class: String,
     pub successes: i64,
     pub failures: i64,
@@ -180,6 +190,10 @@ pub struct NewKnowledgeRule {
     pub mutation: String,
     /// Optional budget class. `None` falls back to "default".
     pub budget_class: Option<String>,
+    /// Optional rule kind. `None` falls back to `Mutation` to
+    /// match the legacy implicit behaviour of every existing
+    /// rule-authoring path.
+    pub kind: Option<RuleKind>,
     /// Set when the rule was proposed from a specific block's
     /// resolution (the typical path via `block_resolve(propose_rule)`).
     /// `None` when the operator authors a rule directly.
@@ -205,6 +219,12 @@ pub struct SeedSuggestion {
     /// suggestion_accept auto-seed step locate the closure even
     /// when no attempt has run yet.
     pub closure_id: Option<ClosureId>,
+    /// Set when this suggestion was emitted by a classification
+    /// rule firing against a failed attempt's log. Accept/reject
+    /// of the suggestion bumps the rule's successes/failures
+    /// counters. `None` for suggestions emitted by any other
+    /// path (manifest scan, closure expand, operator).
+    pub derived_from_rule_id: Option<RuleId>,
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
@@ -220,6 +240,7 @@ pub struct NewSeedSuggestion {
     pub confidence: SuggestionConfidence,
     pub version: Option<String>,
     pub closure_id: Option<ClosureId>,
+    pub derived_from_rule_id: Option<RuleId>,
 }
 
 /// `curation_rules` row -- a durable operator-authored policy

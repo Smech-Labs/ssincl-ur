@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -39,6 +39,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../migrations/0006_rule_budget_class.sql")),
     (7, include_str!("../migrations/0007_suggestion_closure.sql")),
     (8, include_str!("../migrations/0008_curation_rules.sql")),
+    (9, include_str!("../migrations/0009_classification_rules.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -484,9 +485,9 @@ impl Journal {
         self.conn.execute(
             "INSERT INTO seed_suggestions \
                 (id, name, detail, source_kind, source_attempt_id, \
-                 confidence, state, version, closure_id, created_at, \
-                 decided_at, decided_by, decision_note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 confidence, state, version, closure_id, derived_from_rule_id, \
+                 created_at, decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 &id,
                 &new.name,
@@ -497,6 +498,7 @@ impl Journal {
                 state.as_str(),
                 new.version.as_deref(),
                 new.closure_id.as_ref(),
+                new.derived_from_rule_id.as_ref(),
                 &now,
                 decided_at,
                 decided_by.as_deref(),
@@ -510,7 +512,8 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                        state, version, closure_id, created_at, decided_at, decided_by, decision_note \
+                        state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
+                        decided_by, decision_note \
                  FROM seed_suggestions WHERE id = ?1",
                 params![id],
                 row_to_suggestion,
@@ -554,7 +557,8 @@ impl Journal {
     ) -> Result<Vec<SeedSuggestion>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, version, closure_id, created_at, decided_at, decided_by, decision_note \
+                    state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
+                    decided_by, decision_note \
              FROM seed_suggestions WHERE state = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -576,7 +580,8 @@ impl Journal {
     ) -> Result<Vec<SeedSuggestion>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, detail, source_kind, source_attempt_id, confidence, \
-                    state, version, closure_id, created_at, decided_at, decided_by, decision_note \
+                    state, version, closure_id, derived_from_rule_id, created_at, decided_at, \
+                    decided_by, decision_note \
              FROM seed_suggestions WHERE state = 'accepted' AND name = ?1 \
              ORDER BY created_at ASC",
         )?;
@@ -768,15 +773,17 @@ impl Journal {
         }
         let id = RuleId::new();
         let now = now_rfc3339();
+        let kind = new.kind.unwrap_or(RuleKind::Mutation);
         self.conn.execute(
             "INSERT INTO knowledge_rules \
-                (id, slug, state, description, condition, mutation, budget_class, \
+                (id, slug, state, kind, description, condition, mutation, budget_class, \
                  successes, failures, derived_from_block_id, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10)",
             params![
                 &id,
                 &new.slug,
                 RuleState::Candidate.as_str(),
+                kind.as_str(),
                 &new.description,
                 &new.condition,
                 &new.mutation,
@@ -791,7 +798,7 @@ impl Journal {
     pub fn get_rule(&self, id: &RuleId) -> Result<Option<KnowledgeRule>, Error> {
         self.conn
             .query_row(
-                "SELECT id, slug, state, description, condition, mutation, \
+                "SELECT id, slug, state, kind, description, condition, mutation, \
                         budget_class, successes, failures, derived_from_block_id, \
                         created_at, promoted_at, promoted_by, retired_at, retired_by, \
                         retire_reason \
@@ -806,7 +813,7 @@ impl Journal {
     pub fn rule_by_slug(&self, slug: &str) -> Result<Option<KnowledgeRule>, Error> {
         self.conn
             .query_row(
-                "SELECT id, slug, state, description, condition, mutation, \
+                "SELECT id, slug, state, kind, description, condition, mutation, \
                         budget_class, successes, failures, derived_from_block_id, \
                         created_at, promoted_at, promoted_by, retired_at, retired_by, \
                         retire_reason \
@@ -820,7 +827,7 @@ impl Journal {
 
     pub fn list_rules_by_state(&self, state: RuleState) -> Result<Vec<KnowledgeRule>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, slug, state, description, condition, mutation, \
+            "SELECT id, slug, state, kind, description, condition, mutation, \
                     budget_class, successes, failures, derived_from_block_id, \
                     created_at, promoted_at, promoted_by, retired_at, retired_by, \
                     retire_reason \
@@ -1538,10 +1545,11 @@ fn row_to_suggestion(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeedSuggestion
         state: parse_state_column(row.get::<_, String>(6)?, "seed_suggestions.state")?,
         version: row.get(7)?,
         closure_id: row.get(8)?,
-        created_at: row.get(9)?,
-        decided_at: row.get(10)?,
-        decided_by: row.get(11)?,
-        decision_note: row.get(12)?,
+        derived_from_rule_id: row.get(9)?,
+        created_at: row.get(10)?,
+        decided_at: row.get(11)?,
+        decided_by: row.get(12)?,
+        decision_note: row.get(13)?,
     })
 }
 
@@ -1550,19 +1558,20 @@ fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeRule> {
         id: row.get(0)?,
         slug: row.get(1)?,
         state: parse_state_column(row.get::<_, String>(2)?, "knowledge_rules.state")?,
-        description: row.get(3)?,
-        condition: row.get(4)?,
-        mutation: row.get(5)?,
-        budget_class: row.get(6)?,
-        successes: row.get(7)?,
-        failures: row.get(8)?,
-        derived_from_block_id: row.get(9)?,
-        created_at: row.get(10)?,
-        promoted_at: row.get(11)?,
-        promoted_by: row.get(12)?,
-        retired_at: row.get(13)?,
-        retired_by: row.get(14)?,
-        retire_reason: row.get(15)?,
+        kind: parse_state_column(row.get::<_, String>(3)?, "knowledge_rules.kind")?,
+        description: row.get(4)?,
+        condition: row.get(5)?,
+        mutation: row.get(6)?,
+        budget_class: row.get(7)?,
+        successes: row.get(8)?,
+        failures: row.get(9)?,
+        derived_from_block_id: row.get(10)?,
+        created_at: row.get(11)?,
+        promoted_at: row.get(12)?,
+        promoted_by: row.get(13)?,
+        retired_at: row.get(14)?,
+        retired_by: row.get(15)?,
+        retire_reason: row.get(16)?,
     })
 }
 
@@ -2126,6 +2135,7 @@ mod tests {
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: None,
         })
         .unwrap()
@@ -2188,6 +2198,7 @@ mod tests {
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: Some("1.4.20".into()),
         }).unwrap();
         let got = j.get_suggestion(&id).unwrap().unwrap();
@@ -2208,12 +2219,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_eight() {
+    fn schema_version_is_nine() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(8));
+        assert_eq!(j.schema_version().unwrap(), Some(9));
     }
 
     #[test]

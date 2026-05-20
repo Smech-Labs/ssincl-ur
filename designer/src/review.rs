@@ -1351,6 +1351,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         })
         .unwrap()
     }
@@ -1808,6 +1809,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         }).unwrap();
 
         let mut state = AppState::load(&j, Some(dirs)).unwrap();
@@ -1887,6 +1889,7 @@ mod tests {
                 state: SuggestionState::Accepted,
                 version: None,
                 closure_id: None,
+                derived_from_rule_id: None,
                 created_at: "".into(),
                 decided_at: None,
                 decided_by: None,

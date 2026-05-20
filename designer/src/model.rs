@@ -130,6 +130,28 @@ string_enum!(
 );
 
 string_enum!(
+    /// `knowledge_rules.kind` -- what the rule does on a match.
+    ///
+    /// - `Mutation` (default for back-compat): the runner applies
+    ///   the rule's mutation body to the recipe and dispatches a
+    ///   fresh attempt autonomously.
+    /// - `Classification`: the rule's emission body produces one
+    ///   `seed_suggestion` row linked back to the firing rule.
+    ///   The suggestion then flows through the existing
+    ///   review/promote loop. Used for novel patterns where the
+    ///   operator wants explicit confirmation before the rule
+    ///   acts on the recipe.
+    ///
+    /// Promotion to autonomous firing happens when an operator
+    /// graduates a curated classification rule to `Mutation` via
+    /// the `rule_graduate` MCP tool.
+    RuleKind {
+        Mutation       = "mutation",
+        Classification = "classification",
+    }
+);
+
+string_enum!(
     /// `rule_applications.outcome` -- whether the rule helped.
     RuleApplicationOutcome {
         Helped  = "helped",
@@ -246,6 +268,8 @@ mod tests {
             ("budget_exhausted", |s| BlockKind::from_str(s).is_ok()),
             ("candidate", |s| RuleState::from_str(s).is_ok()),
             ("curated", |s| RuleState::from_str(s).is_ok()),
+            ("mutation", |s| RuleKind::from_str(s).is_ok()),
+            ("classification", |s| RuleKind::from_str(s).is_ok()),
             ("helped", |s| RuleApplicationOutcome::from_str(s).is_ok()),
         ];
         for (s, f) in pairs {
@@ -260,6 +284,7 @@ mod tests {
         assert!(AttemptVerdict::from_str("ok").is_err());
         assert!(BlockState::from_str("closed").is_err());
         assert!(RuleState::from_str("draft").is_err());
+        assert!(RuleKind::from_str("unknown").is_err());
     }
 
     #[test]

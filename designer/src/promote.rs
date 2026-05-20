@@ -546,6 +546,7 @@ mod tests {
                 source_attempt_id: Some(a.clone()),
                 confidence: SuggestionConfidence::High,
                 closure_id: Some(closure_id.clone()),
+                derived_from_rule_id: None,
                 version: None,
             })
             .unwrap();
@@ -618,6 +619,7 @@ mod tests {
                 source_attempt_id: Some(a),
                 confidence: SuggestionConfidence::High,
                 closure_id: Some(cid),
+                derived_from_rule_id: None,
                 version: None,
             })
             .unwrap();
@@ -680,6 +682,7 @@ mod tests {
                 source_attempt_id: Some(a2),
                 confidence: SuggestionConfidence::High,
                 closure_id: Some(cid),
+                derived_from_rule_id: None,
                 version: None,
             })
             .unwrap();
@@ -714,6 +717,7 @@ mod tests {
                 source_attempt_id: Some(aid),
                 confidence: SuggestionConfidence::High,
                 closure_id: Some(cid),
+                derived_from_rule_id: None,
                 version: None,
             })
             .unwrap();

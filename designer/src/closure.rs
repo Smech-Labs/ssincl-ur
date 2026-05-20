@@ -259,6 +259,7 @@ pub fn seed_build_deps_from_recipe(
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: Some(closure_id.clone()),
+            derived_from_rule_id: None,
         })?;
         emitted += 1;
     }

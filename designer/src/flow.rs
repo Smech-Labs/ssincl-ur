@@ -338,6 +338,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         })
         .unwrap()
     }
@@ -440,6 +441,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: Some(c.clone()),
+            derived_from_rule_id: None,
         }).unwrap();
 
         let out = apply_accept(&j, None, &sid, "tui", None, false).unwrap();
@@ -468,6 +470,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: Some(c),
+            derived_from_rule_id: None,
         }).unwrap();
         let out = apply_accept(&j, None, &sid, "tui", None, false).unwrap();
         assert!(out.seeded_target_id.is_none());
@@ -491,6 +494,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: Some(c),
+            derived_from_rule_id: None,
         }).unwrap();
         let out = apply_accept(&j, None, &sid, "tui", None, false).unwrap();
         assert!(out.seeded_target_id.is_none());
@@ -520,6 +524,7 @@ mod tests {
             confidence: SuggestionConfidence::High,
             version: None,
             closure_id: Some(c.clone()),
+            derived_from_rule_id: None,
         }).unwrap();
         // Inserted as rejected by the rule.
         let before = j.get_suggestion(&sid).unwrap().unwrap();

@@ -60,8 +60,8 @@ pub use journal::{Journal, SCHEMA_SQL, SCHEMA_VERSION};
 pub use layout::{DataDirs, init_data_dir};
 pub use model::{
     AttemptVerdict, BlockKind, BlockState, ClosureState, CurationMatchType, CurationRuleKind,
-    CurationRuleState, ProposalState, RuleApplicationOutcome, RuleState, SuggestionConfidence,
-    SuggestionSource, SuggestionState, TargetState,
+    CurationRuleState, ProposalState, RuleApplicationOutcome, RuleKind, RuleState,
+    SuggestionConfidence, SuggestionSource, SuggestionState, TargetState,
 };
 pub use rows::{
     Attempt, Block, Closure, CurationRule, KnowledgeRule, NewAttempt, NewBlock, NewClosure,

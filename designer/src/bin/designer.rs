@@ -494,6 +494,7 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         confidence,
         version: None,
     closure_id: None,
+    derived_from_rule_id: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {
@@ -555,6 +556,7 @@ fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
         confidence: SuggestionConfidence::High,
         version: Some(version.clone()),
         closure_id: None,
+        derived_from_rule_id: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {

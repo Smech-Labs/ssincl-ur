@@ -575,6 +575,7 @@ impl Runner {
                     confidence: SuggestionConfidence::High,
                     version: None,
                     closure_id: Some(target.closure_id.clone()),
+                    derived_from_rule_id: None,
                 })?;
                 inserted += 1;
             }
@@ -1512,7 +1513,8 @@ recipe_path = "/abs/b"
             description: format!("{slug} test rule"),
             condition: condition.into(),
             mutation: mutation.into(),
-            budget_class: None,
+            budget_class: None,            kind: None,
+
             derived_from_block_id: None,
         }).unwrap();
         let _ = j.promote_rule(&id, "test").unwrap();
@@ -1708,7 +1710,8 @@ recipe_path = "{}"
             description: "x".into(),
             condition: "{}".into(),
             mutation: "{}".into(),
-            budget_class: Some("not_a_class".into()),
+            budget_class: Some("not_a_class".into()),            kind: None,
+
             derived_from_block_id: None,
         }).unwrap_err();
         let msg = format!("{err}");
@@ -1728,7 +1731,8 @@ recipe_path = "{}"
             description: format!("{slug} test rule"),
             condition: condition.into(),
             mutation: mutation.into(),
-            budget_class: Some(budget_class.into()),
+            budget_class: Some(budget_class.into()),            kind: None,
+
             derived_from_block_id: None,
         }).unwrap();
         let _ = j.promote_rule(&id, "test").unwrap();

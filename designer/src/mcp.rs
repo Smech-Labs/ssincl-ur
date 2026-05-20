@@ -1220,7 +1220,8 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
                     description: rule_description,
                     condition: rule_condition,
                     mutation: rule_mutation.clone(),
-                    budget_class: rule_budget_class,
+                    budget_class: rule_budget_class,                    kind: None,
+
                     derived_from_block_id: Some(id.clone()),
                 })
                 .map_err(|e| format!("insert candidate rule: {e}"))?;
@@ -2951,6 +2952,7 @@ mod tests {
             source_attempt_id: Some(a.clone()),
             confidence: crate::model::SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: None,
         }).unwrap();
         (sid, t, a)
@@ -3047,6 +3049,7 @@ host_only = []
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: None,
         }).unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -3258,6 +3261,7 @@ host_only = []
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: None,
         }).unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -3365,6 +3369,7 @@ host_only = []
             confidence: crate::model::SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         }).unwrap();
         let _rl = j.insert_suggestion(&crate::rows::NewSeedSuggestion {
             name: "readline".into(),
@@ -3374,6 +3379,7 @@ host_only = []
             confidence: crate::model::SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         }).unwrap();
         let v = call(&j, "curation_rule_add", json!({
             "slug": "deny-qt",
@@ -3484,6 +3490,7 @@ host_only = []
             confidence: crate::model::SuggestionConfidence::High,
             version: None,
             closure_id: None,
+            derived_from_rule_id: None,
         }).unwrap();
         // Strict accept refuses.
         let v_strict = call(&j, "suggestion_accept", json!({
@@ -3810,7 +3817,8 @@ host_only = []
             description: format!("{slug} description"),
             condition: r#"{"verdict":"fail_compile"}"#.into(),
             mutation: r#"{"set":{"build_deps":["readline"]}}"#.into(),
-            budget_class: None,
+            budget_class: None,            kind: None,
+
             derived_from_block_id: None,
         }).unwrap()
     }
@@ -4173,6 +4181,7 @@ host_only = []
             source_attempt_id: None,
             confidence: crate::model::SuggestionConfidence::High,
             closure_id: None,
+            derived_from_rule_id: None,
             version: Some("1.4.20".into()),
         }).unwrap();
         let v = call(&j, "suggestion_list", json!({}));
