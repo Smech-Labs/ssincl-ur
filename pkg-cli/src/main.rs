@@ -1,9 +1,6 @@
 use std::process::ExitCode;
 
-mod cli;
-mod cmd;
-mod common;
-mod output;
+use pkg_cli::{cli, cmd, output};
 
 fn main() -> ExitCode {
     let cli = <cli::Cli as clap::Parser>::parse();

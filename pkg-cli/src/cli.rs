@@ -32,10 +32,13 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        default_value = "/var/lib/urlinux/payloads",
-        help = "Directory holding <sha256>.pkg-data payload blobs"
+        help = "Directory holding payload blobs. \
+                Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. \
+                Flat dev layout: <dir>/<sha>.pkg-data. \
+                Defaults to --repo so a single canonical-layout root \
+                works without passing both flags."
     )]
-    pub payload_dir: PathBuf,
+    pub payload_dir: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,

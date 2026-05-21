@@ -9,6 +9,7 @@ pub fn pkg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_pkg")
 }
 
+#[allow(dead_code)]
 pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
         package: PackageHeader {
@@ -44,9 +45,44 @@ pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     }
 }
 
+#[allow(dead_code)]
 pub fn write_manifest(dir: &Path, m: &Manifest) -> std::path::PathBuf {
     let bytes = pkg_format::canonical_bytes(m);
     let p = dir.join(format!("{}-{}.toml", m.package.name, m.package.version));
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+/// Write `m` into `repo_root` using the canonical repo layout from
+/// `docs/design/repo.md`:
+/// `<repo_root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
+/// Returns the absolute path to the written `pkg-meta` file.
+#[allow(dead_code)]
+pub fn write_manifest_canonical(repo_root: &Path, m: &Manifest) -> std::path::PathBuf {
+    let dir = repo_root
+        .join("pkgs")
+        .join(&m.package.name)
+        .join(&m.package.subpkg)
+        .join(&m.package.version)
+        .join(m.package.release.to_string())
+        .join(&m.package.arch);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("pkg-meta");
+    std::fs::write(&p, pkg_format::canonical_bytes(m)).unwrap();
+    p
+}
+
+/// Write payload bytes into `repo_root` using the canonical
+/// content-addressed layout from `docs/design/repo.md`:
+/// `<repo_root>/data/<sha[:2]>/<sha[2:4]>/<sha>`.
+#[allow(dead_code)]
+pub fn write_payload_canonical(repo_root: &Path, sha256: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir = repo_root
+        .join("data")
+        .join(&sha256[..2])
+        .join(&sha256[2..4]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(sha256);
     std::fs::write(&p, bytes).unwrap();
     p
 }

@@ -1,0 +1,203 @@
+//! End-to-end loop test: publish-shaped on-disk layout -> pkg-cli's
+//! `repo::load` + `FilesystemStore` -> pkg-install plan + apply.
+//!
+//! Closes the "publish -> fetch -> install" gap with a single,
+//! deterministic on-disk fixture: writes one manifest and one
+//! `.pkg-data` blob into the canonical layout from
+//! `docs/design/repo.md`, then drives `pkg-install` against pkg-cli's
+//! consumers and asserts the file lands on a tmp rootfs.
+
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use pkg_cli::common::{repo, store::FilesystemStore};
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_install::{Engine, Goal, PackageSpec};
+use pkg_resolve::PackageId;
+use sha2::{Digest, Sha256};
+use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+fn manifest_with_one_file(
+    name: &str,
+    version: &str,
+    abs_path: &str,
+    content: &[u8],
+) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "main".into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: abs_path.into(),
+            mode: 0o755,
+            sha256: sha256_hex(content),
+            size: content.len() as u64,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
+    let staging = tempfile::tempdir().unwrap();
+    let rel = abs_path.trim_start_matches('/');
+    let staged = staging.path().join(rel);
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    manifest.payload.size = buf.len() as u64;
+    manifest.payload.sha256 = sha256_hex(&buf);
+    (manifest, buf)
+}
+
+#[test]
+fn install_loop_against_canonical_repo_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    let rootfs = tmp.path().join("rootfs");
+    let proc_dir = tmp.path().join("proc");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&rootfs).unwrap();
+    std::fs::create_dir_all(&proc_dir).unwrap();
+
+    let content = b"#!/bin/sh\necho hello-canonical\n";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
+
+    let repo_idx = repo::load(&repo_root).unwrap();
+    let store = FilesystemStore {
+        dir: repo_root.clone(),
+    };
+
+    let mut engine = Engine::open_with(
+        &state_root,
+        &repo_idx,
+        &store,
+        rootfs.clone(),
+        proc_dir.clone(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
+            "hello", "main",
+        )))])
+        .unwrap();
+    assert_eq!(plan.fetches.len(), 1);
+    assert_eq!(plan.fetches[0].data_sha256, manifest.payload.sha256);
+
+    let result = engine.apply(plan).unwrap();
+    assert_eq!(result.installed.len(), 1);
+
+    let extracted = rootfs.join("usr/bin/hello");
+    assert_eq!(std::fs::read(&extracted).unwrap(), content);
+    let mode = std::fs::metadata(&extracted).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o755);
+}
+
+#[test]
+fn search_finds_manifest_in_canonical_layout_via_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let m = manifest_with_one_file("libfoo", "2.1.0", "/usr/share/libfoo/marker", b"x");
+    write_manifest_canonical(&repo_root, &m);
+
+    let out = Command::new(pkg_bin())
+        .args(["--repo", repo_root.to_str().unwrap(), "search", "libfoo"])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libfoo/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("2.1.0"), "stdout: {}", stdout);
+}
+
+#[test]
+fn dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs() {
+    // --payload-dir omitted: Ctx defaults to --repo, and the plan
+    // should still surface a FetchSpec pointing at the canonical blob.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    let _ = pkg_state::open(&state_root).unwrap();
+
+    let content = b"payload-content";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("libbar", "0.5.0", "/usr/share/libbar/marker", content),
+        "/usr/share/libbar/marker",
+        content,
+    );
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
+
+    let out = Command::new(pkg_bin())
+        .args([
+            "--json",
+            "--repo",
+            repo_root.to_str().unwrap(),
+            "--state-root",
+            state_root.to_str().unwrap(),
+            "install",
+            "--dry-run",
+            "libbar",
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["install"][0]["name"], "libbar");
+    assert_eq!(v["install"][0]["version"], "0.5.0");
+    assert_eq!(v["fetches"][0]["sha256"], manifest.payload.sha256);
+}

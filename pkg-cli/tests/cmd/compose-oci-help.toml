@@ -14,7 +14,7 @@ Options:
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --trust-key <TRUST_KEY>      
       --layout <LAYOUT>            Layer layout: merged | per-slice [default: merged]
-      --payload-dir <PAYLOAD_DIR>  Directory holding <sha256>.pkg-data payload blobs [default: /var/lib/urlinux/payloads]
+      --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
       --dry-run                    
   -h, --help                       Print help
   -V, --version                    Print version

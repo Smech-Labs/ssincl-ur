@@ -54,10 +54,11 @@ pub struct Ctx {
 }
 
 pub fn dispatch(cli: Cli) -> Result<(), Error> {
+    let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
     let ctx = Ctx {
         state_root: cli.state_root,
         repo_dir: cli.repo,
-        payload_dir: cli.payload_dir,
+        payload_dir,
         json: cli.json,
     };
     match cli.command {
