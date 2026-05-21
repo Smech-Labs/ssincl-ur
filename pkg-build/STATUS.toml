@@ -4,6 +4,43 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: staging walk translates outside uid/gid back to
+namespace-inside values.
+
+`walk_staging` now takes an optional `&pkg_sandbox::UidMap`.
+When present, each captured inode uid/gid (the *outside* view
+returned by MetadataExt) is translated to its *inside*
+(namespace) value via the install-phase uid_map before being
+recorded in the FileEntry. Outside values that fall in no
+declared range are recorded as-is (defensive -- unmapped uids
+are recipe anomalies worth surfacing in pkg-meta rather than
+silently rewriting).
+
+Caught by an end-to-end os-release build: the dispatcher
+captured pkg-meta with `uid = 1000, gid = 1000` everywhere
+because the install phase had mapped operator-as-namespace-
+root, so files written inside as uid 0 (root) appeared on the
+host with operator's uid 1000. Pre-fix, pkg-meta recorded
+1000; post-fix, pkg-meta records 0. The translation matters
+because pkg-meta must reflect the recipe's installation
+intent ("root owns this", "mail owns that") rather than the
+host-side projection of whatever uid_map happened to be in
+effect.
+
+`run()` passes the install-phase uid_map computed via
+`current_user_to_root().ok()`; tests and callers that don't
+run an install phase pass `None`.
+
+Three new tests:
+  - translate_id_maps_outside_to_inside_within_range:
+    pin the math (operator->root single-range, subordinate
+    range, edges, out-of-range fallback).
+  - walk_staging_translates_uid_gid_via_install_map:
+    end-to-end, asserts every FileEntry in the walked tree
+    has uid=0 after translation.
+  - walk_staging_records_outside_uid_when_map_is_none:
+    None passes through unchanged.
+
 2026-05-21: install phase now uses multi-range uid map.
 
 `current_user_to_root()` in `src/uid.rs` returns a two-range

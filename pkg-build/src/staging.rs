@@ -66,14 +66,49 @@ pub(crate) fn files_hash(files: &[FileEntry]) -> [u8; 32] {
 /// staging trees yield byte-identical entry sequences. Hardlinks are
 /// not detected -- pkg-payload deduplicates by sha256 downstream.
 /// Special files (block/char devices, fifos, sockets) are rejected.
-pub(crate) fn walk_staging(staging: &Path) -> Result<Vec<FileEntry>, Error> {
+///
+/// `install_uid_map`, when `Some`, is the userns uid/gid map that
+/// was in effect during the install phase. Each captured inode
+/// uid/gid (which is the *outside* view) is translated back to its
+/// *inside* (namespace) value via this map before being recorded
+/// in the FileEntry. The translation matters because pkg-meta
+/// must record the recipe's installation intent ("root owns this",
+/// "mail owns that"), not the host-side projection of the userns
+/// mapping. Outside values that don't fall in any declared range
+/// are recorded as-is (defensive: an unmapped uid is a recipe
+/// anomaly worth surfacing in pkg-meta rather than silently
+/// rewriting). `None` skips translation -- used by tests and by
+/// callers that don't run an install phase.
+pub(crate) fn walk_staging(
+    staging: &Path,
+    install_uid_map: Option<&pkg_sandbox::UidMap>,
+) -> Result<Vec<FileEntry>, Error> {
     let mut out: Vec<FileEntry> = Vec::new();
-    visit(staging, staging, &mut out)?;
+    visit(staging, staging, &mut out, install_uid_map)?;
     out.sort_by(|a, b| a.path().cmp(b.path()));
     Ok(out)
 }
 
-fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error> {
+/// Translate an outside (host-view) id back to its inside
+/// (namespace-view) id via a uid_map/gid_map range list. Outside
+/// values that fall in any declared range are mapped; values
+/// outside all ranges are returned unchanged.
+fn translate_id(outside: u32, ranges: &[pkg_sandbox::IdRange]) -> u32 {
+    for r in ranges {
+        let end = r.outside.saturating_add(r.count);
+        if outside >= r.outside && outside < end {
+            return r.inside + (outside - r.outside);
+        }
+    }
+    outside
+}
+
+fn visit(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<FileEntry>,
+    install_uid_map: Option<&pkg_sandbox::UidMap>,
+) -> Result<(), Error> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|source| Error::StagingWalk {
             path: dir.to_path_buf(),
@@ -96,6 +131,24 @@ fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error>
         let ft = meta.file_type();
         let install_path = install_path_for(root, &entry_path)?;
 
+        // uid/gid captured from inode (MetadataExt) -- the *outside*
+        // view of the install-phase userns. Translate back to the
+        // *inside* (namespace) value via install_uid_map before
+        // recording: pkg-meta must reflect the recipe's installation
+        // intent ("root owns this", "mail owns that"), not the
+        // host-side projection of the userns mapping. Without the
+        // translation, files installed inside the namespace as uid 0
+        // would show up as the operator's host uid in pkg-meta,
+        // which is the wrong thing to materialize on a different
+        // host later.
+        let (uid, gid) = match install_uid_map {
+            Some(m) => (
+                translate_id(meta.uid(), &m.uid_ranges),
+                translate_id(meta.gid(), &m.gid_ranges),
+            ),
+            None => (meta.uid(), meta.gid()),
+        };
+
         if ft.is_symlink() {
             let target = fs::read_link(&entry_path).map_err(|source| Error::StagingWalk {
                 path: entry_path.clone(),
@@ -108,27 +161,20 @@ fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error>
             if target_str.is_empty() {
                 return Err(Error::EmptySymlinkTarget(entry_path));
             }
-            // uid/gid captured from inode (MetadataExt). In the
-            // current single-range userns the install phase only
-            // maps the operator to namespace-root, so every entry
-            // here is uid=0 / gid=0 in practice. When pkg-sandbox
-            // grows multi-range maps (driven by a sysusers recipe
-            // in the BuildRequires closure), staging captures real
-            // system-user ownership without any further wiring.
             out.push(FileEntry::Symlink(SymlinkEntry {
                 path: install_path,
                 target: target_str,
-                uid: meta.uid(),
-                gid: meta.gid(),
+                uid,
+                gid,
             }));
         } else if ft.is_dir() {
             out.push(FileEntry::Directory(DirectoryEntry {
                 path: install_path,
                 mode: (meta.mode() & 0o7777),
-                uid: meta.uid(),
-                gid: meta.gid(),
+                uid,
+                gid,
             }));
-            visit(root, &entry_path, out)?;
+            visit(root, &entry_path, out, install_uid_map)?;
         } else if ft.is_file() {
             let (sha256, size) = hash_file(&entry_path)?;
             out.push(FileEntry::Regular(RegularFile {
@@ -136,8 +182,8 @@ fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error>
                 mode: (meta.mode() & 0o7777),
                 sha256,
                 size,
-                uid: meta.uid(),
-                gid: meta.gid(),
+                uid,
+                gid,
             }));
         } else {
             return Err(Error::UnsupportedFileType {
@@ -210,14 +256,93 @@ mod tests {
     #[test]
     fn empty_staging_yields_no_entries() {
         let d = td();
-        assert!(walk_staging(d.path()).unwrap().is_empty());
+        assert!(walk_staging(d.path(), None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn translate_id_maps_outside_to_inside_within_range() {
+        use pkg_sandbox::IdRange;
+        let ranges = [
+            IdRange { inside: 0, outside: 1000, count: 1 },
+            IdRange { inside: 1, outside: 524288, count: 65536 },
+        ];
+        // Operator-as-root range.
+        assert_eq!(translate_id(1000, &ranges), 0);
+        // Subordinate range: outside 524288 -> inside 1; outside
+        // 524295 -> inside 8 (the standard mail uid).
+        assert_eq!(translate_id(524288, &ranges), 1);
+        assert_eq!(translate_id(524295, &ranges), 8);
+        // Edge of subordinate range: outside 589823 (= 524288+65535)
+        // -> inside 65536.
+        assert_eq!(translate_id(589823, &ranges), 65536);
+        // Just past the end: unchanged (no mapping found).
+        assert_eq!(translate_id(589824, &ranges), 589824);
+        // Below all ranges: unchanged.
+        assert_eq!(translate_id(0, &ranges), 0);
+        assert_eq!(translate_id(999, &ranges), 999);
+    }
+
+    #[test]
+    fn walk_staging_translates_uid_gid_via_install_map() {
+        use pkg_sandbox::{IdRange, UidMap};
+        let d = td();
+        write_file(&d.path().join("usr/bin/hello"), b"hello\n");
+        // Test runs as the operator's actual uid/gid (current process
+        // owns the freshly-written staging file). Build a uid_map
+        // that pretends operator-as-root: outside operator-uid maps
+        // to inside 0. After translation pkg-meta should record 0.
+        // Discover the operator's uid/gid via MetadataExt on the
+        // freshly-written tempdir rather than calling libc::getuid
+        // (which would force an `unsafe` block that the crate
+        // forbids outside `src/uid.rs`).
+        let probe = std::fs::metadata(d.path()).unwrap();
+        let outside_uid = probe.uid();
+        let outside_gid = probe.gid();
+        let map = UidMap {
+            uid_ranges: vec![IdRange {
+                inside: 0,
+                outside: outside_uid,
+                count: 1,
+            }],
+            gid_ranges: vec![IdRange {
+                inside: 0,
+                outside: outside_gid,
+                count: 1,
+            }],
+        };
+        let entries = walk_staging(d.path(), Some(&map)).unwrap();
+        for e in &entries {
+            let (u, g) = match e {
+                FileEntry::Regular(r) => (r.uid, r.gid),
+                FileEntry::Directory(dd) => (dd.uid, dd.gid),
+                FileEntry::Symlink(s) => (s.uid, s.gid),
+            };
+            assert_eq!(u, 0, "outside operator -> inside 0 expected for {e:?}");
+            assert_eq!(g, 0, "outside operator -> inside 0 expected for {e:?}");
+        }
+    }
+
+    #[test]
+    fn walk_staging_records_outside_uid_when_map_is_none() {
+        let d = td();
+        write_file(&d.path().join("usr/bin/hello"), b"hello\n");
+        let outside_uid = std::fs::metadata(d.path()).unwrap().uid();
+        let entries = walk_staging(d.path(), None).unwrap();
+        for e in &entries {
+            let u = match e {
+                FileEntry::Regular(r) => r.uid,
+                FileEntry::Directory(dd) => dd.uid,
+                FileEntry::Symlink(s) => s.uid,
+            };
+            assert_eq!(u, outside_uid, "no translation expected when map is None");
+        }
     }
 
     #[test]
     fn regular_file_emits_size_and_hex_sha256() {
         let d = td();
         write_file(&d.path().join("usr/bin/hello"), b"hello\n");
-        let entries = walk_staging(d.path()).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
         assert_eq!(
             entries.len(),
             3,
@@ -243,7 +368,7 @@ mod tests {
         let d = td();
         fs::create_dir_all(d.path().join("usr/bin")).unwrap();
         symlink("../../etc/elsewhere", d.path().join("usr/bin/link")).unwrap();
-        let entries = walk_staging(d.path()).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
         let link = entries
             .iter()
             .find(|e| matches!(e, FileEntry::Symlink(_)))
@@ -263,7 +388,7 @@ mod tests {
         let sub = d.path().join("sub");
         fs::create_dir(&sub).unwrap();
         fs::set_permissions(&sub, fs::Permissions::from_mode(0o751)).unwrap();
-        let entries = walk_staging(d.path()).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
         match entries.iter().find(|e| matches!(e, FileEntry::Directory(_))) {
             Some(FileEntry::Directory(de)) => {
                 assert_eq!(de.path, "/sub");
@@ -279,7 +404,7 @@ mod tests {
         write_file(&d.path().join("z/last"), b"last");
         write_file(&d.path().join("a/first"), b"first");
         write_file(&d.path().join("m/middle"), b"middle");
-        let entries = walk_staging(d.path()).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
         let paths: Vec<&str> = entries.iter().map(|e| e.path()).collect();
         let mut sorted = paths.clone();
         sorted.sort();
@@ -292,8 +417,8 @@ mod tests {
         write_file(&d.path().join("a/x"), b"X");
         write_file(&d.path().join("a/y"), b"Y");
         write_file(&d.path().join("b/z"), b"Z");
-        let first = walk_staging(d.path()).unwrap();
-        let second = walk_staging(d.path()).unwrap();
+        let first = walk_staging(d.path(), None).unwrap();
+        let second = walk_staging(d.path(), None).unwrap();
         assert_eq!(first, second);
     }
 
@@ -303,7 +428,7 @@ mod tests {
         let d = td();
         let sock = d.path().join("sock");
         let _listener = UnixListener::bind(&sock).unwrap();
-        match walk_staging(d.path()) {
+        match walk_staging(d.path(), None) {
             Err(Error::UnsupportedFileType { path, .. }) => assert_eq!(path, sock),
             other => panic!("expected UnsupportedFileType, got {other:?}"),
         }
@@ -462,7 +587,7 @@ mod tests {
         let unreadable = d.path().join("unreadable");
         fs::create_dir(&unreadable).unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-        let result = walk_staging(d.path());
+        let result = walk_staging(d.path(), None);
         // Restore perms so tempdir cleanup can recurse in.
         let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755));
         match result {
@@ -479,7 +604,7 @@ mod tests {
         let bad_name = OsStr::from_bytes(b"name-\xFF\xFE-not-utf8");
         let bad_path = d.path().join(bad_name);
         write_file(&bad_path, b"x");
-        match walk_staging(d.path()) {
+        match walk_staging(d.path(), None) {
             Err(Error::NonUtf8Path(_)) => {}
             other => panic!("expected NonUtf8Path, got {other:?}"),
         }
@@ -491,7 +616,7 @@ mod tests {
         let f = d.path().join("script");
         write_file(&f, b"#!/bin/sh\n");
         fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
-        let entries = walk_staging(d.path()).unwrap();
+        let entries = walk_staging(d.path(), None).unwrap();
         match entries.iter().find(|e| matches!(e, FileEntry::Regular(_))) {
             Some(FileEntry::Regular(r)) => assert_eq!(r.mode, 0o755),
             other => panic!("expected Regular, got {other:?}"),

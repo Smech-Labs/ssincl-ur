@@ -77,7 +77,18 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         }
     }
 
-    let files = walk_staging(staging)?;
+    // Translate captured uid/gid back to the install-phase
+    // namespace's *inside* values. When the install phase ran
+    // operator-as-namespace-root, files on the host appear with
+    // operator's uid; pkg-meta needs to record them as inside-uid
+    // 0 (root). For the rare case where /etc/subuid is unset and
+    // current_user_to_root errors, we record raw inode uid/gid --
+    // it'd be wrong but the build itself wouldn't have run the
+    // install phase under multi-range either, so the file-set
+    // captured here is identity-mapped anyway and uid translation
+    // would be a no-op.
+    let install_uid_map = current_user_to_root().ok();
+    let files = walk_staging(staging, install_uid_map.as_ref())?;
 
     Ok(BuildOutput {
         staging: staging.to_path_buf(),
