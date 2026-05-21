@@ -4,6 +4,48 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: `dispatch rebuild` / `dispatch rebuild-world` subcommands.
+
+Two new CLI subcommands on the existing `dispatch` binary,
+implementing the surface specified in docs/design/rebuilds.md:
+
+  dispatch rebuild       --registry <reg> --recipe <pkg>
+  dispatch rebuild-world --registry <reg>
+
+Both POST to /api/v1/jobs over the daemon`s Unix domain socket
+and print the new run id. `rebuild` exercises the new single-
+recipe scheduler path; `rebuild-world` continues to use the
+existing closure dispatch unchanged.
+
+Server-side: LocalScheduler::dispatch_registry no longer returns
+NotImplemented for `recipe: Some(name)`. Instead it mints a Run
+with exactly one Pending Job for the named recipe (layer 0, no
+DAG walk). Unknown-recipe is a ConfigInvalid (HTTP 400); unknown
+registry remains RegistryUnknown. The recipe`s build_deps are
+assumed already-built in the registry`s stage repo -- this is
+a rebuild, not a from-scratch build. Reverse-dep cascading is
+left to autobuilder-rebuild`s existing pipeline; no `--deps`
+flag, by design.
+
+Transport: a minimal blocking HTTP/1.1 client over Unix domain
+socket lives in src/cli_client.rs. Connection: close, no
+chunked encoding, no streaming -- ~140 lines of stdlib, zero
+new dependencies. Auth: --token / --token-file / $DISPATCH_TOKEN.
+Socket: --socket / $DISPATCH_SOCKET.
+
+Tests: 5 new in cli_client (status-line parser, Content-Length,
+chunked-rejection, missing-separator, 404-body-passthrough) + 4
+in cli_rebuild (mode wire encoding, run-id extraction, error-
+envelope passthrough, shape drift tolerance) + 3 new in
+tests/scheduler.rs (single-recipe happy path, unknown recipe
+ConfigInvalid, unknown registry passthrough). One existing test
+(`dispatch_single_recipe_is_not_implemented`) replaced. Full
+dispatcher suite 263 -> 275 passing, `cargo build --workspace`
+green.
+
+Companion: `designer redo` on the designer side covers the
+redesign workflow (see designer STATUS.toml).
+
 2026-05-21: Job.started_at / finished_at / duration_s are now
 actually populated.
 
