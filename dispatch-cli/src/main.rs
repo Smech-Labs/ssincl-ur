@@ -8,6 +8,8 @@
 //! v0 subcommands:
 //!
 //! - `submit --registry NAME [--recipe NAME] [--mode release|bootstrap]`
+//! - `rebuild --registry NAME --recipe NAME [--mode release|bootstrap]`
+//! - `rebuild-world --registry NAME [--mode release|bootstrap]`
 //! - `cancel JOB_ID`
 //! - `runs`
 //! - `jobs [--run RUN_ID] [--state STATE]`
@@ -16,6 +18,13 @@
 //! - `events JOB_ID [--follow] [--after CURSOR] [--limit N]`
 //! - `registries`
 //! - `version`
+//!
+//! `rebuild` and `rebuild-world` are operator-workflow alias-style
+//! wrappers over `submit`: a single recipe through the queue, or the
+//! registry's full closure in topo order. The wire shape and server
+//! handling are identical to the matching `submit` invocations; the
+//! distinct subcommands exist so the operator-visible verb matches
+//! the workflow (see `docs/design/rebuilds.md`).
 //!
 //! `log` and `events` consume the daemon's SSE streams over chunked
 //! transfer encoding. Without `--follow`, an idle read timeout
@@ -50,6 +59,8 @@ fn main() -> ExitCode {
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
         "submit" => submit(&args),
+        "rebuild" => rebuild(&args),
+        "rebuild-world" => rebuild_world(&args),
         "cancel" => cancel(&args),
         "runs" => runs(&args),
         "jobs" => jobs(&args),
@@ -102,7 +113,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|rebuild|rebuild-world|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -119,16 +130,7 @@ fn submit(args: &[String]) -> Result<(), Error> {
     let recipe = parse_flag(args, "--recipe");
     let recipe_path = parse_flag(args, "--recipe-path");
     let stage_repo = parse_flag(args, "--stage-repo");
-    let mode_str = parse_flag(args, "--mode").unwrap_or_else(|| "release".into());
-    let mode = match mode_str.as_str() {
-        "release" => BuildMode::Release,
-        "bootstrap" => BuildMode::Bootstrap,
-        other => {
-            return Err(Error::Usage(format!(
-                "--mode must be 'release' or 'bootstrap', got '{other}'"
-            )));
-        }
-    };
+    let mode = parse_mode(args)?;
 
     // Two valid shapes; the server enforces both, but a CLI-side
     // check gives a clearer error before the round trip.
@@ -185,7 +187,66 @@ fn submit(args: &[String]) -> Result<(), Error> {
         }
     };
 
-    let body = serde_json::to_vec(&req)?;
+    post_job_submit(&req)
+}
+
+/// Rebuild one recipe in a registry. Thin operator-workflow verb
+/// over `submit --registry NAME --recipe NAME`; the wire shape is
+/// identical, only the CLI grammar is narrower (no scratch path,
+/// recipe is required). Server-side, this lands on
+/// `LocalScheduler::dispatch_single_recipe` and mints a single-job
+/// run; reverse-dep cascades are autobuilder-rebuild's job.
+fn rebuild(args: &[String]) -> Result<(), Error> {
+    let registry = parse_flag(args, "--registry")
+        .ok_or_else(|| Error::Usage("rebuild requires --registry NAME".into()))?;
+    let recipe = parse_flag(args, "--recipe")
+        .ok_or_else(|| Error::Usage("rebuild requires --recipe NAME".into()))?;
+    let mode = parse_mode(args)?;
+    let req = JobSubmitRequest {
+        registry: Some(RegistryName::from(registry.as_str())),
+        recipe: Some(RecipeName::from(recipe.as_str())),
+        recipe_path: None,
+        stage_repo: None,
+        mode,
+    };
+    post_job_submit(&req)
+}
+
+/// Rebuild every recipe in a registry, topologically ordered.
+/// Thin operator-workflow verb over `submit --registry NAME` (with
+/// `--recipe` omitted). Server-side, this is the existing closure
+/// dispatch path: one Job per recipe in topo order, failure of one
+/// recipe blocks its consumers but not unrelated subgraphs.
+fn rebuild_world(args: &[String]) -> Result<(), Error> {
+    let registry = parse_flag(args, "--registry")
+        .ok_or_else(|| Error::Usage("rebuild-world requires --registry NAME".into()))?;
+    let mode = parse_mode(args)?;
+    let req = JobSubmitRequest {
+        registry: Some(RegistryName::from(registry.as_str())),
+        recipe: None,
+        recipe_path: None,
+        stage_repo: None,
+        mode,
+    };
+    post_job_submit(&req)
+}
+
+fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {
+    let mode_str = parse_flag(args, "--mode").unwrap_or_else(|| "release".into());
+    match mode_str.as_str() {
+        "release" => Ok(BuildMode::Release),
+        "bootstrap" => Ok(BuildMode::Bootstrap),
+        other => Err(Error::Usage(format!(
+            "--mode must be 'release' or 'bootstrap', got '{other}'"
+        ))),
+    }
+}
+
+/// Shared POST /api/v1/jobs body for submit / rebuild / rebuild-world.
+/// Prints the run id on the first line + the pretty-printed Run on
+/// stdout so the operator can grep for run_id and inspect the rest.
+fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
+    let body = serde_json::to_vec(req)?;
     let (status, resp) = call("POST", "/api/v1/jobs", Some(&body), true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
@@ -609,6 +670,33 @@ mod tests {
         let bytes = serde_json::to_vec(&req).unwrap();
         let back: JobSubmitRequest = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(req, back);
+    }
+
+    #[test]
+    fn parse_mode_defaults_to_release() {
+        let a = argv(&[]);
+        assert_eq!(parse_mode(&a).unwrap(), BuildMode::Release);
+    }
+
+    #[test]
+    fn parse_mode_accepts_bootstrap_and_release() {
+        assert_eq!(
+            parse_mode(&argv(&["--mode", "bootstrap"])).unwrap(),
+            BuildMode::Bootstrap
+        );
+        assert_eq!(
+            parse_mode(&argv(&["--mode", "release"])).unwrap(),
+            BuildMode::Release
+        );
+    }
+
+    #[test]
+    fn parse_mode_rejects_unknown_value() {
+        let err = parse_mode(&argv(&["--mode", "weekend"])).unwrap_err();
+        assert!(
+            matches!(err, Error::Usage(ref msg) if msg.contains("weekend")),
+            "expected usage error, got: {err:?}"
+        );
     }
 
     #[test]

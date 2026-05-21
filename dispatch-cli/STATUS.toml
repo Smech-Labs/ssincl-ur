@@ -3,8 +3,46 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 55
 last_invocation_works = true
-last_updated = "2026-05-17"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: `rebuild` and `rebuild-world` subcommands.
+
+Two new operator-workflow subcommands wrapping POST /api/v1/jobs:
+
+  dispatch-cli rebuild       --registry NAME --recipe NAME [--mode m]
+  dispatch-cli rebuild-world --registry NAME                [--mode m]
+
+Both go through the shared `post_job_submit` helper that `submit`
+now also uses. Wire shape is identical to the matching `submit`
+invocations (no new wire fields, no new server logic); the
+distinct verbs exist so the operator-visible grammar matches the
+documented workflow (see docs/design/rebuilds.md).
+
+Server-side: `rebuild` exercises the dispatcher`s new single-
+recipe scheduler path (LocalScheduler::dispatch_single_recipe);
+`rebuild-world` uses the existing closure dispatch unchanged.
+Reverse-dep cascades after a `rebuild` are autobuilder-rebuild`s
+job, not a CLI concern -- no --deps flag, by design.
+
+Refactor: `submit` now also routes through `post_job_submit`;
+the inline body construction + POST + run-id print were
+duplicated within this binary in earlier drafts.
+
+Tests added: parse_mode_defaults_to_release,
+parse_mode_accepts_bootstrap_and_release,
+parse_mode_rejects_unknown_value. Total dispatch-cli unit
+tests: 35 (was 31). Live wire smoke against the dev daemon:
+rebuild --registry dev --recipe hello -> 202, run_id
+printed; rebuild without --recipe -> exit 2 with clear
+usage error; rebuild-world without --registry -> exit 2
+with clear usage error.
+
+An earlier intermediate landing put this CLI on the dispatcher
+daemon binary by mistake (with a duplicate http.rs); that was
+reverted in favour of placing the work in its correct home
+here, reusing this crate`s existing src/http.rs transport.
+
+----------------------------------------------------------------
 2026-05-17 (fifth turn): `cancel` subcommand + `--run` filter fix.
 
 `dispatch-cli cancel JOB_ID` wraps DELETE /api/v1/jobs/{id}, which
