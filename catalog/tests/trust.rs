@@ -79,6 +79,84 @@ fn invalid_trust_root_json_rejected() {
 }
 
 #[test]
+fn duplicate_tuf_root_path_with_conflicting_shas_rejected() {
+    // Regression: pre-fix, build trust_root_shas via chain(...).collect()
+    // into a BTreeMap silently kept whichever (path, sha) pair landed
+    // last when two repos declared the same tuf_root_path with
+    // different sha256 values. The on-disk file was then checked
+    // against one declared sha while the other was silently dropped --
+    // a misaligned trust root went unnoticed.
+    //
+    // Post-fix the loader detects same-path different-sha and returns
+    // DuplicateTrustRootPath naming both sha values.
+    let mut fx = Fixture::build();
+    // Point release_repo at the stage trust root path (collision) while
+    // declaring a different sha. Same-path identical-sha is accepted as
+    // legitimate dedup of a shared anchor and is covered by its own
+    // test below; only declared-shas in disagreement should refuse.
+    let stage_path = "trust/stage-bootstrap.root.json";
+    let real_sha = fx.trust_root_sha.clone();
+    let conflicting_sha = "1".repeat(64);
+    let new_catalog = fx.catalog_toml.replace(
+        &format!(
+            "tuf_root_path = \"trust/release.root.json\"\ntuf_root_sha256 = \"{real_sha}\""
+        ),
+        &format!(
+            "tuf_root_path = \"{stage_path}\"\ntuf_root_sha256 = \"{conflicting_sha}\""
+        ),
+    );
+    assert_ne!(
+        new_catalog, fx.catalog_toml,
+        "test setup: release_repo block was not rewritten"
+    );
+    fx.replace_catalog(new_catalog);
+
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1)
+        .expect_err("expected DuplicateTrustRootPath on conflicting shas");
+    match err {
+        Error::DuplicateTrustRootPath { path, sha_a, sha_b } => {
+            assert_eq!(path.to_string_lossy(), stage_path);
+            // sha_a is whichever came first in iteration (stage's real
+            // sha); sha_b is the conflicting release-side value.
+            assert!(
+                (sha_a == *real_sha && sha_b == "1".repeat(64))
+                    || (sha_a == "1".repeat(64) && sha_b == *real_sha),
+                "unexpected shas: {sha_a} vs {sha_b}"
+            );
+        }
+        other => panic!("expected DuplicateTrustRootPath, got {other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_tuf_root_path_with_identical_sha_is_accepted() {
+    // Conservative dedup: two repos may legitimately share a single
+    // trust anchor. Same path + same sha is not a conflict, it's a
+    // valid deduplication target. Only declared-shas in disagreement
+    // should refuse.
+    let mut fx = Fixture::build();
+    let stage_path = "trust/stage-bootstrap.root.json";
+    let real_sha = fx.trust_root_sha.clone();
+    let new_catalog = fx.catalog_toml.replace(
+        &format!(
+            "tuf_root_path = \"trust/release.root.json\"\ntuf_root_sha256 = \"{real_sha}\""
+        ),
+        &format!(
+            "tuf_root_path = \"{stage_path}\"\ntuf_root_sha256 = \"{real_sha}\""
+        ),
+    );
+    assert_ne!(
+        new_catalog, fx.catalog_toml,
+        "test setup: release_repo block was not rewritten"
+    );
+    fx.replace_catalog(new_catalog);
+
+    catalog::load(fx.root(), &fx.owner_pk, 1).expect(
+        "shared trust anchor (same path + same sha) should load without DuplicateTrustRootPath",
+    );
+}
+
+#[test]
 fn trust_root_sha_case_insensitive() {
     let mut fx = Fixture::build();
     // Declared sha is lowercase by default; uppercase it and verify

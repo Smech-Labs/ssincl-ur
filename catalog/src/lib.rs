@@ -19,10 +19,10 @@ mod error;
 mod raw;
 mod types;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -73,14 +73,8 @@ pub fn load(
     })?;
     let raw: raw::RawCatalog = toml::from_str(toml_str)?;
 
-    let trust_root_paths: BTreeSet<String> = raw
-        .stage_repos
-        .iter()
-        .map(|sr| sr.tuf_root_path.clone())
-        .chain(raw.release_repos.iter().map(|rr| rr.tuf_root_path.clone()))
-        .collect();
-
-    let trust_root_shas: BTreeMap<String, String> = raw
+    let mut trust_root_shas: BTreeMap<String, String> = BTreeMap::new();
+    for (path, sha) in raw
         .stage_repos
         .iter()
         .map(|sr| (sr.tuf_root_path.clone(), sr.tuf_root_sha256.clone()))
@@ -89,15 +83,24 @@ pub fn load(
                 .iter()
                 .map(|rr| (rr.tuf_root_path.clone(), rr.tuf_root_sha256.clone())),
         )
-        .collect();
+    {
+        match trust_root_shas.insert(path.clone(), sha.clone()) {
+            None => {}
+            Some(prev) if prev == sha => {}
+            Some(prev) => {
+                return Err(Error::DuplicateTrustRootPath {
+                    path: PathBuf::from(path),
+                    sha_a: prev,
+                    sha_b: sha,
+                });
+            }
+        }
+    }
 
     let mut trust_roots = BTreeMap::new();
-    for path in trust_root_paths {
-        let expected_sha = trust_root_shas
-            .get(&path)
-            .expect("path collected from same iterator");
-        let loaded = load_trust_root(root, &path, expected_sha)?;
-        trust_roots.insert(path, loaded);
+    for (path, expected_sha) in &trust_root_shas {
+        let loaded = load_trust_root(root, path, expected_sha)?;
+        trust_roots.insert(path.clone(), loaded);
     }
 
     raw::convert(raw, owner_key, expected_schema, trust_roots)

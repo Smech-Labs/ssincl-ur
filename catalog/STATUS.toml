@@ -4,6 +4,38 @@ spec = "docs/components/catalog.md"
 progress_pct = 95
 last_updated = "2026-05-21"
 notes = """
+2026-05-21 (latest): duplicate tuf_root_path with conflicting
+sha256 declarations is now rejected via the new
+Error::DuplicateTrustRootPath variant.
+
+Pre-fix, load() built trust_root_shas by chaining the stage and
+release iterators into a BTreeMap via .collect(). For any path
+declared by two repos, BTreeMap silently kept the last (path,
+sha) pair, dropping the rest. If the duplicate declarations
+disagreed on the sha, the catalog loaded cleanly and the on-disk
+file was verified against only one of the two declared shas --
+the other silently ignored. A misaligned trust root went
+undetected.
+
+Fix: replaced the .collect()-into-BTreeMap with an explicit loop
+that consults BTreeMap::insert's return value. Same-path
+identical-sha is accepted as legitimate dedup (two repos
+sharing a single trust anchor). Same-path different-sha returns
+Error::DuplicateTrustRootPath { path, sha_a, sha_b }, naming
+both conflicting shas so an operator triaging the catalog can
+see which two repos disagree.
+
+Regression tests (tests/trust.rs):
+  duplicate_tuf_root_path_with_conflicting_shas_rejected
+    Point release_repo at the stage trust root path while
+    declaring a different sha; assert DuplicateTrustRootPath
+    fires naming both shas.
+  duplicate_tuf_root_path_with_identical_sha_is_accepted
+    Same path + same sha is the legitimate "shared anchor"
+    case; assert load() still succeeds.
+
+Test totals: 55 across 6 files (was 53, two new in trust.rs).
+
 2026-05-21: removed stranded Error::MixedRegistryShape variant.
 
 The variant had no call site and no test; the design intent it

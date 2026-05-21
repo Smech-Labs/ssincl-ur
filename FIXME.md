@@ -217,8 +217,13 @@ the full entry below.
     the version-dir layer and never the actual module files at
     depth >= 2. Regression test:
     `triggers-core/tests/affected.rs::kernel_module_install_selects_depmod`.
-23. **catalog: duplicate tuf_root_path with mismatched sha silently
-    collapses.** Misconfigured catalog validates cleanly.
+23. ~~**catalog: duplicate tuf_root_path with mismatched sha silently
+    collapses.** Misconfigured catalog validates cleanly.~~ (FIXED:
+    replaced the chain+collect-into-BTreeMap with an explicit loop
+    consulting BTreeMap::insert's return value. New
+    `Error::DuplicateTrustRootPath { path, sha_a, sha_b }`. Same-path
+    identical-sha accepted as legitimate dedup. Two regression tests in
+    tests/trust.rs cover both paths.)
 24. **pkg-install: fetch_for silently drops missing-repo-manifest entries.**
     Dry-run under-reports vs apply errors; story split.
 25. ~~**pkg-build: plan.sysroot is dropped on the floor.**~~ Fixed:
@@ -798,7 +803,7 @@ package and asserts the produced closures compare equal.
   documented error mode reachable from at least one test"; this variant
   fails that. Either the documentation lies or the validation is missing.
 
-### catalog: duplicate tuf_root_path with mismatched sha silently collapses
+### ~~catalog: duplicate tuf_root_path with mismatched sha silently collapses~~ (FIXED)
 
 - **File:** `catalog/src/lib.rs`, fn `load` (lines 76-92).
 - **Issue:** `trust_root_shas` is built by collecting a `chain` of two
@@ -809,10 +814,13 @@ package and asserts the produced closures compare equal.
   values, the catalog loads cleanly; the on-disk file is checked against one
   of the two shas, the other is silently ignored. A misaligned trust root
   goes unnoticed.
-- **Fix:** replace the two `.collect()`s with a single loop over the union
-  of stage_repos + release_repos that (a) errors `DuplicateTrustRootPath` if
-  the same path appears with different shas, and (b) deduplicates silently
-  only when path *and* sha are identical.
+- **Fix:** replaced the .collect()-into-BTreeMap with an explicit loop that
+  consults `BTreeMap::insert`'s return value. Same-path identical-sha is
+  accepted as legitimate dedup (two repos sharing one trust anchor).
+  Same-path different-sha returns the new
+  `Error::DuplicateTrustRootPath { path, sha_a, sha_b }` naming both
+  conflicting shas. Regression coverage in tests/trust.rs for both the
+  reject and the accept paths.
 - **Severity:** bug -- validates a catalog that the schema implicitly
   forbids; downstream consumers receive only one trust root for what may be
   two intended different ones.

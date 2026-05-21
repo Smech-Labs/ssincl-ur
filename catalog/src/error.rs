@@ -47,6 +47,19 @@ pub enum Error {
     #[error("trust root at {0} failed to parse as TUF root metadata")]
     TrustRootInvalid(PathBuf),
 
+    // Same tuf_root_path declared by two stage/release repos with
+    // different sha256 values. Pre-fix this silently kept whichever
+    // pair landed last in BTreeMap::collect order; one of the
+    // intended verifications was lost. The catalog declares two
+    // different things about one file -- the on-disk content cannot
+    // satisfy both, so loading must refuse.
+    #[error("trust root path {path} declared with conflicting sha256 values: {sha_a} vs {sha_b}")]
+    DuplicateTrustRootPath {
+        path: PathBuf,
+        sha_a: String,
+        sha_b: String,
+    },
+
     #[error("registry {registry} publishes_to {target} which is not declared")]
     DanglingPublishesTo {
         registry: RegistryName,
