@@ -37,6 +37,7 @@ Default ruleset (initial):
 /usr/lib*/pkgconfig/**            -> devel
 /usr/share/man/**                 -> doc
 /usr/share/doc/**                 -> doc
+/usr/share/info/**                -> doc
 /usr/share/locale/<L>/**          -> lang/<L>
 /usr/bin/**, /usr/sbin/**         -> main
 default                           -> main

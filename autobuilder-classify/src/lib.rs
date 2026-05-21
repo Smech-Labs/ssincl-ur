@@ -75,6 +75,7 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
             Rule::fixed("/usr/share/man/**", "doc"),
             Rule::fixed("/usr/share/doc/**", "doc"),
+            Rule::fixed("/usr/share/info/**", "doc"),
             Rule::locale("/usr/share/locale/<L>/**", "lang"),
             Rule::fixed("/usr/bin/**", "main"),
             Rule::fixed("/usr/sbin/**", "main"),

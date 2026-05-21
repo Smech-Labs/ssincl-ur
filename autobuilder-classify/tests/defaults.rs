@@ -158,10 +158,12 @@ fn doc_man_and_docdir() {
         reg("/usr/share/man/man1/foo.1"),
         reg("/usr/share/man/man3/bar.3"),
         reg("/usr/share/doc/foo/README"),
+        reg("/usr/share/info/foo.info"),
+        reg("/usr/share/info/foo.info-1"),
     ];
     let out = classify_all(&c, &files);
     assert_eq!(out.len(), 1);
-    assert_eq!(out.get("doc").unwrap().len(), 3);
+    assert_eq!(out.get("doc").unwrap().len(), 5);
 }
 
 #[test]
