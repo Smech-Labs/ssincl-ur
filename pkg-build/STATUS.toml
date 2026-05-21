@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: plan.sysroot now threads into spec.sysroot.
+
+BuildPlan.sysroot has carried the doc "pkg-build threads this
+into spec.sysroot" since scaffold, but phase_spec hardcoded
+`sysroot: None` and ignored plan.sysroot entirely. Callers
+shipping a pre-assembled sysroot got it silently discarded.
+
+Fix: add sysroot: Option<PathBuf> to phase_spec's signature and
+pass plan.sysroot.clone() from run. Two regression tests pin
+both shapes (Some threads through, None stays None) so any
+future revert trips a unit test rather than escaping to a
+real-sandbox integration suite.
+
+Test totals: 24 inline (was 22). The new tests live alongside
+the existing phase_spec / fs_allow / uid_map_for_phase coverage.
+
 2026-05-20: ar/ranlib determinism pinned in canonical_base_env().
 The libxcrypt scratch build failed the dispatcher reproducibility
 gate (manifest 4, libxcrypt/static) because Fedora's `ranlib`

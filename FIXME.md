@@ -221,8 +221,13 @@ the full entry below.
     collapses.** Misconfigured catalog validates cleanly.
 24. **pkg-install: fetch_for silently drops missing-repo-manifest entries.**
     Dry-run under-reports vs apply errors; story split.
-25. **pkg-build: plan.sysroot is dropped on the floor.** Documented API
-    knob non-functional.
+25. ~~**pkg-build: plan.sysroot is dropped on the floor.**~~ Fixed:
+    `phase_spec` now takes a `sysroot: Option<PathBuf>` parameter
+    and `run` passes `plan.sysroot.clone()` through. The
+    `BuildPlan.sysroot` field is no longer dead code. Regression
+    tests:
+    `pkg-build/src/run.rs::tests::phase_spec_threads_plan_sysroot_into_sandbox_spec`
+    and `phase_spec_none_sysroot_means_no_sysroot`.
 26. **pkg-resolve: Hold for non-installed id is a silent no-op.** Operator
     intent unmet, no error.
 27. **autobuilder-patch: reverse-apply failure during rollback silently
@@ -616,18 +621,16 @@ classification today. Regression tests:
 `pkg-gc/tests/check_removable.rs::refuses_when_running_process_holds_a_deleted_inode`,
 `pkg-gc/tests/needs_restart.rs::flags_pid_holding_deleted_inode_of_updated_path`.
 
-### pkg-build: plan.sysroot is silently dropped on the floor
+### ~~pkg-build: plan.sysroot is silently dropped on the floor~~ (FIXED)
 
-- **File:** `pkg-build/src/run.rs`, fn `phase_spec` (line 97).
-- **Issue:** `BuildPlan.sysroot: Option<PathBuf>` is declared in `plan.rs`
-  with a doc that says "pkg-build threads this into spec.sysroot." The
-  `phase_spec` builder hardcodes `sysroot: None` regardless of what was
-  passed in `plan.sysroot`. The field is effectively dead code: callers
-  who supply a pre-assembled sysroot have their value discarded with no
-  error, and the sandbox spec sees None for every phase.
-- **Fix:** thread `plan.sysroot.clone()` into the SandboxSpec at line 97.
-  One-line change.
-- **Severity:** bug -- a documented API option is non-functional.
+Resolved by adding a `sysroot: Option<PathBuf>` parameter to
+`phase_spec` and passing `plan.sysroot.clone()` through from
+`run`. The hardcoded `sysroot: None` is gone; the documented
+threading from `BuildPlan.sysroot` to `SandboxSpec.sysroot` now
+actually happens. Two regression tests cover both shapes (Some
+threads through, None stays None):
+`pkg-build/src/run.rs::tests::phase_spec_threads_plan_sysroot_into_sandbox_spec`
+and `phase_spec_none_sysroot_means_no_sysroot`.
 
 ### ~~pkg-install: payload extraction writes to rootfs directly~~ (FIXED)
 

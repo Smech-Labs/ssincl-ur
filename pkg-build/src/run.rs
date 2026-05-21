@@ -55,7 +55,14 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             ),
             _ => combined.clone(),
         };
-        let spec = phase_spec(phase, plan.net, &plan.source_tree, staging, phase_env);
+        let spec = phase_spec(
+            phase,
+            plan.net,
+            &plan.source_tree,
+            staging,
+            phase_env,
+            plan.sysroot.clone(),
+        );
         log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
         write_phase_trace(&mut log, &spec.env, cmd);
         let out = spawn_command(spec, cmd.clone()).map_err(Error::SandboxLaunch)?;
@@ -138,6 +145,7 @@ fn phase_spec(
     source_tree: &Path,
     staging: &Path,
     env: Vec<(String, String)>,
+    sysroot: Option<std::path::PathBuf>,
 ) -> SandboxSpec {
     SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
@@ -147,7 +155,12 @@ fn phase_spec(
         working_dir: source_tree.to_path_buf(),
         env,
         timeout: PHASE_TIMEOUT,
-        sysroot: None,
+        // Thread plan.sysroot into the sandbox spec. Pre-fix this was
+        // hardcoded `None`, dropping `BuildPlan.sysroot` on the floor
+        // despite plan.rs documenting "pkg-build threads this into
+        // spec.sysroot." Callers shipping a pre-assembled sysroot
+        // had their value silently discarded.
+        sysroot,
     }
 }
 
@@ -241,6 +254,46 @@ mod tests {
 
     fn c() -> Command {
         Command::new("/usr/bin/true")
+    }
+
+    #[test]
+    fn phase_spec_threads_plan_sysroot_into_sandbox_spec() {
+        // Regression: pre-fix, phase_spec hardcoded sysroot: None
+        // and ignored BuildPlan.sysroot entirely -- the plan-level
+        // field was documented as "pkg-build threads this into
+        // spec.sysroot" but the wiring was missing. Callers who set
+        // a pre-assembled sysroot on the plan got it silently
+        // discarded. Pin the threading by name so any future
+        // refactor that drops it again trips this assertion.
+        use std::path::PathBuf;
+        let sysroot = PathBuf::from("/var/lib/urlinux/sysroots/stage1");
+        let spec = phase_spec(
+            &Phase::Build(c()),
+            NetMode::None,
+            &PathBuf::from("/work/src"),
+            &PathBuf::from("/work/stage"),
+            vec![],
+            Some(sysroot.clone()),
+        );
+        assert_eq!(spec.sysroot, Some(sysroot));
+    }
+
+    #[test]
+    fn phase_spec_none_sysroot_means_no_sysroot() {
+        // The Option<PathBuf> shape is preserved end-to-end: None
+        // in, None out. Pre-fix this was the ONLY behavior; the
+        // test ensures we didn't accidentally introduce a default
+        // when adding the parameter.
+        use std::path::PathBuf;
+        let spec = phase_spec(
+            &Phase::Build(c()),
+            NetMode::None,
+            &PathBuf::from("/work/src"),
+            &PathBuf::from("/work/stage"),
+            vec![],
+            None,
+        );
+        assert_eq!(spec.sysroot, None);
     }
 
     #[test]
