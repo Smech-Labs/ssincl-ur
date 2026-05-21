@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 mod canonical;
+pub mod contents;
 mod error;
 mod parse;
 mod spdx;

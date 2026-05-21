@@ -2705,6 +2705,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "sha2",
+ "tempfile",
  "thiserror 1.0.69",
  "toml",
 ]
