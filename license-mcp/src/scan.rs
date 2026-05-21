@@ -1,0 +1,593 @@
+//! Per-file scan ladder.
+//!
+//! Per `docs/components/license-mcp.md` each file goes through:
+//!
+//!   1. SPDX-License-Identifier tag short-circuit (tier 1)
+//!   2. askalono against the builtin SPDX template store (tier 2)
+//!   3. askalono against the license-mcp curated custom store
+//!      (tier 3)
+//!   4. residue: file is added to `unknowns` with a stable id so
+//!      the agent can resolve it via `resolve_unknown` (tier 4
+//!      lives in the MCP layer; this module produces the
+//!      unknown rows).
+//!
+//! [`scan_submissions`] applies the ladder to a batch of
+//! submissions and returns a [`ScanReport`]. Public so the MCP
+//! tool layer can call it (and tests can drive it without going
+//! through MCP).
+
+use serde::Serialize;
+
+use crate::TemplateStore;
+use crate::spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
+use crate::store_match::{StoreMatchOutcome, match_store};
+
+/// One file the caller wants scanned.
+///
+/// `label` is the file's relative path inside the unpacked
+/// tarball (or whatever identifier the caller wants to use to
+/// look the file up later). It is keyed into the per-file report
+/// verbatim and into any unknowns emitted from this file.
+#[derive(Debug, Clone)]
+pub struct Submission<'a> {
+    pub label: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// The detection source for a per-file verdict. Useful for
+/// reporting (which tier produced this answer?) and for the
+/// curation UI (a SpdxTag verdict is upstream-authoritative;
+/// an AskalonoBuiltin one is from the bundled SPDX corpus; an
+/// AskalonoCustom one came from license-mcp's own curated
+/// patterns).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectionSource {
+    SpdxTag,
+    SpdxTagConflict,
+    AskalonoBuiltin,
+    AskalonoCustom,
+    LowConfidence,
+    NoMatch,
+}
+
+impl DetectionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DetectionSource::SpdxTag => "spdx_tag",
+            DetectionSource::SpdxTagConflict => "spdx_tag_conflict",
+            DetectionSource::AskalonoBuiltin => "askalono_builtin",
+            DetectionSource::AskalonoCustom => "askalono_custom",
+            DetectionSource::LowConfidence => "low_confidence",
+            DetectionSource::NoMatch => "no_match",
+        }
+    }
+}
+
+/// Per-file outcome for one submission. Contributes to the
+/// `per_file` array in [`ScanReport`].
+#[derive(Debug, Clone, Serialize)]
+pub struct PerFile {
+    pub label: String,
+    /// Which tier produced the verdict (or NoMatch when nothing
+    /// did).
+    pub source: DetectionSource,
+    /// The detected SPDX expression(s). One element in the
+    /// common case; multiple when [`DetectionSource::SpdxTagConflict`]
+    /// surfaces a file with inconsistent in-file SPDX tags.
+    /// Empty when source == NoMatch or LowConfidence (the
+    /// LowConfidence verdict puts its data in `low_confidence`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spdx: Vec<String>,
+    /// Score from askalono when applicable. Always None for
+    /// SpdxTag-tier verdicts (there is no score; the tag IS the
+    /// answer) and for NoMatch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
+    /// Set when source == LowConfidence: the candidate match
+    /// that scored between LOW and HIGH thresholds. Surfaced so
+    /// the curation UI can prompt for review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_confidence: Option<LowConfidenceHit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LowConfidenceHit {
+    pub spdx: String,
+    pub score: f32,
+}
+
+/// A submission that fell through every detection tier. Carries
+/// a stable id (a ULID minted at unknown-creation time) so the
+/// agent can call `resolve_unknown` with it later. The `snippet`
+/// is the first ~500 bytes of the file's UTF-8 decoding (lossy
+/// at byte-512 boundary), or empty for files that aren't valid
+/// UTF-8.
+///
+/// In slice 5a unknowns are returned but NOT persisted to the
+/// journal -- the id is stable for the duration of the scan
+/// response only. Slice 5b lands a `scans` + `unknowns` table
+/// and stable-across-server-restart ids.
+#[derive(Debug, Clone, Serialize)]
+pub struct Unknown {
+    pub id: String,
+    pub label: String,
+    pub snippet: String,
+}
+
+/// Counts a [`ScanReport`] consumer can render without walking
+/// the per-file array.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ScanStats {
+    pub submitted: usize,
+    pub spdx_tag: usize,
+    pub spdx_tag_conflict: usize,
+    pub askalono_builtin: usize,
+    pub askalono_custom: usize,
+    pub low_confidence: usize,
+    pub unknowns: usize,
+}
+
+/// Output of [`scan_submissions`]: per-file verdicts, the
+/// unknowns that need resolution, and a stats summary.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanReport {
+    pub per_file: Vec<PerFile>,
+    pub unknowns: Vec<Unknown>,
+    pub stats: ScanStats,
+}
+
+/// Maximum bytes per file. License text never approaches this;
+/// callers submitting larger files get a per-submission tool
+/// error (handled at the MCP layer) so license-mcp does not
+/// silently consume megabytes of binary payload.
+pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
+
+/// Maximum snippet length surfaced to the agent when a file
+/// becomes an Unknown. Bytes past this are clipped; UTF-8 chars
+/// straddling the boundary are truncated cleanly.
+const UNKNOWN_SNIPPET_BYTES: usize = 500;
+
+/// Apply the full per-file detection ladder to every
+/// submission. Returns a [`ScanReport`].
+///
+/// `builtin_store` is the bundled SPDX templates (tier 2);
+/// `custom_store` is license-mcp's curated header-snippet
+/// corpus (tier 3), typically materialized from the journal.
+/// Either may be empty -- empty stores simply produce zero
+/// matches at their tier and the ladder falls through.
+pub fn scan_submissions(
+    submissions: &[Submission<'_>],
+    builtin_store: &TemplateStore,
+    custom_store: &TemplateStore,
+) -> ScanReport {
+    let mut per_file = Vec::with_capacity(submissions.len());
+    let mut unknowns = Vec::new();
+    let mut stats = ScanStats::default();
+    stats.submitted = submissions.len();
+
+    for sub in submissions {
+        let (entry, maybe_unknown) =
+            scan_one(sub, builtin_store, custom_store);
+        match entry.source {
+            DetectionSource::SpdxTag => stats.spdx_tag += 1,
+            DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
+            DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
+            DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
+            DetectionSource::LowConfidence => stats.low_confidence += 1,
+            DetectionSource::NoMatch => stats.unknowns += 1,
+        }
+        per_file.push(entry);
+        if let Some(u) = maybe_unknown {
+            unknowns.push(u);
+        }
+    }
+
+    ScanReport {
+        per_file,
+        unknowns,
+        stats,
+    }
+}
+
+/// Run one file through the ladder. Returns the per-file row
+/// plus an optional Unknown when the ladder produced NoMatch.
+fn scan_one(
+    sub: &Submission<'_>,
+    builtin: &TemplateStore,
+    custom: &TemplateStore,
+) -> (PerFile, Option<Unknown>) {
+    // Tier 1: SPDX tag short-circuit.
+    match detect_spdx_tag(sub.bytes) {
+        SpdxTagOutcome::Found(spdx) => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::SpdxTag,
+                    spdx: vec![spdx],
+                    score: None,
+                    low_confidence: None,
+                },
+                None,
+            );
+        }
+        SpdxTagOutcome::Conflict(spdx_list) => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::SpdxTagConflict,
+                    spdx: spdx_list,
+                    score: None,
+                    low_confidence: None,
+                },
+                None,
+            );
+        }
+        SpdxTagOutcome::None => {}
+    }
+
+    // Tier 2: askalono against the builtin SPDX store.
+    match match_store(sub.bytes, builtin) {
+        StoreMatchOutcome::Found { spdx, score } => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::AskalonoBuiltin,
+                    spdx: vec![spdx],
+                    score: Some(score),
+                    low_confidence: None,
+                },
+                None,
+            );
+        }
+        StoreMatchOutcome::LowConfidence { spdx, score } => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::LowConfidence,
+                    spdx: Vec::new(),
+                    score: None,
+                    low_confidence: Some(LowConfidenceHit { spdx, score }),
+                },
+                None,
+            );
+        }
+        StoreMatchOutcome::None => {}
+    }
+
+    // Tier 3: askalono against license-mcp's custom store.
+    match match_store(sub.bytes, custom) {
+        StoreMatchOutcome::Found { spdx, score } => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::AskalonoCustom,
+                    spdx: vec![spdx],
+                    score: Some(score),
+                    low_confidence: None,
+                },
+                None,
+            );
+        }
+        StoreMatchOutcome::LowConfidence { spdx, score } => {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::LowConfidence,
+                    spdx: Vec::new(),
+                    score: None,
+                    low_confidence: Some(LowConfidenceHit { spdx, score }),
+                },
+                None,
+            );
+        }
+        StoreMatchOutcome::None => {}
+    }
+
+    // Tier 4: residue. Emit an Unknown with a stable id so the
+    // agent can call resolve_unknown on it.
+    let id = ulid::Ulid::new().to_string();
+    let snippet = first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
+    (
+        PerFile {
+            label: sub.label.to_string(),
+            source: DetectionSource::NoMatch,
+            spdx: Vec::new(),
+            score: None,
+            low_confidence: None,
+        },
+        Some(Unknown {
+            id,
+            label: sub.label.to_string(),
+            snippet,
+        }),
+    )
+}
+
+/// Extract up to `max_bytes` of UTF-8 from the start of
+/// `bytes`. Returns an empty string when the leading bytes are
+/// not valid UTF-8; the snippet exists to give the agent
+/// context, so an unreadable head is "no snippet" not
+/// "corrupted snippet."
+fn first_utf8_snippet(bytes: &[u8], max_bytes: usize) -> String {
+    let take = bytes.len().min(max_bytes);
+    // Try to decode up to `take` bytes as UTF-8; if the byte at
+    // index `take` straddles a UTF-8 codepoint, shrink the
+    // window until it doesn't.
+    let mut end = take;
+    while end > 0 {
+        if let Ok(s) = std::str::from_utf8(&bytes[..end]) {
+            return s.to_string();
+        }
+        end -= 1;
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TemplateStore;
+
+    const MIT_TEMPLATE: &str = "\
+MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the \"Software\"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+";
+
+    const MIT_REAL_INSTANCE: &[u8] = b"\
+MIT License
+
+Copyright (c) 2024 Example Project Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the \"Software\"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+";
+
+    const CUSTOM_HEADER: &str = "\
+This file is part of the Example Project. Permission is hereby granted, free
+of charge, to any person obtaining a copy of this software, subject to the
+terms of the MIT license. The software is provided as-is, with no warranty of
+any kind. See the accompanying LICENSE file for the full text. Use at your
+own risk and please do not bother the maintainers about anything obvious.
+";
+
+    fn builtin_with_mit() -> TemplateStore {
+        let mut s = TemplateStore::new();
+        s.add("MIT", MIT_TEMPLATE);
+        s
+    }
+
+    fn empty() -> TemplateStore {
+        TemplateStore::new()
+    }
+
+    fn sub<'a>(label: &'a str, bytes: &'a [u8]) -> Submission<'a> {
+        Submission { label, bytes }
+    }
+
+    #[test]
+    fn empty_submission_list_returns_empty_report() {
+        let r = scan_submissions(&[], &empty(), &empty());
+        assert!(r.per_file.is_empty());
+        assert!(r.unknowns.is_empty());
+        assert_eq!(r.stats.submitted, 0);
+    }
+
+    #[test]
+    fn tier_one_spdx_tag_wins_over_everything() {
+        // Even with a builtin store loaded that WOULD also match,
+        // the SPDX tag short-circuits and the per-file source is
+        // SpdxTag.
+        let bytes =
+            b"// SPDX-License-Identifier: MIT\nint main(void) { return 0; }\n";
+        let r = scan_submissions(
+            &[sub("foo.c", bytes)],
+            &builtin_with_mit(),
+            &empty(),
+        );
+        assert_eq!(r.per_file.len(), 1);
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::SpdxTag);
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert!(pf.score.is_none());
+        assert_eq!(r.stats.spdx_tag, 1);
+        assert_eq!(r.stats.askalono_builtin, 0);
+        assert!(r.unknowns.is_empty());
+    }
+
+    #[test]
+    fn tier_one_spdx_tag_conflict_surfaces_all_values() {
+        let bytes = b"// SPDX-License-Identifier: MIT\n\
+                      /* SPDX-License-Identifier: GPL-3.0-or-later */\n\
+                      int x;\n";
+        let r = scan_submissions(
+            &[sub("foo.c", bytes)],
+            &empty(),
+            &empty(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::SpdxTagConflict);
+        assert_eq!(pf.spdx.len(), 2);
+        assert!(pf.spdx.contains(&"MIT".to_string()));
+        assert!(pf.spdx.contains(&"GPL-3.0-or-later".to_string()));
+        assert_eq!(r.stats.spdx_tag_conflict, 1);
+    }
+
+    #[test]
+    fn tier_two_askalono_builtin_matches_when_no_spdx_tag() {
+        let r = scan_submissions(
+            &[sub("LICENSE", MIT_REAL_INSTANCE)],
+            &builtin_with_mit(),
+            &empty(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoBuiltin);
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
+        assert_eq!(r.stats.askalono_builtin, 1);
+        assert!(r.unknowns.is_empty());
+    }
+
+    #[test]
+    fn tier_three_custom_store_matches_when_builtin_empty() {
+        // Custom store has the project-specific header; builtin
+        // is empty; expect AskalonoCustom verdict.
+        let mut custom = TemplateStore::new();
+        custom.add("MIT", CUSTOM_HEADER);
+        let r = scan_submissions(
+            &[sub("src/foo.c", CUSTOM_HEADER.as_bytes())],
+            &empty(),
+            &custom,
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoCustom);
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
+        assert_eq!(r.stats.askalono_custom, 1);
+    }
+
+    #[test]
+    fn unknown_falls_through_to_residue_and_gets_stable_id() {
+        let unrelated =
+            b"int main(void) { fprintf(stderr, \"hello\\n\"); return 42; }\n";
+        let r = scan_submissions(
+            &[sub("src/main.c", unrelated)],
+            &builtin_with_mit(),
+            &empty(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::NoMatch);
+        assert!(pf.spdx.is_empty());
+        assert_eq!(r.unknowns.len(), 1);
+        let u = &r.unknowns[0];
+        assert_eq!(u.label, "src/main.c");
+        assert_eq!(u.id.len(), 26, "ULID is 26 chars");
+        assert!(u.snippet.contains("hello"), "snippet = {:?}", u.snippet);
+        assert_eq!(r.stats.unknowns, 1);
+    }
+
+    #[test]
+    fn multiple_submissions_each_get_classified_independently() {
+        let r = scan_submissions(
+            &[
+                sub(
+                    "src/spdx_tagged.c",
+                    b"// SPDX-License-Identifier: Apache-2.0\nint x;\n",
+                ),
+                sub("LICENSE", MIT_REAL_INSTANCE),
+                sub("src/random.c", b"int main(void) { return 7; }\n"),
+            ],
+            &builtin_with_mit(),
+            &empty(),
+        );
+        assert_eq!(r.per_file.len(), 3);
+        assert_eq!(r.per_file[0].source, DetectionSource::SpdxTag);
+        assert_eq!(r.per_file[1].source, DetectionSource::AskalonoBuiltin);
+        assert_eq!(r.per_file[2].source, DetectionSource::NoMatch);
+        assert_eq!(r.unknowns.len(), 1);
+        assert_eq!(r.stats.submitted, 3);
+        assert_eq!(r.stats.spdx_tag, 1);
+        assert_eq!(r.stats.askalono_builtin, 1);
+        assert_eq!(r.stats.unknowns, 1);
+    }
+
+    #[test]
+    fn detection_source_wire_form_is_snake_case_stable() {
+        // The serde rename_all locks the wire shape. Pin it so
+        // an accidental Display impl tweak doesn't silently
+        // break consumers.
+        assert_eq!(DetectionSource::SpdxTag.as_str(), "spdx_tag");
+        assert_eq!(
+            DetectionSource::SpdxTagConflict.as_str(),
+            "spdx_tag_conflict"
+        );
+        assert_eq!(
+            DetectionSource::AskalonoBuiltin.as_str(),
+            "askalono_builtin"
+        );
+        assert_eq!(
+            DetectionSource::AskalonoCustom.as_str(),
+            "askalono_custom"
+        );
+        assert_eq!(DetectionSource::LowConfidence.as_str(), "low_confidence");
+        assert_eq!(DetectionSource::NoMatch.as_str(), "no_match");
+    }
+
+    #[test]
+    fn first_utf8_snippet_truncates_cleanly_on_codepoint_boundary() {
+        // Stuff a multi-byte UTF-8 char that would straddle the
+        // max boundary. The snippet should not include a
+        // half-encoded sequence.
+        let mut bytes = vec![b'a'; UNKNOWN_SNIPPET_BYTES - 1];
+        // U+00E9 'é' is 2 bytes in UTF-8; placing it so it
+        // crosses the budget forces truncation.
+        bytes.extend_from_slice("é".as_bytes());
+        bytes.extend(std::iter::repeat(b'b').take(50));
+        let snip = first_utf8_snippet(&bytes, UNKNOWN_SNIPPET_BYTES);
+        // The snippet must be valid UTF-8 (the function returns
+        // a String; this is by construction) and short enough
+        // not to include the trailing 'b's beyond budget.
+        assert!(snip.is_ascii() || snip.ends_with("a"));
+        assert!(snip.len() <= UNKNOWN_SNIPPET_BYTES);
+        assert!(!snip.contains('b'), "must not include bytes past budget");
+    }
+
+    #[test]
+    fn first_utf8_snippet_empty_for_invalid_leading_bytes() {
+        let bytes: &[u8] = &[0xff, 0xfe, 0xfd, b'a', b'b', b'c'];
+        // The leading invalid bytes shrink the window to zero
+        // since every prefix starts with 0xff which is not the
+        // first byte of any UTF-8 sequence.
+        let snip = first_utf8_snippet(bytes, 6);
+        assert!(snip.is_empty());
+    }
+
+    #[test]
+    fn unknowns_get_distinct_ids_across_one_call() {
+        let r = scan_submissions(
+            &[
+                sub("a.bin", b"random bytes alpha"),
+                sub("b.bin", b"random bytes beta"),
+                sub("c.bin", b"random bytes gamma"),
+            ],
+            &empty(),
+            &empty(),
+        );
+        assert_eq!(r.unknowns.len(), 3);
+        let mut ids: Vec<&str> = r.unknowns.iter().map(|u| u.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "ULIDs must be distinct per unknown");
+    }
+}

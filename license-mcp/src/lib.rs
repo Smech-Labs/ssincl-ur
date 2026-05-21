@@ -19,6 +19,7 @@ mod journal;
 pub mod mcp;
 mod model;
 mod rows;
+pub mod scan;
 mod spdx_tag;
 mod store_match;
 
@@ -27,6 +28,10 @@ pub use id::{PatternEventId, PatternId};
 pub use journal::{Journal, SCHEMA_VERSION};
 pub use model::PatternStatus;
 pub use rows::{NewPattern, Pattern, PatternEvent};
+pub use scan::{
+    DetectionSource, LowConfidenceHit, MAX_FILE_BYTES, PerFile, ScanReport, ScanStats,
+    Submission, Unknown, scan_submissions,
+};
 pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
 pub use store_match::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, StoreMatchOutcome, TemplateStore, match_store,

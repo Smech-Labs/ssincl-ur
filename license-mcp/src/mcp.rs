@@ -31,13 +31,16 @@
 
 use std::io::{BufRead, BufReader, Write};
 
+use base64::Engine;
 use serde_json::{Value, json};
 
+use crate::TemplateStore;
 use crate::error::Error;
 use crate::id::PatternId;
 use crate::journal::Journal;
 use crate::model::PatternStatus;
 use crate::rows::{Pattern, PatternEvent};
+use crate::scan::{MAX_FILE_BYTES, ScanReport, Submission, scan_submissions};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
@@ -54,16 +57,38 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
-/// What license-mcp's handlers see. Today just the journal;
-/// future slices will add an in-memory store cache, a scan
-/// history buffer, etc.
+/// What license-mcp's handlers see.
+///
+/// The journal is the authoritative store of patterns + (future)
+/// scans + unknowns. The builtin_store carries the bundled SPDX
+/// templates for tier 2; callers (or tests) provide it. The
+/// custom store for tier 3 is materialized fresh from the
+/// journal on every scan call so curation edits are picked up
+/// without a server restart (slice 5+ may cache it for cost).
 pub struct Context<'a> {
     pub journal: &'a Journal,
+    pub builtin_store: TemplateStore,
 }
 
 impl<'a> Context<'a> {
+    /// New context with an empty builtin store. Useful for tests
+    /// that don't care about tier 2 and for the (transitional)
+    /// scaffold phase before autobuilder-license's
+    /// builtin_store is wired in.
     pub fn new(journal: &'a Journal) -> Self {
-        Self { journal }
+        Self {
+            journal,
+            builtin_store: TemplateStore::new(),
+        }
+    }
+
+    /// Replace the builtin store. Used by the binary at startup
+    /// to load the bundled SPDX templates (currently empty; the
+    /// workspace-join with autobuilder-license puts real
+    /// templates here).
+    pub fn with_builtin_store(mut self, store: TemplateStore) -> Self {
+        self.builtin_store = store;
+        self
     }
 }
 
@@ -182,6 +207,30 @@ fn tools_list_result() -> Value {
     json!({
         "tools": [
             {
+                "name": "scan",
+                "description":
+                    "Run the per-file detection ladder against a batch of submissions. Each submission carries a `label` (the file's relative path inside the unpacked tarball) and `bytes_base64` (the file's contents, standard base64). The ladder is: SPDX-License-Identifier tag short-circuit -> askalono against the builtin SPDX templates -> askalono against license-mcp's curated custom corpus -> residue (emits an Unknown the agent can resolve via resolve_unknown). Returns a per-file report, an unknowns list with stable ids, and a stats summary. Max per-file size is 1 MiB; exceeding it surfaces as a tool error before the ladder runs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "submissions": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label":        { "type": "string" },
+                                    "bytes_base64": { "type": "string" }
+                                },
+                                "required": ["label", "bytes_base64"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["submissions"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "corpus_stats",
                 "description":
                     "Counts of patterns by status. Cheap sanity tool for clients verifying the server is alive and has corpus data.",
@@ -258,6 +307,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let journal = ctx.journal;
     let payload = match name {
+        "scan" => tool_scan(ctx, &args),
         "corpus_stats" => tool_corpus_stats(journal),
         "pattern_list" => tool_pattern_list(journal, &args),
         "pattern_inspect" => tool_pattern_inspect(journal, &args),
@@ -287,6 +337,68 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
 }
 
 // ---- tool handlers ----
+
+fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let subs_value = args
+        .get("submissions")
+        .ok_or_else(|| "missing required arg \"submissions\" (must be an array)".to_string())?;
+    let subs_array = subs_value
+        .as_array()
+        .ok_or_else(|| "\"submissions\" must be an array".to_string())?;
+
+    // Decode every submission up front; carry an owned Vec<u8>
+    // per file because the Submission borrow needs a stable
+    // slice and scan_submissions runs over the whole batch.
+    let mut decoded: Vec<(String, Vec<u8>)> = Vec::with_capacity(subs_array.len());
+    for (i, item) in subs_array.iter().enumerate() {
+        let label = item
+            .get("label")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("submission[{i}] missing string \"label\""))?;
+        let b64 = item
+            .get("bytes_base64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                format!("submission[{i}] ({label:?}) missing string \"bytes_base64\"")
+            })?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| {
+                format!(
+                    "submission[{i}] ({label:?}) bytes_base64 not valid standard base64: {e}"
+                )
+            })?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "submission[{i}] ({label:?}) is {bytes_len} bytes; max per-file is {max} (license text never approaches this)",
+                bytes_len = bytes.len(),
+                max = MAX_FILE_BYTES,
+            ));
+        }
+        decoded.push((label.to_string(), bytes));
+    }
+
+    // Materialize the custom store fresh: curation edits (a
+    // promote, a retire) become visible on the next scan
+    // without a server restart. Slice 5+ may cache this and
+    // invalidate on writes for cost; for now correctness over
+    // cleverness.
+    let custom = ctx
+        .journal
+        .materialize_store()
+        .map_err(|e| format!("materialize custom store: {e}"))?;
+
+    let submissions: Vec<Submission<'_>> = decoded
+        .iter()
+        .map(|(label, bytes)| Submission { label, bytes })
+        .collect();
+
+    let report: ScanReport =
+        scan_submissions(&submissions, &ctx.builtin_store, &custom);
+
+    serde_json::to_value(&report)
+        .map_err(|e| format!("serialize scan report: {e}"))
+}
 
 fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {
     let mut total = 0i64;
@@ -610,6 +722,145 @@ mod tests {
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
         let (code, _) = parse_error(&resp);
         assert_eq!(code, JSONRPC_METHOD_NOT_FOUND);
+    }
+
+    // ---- scan ----
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    const MIT_TAGGED_FILE: &[u8] =
+        b"// SPDX-License-Identifier: MIT\nint main(void) { return 0; }\n";
+
+    #[test]
+    fn scan_with_no_submissions_returns_empty_report() {
+        let j = fresh();
+        let result = call_tool(&ctx(&j), "scan", json!({"submissions": []}));
+        let report = parse_tool_success(&result);
+        assert_eq!(report["per_file"].as_array().unwrap().len(), 0);
+        assert_eq!(report["unknowns"].as_array().unwrap().len(), 0);
+        assert_eq!(report["stats"]["submitted"], 0);
+    }
+
+    #[test]
+    fn scan_classifies_spdx_tagged_file_via_tier_one() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/foo.c", "bytes_base64": b64(MIT_TAGGED_FILE)}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        let pf = &report["per_file"][0];
+        assert_eq!(pf["label"], "src/foo.c");
+        assert_eq!(pf["source"], "spdx_tag");
+        assert_eq!(pf["spdx"][0], "MIT");
+        assert_eq!(report["stats"]["spdx_tag"], 1);
+        assert_eq!(report["unknowns"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn scan_emits_unknown_for_random_bytes_with_no_match() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c",
+                 "bytes_base64": b64(b"int main(void){ return 7; }\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        let pf = &report["per_file"][0];
+        assert_eq!(pf["source"], "no_match");
+        let unknowns = report["unknowns"].as_array().unwrap();
+        assert_eq!(unknowns.len(), 1);
+        assert_eq!(unknowns[0]["label"], "src/main.c");
+        let id = unknowns[0]["id"].as_str().unwrap();
+        assert_eq!(id.len(), 26, "ULID is 26 chars");
+        assert_eq!(report["stats"]["unknowns"], 1);
+    }
+
+    #[test]
+    fn scan_tier_three_matches_after_pattern_inserted_and_promoted() {
+        // Insert a custom header pattern, promote it to
+        // Proposed (so materialize_store includes it), then
+        // scan the same bytes and confirm the verdict is
+        // askalono_custom (not no_match).
+        let j = fresh();
+        let header = "Permission is hereby granted, free of charge, to anyone obtaining this file \
+                      to use, modify and redistribute the software under the terms of the GPL-3.0 license. \
+                      The software is provided as-is with no warranty of any kind, express or implied.";
+        let id = insert(&j, header, "GPL-3.0");
+        j.promote_pattern(&id, "alice", None).unwrap();
+
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/foo.c", "bytes_base64": b64(header.as_bytes())}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        let pf = &report["per_file"][0];
+        assert_eq!(pf["source"], "askalono_custom");
+        assert_eq!(pf["spdx"][0], "GPL-3.0");
+        assert_eq!(report["stats"]["askalono_custom"], 1);
+    }
+
+    #[test]
+    fn scan_rejects_invalid_base64_per_submission() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/foo.c", "bytes_base64": "this is not base64!"}
+            ]}),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("base64"), "msg = {msg}");
+    }
+
+    #[test]
+    fn scan_rejects_oversized_submission() {
+        let j = fresh();
+        // 1 MiB + 1 byte; bytes content doesn't matter.
+        let big = vec![b'a'; MAX_FILE_BYTES + 1];
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "big.txt", "bytes_base64": b64(&big)}
+            ]}),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("max"), "msg = {msg}");
+    }
+
+    #[test]
+    fn scan_missing_submissions_arg_returns_tool_error() {
+        let j = fresh();
+        let result = call_tool(&ctx(&j), "scan", json!({}));
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("submissions"), "msg = {msg}");
+    }
+
+    #[test]
+    fn scan_submission_missing_label_returns_tool_error() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"bytes_base64": b64(b"hello")}
+            ]}),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("label"), "msg = {msg}");
     }
 
     // ---- corpus_stats ----

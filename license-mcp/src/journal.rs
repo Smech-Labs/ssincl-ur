@@ -350,13 +350,19 @@ impl Journal {
     /// List every audit-log row for a pattern, oldest event
     /// first. Used by the curation UI to render the pattern's
     /// history; also handy for tests.
+    ///
+    /// Tiebreaker is sqlite's monotonic `rowid` rather than the
+    /// row's ULID id, because ULIDs minted within the same
+    /// millisecond have a random tail and would sort
+    /// non-deterministically -- the audit log's chronological
+    /// order is the load-bearing property here.
     pub fn list_pattern_events(
         &self,
         pattern_id: &PatternId,
     ) -> Result<Vec<PatternEvent>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, pattern_id, event, from_status, to_status, decided_by, decided_at, note \
-             FROM pattern_events WHERE pattern_id = ?1 ORDER BY decided_at ASC, id ASC",
+             FROM pattern_events WHERE pattern_id = ?1 ORDER BY decided_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![pattern_id], row_to_pattern_event)?;
         let mut out = Vec::new();
