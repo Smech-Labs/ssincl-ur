@@ -459,6 +459,24 @@ table.packages td.subs {
    stays visible even though the cell is empty for follow-on
    arches of the same subpackage. */
 .packages-detail table.packages td.subpkg { font-weight: 600; }
+/* Per-shard pkg-meta file listing rendered by the same
+   pkg_format::contents body the designer review TUI's `c`
+   overlay shows. Monospace + whitespace preservation are
+   load-bearing -- the renderer aligns columns with spaces. */
+.package-contents { margin-top: 1.2em; }
+.package-contents .contents-body {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  white-space: pre;
+  overflow-x: auto;
+  background: #fcfcfc;
+  border: 1px solid var(--border);
+  padding: 0.6em 0.8em;
+  border-radius: 4px;
+  max-height: 32em;
+  overflow-y: auto;
+  margin: 0;
+}
 
 /* Designer view */
 /* Designer tables have wildly different column shapes -- short

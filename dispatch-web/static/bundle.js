@@ -2966,7 +2966,37 @@
       return root;
     }
     slot.appendChild(renderPackageDetail(res.data, name, version, release, build));
+    // Lazy-fetch the per-shard file listing rendered by the same
+    // pkg_format::contents body the designer review TUI's `c`
+    // overlay shows. Server returns text/plain; we drop it into a
+    // <pre> block beneath the shard table. The fetch runs after
+    // the table renders so a slow stage repo doesn't block paint.
+    const contentsBlock = h("div", { class: "package-contents" });
+    contentsBlock.appendChild(h("h2", null, "contents"));
+    const contentsBody = h("pre", { class: "contents-body" }, "loading...");
+    contentsBlock.appendChild(contentsBody);
+    slot.appendChild(contentsBlock);
+    fetchPackageContents(name, version, release)
+      .then((text) => {
+        contentsBody.textContent = text;
+      })
+      .catch((e) => {
+        contentsBody.textContent = `(contents fetch failed: ${e})`;
+      });
     return root;
+  }
+
+  async function fetchPackageContents(name, version, release) {
+    const url =
+      `/local/packages/${encodeURIComponent(name)}` +
+      `/${encodeURIComponent(version)}` +
+      `/${encodeURIComponent(release)}/contents`;
+    const r = await fetch(url, { headers: { Accept: "text/plain" } });
+    if (!r.ok) {
+      const body = await r.text().catch(() => "");
+      throw new Error(`status ${r.status}${body ? ` -- ${body}` : ""}`);
+    }
+    return await r.text();
   }
 
   // Filter a package to just the subpackages + arches present at

@@ -34,6 +34,12 @@ dispatch-token = { path = "../dispatch-token" }
 # at runtime -- worth the cost for a one-arg local read.
 catalog = { path = "../catalog" }
 pkg-sign = { path = "../pkg-sign" }
+# Local-package contents endpoint (`GET /local/packages/{name}/{version}/{release}/contents`):
+# render the file listing for every subpackage shard of one
+# (name, version, release) by walking <stage_root>/pkgs/<name>/...
+# and rendering each pkg-meta. Same renderer the designer review
+# TUI's `c` overlay uses.
+pkg-format = { path = "../pkg-format" }
 # Local-designer read endpoint (`GET /local/designer`): open
 # designer's SQLite journal read-only, project closure / target /
 # proposal / suggestion / block counts into a flat wire shape.

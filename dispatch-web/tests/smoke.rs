@@ -326,6 +326,128 @@ fn serve_data_dir_local_packages_404_when_absent() {
 }
 
 #[test]
+fn serve_data_dir_local_package_contents_renders_pkg_meta() {
+    // Spin dispatch-web on a synthetic stage repo. The /contents
+    // route walks <stage>/pkgs/<name>/*/<ver>/<rel>/<arch>/pkg-meta
+    // -- it ignores targets.json, which only exists so data_dir.rs
+    // considers the stage repo "populated" and wires LocalPackages.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let metadata = tmp.path().join("repo").join("stage-dev").join("metadata");
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::write(metadata.join("targets.json"), "{}").unwrap();
+    let pkg_dir = tmp
+        .path()
+        .join("repo")
+        .join("stage-dev")
+        .join("pkgs")
+        .join("hello")
+        .join("main")
+        .join("1.0.0")
+        .join("3")
+        .join("x86_64");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/local/packages/hello/1.0.0/3/contents");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let (status, body) = result.expect("/local/packages/.../contents");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("hello 1.0.0-3.x86_64"), "body = {body}");
+    assert!(body.contains("/usr/bin/hello"), "body = {body}");
+    assert!(body.contains("1 subpackage"), "body = {body}");
+}
+
+#[test]
+fn serve_data_dir_local_package_contents_404_when_stage_repo_absent() {
+    // No stage-repo metadata wired -> LocalPackages is unset and
+    // the /contents route declines cleanly (rather than 500ing on
+    // a missing parent or returning a misleading empty body).
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(
+        &listen,
+        "/local/packages/hello/1.0.0/3/contents",
+        Duration::from_secs(5),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/packages/.../contents"), 404);
+}
+
+const MINIMAL_PKG_META: &str = r#"[package]
+name    = "hello"
+subpkg  = "main"
+version = "1.0.0"
+release = 3
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 2907
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "NOASSERTION"
+files = []
+
+[[files]]
+mode = "0755"
+path = "/usr"
+type = "directory"
+
+[[files]]
+type = "regular"
+mode = "0755"
+path = "/usr/bin/hello"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 12345
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#;
+
+#[test]
 fn serve_data_dir_local_trust_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();

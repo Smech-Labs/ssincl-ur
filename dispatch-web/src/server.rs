@@ -192,6 +192,10 @@ fn router(
         .with_state(local_designer);
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
+        .route(
+            "/local/packages/{name}/{version}/{release}/contents",
+            get(serve_local_package_contents),
+        )
         .with_state(local_packages);
     let local_scr = Router::new()
         .route("/local/scratch", get(serve_local_scratch))
@@ -275,6 +279,47 @@ async fn serve_local_packages(State(lp): State<LocalPackages>) -> Response {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
     }
+}
+
+async fn serve_local_package_contents(
+    State(lp): State<LocalPackages>,
+    axum::extract::Path((name, version, release)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local packages not configured",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
+        );
+    };
+    // pkg-meta files live alongside `metadata/` under the stage
+    // root: <stage>/pkgs/<name>/... The contents renderer takes the
+    // stage_root, so peel one segment off the configured metadata_dir.
+    let Some(stage_root) = metadata_dir.parent() else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "package-contents",
+            &format!("metadata dir {} has no parent", metadata_dir.display()),
+        );
+    };
+    let Ok(release_n) = release.parse::<u32>() else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "package-contents",
+            &format!("release '{release}' is not a u32"),
+        );
+    };
+    let (_title, body) = pkg_format::contents::build_contents_view_filtered(
+        stage_root,
+        &name,
+        Some((&version, release_n)),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
+        body,
+    )
+        .into_response()
 }
 
 async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
