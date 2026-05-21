@@ -42,7 +42,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -260,22 +259,27 @@ impl StageRepoPublisher for FilesystemPublisher {
 }
 
 // -- helpers --------------------------------------------------------
+//
+// The canonical-layout path helpers (`data_path`, `pkgs_path`,
+// `pkgs_target_key`, `tmp_path`, `relative_to_root`) and the
+// atomic-write primitive now live in the `repo-layout` crate. This
+// module wraps them with dispatcher-specific shapes (ArtifactRef
+// -> the five string components) and surfaces the typed `Error` the
+// rest of the dispatcher uses.
 
 fn data_path(root: &Path, sha: &str) -> PathBuf {
-    root.join("data")
-        .join(&sha[..2])
-        .join(&sha[2..4])
-        .join(sha)
+    repo_layout::data_path(root, sha)
 }
 
 fn pkgs_path(root: &Path, artifact: &ArtifactRef) -> PathBuf {
-    root.join("pkgs")
-        .join(&artifact.name)
-        .join(&artifact.subpkg)
-        .join(&artifact.version)
-        .join(artifact.release.to_string())
-        .join(&artifact.arch)
-        .join("pkg-meta")
+    repo_layout::pkgs_path(
+        root,
+        &artifact.name,
+        &artifact.subpkg,
+        &artifact.version,
+        artifact.release,
+        &artifact.arch,
+    )
 }
 
 fn artifact_label(a: &ArtifactRef) -> String {
@@ -283,9 +287,7 @@ fn artifact_label(a: &ArtifactRef) -> String {
 }
 
 fn relative_to_root(root: &Path, full: &Path) -> String {
-    full.strip_prefix(root)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| full.display().to_string())
+    repo_layout::relative_to_root(root, full)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -294,34 +296,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Write `bytes` to `path` atomically: ensure the parent directory,
-/// write to a `.tmp` sibling, fsync, then rename. The rename is the
-/// visibility point for this file. Crashes between fsync and rename
-/// leave an orphan `.tmp` (swept by daemon cold-start cleanup).
+/// Wrap `repo_layout::atomic_write`'s `io::Error` into the
+/// dispatcher's typed `Error::Publish` so call sites stay clean.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let parent = path.parent().ok_or_else(|| Error::Publish {
-        message: format!("path has no parent: {}", path.display()),
-    })?;
-    fs::create_dir_all(parent).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", parent.display()),
-    })?;
-
-    let tmp = tmp_path(path);
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| Error::Publish {
-            message: format!("create {}: {e}", tmp.display()),
-        })?;
-        f.write_all(bytes).map_err(|e| Error::Publish {
-            message: format!("write {}: {e}", tmp.display()),
-        })?;
-        f.sync_all().map_err(|e| Error::Publish {
-            message: format!("fsync {}: {e}", tmp.display()),
-        })?;
-    }
-    fs::rename(&tmp, path).map_err(|e| Error::Publish {
-        message: format!("rename {} -> {}: {e}", tmp.display(), path.display()),
-    })?;
-    Ok(())
+    repo_layout::atomic_write(path, bytes).map_err(|e| Error::Publish {
+        message: format!("atomic_write {}: {e}", path.display()),
+    })
 }
 
 /// Roll the stage repo's TUF metadata forward to include any new
@@ -623,13 +603,10 @@ fn next_version(path: &Path) -> Result<u64, Error> {
 }
 
 /// TUF target keys are slash-delimited paths relative to the stage
-/// repo root, with no leading slash. The pkgs/.../pkg-meta layout
-/// maps directly.
+/// repo root, with no leading slash. Thin ArtifactRef-aware wrapper
+/// over `repo_layout::pkgs_target_key`.
 fn pkgs_target_key(a: &ArtifactRef) -> String {
-    format!(
-        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
-        a.name, a.subpkg, a.version, a.release, a.arch
-    )
+    repo_layout::pkgs_target_key(&a.name, &a.subpkg, &a.version, a.release, &a.arch)
 }
 
 /// Expires field for the v0 demo: 10 years in the future. Real
@@ -645,12 +622,12 @@ fn tuf_err(e: pkg_tuf::Error) -> Error {
     }
 }
 
+#[allow(dead_code)]
 fn tmp_path(path: &Path) -> PathBuf {
-    // Append `.tmp.<pid>` so concurrent processes don't collide.
-    // (One Mutex inside the publisher prevents in-process collisions,
-    // but a future operator running a maintenance tool against the
-    // same dir benefits from the pid suffix.)
-    let mut s = path.as_os_str().to_owned();
-    s.push(format!(".tmp.{}", std::process::id()));
-    PathBuf::from(s)
+    // Retained as a vestigial alias; `repo_layout::atomic_write`
+    // now owns the pid-suffixed tmp name internally, so no caller
+    // in dispatcher uses this helper directly. Kept around for one
+    // commit cycle in case a maintenance tool grew a reference;
+    // safe to delete in a follow-up.
+    repo_layout::tmp_path(path)
 }

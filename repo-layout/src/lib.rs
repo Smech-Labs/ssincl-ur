@@ -113,18 +113,19 @@ pub fn tmp_path(path: &Path) -> PathBuf {
 /// Atomic write of `bytes` to `path`:
 ///
 /// 1. Ensure `path.parent()` exists (`create_dir_all`).
-/// 2. Write to `<path>.tmp`, `fsync` the file.
-/// 3. `rename(2)` `<path>.tmp` onto `path`. The rename is the
-///    visibility commit point for this file; readers either see
-///    the prior bytes or the new bytes, never half-written
-///    intermediate state.
+/// 2. Write to `<path>.tmp.<pid>`, `fsync` the file.
+/// 3. `rename(2)` the tmp file onto `path`. The rename is the
+///    visibility commit point; readers either see the prior
+///    bytes or the new bytes, never half-written state.
+///
+/// The PID suffix matters in two scenarios: an operator running
+/// a maintenance tool against the same directory as a daemon
+/// publish, or two processes that happen to share the same
+/// target path. Single-process callers get the same safety for
+/// free; the cost is a slightly less predictable tmp filename.
 ///
 /// On any failure mid-write, the tmp file is removed and the
 /// original `path` is left untouched.
-///
-/// This is the standard helper every canonical-layout writer in
-/// the workspace uses. Anything that needs visibility-on-rename
-/// semantics goes through here.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path.parent().ok_or_else(|| {
@@ -134,7 +135,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         )
     })?;
     std::fs::create_dir_all(parent)?;
-    let tmp = tmp_path(path);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
     let write_result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -241,8 +244,15 @@ mod tests {
         let target = tmp.path().join("nested/deep/file");
         atomic_write(&target, b"payload").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
-        // The .tmp sibling must be gone.
+        // No tmp sibling lingers (neither the bare-suffix nor the
+        // pid-suffixed form atomic_write uses internally).
         assert!(!tmp_path(&target).exists());
+        let pid_tmp = {
+            let mut s = target.as_os_str().to_owned();
+            s.push(format!(".tmp.{}", std::process::id()));
+            PathBuf::from(s)
+        };
+        assert!(!pid_tmp.exists());
     }
 
     #[test]
