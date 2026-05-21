@@ -84,8 +84,8 @@ impl LocalScheduler {
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
-        if recipe.is_some() {
-            return Err(Error::NotImplemented);
+        if let Some(name) = recipe {
+            return self.dispatch_single_recipe(registry, name, mode, trigger);
         }
 
         let cfg = self.lookup_registry(&registry)?;
@@ -134,6 +134,80 @@ impl LocalScheduler {
                 self.state.create_job(&job)?;
             }
         }
+
+        Ok(run_id)
+    }
+
+    /// Single-recipe registry dispatch: mint a Run with exactly one
+    /// Job for `recipe` in `registry`. No DAG walk, no closure
+    /// expansion.
+    ///
+    /// Semantics: the operator is asking for `<pkg>` to be rebuilt
+    /// against the current autobuilder ruleset. The recipe's build
+    /// dependencies are assumed already present in the registry's
+    /// stage repo (this is a rebuild, not a from-scratch build);
+    /// the worker fetches them from there as normal. Reverse-
+    /// dependency cascades are emitted by `autobuilder-rebuild`
+    /// after this Job's artifact lands, not synthesized here.
+    ///
+    /// Validation: the recipe must be a known member of the
+    /// registry's parsed manifest. Unknown recipe -> `ConfigInvalid`
+    /// (HTTP 400 at the API boundary), not `NotImplemented`.
+    fn dispatch_single_recipe(
+        &self,
+        registry: RegistryName,
+        recipe: RecipeName,
+        mode: BuildMode,
+        trigger: Trigger,
+    ) -> Result<RunId, Error> {
+        let cfg = self.lookup_registry(&registry)?;
+        let parsed = load_registry(&cfg.local_path)?;
+        let recipe_deps = autobuilder_deps::RecipeName::from(recipe.as_str());
+        if !parsed.recipes.contains_key(&recipe_deps) {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "recipe '{}' is not a member of registry '{}'",
+                    recipe.as_str(),
+                    registry.as_str()
+                ),
+            });
+        }
+
+        let run_id = mint_run_id();
+        let run = Run {
+            id: run_id.clone(),
+            trigger,
+            mode,
+            registry: registry.clone(),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from(cfg.default_stage_repo.as_str()),
+            started_at: now_rfc3339(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        };
+        self.state.create_run(&run)?;
+
+        let job = Job {
+            id: mint_job_id(),
+            run_id: run_id.clone(),
+            recipe,
+            layer: 0,
+            state: JobState::Pending,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+        };
+        self.state.create_job(&job)?;
 
         Ok(run_id)
     }

@@ -199,7 +199,7 @@ fn dispatch_unknown_registry_errors() {
 }
 
 #[test]
-fn dispatch_single_recipe_is_not_implemented() {
+fn dispatch_single_recipe_persists_one_pending_job() {
     let fx = build_fixture();
     let req = DispatchRequest {
         kind: DispatchKind::Registry {
@@ -207,10 +207,77 @@ fn dispatch_single_recipe_is_not_implemented() {
             recipe: Some(RecipeName::from("m4")),
         },
         mode: BuildMode::Release,
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+    };
+    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
+
+    // Run shape: exactly one recipe, one layer, no closure walk.
+    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
+    assert_eq!(run.registry, RegistryName::from("test"));
+    assert_eq!(run.mode, BuildMode::Release);
+    assert_eq!(run.stage_repo, StageRepoName::from("test-stage"));
+    assert!(!run.started_at.is_empty());
+    assert!(run.finished_at.is_none());
+    assert_eq!(run.summary.recipes_total, 1);
+    assert_eq!(run.summary.layers_total, 1);
+    assert_eq!(run.summary.recipes_ok, 0);
+    assert_eq!(run.summary.recipes_fail, 0);
+    assert_eq!(run.summary.recipes_skip, 0);
+
+    // Job shape: exactly one Pending job for the named recipe.
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(job.recipe.as_str(), "m4");
+    assert_eq!(job.layer, 0);
+    assert_eq!(job.state, JobState::Pending);
+    assert!(job.artifacts.is_empty());
+}
+
+#[test]
+fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: Some(RecipeName::from("not-a-real-recipe")),
+        },
+        mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
     };
-    let err = fx.scheduler.dispatch_run(req).expect_err("single recipe");
-    assert!(matches!(err, Error::NotImplemented), "got: {err:?}");
+    let err = fx.scheduler.dispatch_run(req).expect_err("unknown recipe");
+    assert!(
+        matches!(&err, Error::ConfigInvalid { message }
+                if message.contains("not-a-real-recipe")
+                && message.contains("not a member")),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn dispatch_single_recipe_unknown_registry_errors() {
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("not-there"),
+            recipe: Some(RecipeName::from("m4")),
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let err = fx.scheduler.dispatch_run(req).expect_err("unknown registry");
+    assert!(
+        matches!(&err, Error::RegistryUnknown(name) if name == "not-there"),
+        "got: {err:?}"
+    );
 }
 
 #[test]
