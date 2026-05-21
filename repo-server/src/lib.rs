@@ -15,23 +15,30 @@
 //!
 //! ### Current scope
 //!
-//! This first slice lands the read-only release-side operations
-//! that the migration path in `docs/components/repo-server.md`
-//! calls out as "step 4 -- release-side prep":
-//!
-//! - [`Repo::open`] -- attach to an existing root or create an
-//!   empty one.
-//! - [`Repo::validate`] -- walk pkgs/ + data/, return a
-//!   [`ValidateReport`] tallying manifests + dangling references
-//!   + orphan blobs.
+//! - [`Repo::open`] -- attach to an existing root.
+//! - [`Repo::validate`] -- read-only walk; returns a
+//!   [`ValidateReport`] tallying manifests, dangling references,
+//!   orphan blobs.
 //! - [`Repo::gc`] -- sweep orphan `data/` blobs older than a
-//!   configurable retention window. Builds refcount lazily from
-//!   the manifest tree; never persists.
+//!   retention window. Builds refcount lazily from the manifest
+//!   tree; never persists.
+//! - [`Repo::publish_layer`] -- atomic per-layer publish:
+//!   validates every item (payload sha + path immutability)
+//!   before any write; writes data blobs (idempotent on content-
+//!   addressed dedup); writes pkg-meta files; optionally rolls
+//!   the TUF metadata forward under a caller-supplied signer.
+//!   `timestamp.json` rename is the visibility commit point.
+//! - [`Repo::retract_package_nvra`] -- signed retraction:
+//!   removes pkg-meta files matching the n-v-r-arch tuple, drops
+//!   the entries from `targets.json`, re-rolls snapshot +
+//!   timestamp. Content-addressed `data/` blobs are left in
+//!   place for [`Repo::gc`] to sweep when their refcount drops.
 //!
-//! Steps 2 and 3 of the migration (taking `publish_layer` and
-//! `retract_package` out of dispatcher's `FilesystemPublisher`)
-//! land in the next slice; `Repo::publish_layer` is intentionally
-//! absent here so the dispatcher cutover stays bounded.
+//! Still deferred to a later slice:
+//!
+//! - [`Repo::promote_from`] -- stage->release copy + re-sign.
+//!   Needs a clear ArtifactRef-shaped boundary that does not
+//!   exist yet.
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +50,7 @@ use std::time::{Duration, SystemTime};
 
 pub use error::Error;
 use pkg_format::Manifest;
+use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
 
 /// Handle to an on-disk canonical-layout repo.
@@ -102,6 +110,54 @@ pub struct GcStats {
     pub kept_recent: usize,
     /// Total bytes freed.
     pub bytes_freed: u64,
+}
+
+/// A single artifact to publish: identity for the
+/// name-addressed pkg-meta path, the canonical bytes for that
+/// `pkg-meta`, and the payload bytes that hash to
+/// `claimed_sha256` (the content-addressed `data/` blob).
+///
+/// Neutral types -- no autobuilder-api / dispatcher coupling --
+/// so callers in both stage (orchestrator) and release
+/// (signing-farm-controller) contexts marshal their own
+/// "artifact ref" shape onto this struct.
+#[derive(Debug, Clone)]
+pub struct PublishItem {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u64,
+    pub arch: String,
+    pub claimed_sha256: String,
+    pub manifest_bytes: Vec<u8>,
+    pub payload_bytes: Vec<u8>,
+}
+
+/// Result of [`Repo::publish_layer`].
+#[derive(Debug, Clone)]
+pub enum PublishOutcome {
+    /// Every item was either freshly written or already on disk
+    /// with byte-identical content. `artefacts` is the number of
+    /// items the caller supplied.
+    Committed { artefacts: usize },
+    /// The caller supplied zero items.
+    NoOp,
+    /// An item failed the name-addressed path-immutability check
+    /// (same `pkg-meta` path, different bytes). Per the design
+    /// doc, the recipe must bump `release` rather than overwrite.
+    /// On rejection nothing is written; the on-disk state is
+    /// exactly as it was before the call.
+    Rejected { reason: String },
+}
+
+/// Result of [`Repo::retract_package_nvra`].
+#[derive(Debug, Clone)]
+pub struct RetractOutcome {
+    /// `targets.json` keys removed (each is a
+    /// `pkgs/<n>/<s>/<v>/<r>/<a>/pkg-meta` path-key).
+    pub removed_target_keys: Vec<String>,
+    /// Files removed from `pkgs/` on disk.
+    pub removed_files: Vec<PathBuf>,
 }
 
 impl Repo {
@@ -171,6 +227,199 @@ impl Repo {
             blobs_on_disk: blobs_on_disk.len(),
             orphan_blobs,
             missing_blobs,
+        })
+    }
+
+    /// Publish a layer atomically.
+    ///
+    /// Per the design doc, the call enforces three invariants
+    /// before any write:
+    ///
+    /// 1. Each item's `payload_bytes` must hash to its
+    ///    `claimed_sha256`. A mismatch surfaces as
+    ///    [`Error::PayloadShaMismatch`].
+    /// 2. Name-addressed path immutability: if a `pkg-meta`
+    ///    already exists at the item's path, its bytes must
+    ///    byte-match `manifest_bytes`. Divergent same-path
+    ///    content is the "recipe must bump release" case and
+    ///    surfaces as [`PublishOutcome::Rejected`].
+    /// 3. Existing `data/<sha>` blobs must hash to the claimed
+    ///    sha (sanity check; collisions should never happen).
+    ///
+    /// Failing any of pass-1 leaves the on-disk state unchanged.
+    /// After pass-1, data blobs are written (idempotent on
+    /// content-addressed dedup), pkg-meta files are written
+    /// (idempotent on byte-identity), and -- if a `signer` is
+    /// supplied -- the TUF metadata roll-forward happens last.
+    /// The `timestamp.json` rename is the visibility commit
+    /// point.
+    pub fn publish_layer(
+        &self,
+        items: &[PublishItem],
+        signer: Option<&pkg_tuf::Signer>,
+    ) -> Result<PublishOutcome, Error> {
+        if items.is_empty() {
+            return Ok(PublishOutcome::NoOp);
+        }
+        let root = self.root.as_path();
+
+        // Pass 1: validate every item up-front.
+        for item in items {
+            let computed = sha256_hex(&item.payload_bytes);
+            if computed != item.claimed_sha256 {
+                return Err(Error::PayloadShaMismatch {
+                    label: artifact_label(item),
+                    claimed: item.claimed_sha256.clone(),
+                    actual: computed,
+                });
+            }
+            let pkgs_p = pkgs_path_for(root, item);
+            if pkgs_p.exists() {
+                let existing = std::fs::read(&pkgs_p).map_err(|source| Error::Io {
+                    path: pkgs_p.clone(),
+                    source,
+                })?;
+                if existing != item.manifest_bytes {
+                    return Ok(PublishOutcome::Rejected {
+                        reason: format!(
+                            "path-immutability violation at {} (recipe must bump release)",
+                            repo_layout::relative_to_root(root, &pkgs_p)
+                        ),
+                    });
+                }
+            }
+        }
+
+        // Pass 2: write data blobs (content-addressed, idempotent).
+        for item in items {
+            let data_p = repo_layout::data_path(root, &item.claimed_sha256);
+            if data_p.exists() {
+                let existing = std::fs::read(&data_p).map_err(|source| Error::Io {
+                    path: data_p.clone(),
+                    source,
+                })?;
+                let actual = sha256_hex(&existing);
+                if actual != item.claimed_sha256 {
+                    return Err(Error::DataBlobShaMismatch {
+                        path: data_p,
+                        expected: item.claimed_sha256.clone(),
+                        actual,
+                    });
+                }
+            } else {
+                repo_layout::atomic_write(&data_p, &item.payload_bytes).map_err(|source| {
+                    Error::Io {
+                        path: data_p.clone(),
+                        source,
+                    }
+                })?;
+            }
+        }
+
+        // Pass 3: write pkg-meta files (name-addressed; only
+        // when absent -- byte-identity precheck happened in
+        // pass 1).
+        for item in items {
+            let pkgs_p = pkgs_path_for(root, item);
+            if !pkgs_p.exists() {
+                repo_layout::atomic_write(&pkgs_p, &item.manifest_bytes).map_err(|source| {
+                    Error::Io {
+                        path: pkgs_p.clone(),
+                        source,
+                    }
+                })?;
+            }
+        }
+
+        // Pass 4 (optional): TUF roll-forward.
+        if let Some(signer) = signer {
+            roll_tuf_metadata(root, signer, items)?;
+        }
+
+        Ok(PublishOutcome::Committed {
+            artefacts: items.len(),
+        })
+    }
+
+    /// Retract every pkg-meta target whose key matches
+    /// `pkgs/<name>/.../<version>/<release>/<arch>/pkg-meta`,
+    /// drop those entries from `targets.json`, re-roll
+    /// `snapshot.json` + `timestamp.json` under `signer`. The
+    /// `timestamp.json` rename is the visible commit point.
+    ///
+    /// Content-addressed `data/` blobs are NOT removed: blobs
+    /// are shared across manifests and a [`Repo::gc`] pass can
+    /// sweep orphans once their refcount drops.
+    ///
+    /// Fails fast if `targets.json` is missing (the repo has no
+    /// signed metadata to retract from) and if no target key
+    /// matches the n-v-r-arch tuple (caller passed something
+    /// that was never published or has already been retracted).
+    pub fn retract_package_nvra(
+        &self,
+        signer: &pkg_tuf::Signer,
+        name: &str,
+        version: &str,
+        release: u64,
+        arch: &str,
+    ) -> Result<RetractOutcome, Error> {
+        let root = self.root.as_path();
+        let meta_dir = root.join("metadata");
+        let targets_path = meta_dir.join("targets.json");
+        if !targets_path.exists() {
+            return Err(Error::TufMetadataMissing { path: targets_path });
+        }
+        let mut targets =
+            read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
+
+        let prefix = format!("pkgs/{name}/");
+        let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
+        let matching: Vec<String> = targets
+            .targets
+            .keys()
+            .filter(|k| k.starts_with(&prefix) && k.ends_with(&suffix))
+            .cloned()
+            .collect();
+        if matching.is_empty() {
+            return Err(Error::RetractNoMatch {
+                name: name.into(),
+                version: version.into(),
+                release,
+                arch: arch.into(),
+            });
+        }
+
+        let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
+        for key in &matching {
+            targets.targets.remove(key);
+            let path = root.join(key);
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|source| Error::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                removed_files.push(path);
+            }
+        }
+
+        targets.version = next_version(&targets_path)?;
+        targets.expires = far_future_expires();
+        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
+        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
+        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
+            path: targets_path.clone(),
+            source,
+        })?;
+        roll_snapshot_and_timestamp(
+            &meta_dir,
+            signer,
+            signed_targets.signed.version,
+            &targets_bytes,
+        )?;
+
+        Ok(RetractOutcome {
+            removed_target_keys: matching,
+            removed_files,
         })
     }
 
@@ -348,9 +597,205 @@ fn is_lowercase_hex(s: &str, expected_len: usize) -> bool {
         && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-#[allow(dead_code)]
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     hex::encode(h.finalize())
+}
+
+fn artifact_label(item: &PublishItem) -> String {
+    format!(
+        "{}/{}/{}-{}/{}",
+        item.name, item.subpkg, item.version, item.release, item.arch
+    )
+}
+
+fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
+    repo_layout::pkgs_path(
+        root,
+        &item.name,
+        &item.subpkg,
+        &item.version,
+        item.release,
+        &item.arch,
+    )
+}
+
+/// Roll the repo's TUF metadata forward to include the items'
+/// pkg-meta hashes. Idempotent on first publish (bootstraps a
+/// self-signed `1.root.json`). The `timestamp.json` rename is
+/// the visibility commit point.
+fn roll_tuf_metadata(
+    root: &Path,
+    signer: &pkg_tuf::Signer,
+    items: &[PublishItem],
+) -> Result<(), Error> {
+    let meta_dir = root.join("metadata");
+    std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
+        path: meta_dir.clone(),
+        source,
+    })?;
+    ensure_root_json(&meta_dir, signer)?;
+
+    let targets_path = meta_dir.join("targets.json");
+    let mut targets =
+        read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
+    targets.version = next_version(&targets_path)?;
+    targets.expires = far_future_expires();
+    for item in items {
+        let path_key = repo_layout::pkgs_target_key(
+            &item.name,
+            &item.subpkg,
+            &item.version,
+            item.release,
+            &item.arch,
+        );
+        let length = item.manifest_bytes.len() as u64;
+        let mut hashes = BTreeMap::new();
+        hashes.insert("sha256".to_string(), sha256_hex(&item.manifest_bytes));
+        targets
+            .targets
+            .insert(path_key, TargetFile { length, hashes });
+    }
+    let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
+    let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
+    repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
+        path: targets_path.clone(),
+        source,
+    })?;
+
+    roll_snapshot_and_timestamp(
+        &meta_dir,
+        signer,
+        signed_targets.signed.version,
+        &targets_bytes,
+    )
+}
+
+/// Ensure `metadata/1.root.json` exists. If missing, write a
+/// self-signed Root enrolling `signer` for all four roles
+/// (single-key v0 bootstrap). Idempotent.
+fn ensure_root_json(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
+    let path = meta_dir.join("1.root.json");
+    if path.exists() {
+        return Ok(());
+    }
+    let mut root = Root::new(1, far_future_expires());
+    for role in [
+        RoleName::Root,
+        RoleName::Targets,
+        RoleName::Snapshot,
+        RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut root, role, signer).map_err(Error::tuf)?;
+    }
+    let signed = signer.sign_role(root).map_err(Error::tuf)?;
+    let bytes = signed.to_json_bytes().map_err(Error::tuf)?;
+    repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })
+}
+
+/// Re-sign + atomically write `snapshot.json` (pointing at the
+/// freshly signed `targets.json`) and `timestamp.json`
+/// (pointing at the new snapshot). The `timestamp.json` rename
+/// is the visibility commit point.
+fn roll_snapshot_and_timestamp(
+    meta_dir: &Path,
+    signer: &pkg_tuf::Signer,
+    targets_version: u64,
+    targets_bytes: &[u8],
+) -> Result<(), Error> {
+    let snapshot_path = meta_dir.join("snapshot.json");
+    let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
+        Snapshot::new(v, far_future_expires())
+    })?;
+    snapshot.version = next_version(&snapshot_path)?;
+    snapshot.expires = far_future_expires();
+    let mut targets_hashes = BTreeMap::new();
+    targets_hashes.insert("sha256".to_string(), sha256_hex(targets_bytes));
+    snapshot.meta.insert(
+        "targets.json".to_string(),
+        MetaFile {
+            version: targets_version,
+            length: Some(targets_bytes.len() as u64),
+            hashes: Some(targets_hashes),
+        },
+    );
+    let signed_snapshot = signer.sign_role(snapshot).map_err(Error::tuf)?;
+    let snapshot_bytes = signed_snapshot.to_json_bytes().map_err(Error::tuf)?;
+    repo_layout::atomic_write(&snapshot_path, &snapshot_bytes).map_err(|source| Error::Io {
+        path: snapshot_path.clone(),
+        source,
+    })?;
+
+    let timestamp_path = meta_dir.join("timestamp.json");
+    let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
+        Timestamp::new(v, far_future_expires())
+    })?;
+    timestamp.version = next_version(&timestamp_path)?;
+    timestamp.expires = far_future_expires();
+    let mut snapshot_hashes = BTreeMap::new();
+    snapshot_hashes.insert("sha256".to_string(), sha256_hex(&snapshot_bytes));
+    timestamp.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: signed_snapshot.signed.version,
+            length: Some(snapshot_bytes.len() as u64),
+            hashes: Some(snapshot_hashes),
+        },
+    );
+    let signed_timestamp = signer.sign_role(timestamp).map_err(Error::tuf)?;
+    let timestamp_bytes = signed_timestamp.to_json_bytes().map_err(Error::tuf)?;
+    repo_layout::atomic_write(&timestamp_path, &timestamp_bytes).map_err(|source| Error::Io {
+        path: timestamp_path.clone(),
+        source,
+    })?;
+    Ok(())
+}
+
+fn read_signed_or_init<T>(path: &Path, init: impl Fn(u64) -> T) -> Result<T, Error>
+where
+    T: pkg_tuf::Role,
+{
+    if !path.exists() {
+        return Ok(init(1));
+    }
+    let bytes = std::fs::read(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let signed: Signed<T> = Signed::parse(&bytes).map_err(Error::tuf)?;
+    Ok(signed.signed)
+}
+
+fn next_version(path: &Path) -> Result<u64, Error> {
+    if !path.exists() {
+        return Ok(1);
+    }
+    let bytes = std::fs::read(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Error::TufFormat {
+        path: path.to_path_buf(),
+        message: format!("parse json: {e}"),
+    })?;
+    let cur = v
+        .get("signed")
+        .and_then(|s| s.get("version"))
+        .and_then(|n| n.as_u64())
+        .ok_or_else(|| Error::TufFormat {
+            path: path.to_path_buf(),
+            message: "no signed.version".into(),
+        })?;
+    Ok(cur + 1)
+}
+
+/// Expires field for the v0 demo: 10 years in the future. Real
+/// production rotates metadata far more aggressively (per
+/// docs/design/stage-repo.md: 1-hour timestamp.json TTL).
+fn far_future_expires() -> String {
+    "2099-01-01T00:00:00Z".to_string()
 }

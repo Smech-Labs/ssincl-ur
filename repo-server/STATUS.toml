@@ -1,66 +1,91 @@
-phase = "scaffolded"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 25
+progress_pct = 70
 last_updated = "2026-05-21"
 notes = """
-First slice landed. Release-side read-only operations per the
-migration path in docs/components/repo-server.md step 4
-\"release-side prep\":
+2026-05-21 (later): publish_layer + retract_package_nvra land,
+closing step 2 of the migration path in
+docs/components/repo-server.md. Dispatcher's FilesystemPublisher
+is now a thin marshaller over Repo::publish_layer.
 
-  Repo::open(root)        -> Result<Repo, Error>
-  Repo::validate()        -> Result<ValidateReport, Error>
-  Repo::gc(min_age)       -> Result<GcStats, Error>
+Surface added in this slice:
 
-Repo::validate walks pkgs/**/pkg-meta + data/**/<sha>, parses
-every manifest, builds the referenced-sha set, and reports:
-  - manifests count
-  - referenced_blobs (distinct shas)
-  - blobs_on_disk
-  - missing_blobs (manifest references a sha not on disk)
-  - orphan_blobs (data/ blob no manifest references)
+  pub struct PublishItem {
+      pub name: String, pub subpkg: String,
+      pub version: String, pub release: u64, pub arch: String,
+      pub claimed_sha256: String,
+      pub manifest_bytes: Vec<u8>,
+      pub payload_bytes: Vec<u8>,
+  }
+  pub enum PublishOutcome { Committed{n}, NoOp, Rejected{reason} }
+  pub struct RetractOutcome {
+      removed_target_keys: Vec<String>,
+      removed_files: Vec<PathBuf>,
+  }
 
-Manifest parse errors are hard (caller must fix or remove
-before treating the tree as shippable). Missing pkgs/ or data/
-subtrees are tolerated as \"no manifests yet\" / \"no blobs
-yet\".
+  impl Repo {
+      pub fn publish_layer(
+          &self,
+          items: &[PublishItem],
+          signer: Option<&pkg_tuf::Signer>,
+      ) -> Result<PublishOutcome, Error>;
 
-Repo::gc takes a min_age: Duration retention window:
-  - referenced blobs are never touched, regardless of age
-  - orphan blobs older than now - min_age are removed
-  - orphan blobs younger than the window count in kept_recent
-  - idempotent: a second pass on the same tree is a no-op
-  - skips non-canonical entries under data/ (a stray marker
-    or lockfile a maintenance tool left behind stays put)
+      pub fn retract_package_nvra(
+          &self, signer: &pkg_tuf::Signer,
+          name, version, release, arch,
+      ) -> Result<RetractOutcome, Error>;
+  }
 
-Tests: 12 integration tests in tests/validate_and_gc.rs.
-  validate:
-    - clean repo
-    - missing data blob
-    - orphan blob
-    - dedup across two manifests referencing same sha
-    - manifest parse error surfaces
-    - missing pkgs/ + data/ subdirs tolerated
-    - open rejects missing root
-  gc:
-    - referenced blob kept (1-year mtime)
-    - orphan older than min_age swept
-    - orphan within min_age kept
-    - idempotent on re-run
-    - non-canonical data/ entries skipped
+publish_layer enforces three invariants before any write:
+  1. each item's payload_bytes must hash to claimed_sha256
+     (PayloadShaMismatch).
+  2. name-addressed pkg-meta path is immutable per content
+     (path-immutability rejection; recipe must bump release).
+  3. existing data/<sha> blobs must hash to claimed_sha256
+     (DataBlobShaMismatch).
 
-What stays out of scope for this slice:
-  - Repo::publish_layer + Repo::retract_package. Lives in
-    dispatcher's FilesystemPublisher today; migration is the
-    next slice per docs/components/repo-server.md \"step 2\".
-  - Repo::promote_from. Cross-trust-root copy + re-sign;
-    needs the publish path to land first.
-  - TUF metadata roll-forward. Same constraint -- comes
-    across with publish_layer.
-  - Repo::ensure_root_json. Tied to publish + TUF.
+Pass 2 writes data blobs; pass 3 writes pkg-meta files; pass 4
+(only if signer is Some) rolls TUF: bumps targets.json, re-
+hashes through snapshot.json, then timestamp.json. The
+timestamp.json rename is the visibility commit point.
 
-Carries a temporary [workspace] block in Cargo.toml; the
-workspace-join commit lands separately.
+retract_package_nvra:
+  - refuses if metadata/targets.json is missing
+  - refuses if no target key matches n-v-r-arch
+  - removes pkg-meta files and target entries
+  - leaves data/<sha> blobs in place (Repo::gc sweeps once
+    refcount drops to 0)
+  - re-rolls targets + snapshot + timestamp under `signer`
+
+Tests grew from 12 -> 23 (11 new in tests/publish_and_retract.rs):
+  publish:
+    - empty layer -> NoOp
+    - happy path lays data + pkg-meta in canonical paths
+    - sha-claim mismatch surfaces PayloadShaMismatch and
+      writes nothing
+    - idempotent on byte-identical re-publish
+    - divergent same-path pkg-meta rejected
+    - cross-package data dedup (validate confirms 1 blob, 2
+      manifests, 1 referenced sha)
+    - with signer, all four metadata/ files emitted as valid
+      signed envelopes
+    - second publish bumps targets.json version monotonically
+  retract:
+    - signed retract removes pkg-meta + target key, leaves
+      data/<sha> in place
+    - missing metadata -> TufMetadataMissing
+    - no-matching target -> RetractNoMatch
+
+Carries no [workspace] block; lives in workspace members.
+
+Out of scope still:
+  - Repo::promote_from (stage -> release copy + re-sign)
+  - Pre-bump release advisory (today the recipe must bump;
+    a future API could compute the next release for the
+    operator)
+  - Per-repo locking; today the dispatcher owns a global lock
+    and serialises this crate's writes from outside.
 """
 
 [blockers]

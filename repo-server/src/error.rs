@@ -38,4 +38,36 @@ pub enum Error {
         expected: String,
         actual: String,
     },
+
+    #[error(
+        "payload sha mismatch for {label}: caller claimed {claimed}, payload hashes to {actual}"
+    )]
+    PayloadShaMismatch {
+        label: String,
+        claimed: String,
+        actual: String,
+    },
+
+    #[error("no signed TUF metadata to retract from: {path}")]
+    TufMetadataMissing { path: PathBuf },
+
+    #[error("no targets matching {name}/_/{version}-{release}/{arch}")]
+    RetractNoMatch {
+        name: String,
+        version: String,
+        release: u64,
+        arch: String,
+    },
+
+    #[error("tuf: {0}")]
+    Tuf(String),
+
+    #[error("malformed TUF metadata at {path}: {message}")]
+    TufFormat { path: PathBuf, message: String },
+}
+
+impl Error {
+    pub(crate) fn tuf(e: pkg_tuf::Error) -> Self {
+        Error::Tuf(format!("{e}"))
+    }
 }

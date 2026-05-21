@@ -1,0 +1,307 @@
+//! Integration tests for `Repo::publish_layer` and
+//! `Repo::retract_package_nvra`. Drives both code paths
+//! end-to-end against a real `pkg_tuf::Signer` (single-seed
+//! Ed25519 key generated per test).
+
+use std::path::Path;
+
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use repo_server::{PublishItem, PublishOutcome, Repo};
+use sha2::{Digest, Sha256};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: u64) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "main".into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: payload_sha.into(),
+            size: payload_size,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: Vec::new(),
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: format!("/usr/share/{name}/marker"),
+            mode: 0o644,
+            sha256: "11".repeat(32),
+            size: 0,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    let sha = sha256_hex(payload);
+    let m = fixture_manifest(name, version, &sha, payload.len() as u64);
+    let manifest_bytes = pkg_format::canonical_bytes(&m);
+    PublishItem {
+        name: m.package.name.clone(),
+        subpkg: m.package.subpkg.clone(),
+        version: m.package.version.clone(),
+        release: m.package.release as u64,
+        arch: m.package.arch.clone(),
+        claimed_sha256: sha,
+        manifest_bytes,
+        payload_bytes: payload.to_vec(),
+    }
+}
+
+fn fresh_signer() -> pkg_tuf::Signer {
+    // A per-test private key. Deterministic seed -- tests don't
+    // need rotation surface, and a fixed seed makes failures
+    // reproducible.
+    let (_, priv_key) = pkg_sign::generate();
+    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
+}
+
+fn canonical_blob_path(root: &Path, sha: &str) -> std::path::PathBuf {
+    root.join("data").join(&sha[..2]).join(&sha[2..4]).join(sha)
+}
+
+fn canonical_meta_path(root: &Path, item: &PublishItem) -> std::path::PathBuf {
+    root.join("pkgs")
+        .join(&item.name)
+        .join(&item.subpkg)
+        .join(&item.version)
+        .join(item.release.to_string())
+        .join(&item.arch)
+        .join("pkg-meta")
+}
+
+#[test]
+fn publish_empty_layer_is_noop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let outcome = repo.publish_layer(&[], None).unwrap();
+    assert!(matches!(outcome, PublishOutcome::NoOp));
+}
+
+#[test]
+fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let claimed_sha = item.claimed_sha256.clone();
+
+    let outcome = repo.publish_layer(&[item.clone()], None).unwrap();
+    assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
+
+    let data_p = canonical_blob_path(tmp.path(), &claimed_sha);
+    assert!(data_p.exists(), "data blob missing at {}", data_p.display());
+    assert_eq!(std::fs::read(&data_p).unwrap(), item.payload_bytes);
+
+    let meta_p = canonical_meta_path(tmp.path(), &item);
+    assert!(meta_p.exists(), "pkg-meta missing at {}", meta_p.display());
+    assert_eq!(std::fs::read(&meta_p).unwrap(), item.manifest_bytes);
+}
+
+#[test]
+fn publish_rejects_payload_claim_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let mut item = build_item("libbar", "1.0.0", b"actual-bytes");
+    item.claimed_sha256 = "00".repeat(32); // does not match actual
+
+    let err = repo.publish_layer(&[item.clone()], None).unwrap_err();
+    match err {
+        repo_server::Error::PayloadShaMismatch { label, claimed, actual } => {
+            assert!(label.contains("libbar"), "{label}");
+            assert_eq!(claimed, "00".repeat(32));
+            assert!(actual.len() == 64);
+        }
+        other => panic!("expected PayloadShaMismatch, got {other:?}"),
+    }
+    // Nothing should have been written.
+    assert!(!tmp.path().join("data").exists());
+    assert!(!tmp.path().join("pkgs").exists());
+}
+
+#[test]
+fn publish_is_idempotent_for_byte_identical_repeats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    let outcome1 = repo.publish_layer(&[item.clone()], None).unwrap();
+    assert!(matches!(outcome1, PublishOutcome::Committed { artefacts: 1 }));
+
+    // Second publish with the same bytes succeeds; nothing on disk
+    // changed (data + pkg-meta byte-identity check passes silently).
+    let outcome2 = repo.publish_layer(&[item.clone()], None).unwrap();
+    assert!(matches!(outcome2, PublishOutcome::Committed { artefacts: 1 }));
+}
+
+#[test]
+fn publish_rejects_divergent_same_path_pkg_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    repo.publish_layer(&[item.clone()], None).unwrap();
+
+    // Build a second item with the same n-v-r-arch but different
+    // manifest bytes (different payload sha -> different
+    // PayloadRef -> different canonical bytes).
+    let mut tampered = build_item("libfoo", "1.0.0", b"foo-payload-v2");
+    tampered.subpkg = item.subpkg.clone();
+    let outcome = repo.publish_layer(&[tampered], None).unwrap();
+    match outcome {
+        PublishOutcome::Rejected { reason } => {
+            assert!(
+                reason.contains("path-immutability"),
+                "{reason}"
+            );
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+}
+
+#[test]
+fn publish_dedups_data_blob_across_two_packages_sharing_payload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let shared = b"shared-payload";
+    let one = build_item("libone", "1.0.0", shared);
+    let two = build_item("libtwo", "1.0.0", shared);
+    assert_eq!(one.claimed_sha256, two.claimed_sha256);
+
+    repo.publish_layer(&[one.clone(), two.clone()], None).unwrap();
+
+    let report = repo.validate().unwrap();
+    assert_eq!(report.manifests, 2);
+    assert_eq!(report.blobs_on_disk, 1);
+    assert_eq!(report.referenced_blobs, 1);
+}
+
+#[test]
+fn publish_with_signer_writes_signed_tuf_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    repo.publish_layer(&[item], Some(&signer)).unwrap();
+
+    let meta_dir = tmp.path().join("metadata");
+    for name in ["1.root.json", "targets.json", "snapshot.json", "timestamp.json"] {
+        let p = meta_dir.join(name);
+        assert!(p.exists(), "missing {}", p.display());
+        let bytes = std::fs::read(&p).unwrap();
+        // Roughly parse as JSON to confirm it is well-formed signed
+        // envelope output.
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v.get("signed").is_some(), "{} missing signed field", name);
+        assert!(v.get("signatures").is_some(), "{} missing signatures", name);
+    }
+}
+
+#[test]
+fn publish_with_signer_bumps_targets_version_on_second_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(&[build_item("a", "1.0.0", b"a")], Some(&signer)).unwrap();
+    let v1: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
+    )
+    .unwrap();
+    let version1 = v1["signed"]["version"].as_u64().unwrap();
+
+    repo.publish_layer(&[build_item("b", "1.0.0", b"b")], Some(&signer)).unwrap();
+    let v2: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
+    )
+    .unwrap();
+    let version2 = v2["signed"]["version"].as_u64().unwrap();
+
+    assert_eq!(version2, version1 + 1, "targets.json version must monotone-increase");
+}
+
+#[test]
+fn retract_removes_pkg_meta_and_target_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let item = build_item("libfoo", "1.0.0", b"foo-payload");
+    repo.publish_layer(&[item.clone()], Some(&signer)).unwrap();
+
+    let meta_p = canonical_meta_path(tmp.path(), &item);
+    assert!(meta_p.exists());
+
+    let outcome = repo
+        .retract_package_nvra(
+            &signer,
+            &item.name,
+            &item.version,
+            item.release,
+            &item.arch,
+        )
+        .unwrap();
+    assert_eq!(outcome.removed_target_keys.len(), 1);
+    assert!(outcome.removed_target_keys[0].contains("libfoo"));
+    assert!(!meta_p.exists(), "pkg-meta should be gone after retract");
+
+    // The data blob is intentionally left in place.
+    let data_p = canonical_blob_path(tmp.path(), &item.claimed_sha256);
+    assert!(data_p.exists(), "data blob must survive retract");
+
+    // targets.json must no longer reference the retracted key.
+    let targets: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
+    )
+    .unwrap();
+    let target_keys = targets["signed"]["targets"].as_object().unwrap();
+    assert!(target_keys.is_empty(), "targets should be empty after retract");
+}
+
+#[test]
+fn retract_with_no_metadata_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+    let err = repo
+        .retract_package_nvra(&signer, "libfoo", "1.0.0", 1, "x86_64")
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::TufMetadataMissing { .. }));
+}
+
+#[test]
+fn retract_with_no_matching_target_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"x")], Some(&signer))
+        .unwrap();
+
+    let err = repo
+        .retract_package_nvra(&signer, "ghost", "1.0.0", 1, "x86_64")
+        .unwrap_err();
+    assert!(matches!(err, repo_server::Error::RetractNoMatch { .. }));
+}
