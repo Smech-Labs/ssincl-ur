@@ -163,34 +163,38 @@ pub fn build_contents_view_filtered(
 }
 
 fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
-    // pkg-meta doesn't carry uid/gid -- everything ships as root.
-    // Show it explicitly in `ls -ln` form so the listing is honest
-    // about ownership rather than silently dropping the column.
-    const OWNER: &str = "0:0";
+    // Show `uid:gid` (numeric, `ls -ln` form) from the FileEntry.
+    // The captured values reflect the staging tree's actual inode
+    // ownership; today the install-phase userns is single-range so
+    // every entry is "0:0", but the renderer reads what's in
+    // pkg-meta rather than hardcoding any assumption.
     match e {
         FileEntry::Regular(r) => format!(
-            "[{:width$}]  {} {} {:>10}  {}",
+            "[{:width$}]  {} {}:{} {:>10}  {}",
             subpkg,
             format_mode(r.mode, '-'),
-            OWNER,
+            r.uid,
+            r.gid,
             r.size,
             r.path,
             width = subpkg_width,
         ),
         FileEntry::Directory(d) => format!(
-            "[{:width$}]  {} {} {:>10}  {}",
+            "[{:width$}]  {} {}:{} {:>10}  {}",
             subpkg,
             format_mode(d.mode, 'd'),
-            OWNER,
+            d.uid,
+            d.gid,
             "-",
             d.path,
             width = subpkg_width,
         ),
         FileEntry::Symlink(s) => format!(
-            "[{:width$}]  {} {} {:>10}  {} -> {}",
+            "[{:width$}]  {} {}:{} {:>10}  {} -> {}",
             subpkg,
             "lrwxrwxrwx",
-            OWNER,
+            s.uid,
+            s.gid,
             "-",
             s.path,
             s.target,
@@ -329,6 +333,35 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let (title, body) = build_contents_view(tmp.path(), "nonexistent");
         assert!(title.contains("contents view -- nonexistent"));
         assert!(body.contains("does not exist or is not a directory"), "{body}");
+    }
+
+    #[test]
+    fn render_entry_threads_uid_gid_from_entry_not_hardcoded() {
+        // FileEntry whose uid/gid are non-zero should render as those
+        // numbers, not the hardcoded 0:0 the previous renderer used.
+        let r = FileEntry::Regular(crate::RegularFile {
+            path: "/var/spool/mail/marker".into(),
+            mode: 0o600,
+            sha256: "11".repeat(32),
+            size: 42,
+            uid: 8,
+            gid: 8,
+        });
+        let d = FileEntry::Directory(crate::DirectoryEntry {
+            path: "/var/spool/mail".into(),
+            mode: 0o775,
+            uid: 8,
+            gid: 8,
+        });
+        let s = FileEntry::Symlink(crate::SymlinkEntry {
+            path: "/var/spool/mail-link".into(),
+            target: "/var/spool/mail".into(),
+            uid: 8,
+            gid: 8,
+        });
+        assert!(super::render_entry("mail", &r, 4).contains("8:8"));
+        assert!(super::render_entry("mail", &d, 4).contains("8:8"));
+        assert!(super::render_entry("mail", &s, 4).contains("8:8"));
     }
 
     #[test]

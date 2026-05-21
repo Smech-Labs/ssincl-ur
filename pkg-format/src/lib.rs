@@ -107,27 +107,46 @@ impl FileEntry {
     }
 }
 
-/// Regular file entry: path, octal mode, sha256 over the file's contents in the payload, and size.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Regular file entry: path, octal mode, sha256 over the file's
+/// contents in the payload, size, and owning uid/gid.
+///
+/// `uid` and `gid` are numeric (resolved at staging time against
+/// the assembled sysroot's `sysusers.d` registry). Default `0` is
+/// accurate today: pkg-sandbox's install phase maps the operator
+/// to namespace-root only, so every file in the staging tree is
+/// `0:0`. When pkg-sandbox grows multi-range uid maps (driven by
+/// `sysusers`-style recipes), staging captures the real values
+/// from inode and they land here verbatim.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegularFile {
     pub path: String,
     pub mode: u32,
     pub sha256: String,
     pub size: u64,
+    pub uid: u32,
+    pub gid: u32,
 }
 
-/// Symlink entry: link path and link target (target string is not validated against the file table).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Symlink entry: link path, link target, and owning uid/gid.
+/// Symlink ownership is rarely material at runtime (the target's
+/// ownership controls access), but tar/cpio archives preserve it
+/// and the wire format records it for round-trip fidelity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SymlinkEntry {
     pub path: String,
     pub target: String,
+    pub uid: u32,
+    pub gid: u32,
 }
 
-/// Directory entry: path and octal mode. Owned directories the package is responsible for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Directory entry: path, octal mode, and owning uid/gid. Owned
+/// directories the package is responsible for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirectoryEntry {
     pub path: String,
     pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
 }
 
 /// Detached signature over the canonical-form bytes of the rest of the manifest.

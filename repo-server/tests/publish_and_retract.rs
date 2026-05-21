@@ -42,6 +42,8 @@ fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: 
             mode: 0o644,
             sha256: "11".repeat(32),
             size: 0,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

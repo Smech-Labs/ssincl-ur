@@ -86,6 +86,8 @@ fn manifest(name: &str, file_path: &str, content: &[u8]) -> Manifest {
             mode: 0o755,
             sha256: sha256_hex(content),
             size: content.len() as u64,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

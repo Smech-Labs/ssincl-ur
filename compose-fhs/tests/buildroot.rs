@@ -90,6 +90,8 @@ fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> 
             mode: 0o644,
             sha256: sha256_hex(content),
             size: content.len() as u64,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),
@@ -429,6 +431,8 @@ fn two_file_manifest(
         mode: 0o644,
         sha256: sha256_hex(c2),
         size: c2.len() as u64,
+        uid: 0,
+        gid: 0,
     }));
     m
 }

@@ -39,14 +39,20 @@ fn file_strategy() -> impl Strategy<Value = FileEntry> {
                 mode: 0o644,
                 sha256: "0".repeat(64),
                 size: 0,
+                uid: 0,
+                gid: 0,
             })),
             Just(FileEntry::Symlink(SymlinkEntry {
                 path: p.clone(),
                 target: "anywhere".to_string(),
+                uid: 0,
+                gid: 0,
             })),
             Just(FileEntry::Directory(DirectoryEntry {
                 path: p.clone(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             })),
         ]
     })

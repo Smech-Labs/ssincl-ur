@@ -57,17 +57,49 @@ type        = "regular"
 mode        = "0755"
 sha256      = "..."
 size        = 123456
+uid         = 0     # optional, defaults to 0; capture from staging-tree inode
+gid         = 0
 
 [[files]]
 path        = "/usr/lib64/libgcc_s.so"
 type        = "symlink"
 target      = "libgcc_s.so.1"
+uid         = 0     # symlinks carry ownership too (tar/cpio wire-format parity)
+gid         = 0
 
 [signature]
 algorithm   = "ed25519"
 public_key  = "..."
 value       = "..."   # over canonical-form bytes of the rest of the document
 ```
+
+## File-entry ownership (uid/gid)
+
+Each `[[files]]` entry carries numeric `uid` and `gid` (u32 each).
+Both fields are optional in input -- absent fields default to 0 --
+so pkg-meta files written before these fields existed continue to
+parse and round-trip. The canonical writer always emits them, so
+re-canonicalizing an older manifest adds the explicit `0` values.
+
+Numeric (not named) because the registry of names lives in a
+recipe (typically `sysusers`, see `data/recipes/DESIGN.md`).
+Resolution from a name like `"mail"` to the numeric `8` happens
+at staging time against the sysroot's `sysusers.d` declarations;
+the manifest records the resolved number. This keeps pkg-meta
+self-contained: a consumer can materialize the file with the
+right ownership without consulting any external registry.
+
+Symlinks carry uid/gid too, even though Linux ignores symlink
+ownership for access decisions (the target's ownership governs).
+The wire format records it for round-trip parity with tar/cpio
+archives.
+
+Today, pkg-sandbox's install phase maps the operator to namespace-
+root only (single-range userns), so every file in a freshly built
+package is `0:0`. The fields exist now so that when pkg-sandbox
+grows multi-range maps (driven by recipes that declare system
+users), staging captures real uid/gid from inode and they land
+in pkg-meta without any further schema work.
 
 ## Signature field shapes
 

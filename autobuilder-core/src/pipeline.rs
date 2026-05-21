@@ -1067,6 +1067,8 @@ mod classify_outputs_tests {
             mode: 0o644,
             sha256: "0".repeat(64),
             size: 0,
+            uid: 0,
+            gid: 0,
         })
     }
 
@@ -1074,6 +1076,8 @@ mod classify_outputs_tests {
         FileEntry::Directory(DirectoryEntry {
             path: path.into(),
             mode: 0o755,
+            uid: 0,
+            gid: 0,
         })
     }
 

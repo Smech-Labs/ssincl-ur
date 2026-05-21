@@ -113,27 +113,36 @@ fn write_files(out: &mut String, files: &[FileEntry]) {
     sorted.sort_by(|a, b| a.path().cmp(b.path()));
     for f in sorted {
         out.push_str("[[files]]\n");
+        // Keys within each [[files]] entry are emitted in
+        // alphabetical order so canonical bytes stay deterministic:
+        // gid < mode < path < sha256 < size < target < type < uid.
         match f {
             FileEntry::Regular(r) => {
                 let mut mode = String::with_capacity(4);
                 let _ = write!(mode, "{:04o}", r.mode);
+                write_kv_int(out, "gid", r.gid as u64);
                 write_kv_string(out, "mode", &mode);
                 write_kv_string(out, "path", &r.path);
                 write_kv_string(out, "sha256", &r.sha256);
                 write_kv_int(out, "size", r.size);
                 write_kv_string(out, "type", "regular");
+                write_kv_int(out, "uid", r.uid as u64);
             }
             FileEntry::Symlink(s) => {
+                write_kv_int(out, "gid", s.gid as u64);
                 write_kv_string(out, "path", &s.path);
                 write_kv_string(out, "target", &s.target);
                 write_kv_string(out, "type", "symlink");
+                write_kv_int(out, "uid", s.uid as u64);
             }
             FileEntry::Directory(d) => {
                 let mut mode = String::with_capacity(4);
                 let _ = write!(mode, "{:04o}", d.mode);
+                write_kv_int(out, "gid", d.gid as u64);
                 write_kv_string(out, "mode", &mode);
                 write_kv_string(out, "path", &d.path);
                 write_kv_string(out, "type", "directory");
+                write_kv_int(out, "uid", d.uid as u64);
             }
         }
         out.push('\n');

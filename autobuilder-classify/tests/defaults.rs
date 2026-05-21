@@ -15,6 +15,8 @@ fn reg(path: &str) -> FileEntry {
         mode: 0o644,
         sha256: "0".repeat(64),
         size: 0,
+        uid: 0,
+        gid: 0,
     })
 }
 
@@ -22,6 +24,8 @@ fn sym(path: &str, target: &str) -> FileEntry {
     FileEntry::Symlink(SymlinkEntry {
         path: path.to_string(),
         target: target.to_string(),
+        uid: 0,
+        gid: 0,
     })
 }
 
@@ -29,6 +33,8 @@ fn dir(path: &str) -> FileEntry {
     FileEntry::Directory(DirectoryEntry {
         path: path.to_string(),
         mode: 0o755,
+        uid: 0,
+        gid: 0,
     })
 }
 

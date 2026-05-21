@@ -108,14 +108,25 @@ fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error>
             if target_str.is_empty() {
                 return Err(Error::EmptySymlinkTarget(entry_path));
             }
+            // uid/gid captured from inode (MetadataExt). In the
+            // current single-range userns the install phase only
+            // maps the operator to namespace-root, so every entry
+            // here is uid=0 / gid=0 in practice. When pkg-sandbox
+            // grows multi-range maps (driven by a sysusers recipe
+            // in the BuildRequires closure), staging captures real
+            // system-user ownership without any further wiring.
             out.push(FileEntry::Symlink(SymlinkEntry {
                 path: install_path,
                 target: target_str,
+                uid: meta.uid(),
+                gid: meta.gid(),
             }));
         } else if ft.is_dir() {
             out.push(FileEntry::Directory(DirectoryEntry {
                 path: install_path,
                 mode: (meta.mode() & 0o7777),
+                uid: meta.uid(),
+                gid: meta.gid(),
             }));
             visit(root, &entry_path, out)?;
         } else if ft.is_file() {
@@ -125,6 +136,8 @@ fn visit(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), Error>
                 mode: (meta.mode() & 0o7777),
                 sha256,
                 size,
+                uid: meta.uid(),
+                gid: meta.gid(),
             }));
         } else {
             return Err(Error::UnsupportedFileType {
@@ -302,6 +315,8 @@ mod tests {
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Regular(RegularFile {
                 path: "/usr/bin/x".into(),
@@ -309,6 +324,8 @@ mod tests {
                 sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
                     .into(),
                 size: 6,
+                uid: 0,
+                gid: 0,
             }),
         ];
         assert_eq!(files_hash(&f1), files_hash(&f1));
@@ -320,6 +337,8 @@ mod tests {
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Regular(RegularFile {
                 path: "/usr/bin/x".into(),
@@ -327,6 +346,8 @@ mod tests {
                 sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
                     .into(),
                 size: 6,
+                uid: 0,
+                gid: 0,
             }),
         ];
         let mut b = a.clone();
@@ -341,6 +362,8 @@ mod tests {
             mode: 0o644,
             sha256: "0".repeat(64),
             size: 1,
+            uid: 0,
+            gid: 0,
         })];
         let mut changed_path = base.clone();
         if let FileEntry::Regular(r) = &mut changed_path[0] {
@@ -367,10 +390,14 @@ mod tests {
         let sym_a = vec![FileEntry::Symlink(SymlinkEntry {
             path: "/l".into(),
             target: "x".into(),
+            uid: 0,
+            gid: 0,
         })];
         let sym_b = vec![FileEntry::Symlink(SymlinkEntry {
             path: "/l".into(),
             target: "y".into(),
+            uid: 0,
+            gid: 0,
         })];
         assert_ne!(files_hash(&sym_a), files_hash(&sym_b));
     }
@@ -381,10 +408,14 @@ mod tests {
         let dir = vec![FileEntry::Directory(DirectoryEntry {
             path: "/a".into(),
             mode: 0o644,
+            uid: 0,
+            gid: 0,
         })];
         let sym = vec![FileEntry::Symlink(SymlinkEntry {
             path: "/a".into(),
             target: "".into(),
+            uid: 0,
+            gid: 0,
         })];
         assert_ne!(files_hash(&dir), files_hash(&sym));
     }
@@ -398,10 +429,14 @@ mod tests {
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr/bin".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Regular(RegularFile {
                 path: "/usr/bin/greet".into(),
@@ -409,6 +444,8 @@ mod tests {
                 sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
                     .into(),
                 size: 6,
+                uid: 0,
+                gid: 0,
             }),
         ];
         let h = files_hash(&files);

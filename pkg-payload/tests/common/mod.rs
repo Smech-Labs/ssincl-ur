@@ -64,15 +64,17 @@ pub fn regular(path: &str, mode: u32, content: &[u8]) -> FileEntry {
         mode,
         sha256: sha256_hex(content),
         size: content.len() as u64,
+        uid: 0,
+        gid: 0,
     })
 }
 
 pub fn symlink(path: &str, target: &str) -> FileEntry {
-    FileEntry::Symlink(SymlinkEntry { path: path.into(), target: target.into() })
+    FileEntry::Symlink(SymlinkEntry { path: path.into(), target: target.into(), uid: 0, gid: 0 })
 }
 
 pub fn directory(path: &str, mode: u32) -> FileEntry {
-    FileEntry::Directory(DirectoryEntry { path: path.into(), mode })
+    FileEntry::Directory(DirectoryEntry { path: path.into(), mode, uid: 0, gid: 0 })
 }
 
 pub fn populate_staging(staging: &Path, files: &[(&str, &[u8])]) {

@@ -56,6 +56,8 @@ mod tests {
             mode,
             size,
             sha256: sha.into(),
+            uid: 0,
+            gid: 0,
         })
     }
 
@@ -81,10 +83,14 @@ mod tests {
         let a = FileEntry::Symlink(SymlinkEntry {
             path: "usr/lib/libfoo.so".into(),
             target: "libfoo.so.1".into(),
+            uid: 0,
+            gid: 0,
         });
         let b = FileEntry::Symlink(SymlinkEntry {
             path: "usr/lib/libfoo.so".into(),
             target: "libfoo.so.2".into(),
+            uid: 0,
+            gid: 0,
         });
         assert_ne!(entry_digest(&a), entry_digest(&b));
     }
@@ -94,10 +100,14 @@ mod tests {
         let a = FileEntry::Directory(DirectoryEntry {
             path: "var/lib/foo".into(),
             mode: 0o755,
+            uid: 0,
+            gid: 0,
         });
         let b = FileEntry::Directory(DirectoryEntry {
             path: "var/lib/foo".into(),
             mode: 0o700,
+            uid: 0,
+            gid: 0,
         });
         assert_ne!(entry_digest(&a), entry_digest(&b));
     }
@@ -108,6 +118,8 @@ mod tests {
         let dir = FileEntry::Directory(DirectoryEntry {
             path: "usr/bin/foo".into(),
             mode: 0o755,
+            uid: 0,
+            gid: 0,
         });
         assert_ne!(entry_digest(&reg), entry_digest(&dir));
     }

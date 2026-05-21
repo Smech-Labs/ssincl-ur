@@ -116,11 +116,29 @@ enum RawFileEntry {
         mode: String,
         sha256: String,
         size: u64,
+        #[serde(default)]
+        uid: u32,
+        #[serde(default)]
+        gid: u32,
     },
     #[serde(rename = "symlink")]
-    Symlink { path: String, target: String },
+    Symlink {
+        path: String,
+        target: String,
+        #[serde(default)]
+        uid: u32,
+        #[serde(default)]
+        gid: u32,
+    },
     #[serde(rename = "directory")]
-    Directory { path: String, mode: String },
+    Directory {
+        path: String,
+        mode: String,
+        #[serde(default)]
+        uid: u32,
+        #[serde(default)]
+        gid: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -264,6 +282,8 @@ impl RawFileEntry {
                 mode,
                 sha256,
                 size,
+                uid,
+                gid,
             } => {
                 validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
                 let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
@@ -273,17 +293,39 @@ impl RawFileEntry {
                     mode: mode_n,
                     sha256,
                     size,
+                    uid,
+                    gid,
                 }))
             }
-            RawFileEntry::Symlink { path, target } => {
+            RawFileEntry::Symlink {
+                path,
+                target,
+                uid,
+                gid,
+            } => {
                 validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
                 validate::check_symlink_target(&format!("files[{path}].target"), &target)?;
-                Ok(FileEntry::Symlink(SymlinkEntry { path, target }))
+                Ok(FileEntry::Symlink(SymlinkEntry {
+                    path,
+                    target,
+                    uid,
+                    gid,
+                }))
             }
-            RawFileEntry::Directory { path, mode } => {
+            RawFileEntry::Directory {
+                path,
+                mode,
+                uid,
+                gid,
+            } => {
                 validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
                 let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
-                Ok(FileEntry::Directory(DirectoryEntry { path, mode: mode_n }))
+                Ok(FileEntry::Directory(DirectoryEntry {
+                    path,
+                    mode: mode_n,
+                    uid,
+                    gid,
+                }))
             }
         }
     }

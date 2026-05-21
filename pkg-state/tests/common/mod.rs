@@ -67,6 +67,8 @@ pub fn regular(path: &str) -> FileEntry {
         mode: 0o644,
         sha256: HEX64_B.into(),
         size: 100,
+        uid: 0,
+        gid: 0,
     })
 }
 
@@ -74,6 +76,8 @@ pub fn symlink(path: &str, target: &str) -> FileEntry {
     FileEntry::Symlink(SymlinkEntry {
         path: path.into(),
         target: target.into(),
+        uid: 0,
+        gid: 0,
     })
 }
 
@@ -81,5 +85,7 @@ pub fn dir(path: &str) -> FileEntry {
     FileEntry::Directory(DirectoryEntry {
         path: path.into(),
         mode: 0o755,
+        uid: 0,
+        gid: 0,
     })
 }

@@ -2,8 +2,64 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-05-10"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: FileEntry gains numeric uid + gid.
+
+`RegularFile`, `SymlinkEntry`, and `DirectoryEntry` each grow
+`uid: u32` and `gid: u32` fields. The TOML schema serializes
+them as `uid = <n>` / `gid = <n>` inside each `[[files]]`
+block, both `#[serde(default)]` so older pkg-meta files
+continue to parse with `0` defaults. The canonical writer
+always emits them, in alphabetical position relative to the
+other keys (gid before mode; uid after type).
+
+Numeric (not named) because the registry of system-user names
+lives in a recipe (`sysusers`, see `data/recipes/DESIGN.md`).
+Resolution from a name like `"mail"` to the numeric `8`
+happens at staging time against the sysroot's `sysusers.d`;
+the manifest records the resolved number. pkg-format remains
+self-contained -- a consumer can materialize a file with the
+right ownership without consulting an external registry.
+
+Symlinks carry uid/gid too. Linux ignores symlink ownership
+for access decisions (the target's ownership governs), but
+tar/cpio archives preserve it and pkg-format records it for
+round-trip parity.
+
+Renderer (`pkg_format::contents`) now displays the captured
+values rather than a hardcoded `0:0`. Today, single-range
+userns means everything in fresh pkg-meta is `0:0` in
+practice; when pkg-sandbox grows multi-range maps the
+renderer follows the data without any further change.
+
+Schema additivity: 108 in-tree struct-literal call sites
+(`RegularFile { ... }` / `SymlinkEntry { ... }` /
+`DirectoryEntry { ... }`) gained `uid: 0, gid: 0,` in the
+same commit. Production code (`pkg-build/staging`) captures
+real values via `MetadataExt::uid()` / `::gid()`.
+
+Tests added in tests/units.rs (3 new + 1 in contents.rs):
+  - file_entry_uid_gid_default_zero_when_absent_in_toml
+    (back-compat: pre-uid/gid pkg-meta still parses)
+  - file_entry_uid_gid_round_trip_through_canonical
+    (write + parse + sort-by-path => semantic equality on
+    non-zero values)
+  - canonical_bytes_emit_gid_before_mode_and_uid_after_type
+    (pins the canonical key order)
+  - render_entry_threads_uid_gid_from_entry_not_hardcoded
+    (renderer reflects entry values)
+
+Canonical fixture update: test-corpus/manifests/canonical/
+05-array-of-tables-order.toml's pinned `canonical_sha256`
+changes because the canonical bytes for entries with files
+now include explicit `gid = 0` / `uid = 0` keys. The other
+five canonical fixtures have no [[files]] and are unchanged.
+
+docs/design/format.md updated: the example schema gains uid
+and gid lines; a new "File-entry ownership (uid/gid)" section
+documents semantics.
+
 2026-05-10: Coverage and mutation-kill gates met locally; dead code
 in the canonical writer removed.
 

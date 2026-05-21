@@ -81,10 +81,14 @@ pub fn variant(idx: usize) -> Manifest {
                 mode: 0o755,
                 sha256: "a".repeat(64),
                 size: 123456,
+                uid: 0,
+                gid: 0,
             }));
             m.files.push(FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/lib64/libgcc_s.so".into(),
                 target: "libgcc_s.so.1".into(),
+                uid: 0,
+                gid: 0,
             }));
         }
         8 => {
@@ -98,6 +102,8 @@ pub fn variant(idx: usize) -> Manifest {
                     mode: 0o644,
                     sha256: format!("{i:064x}"),
                     size: i as u64 * 1024,
+                    uid: 0,
+                    gid: 0,
                 }));
             }
             m.deps
@@ -117,6 +123,8 @@ pub fn variant(idx: usize) -> Manifest {
                 mode: 0o4755,
                 sha256: "b".repeat(64),
                 size: 8192,
+                uid: 0,
+                gid: 0,
             }));
         }
         _ => {}

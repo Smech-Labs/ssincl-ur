@@ -59,6 +59,8 @@ pub fn inject_license_install(
             new_entries.push(FileEntry::Directory(DirectoryEntry {
                 path: p.to_string(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }));
         }
     }
@@ -88,6 +90,8 @@ pub fn inject_license_install(
                         new_entries.push(FileEntry::Directory(DirectoryEntry {
                             path: cur_install.clone(),
                             mode: 0o755,
+                            uid: 0,
+                            gid: 0,
                         }));
                     }
                 }
@@ -119,6 +123,8 @@ pub fn inject_license_install(
             mode: 0o644,
             sha256: sha,
             size: bytes.len() as u64,
+            uid: 0,
+            gid: 0,
         }));
 
         remap.insert(rel_path.clone(), install_path);
@@ -291,6 +297,8 @@ mod tests {
             vec![FileEntry::Directory(DirectoryEntry {
                 path: "/usr".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             })],
         );
 

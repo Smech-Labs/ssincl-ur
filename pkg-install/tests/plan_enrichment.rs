@@ -60,6 +60,8 @@ fn module_manifest(name: &str, modname: &str) -> pkg_format::Manifest {
         mode: 0o644,
         sha256: "00".repeat(32),
         size: 0,
+        uid: 0,
+        gid: 0,
     }));
     m
 }

@@ -172,6 +172,8 @@ fn missing_tar_entry_rejected() {
         mode: 0o755,
         sha256: sha256_hex(b"absent"),
         size: 6,
+        uid: 0,
+        gid: 0,
     }));
 
     let dest = tempdir().unwrap();

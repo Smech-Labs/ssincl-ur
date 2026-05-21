@@ -45,6 +45,8 @@ fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[
             mode: 0o755,
             sha256: sha256_hex(content),
             size: content.len() as u64,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),
@@ -399,6 +401,8 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
         mode: 0o644,
         sha256: sha256_hex(extra),
         size: extra.len() as u64,
+        uid: 0,
+        gid: 0,
     }));
     pre_install(state_root.path(), rootfs.path(), "/usr/bin/herd", exe, v1.clone());
     // pre_install only laid the /usr/bin/herd file; lay the second file too.
@@ -869,6 +873,8 @@ fn remove_unlinks_directory_entries_via_rmdir() {
         pkg_format::DirectoryEntry {
             path: "/usr/share/dirpkg".into(),
             mode: 0o755,
+            uid: 0,
+            gid: 0,
         },
     ));
     pre_install(

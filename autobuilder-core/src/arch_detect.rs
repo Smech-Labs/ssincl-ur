@@ -106,6 +106,8 @@ mod tests {
             mode: 0o644,
             sha256: "0".repeat(64),
             size: 0,
+            uid: 0,
+            gid: 0,
         })
     }
 
@@ -254,10 +256,14 @@ mod tests {
             FileEntry::Symlink(pkg_format::SymlinkEntry {
                 path: "/usr/share/man/man1/bar.1".into(),
                 target: "foo.1".into(),
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Directory(pkg_format::DirectoryEntry {
                 path: "/usr/share/man/man1".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
         ];
         assert_eq!(subpackage_arch(&files, tmp.path(), "aarch64"), "noarch");

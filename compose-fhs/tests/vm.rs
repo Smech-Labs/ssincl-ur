@@ -102,6 +102,8 @@ fn regular(path: &str, content: &[u8], mode: u32) -> FileEntry {
         mode,
         sha256: sha256_hex(content),
         size: content.len() as u64,
+        uid: 0,
+        gid: 0,
     })
 }
 

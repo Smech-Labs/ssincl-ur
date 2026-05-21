@@ -46,15 +46,17 @@ pub fn regular(path: &str) -> FileEntry {
         mode: 0o755,
         sha256: "00".repeat(32),
         size: 0,
+        uid: 0,
+        gid: 0,
     })
 }
 
 pub fn symlink(path: &str, target: &str) -> FileEntry {
-    FileEntry::Symlink(SymlinkEntry { path: path.into(), target: target.into() })
+    FileEntry::Symlink(SymlinkEntry { path: path.into(), target: target.into(), uid: 0, gid: 0 })
 }
 
 pub fn directory(path: &str) -> FileEntry {
-    FileEntry::Directory(DirectoryEntry { path: path.into(), mode: 0o755 })
+    FileEntry::Directory(DirectoryEntry { path: path.into(), mode: 0o755, uid: 0, gid: 0 })
 }
 
 pub fn install_state_dir(root: &Path, manifest: &Manifest) -> PathBuf {

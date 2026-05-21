@@ -65,6 +65,8 @@ fn manifest(name: &str, subpkg: &str) -> Manifest {
             mode: 0o755,
             sha256: HEX64_B.into(),
             size: 100,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

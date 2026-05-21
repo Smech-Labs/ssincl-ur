@@ -144,6 +144,8 @@ mod tests {
             mode: 0o644,
             size: 0,
             sha256: sha.into(),
+            uid: 0,
+            gid: 0,
         })
     }
 

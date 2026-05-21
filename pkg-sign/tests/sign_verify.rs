@@ -311,6 +311,8 @@ fn neg_tamper_add_file() {
         mode: 0o755,
         sha256: "0".repeat(64),
         size: 0,
+        uid: 0,
+        gid: 0,
     }));
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }

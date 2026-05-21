@@ -93,6 +93,8 @@ fn manifest_with(name: &str, files: &[(&str, &[u8], u32)]) -> Manifest {
                     mode: *m,
                     sha256: sha256_hex(c),
                     size: c.len() as u64,
+                    uid: 0,
+                    gid: 0,
                 })
             })
             .collect(),

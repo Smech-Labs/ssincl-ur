@@ -44,6 +44,8 @@ fn sample_manifest() -> Manifest {
             FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/lib64/libgcc_s.so".into(),
                 target: "libgcc_s.so.1".into(),
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Regular(RegularFile {
                 path: "/usr/lib64/libgcc_s.so.1".into(),
@@ -51,10 +53,14 @@ fn sample_manifest() -> Manifest {
                 sha256: "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999"
                     .into(),
                 size: 123456,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr/share/doc/libgcc".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
         ],
         signature: Signature {
@@ -228,18 +234,95 @@ fn file_entry_path_accessor_matches_variant() {
         mode: 0o644,
         sha256: "0".repeat(64),
         size: 0,
+        uid: 0,
+        gid: 0,
     });
     let f2 = FileEntry::Symlink(SymlinkEntry {
         path: "/b".into(),
         target: "x".into(),
+        uid: 0,
+        gid: 0,
     });
     let f3 = FileEntry::Directory(DirectoryEntry {
         path: "/c".into(),
         mode: 0o755,
+        uid: 0,
+        gid: 0,
     });
     assert_eq!(f1.path(), "/a");
     assert_eq!(f2.path(), "/b");
     assert_eq!(f3.path(), "/c");
+}
+
+#[test]
+fn file_entry_uid_gid_default_zero_when_absent_in_toml() {
+    // Back-compat: pkg-meta written before the uid/gid fields
+    // existed must still parse, defaulting to 0:0.
+    let bytes = include_bytes!("../../test-corpus/manifests/happy/02-single-regular-file.toml");
+    let m = pkg_format::parse(bytes).expect("must parse");
+    let r = match &m.files[0] {
+        FileEntry::Regular(r) => r,
+        _ => panic!("expected Regular"),
+    };
+    assert_eq!(r.uid, 0);
+    assert_eq!(r.gid, 0);
+}
+
+#[test]
+fn file_entry_uid_gid_round_trip_through_canonical() {
+    let mut m = sample_manifest();
+    m.files.push(FileEntry::Regular(RegularFile {
+        path: "/var/spool/mail/marker".into(),
+        mode: 0o600,
+        sha256: "11".repeat(32),
+        size: 0,
+        uid: 8,
+        gid: 8,
+    }));
+    m.files.push(FileEntry::Directory(DirectoryEntry {
+        path: "/var/spool/mail".into(),
+        mode: 0o775,
+        uid: 8,
+        gid: 8,
+    }));
+    m.files.push(FileEntry::Symlink(SymlinkEntry {
+        path: "/var/spool/mail-link".into(),
+        target: "/var/spool/mail".into(),
+        uid: 8,
+        gid: 8,
+    }));
+    let bytes = pkg_format::write(&m);
+    let m2 = pkg_format::parse(&bytes).expect("round-trip parse");
+    // pkg_format::write canonicalizes by sorting [[files]] entries
+    // alphabetically by path; compare sorted-by-path on both sides.
+    let mut left: Vec<_> = m.files.iter().collect();
+    let mut right: Vec<_> = m2.files.iter().collect();
+    left.sort_by(|a, b| a.path().cmp(b.path()));
+    right.sort_by(|a, b| a.path().cmp(b.path()));
+    assert_eq!(left, right);
+}
+
+#[test]
+fn canonical_bytes_emit_gid_before_mode_and_uid_after_type() {
+    let mut m = sample_manifest();
+    m.files.clear();
+    m.files.push(FileEntry::Regular(RegularFile {
+        path: "/usr/bin/foo".into(),
+        mode: 0o755,
+        sha256: "a".repeat(64),
+        size: 100,
+        uid: 5,
+        gid: 7,
+    }));
+    let bytes = pkg_format::canonical_bytes(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    // gid line precedes mode; uid follows type.
+    let gid_pos = s.find("gid = 7").expect("gid emitted");
+    let mode_pos = s.find("mode = ").expect("mode emitted");
+    let type_pos = s.find("type = ").expect("type emitted");
+    let uid_pos = s.find("uid = 5").expect("uid emitted");
+    assert!(gid_pos < mode_pos, "gid must precede mode");
+    assert!(type_pos < uid_pos, "uid must follow type");
 }
 
 #[test]

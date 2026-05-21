@@ -47,7 +47,7 @@ file             = "05-array-of-tables-order.toml"
 description      = "[[files]] entries given in non-path-sorted order"
 expect           = "ok"
 canonical_check  = "files-sorted-by-path"
-canonical_sha256 = "b378acdb447d0abc5fdfe6ca06bf7d6a8a0533f5d2c318a74818ee440910c1e0"
+canonical_sha256 = "61d6b8e5b0d6f45b0752df009f2f73f0a590932bc8aece1d42d96424e9fea58b"
 property         = "files-sorted-by-path"
 
 [[vector]]

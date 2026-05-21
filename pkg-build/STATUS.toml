@@ -4,6 +4,29 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: staging walk captures uid/gid from inode.
+
+`staging.rs`'s walk now reads `meta.uid()` / `meta.gid()` via
+`MetadataExt` (already imported) and populates the matching
+fields on `pkg_format::RegularFile` / `SymlinkEntry` /
+`DirectoryEntry`. Pairs with the pkg-format schema bump that
+landed in the same commit cluster: pkg-meta now carries real
+ownership end-to-end.
+
+Single-range userns is still the only mode pkg-sandbox
+supports today, so every captured value is 0 in practice
+(the operator-as-namespace-root mapping makes every install-
+phase chown a no-op to uid 0). When pkg-sandbox grows multi-
+range maps (driven by a `sysusers`-style recipe in the build
+closure), the same staging code captures the real values
+without any further plumbing.
+
+No new tests in this crate -- staging's existing inode-mode
+test coverage already exercises the metadata path; correctness
+of uid/gid capture rides on pkg-format's round-trip tests
+plus the inode-mode regressions that this branch leaves
+untouched.
+
 2026-05-21: plan.sysroot now threads into spec.sysroot.
 
 BuildPlan.sysroot has carried the doc "pkg-build threads this

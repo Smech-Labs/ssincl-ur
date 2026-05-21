@@ -200,14 +200,20 @@ fn source_tree_marshals_each_variant_under_a_nonempty_call_stack() {
                 mode: 0o755,
                 sha256: "abcd".repeat(16),
                 size: 4096,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/bin/foo-alias".into(),
                 target: "foo".into(),
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr/share/foo".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
         ],
         ..Default::default()
@@ -233,14 +239,20 @@ fn source_tree_marshals_each_variant() {
                 mode: 0o755,
                 sha256: "abcd".repeat(16),
                 size: 4096,
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/bin/foo-alias".into(),
                 target: "foo".into(),
+                uid: 0,
+                gid: 0,
             }),
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr/share/foo".into(),
                 mode: 0o755,
+                uid: 0,
+                gid: 0,
             }),
         ],
         ..Default::default()

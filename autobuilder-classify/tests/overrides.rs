@@ -13,6 +13,8 @@ fn reg(path: &str) -> FileEntry {
         mode: 0o644,
         sha256: "0".repeat(64),
         size: 0,
+        uid: 0,
+        gid: 0,
     })
 }
 

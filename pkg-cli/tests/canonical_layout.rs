@@ -59,6 +59,8 @@ fn manifest_with_one_file(
             mode: 0o755,
             sha256: sha256_hex(content),
             size: content.len() as u64,
+            uid: 0,
+            gid: 0,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),
