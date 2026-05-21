@@ -269,6 +269,41 @@ fn serve_data_dir_local_designer_404_when_absent() {
 }
 
 #[test]
+fn serve_data_dir_local_designer_target_route_is_registered_and_404s_when_absent() {
+    // Pairs with the empty-tmp test above to confirm the per-target
+    // route is wired into the same Router branch and returns 404
+    // (not 405 / 404 fallback / 502 proxy hit) when no designer
+    // journal exists. Asserts the route exists structurally; the
+    // unit tests in designer.rs cover the projection itself.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(
+        &listen,
+        "/local/designer/targets/01J-PLACEHOLDER",
+        Duration::from_secs(5),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        result.expect("/local/designer/targets/{id}"),
+        404,
+        "unconfigured-data-dir path must short-circuit to 404"
+    );
+}
+
+#[test]
 fn serve_data_dir_local_packages_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();

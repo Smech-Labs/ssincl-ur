@@ -621,7 +621,11 @@
             ? `${a.target_name}-${a.target_version}-${a.target_release}`
             : a.target_name)
         : shortHash(a.target_id);
-      const entity = { kind: "target", label: targetLabel };
+      const entity = {
+        kind: "target",
+        label: targetLabel,
+        href: a.target_id ? targetHref(a.target_id) : undefined,
+      };
       out.push({
         ts,
         source: "designer",
@@ -695,8 +699,13 @@
           ? `${p.target_name}-${p.target_version}-${p.target_release}`
           : p.target_name)
       : shortHash(p.target_id);
+    // Activity-feed ID cell: link the ULID to the target detail
+    // page (#/designer/targets/<id>) so the operator can pivot
+    // from "saw this id float by" to the per-target rollup in one
+    // click. Same id-target colour class is preserved for visual
+    // continuity with the designer tables.
     const targetIdInfo = (target_id) => target_id
-      ? { text: target_id, cls: "id-target" }
+      ? { text: target_id, cls: "id-target", href: targetHref(target_id) }
       : null;
     for (const p of [...(d.pending_proposals || []),
                      ...(d.recent_proposal_decisions || [])]) {
@@ -706,11 +715,12 @@
         source: "designer",
         outcome: "wait",
         kind: "proposal",
-        entity: { kind: "target", label: proposalLabel(p) },
+        entity: {
+          kind: "target",
+          label: proposalLabel(p),
+          href: p.target_id ? targetHref(p.target_id) : undefined,
+        },
         href: "#/designer",
-        // Target ULID has no detail page yet (no #/targets/...)
-        // so the ID is informational; coloured purple to match
-        // the entity's id-target colouring on the designer view.
         id: targetIdInfo(p.target_id),
         tooltip: p.rationale || "",
       });
@@ -727,7 +737,11 @@
         source: "designer",
         outcome,
         kind: `proposal.${p.state || "?"}`,
-        entity: { kind: "target", label: proposalLabel(p) },
+        entity: {
+          kind: "target",
+          label: proposalLabel(p),
+          href: p.target_id ? targetHref(p.target_id) : undefined,
+        },
         href: "#/designer",
         id: targetIdInfo(p.target_id),
         tooltip: p.decision_note
@@ -749,7 +763,11 @@
         // Block-kind (missing_dep, test_failure, etc.) is real type
         // info, kept as a sub-tag for filtering.
         kind: `block.${b.kind || "?"}`,
-        entity: { kind: "target", label },
+        entity: {
+          kind: "target",
+          label,
+          href: b.target_id ? targetHref(b.target_id) : undefined,
+        },
         href: "#/designer",
         id: targetIdInfo(b.target_id || b.closure_id),
         tooltip: b.summary || "",
@@ -773,6 +791,13 @@
   function shortHash(s) {
     if (!s) return "?";
     return s.length <= 12 ? s : s.slice(0, 12);
+  }
+
+  // Designer target detail page URL. Centralized so the activity feed,
+  // the closure / proposals / blocks / attempts tables, and the
+  // detail view itself all agree on the canonical href shape.
+  function targetHref(id) {
+    return `#/designer/targets/${encodeURIComponent(id)}`;
   }
 
   // Outcome glyph: geometric shape + color. Project rule forbids
@@ -2155,7 +2180,11 @@
           return h(
             "tr",
             null,
-            h("td", { title: t.name }, h("span", { class: "id-target" }, label)),
+            h(
+              "td",
+              { title: t.name },
+              h("a", { class: "id-target", href: targetHref(t.id) }, label),
+            ),
             h("td", { class: stateClass(t.state) }, t.state),
             h("td", null, String(t.topo_rank)),
             recipeCell,
@@ -2173,6 +2202,16 @@
   // falls back to the abbreviated ULID. Matches the helper
   // already in use for blocks/proposals/attempts so all three
   // designer tables read the same way.
+  // Wrap a designer-table target cell in a link to the per-target
+  // detail page when target_id is present, else fall back to a
+  // plain span (orphan rows without a target_id keep rendering).
+  function targetCellLink(row, label) {
+    if (row.target_id) {
+      return h("a", { class: "id-target", href: targetHref(row.target_id) }, label);
+    }
+    return h("span", { class: "id-target" }, label);
+  }
+
   function designerTargetLabel(row) {
     if (row.target_name) {
       if (row.target_version != null && row.target_release != null) {
@@ -2211,7 +2250,7 @@
             null,
             h("td", null, fmtAgo(p.created_at)),
             h("td", { title: targetTitle },
-              h("span", { class: "id-target" }, designerTargetLabel(p)),
+              targetCellLink(p, designerTargetLabel(p)),
             ),
             h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
           );
@@ -2328,7 +2367,7 @@
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
             h("td", { title: targetTitle },
-              h("span", { class: "id-target" }, designerTargetLabel(b)),
+              targetCellLink(b, designerTargetLabel(b)),
             ),
             h("td", { class: "summary", title: b.summary || "" }, b.summary),
           );
@@ -2367,7 +2406,7 @@
             null,
             h("td", null, fmtAgo(a.created_at)),
             h("td", { title: targetTitle },
-              h("span", { class: "id-target" }, designerTargetLabel(a)),
+              targetCellLink(a, designerTargetLabel(a)),
             ),
             h(
               "td",
@@ -2396,6 +2435,137 @@
         }),
       ),
     );
+  }
+
+  // -- View: designer target detail ----------------------------------
+
+  async function viewDesignerTarget(targetId) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "nav",
+        { class: "crumbs" },
+        h("a", { href: "#/designer" }, "designer"),
+        " / ",
+        h("span", null, "target"),
+      ),
+    );
+    root.appendChild(h("h1", null, `target ${targetId}`));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch(
+        `/local/designer/targets/${encodeURIComponent(targetId)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (r.status === 404) {
+        const detail = await r.json().catch(() => ({ reason: "not found" }));
+        clear(slot);
+        slot.appendChild(
+          h(
+            "p",
+            { class: "empty" },
+            detail.kind === "designer-target"
+              ? `unknown target id: ${targetId}`
+              : `no local designer: ${detail.reason || "not configured"}`,
+          ),
+        );
+        return root;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            `designer target read failed: ${body && body.reason ? body.reason : r.statusText}`,
+          ),
+        );
+        return root;
+      }
+      const d = await r.json();
+      clear(slot);
+      slot.appendChild(renderTargetDetail(d));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderTargetDetail(d) {
+    const wrap = h("div", { class: "designer-target-detail" });
+    const t = d.target;
+
+    // Meta row: parent closure (link back to #/designer), state,
+    // topo rank, recipe path, attempts used vs budget hint, upstream
+    // URL, last updated. Each cell is a self-describing label so the
+    // operator can skim without reading column headers.
+    const label = (t.version != null && t.release != null)
+      ? `${t.name}-${t.version}-${t.release}`
+      : t.name;
+    const meta = h(
+      "dl",
+      { class: "target-meta" },
+      h("dt", null, "name"),
+      h("dd", null, h("span", { class: "id-target" }, label)),
+      h("dt", null, "state"),
+      h("dd", null, h("span", { class: stateClass(t.state) }, t.state)),
+      h("dt", null, "closure"),
+      h("dd", null, h("a", { href: "#/designer" }, d.closure_name)),
+      h("dt", null, "topo rank"),
+      h("dd", null, String(t.topo_rank)),
+      h("dt", null, "upstream"),
+      h("dd", null, t.upstream || "--"),
+      h("dt", null, "recipe path"),
+      h(
+        "dd",
+        { class: t.recipe_path ? null : "empty" },
+        t.recipe_path || "(none -- auto-seeded stub)",
+      ),
+      h("dt", null, "attempts used"),
+      h("dd", null, String(t.attempts_used)),
+      h("dt", null, "created"),
+      h("dd", { title: t.created_at }, fmtAgo(t.created_at)),
+      h("dt", null, "updated"),
+      h("dd", { title: t.updated_at }, fmtAgo(t.updated_at)),
+    );
+    wrap.appendChild(meta);
+
+    wrap.appendChild(
+      h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
+    );
+    if (d.pending_proposal) {
+      wrap.appendChild(renderProposalsTable([d.pending_proposal]));
+    }
+
+    wrap.appendChild(h("h2", null, `decided proposals (${d.decided_proposals.length})`));
+    if (!d.decided_proposals.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      // Same table shape as the main designer view's recent
+      // decisions; the SPA already paints state-classed badges
+      // for approved / rejected / withdrawn via stateClass.
+      wrap.appendChild(renderProposalsTable(d.decided_proposals));
+    }
+
+    wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
+    if (!d.open_blocks.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderBlocksTable(d.open_blocks));
+    }
+
+    wrap.appendChild(h("h2", null, `attempts (${d.attempts.length})`));
+    if (!d.attempts.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderAttemptsTable(d.attempts));
+    }
+
+    return wrap;
   }
 
   // -- View: audit ---------------------------------------------------
@@ -3234,7 +3404,22 @@
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
       } else if (parts[0] === "designer") {
-        view = await viewDesigner();
+        if (parts.length === 1) {
+          view = await viewDesigner();
+        } else if (parts.length === 3 && parts[1] === "targets") {
+          view = await viewDesignerTarget(decodeURIComponent(parts[2]));
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h(
+              "p",
+              null,
+              `no view for #/${raw} (designer needs #/designer or #/designer/targets/<id>)`,
+            ),
+          );
+        }
       } else if (parts[0] === "packages") {
         if (parts.length === 1) {
           view = await viewPackages();
