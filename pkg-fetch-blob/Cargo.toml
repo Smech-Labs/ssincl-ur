@@ -14,6 +14,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 pkg-install = { path = "../pkg-install" }
+pkg-tuf = { path = "../pkg-tuf" }
 repo-layout = { path = "../repo-layout" }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
@@ -22,3 +23,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # Not in the runtime dep graph.
 tiny_http = "0.12"
 tempfile = "3"
+# Test-only TUF signing surface.
+pkg-sign = { path = "../pkg-sign" }
+repo-server = { path = "../repo-server" }
+pkg-format = { path = "../pkg-format" }

@@ -1,62 +1,121 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
-progress_pct = 75
+progress_pct = 90
 last_updated = "2026-05-21"
 notes = """
-Initial scaffold. Implements pkg_install::PayloadStore over
-http(s):// against a remote repo laid out per
-docs/design/repo.md:
+2026-05-21 (later): TUF client lands. Closes the manifest-
+discovery gap that left --repo-url a half-feature in pkg-cli
+(blobs over HTTP but manifests still on local FS).
 
-  <base>/data/<sha[:2]>/<sha[2:4]>/<sha>
+New surface:
 
-Surface:
-  - HttpStore::new(base_url) -> Result<HttpStore, Error>
-  - HttpStore::with_max_bytes / with_read_timeout_secs (builder)
-  - HttpStore::blob_url(sha) -- pure: derive the URL a sha maps to
-  - <HttpStore as PayloadStore>::open(sha)
-      -> std::io::Result<Box<dyn Read>>
-    streams bytes through a VerifyingReader that catches a
-    truncated or tampered body on the EOF read.
-  - fetch_to(&store, sha, dest) -- convenience: streams + verifies +
-    tmp+rename onto dest. Not used by pkg-install (which streams
-    straight into pkg-payload); used by tests and by callers that
-    want a local cached copy.
+  pub struct TufClient {
+      // base_url + operator-supplied trust Root
+  }
+  pub struct TufView {
+      pub verified: pkg_tuf::Verified,
+  }
 
-Trust model:
-  pkg-fetch-blob does ONE verification: sha256 of body matches the
-  sha embedded in the URL. The trust on the manifest itself (the
-  thing that said \"this blob has this sha\") is pkg-sign's
-  responsibility, applied to the pkg-meta before pkg-install builds
-  the FetchSpec. So pkg-fetch-blob doesn't talk to keys or
-  signatures.
+  TufClient::new(base_url, root)             -> Result<TufClient, Error>
+  TufClient::with_root_bytes(base_url, root_bytes)
+                                              -> Result<TufClient, Error>
+  TufClient::with_metadata_max_bytes / with_target_max_bytes /
+            with_read_timeout_secs            -- builder
+  TufClient::refresh()                        -> Result<TufView, Error>
+  TufClient::open_target(view, key)
+                                              -> Result<Box<dyn Read>, Error>
+  TufClient::fetch_target_bytes(view, key)
+                                              -> Result<Vec<u8>, Error>
 
-Tests (14 total):
-  - 7 lib unit tests (blob_url shape, base-url normalisation, bad
-    sha rejection, VerifyingReader happy + tamper + max_bytes).
-  - 7 integration tests against a tiny_http in-process server
-    (happy path, tampered body, 404 -> NotFound, 500 -> Other,
-    body over max_bytes, fetch_to atomic-rename happy path, and
-    fetch_to leaves destination untouched on mismatch).
+  TufView::target(key)                        -> Option<&TargetFile>
+  TufView::target_keys()
+  TufView::pkg_meta_keys()                    -- filter to canonical
+                                                 pkgs/<...>/pkg-meta keys
+  TufView::targets()                          -- raw Targets body
 
-What's NOT in v0:
-  - Retry on transient HTTP errors (operator can wrap or front
-    with a CDN that retries).
-  - Redirect-allowlist policy. ureq follows redirects to the same
-    host by default; cross-host redirects would currently follow
-    silently. If this becomes an attack surface, gate redirects
-    behind a per-request host-allowed callback (same shape
-    pkg-fetch may grow).
-  - Multi-source / fallback URL list. One base URL per store;
-    multi-source is a higher-layer concern (mirror selection lives
-    in pkg-cli or above).
-  - TUF metadata consumption. pkg-fetch-blob only fetches data/
-    blobs; metadata/ goes through pkg-tuf separately.
+refresh() fetches timestamp / snapshot / targets from
+<base>/metadata/, runs them through pkg_tuf::verify_chain
+against the operator-supplied trust root, and returns a
+TufView holding the verified Targets body.
 
-Carries a temporary [workspace] block in Cargo.toml so the crate
-builds in isolation. Per CLAUDE.md's \"scaffold workspace edit in
-its own commit\" rule, the workspace-join commit lands separately
-and drops the block + adds the crate to the root members array.
+open_target() fetches a TUF-named target (e.g.
+pkgs/<n>/<s>/<v>/<r>/<a>/pkg-meta) via streaming HTTP,
+wrapping the response in a VerifyingReader keyed off the
+target's sha256 hash in targets.json. A tampered or truncated
+body surfaces on the EOF read as ErrorKind::InvalidData.
+
+fetch_target_bytes adds a length-equality check on top so a
+body shorter than the targets.json claim surfaces as
+TargetLengthMismatch rather than a silent short read.
+
+VerifyingReader::new is now pub (was crate-private). Callers
+that want to layer their own sha256-streaming verification on
+arbitrary ureq readers can use it directly.
+
+Tests grew from 14 -> 22 (8 new in tests/tuf_client.rs):
+  - clean refresh + chain verification + target listing
+  - fetch_target_bytes returns the canonical manifest verbatim
+  - tampered target body surfaces as sha mismatch (via an
+    override-route mechanism in the test's static-file server)
+  - invalid root bytes rejected at construction
+  - missing metadata (empty dir) surfaces as NotFound/Http
+  - open_target streams (separate code path from
+    fetch_target_bytes)
+  - target not in view surfaces as TargetMissing
+  - two publishes are both visible after a re-refresh
+
+Tests reuse repo-server::Repo::publish_layer to lay down a
+real signed canonical layout (no hand-crafted fixtures); a
+tiny_http static-file server feeds it back over HTTP.
+pkg-sign + repo-server + pkg-format are dev-deps only.
+
+What's still NOT in pkg-fetch-blob:
+
+  - Freshness / expiry checks. pkg_tuf::check_not_expired
+    exists; wire at the caller when wall-clock trust matters.
+    refresh() only validates self-consistency.
+  - Rollback resistance. pkg_tuf::check_no_rollback takes a
+    previously-trusted state; persisting that state is the
+    caller's job (pkg-cli could checkpoint per --state-root).
+  - Root rotation. 1.root.json is consumed verbatim; the
+    client does not fetch N.root.json over HTTP and verify
+    the rotation chain. Add when keys actually rotate.
+  - Retry on transient HTTP errors. Same gap as the rest of
+    pkg-fetch-blob; operator can front with a CDN that retries.
+  - Redirect-allowlist policy. ureq follows redirects to the
+    same host by default; cross-host redirects would currently
+    follow silently.
+  - Multi-source / fallback URL list. One base URL per client.
+
+Doc page in docs/components/pkg-fetch-blob.md still pending.
+Coverage gate not yet measured.
+
+What this unblocks:
+  - pkg-cli wiring: load RepoIndex from a TUF-verified remote
+    via TufClient::refresh + TufView::pkg_meta_keys +
+    fetch_target_bytes (parse each pkg-meta). Combined with
+    HttpStore for blob fetch, `pkg install <name> --repo-url
+    https://repo.example.com --tuf-root /path/to/1.root.json`
+    becomes a real end-to-end install over the network.
+  - Air-gapped consumer flow: cache TufClient::refresh's
+    output, fetch targets on a different connection later.
+
+---
+
+2026-05-21: initial scaffold (HttpStore + VerifyingReader).
+Streams sha-addressed .pkg-data blobs from
+<base>/data/<sha[:2]>/<sha[2:4]>/<sha>. Trust: sha matches
+body. Manifest signatures live one layer up (pkg-sign verifies
+pkg-meta; the manifest's own payload.sha256 is the authority).
+
+14 tests (7 unit + 7 in-process tiny_http integration); see
+the prior STATUS entry for breakdown.
+
+What's still NOT in pkg-fetch-blob (carried forward):
+  - Retry on transient HTTP errors.
+  - Redirect-allowlist policy.
+  - Multi-source / fallback URL list.
 """
 
 [blockers]

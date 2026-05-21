@@ -33,6 +33,25 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("tuf root invalid: {0}")]
+    InvalidRoot(String),
+
+    #[error("tuf chain verify: {0}")]
+    TufChain(String),
+
+    #[error("tuf target {key} missing from targets.json")]
+    TargetMissing { key: String },
+
+    #[error("tuf target {key} has no sha256 hash entry")]
+    TargetNoSha256 { key: String },
+
+    #[error("tuf target {key} length mismatch: expected {expected}, got {actual}")]
+    TargetLengthMismatch {
+        key: String,
+        expected: u64,
+        actual: u64,
+    },
 }
 
 impl Error {

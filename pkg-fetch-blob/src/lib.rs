@@ -47,6 +47,9 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod tuf_client;
+
+pub use tuf_client::{TufClient, TufView};
 
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -177,7 +180,12 @@ pub struct VerifyingReader<R: Read> {
 }
 
 impl<R: Read> VerifyingReader<R> {
-    fn new(inner: R, expected: String, url: String, max_bytes: u64) -> Self {
+    /// Wrap `inner` so reads stream through a sha256 hasher; on EOF
+    /// the accumulated hash must equal `expected` (lowercase 64-hex)
+    /// or the final read surfaces [`std::io::ErrorKind::InvalidData`].
+    /// `url` is used only in error messages. `max_bytes` caps the
+    /// total bytes read.
+    pub fn new(inner: R, expected: String, url: String, max_bytes: u64) -> Self {
         Self {
             inner,
             hasher: Sha256::new(),

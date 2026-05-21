@@ -1,0 +1,323 @@
+//! Integration tests for `pkg_fetch_blob::TufClient`. Drives the
+//! HTTP-TUF read path end-to-end:
+//!
+//! 1. Write a signed canonical repo to a tempdir via
+//!    `repo_server::Repo::publish_layer`.
+//! 2. Read `1.root.json` to use as the operator-supplied trust
+//!    anchor.
+//! 3. Serve the tempdir over HTTP via tiny_http.
+//! 4. Construct `TufClient::with_root_bytes(...)`, refresh, and
+//!    fetch targets. Assert every cross-check (target presence,
+//!    body content, mismatch surface).
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+
+use pkg_fetch_blob::{Error, TufClient};
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use repo_server::{PublishItem, Repo};
+use sha2::{Digest, Sha256};
+use tiny_http::{Method, Response, Server, StatusCode};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn fixture_manifest(name: &str, payload_sha: &str, size: u64) -> Manifest {
+    Manifest {
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "main".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: payload_sha.into(),
+            size,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License { spdx: "MIT".into(), files: Vec::new() },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: format!("/usr/share/{name}/marker"),
+            mode: 0o644,
+            sha256: "11".repeat(32),
+            size: 0,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_item(name: &str, payload: &[u8]) -> (PublishItem, Vec<u8>) {
+    let sha = sha256_hex(payload);
+    let m = fixture_manifest(name, &sha, payload.len() as u64);
+    let manifest_bytes = pkg_format::canonical_bytes(&m);
+    (
+        PublishItem {
+            name: m.package.name.clone(),
+            subpkg: m.package.subpkg.clone(),
+            version: m.package.version.clone(),
+            release: m.package.release as u64,
+            arch: m.package.arch.clone(),
+            claimed_sha256: sha,
+            manifest_bytes: manifest_bytes.clone(),
+            payload_bytes: payload.to_vec(),
+        },
+        manifest_bytes,
+    )
+}
+
+fn fresh_signer() -> pkg_tuf::Signer {
+    let (_, priv_key) = pkg_sign::generate();
+    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
+}
+
+/// Static-file server over the tempdir. Each route is the URL
+/// path; the handler reads from `root + url` and responds 200
+/// with the bytes, or 404 if the file does not exist. An
+/// overrides table can short-circuit specific URL paths to a
+/// tampered or bespoke body.
+struct StaticServer {
+    base_url: String,
+    overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    _shutdown: mpsc::Sender<()>,
+}
+
+impl StaticServer {
+    fn new(root: PathBuf) -> Self {
+        let server = Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_ip().expect("ip addr");
+        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
+        let overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let overrides_thread = overrides.clone();
+        let (tx, rx) = mpsc::channel::<()>();
+        thread::spawn(move || loop {
+            if rx.try_recv().is_ok() {
+                break;
+            }
+            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Some(req)) => {
+                    if req.method() != &Method::Get {
+                        let _ = req.respond(Response::empty(StatusCode(405)));
+                        continue;
+                    }
+                    let url = req.url().to_string();
+                    let maybe_override = overrides_thread.lock().unwrap().get(&url).cloned();
+                    if let Some(bytes) = maybe_override {
+                        let _ = req.respond(Response::from_data(bytes));
+                        continue;
+                    }
+                    let rel = url.trim_start_matches('/');
+                    let path = root.join(rel);
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let _ = req.respond(Response::from_data(bytes));
+                        }
+                        Err(_) => {
+                            let _ = req.respond(Response::empty(404));
+                        }
+                    }
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        });
+        Self {
+            base_url,
+            overrides,
+            _shutdown: tx,
+        }
+    }
+
+    fn override_route(&self, url_path: &str, bytes: Vec<u8>) {
+        self.overrides
+            .lock()
+            .unwrap()
+            .insert(url_path.to_string(), bytes);
+    }
+}
+
+fn publish_one(root: &Path, signer: &pkg_tuf::Signer, name: &str, payload: &[u8]) -> Vec<u8> {
+    let (item, manifest_bytes) = build_item(name, payload);
+    let repo = Repo::open(root).unwrap();
+    repo.publish_layer(&[item], Some(signer)).unwrap();
+    manifest_bytes
+}
+
+#[test]
+fn refresh_returns_verified_chain_and_lists_published_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let manifest_bytes = publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().expect("refresh");
+
+    let keys: Vec<&String> = view.pkg_meta_keys().collect();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].contains("libfoo"), "{}", keys[0]);
+
+    let target = view.target(keys[0]).unwrap();
+    assert_eq!(target.length, manifest_bytes.len() as u64);
+    assert_eq!(target.hashes.get("sha256").unwrap(), &sha256_hex(&manifest_bytes));
+}
+
+#[test]
+fn fetch_target_bytes_returns_canonical_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let manifest_bytes = publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let key = view.pkg_meta_keys().next().unwrap().clone();
+    let bytes = client.fetch_target_bytes(&view, &key).unwrap();
+    assert_eq!(bytes, manifest_bytes);
+}
+
+#[test]
+fn tampered_target_body_surfaces_as_sha_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let key = view.pkg_meta_keys().next().unwrap().clone();
+
+    // Override the target's URL with bytes that don't hash to the
+    // value in targets.json. Must have the SAME length as the real
+    // manifest so the length-equality check in fetch_target_bytes
+    // passes and we hit the sha-mismatch on EOF.
+    let target = view.target(&key).unwrap();
+    let tampered = vec![0u8; target.length as usize];
+    let url_path = format!("/{}", key);
+    server.override_route(&url_path, tampered);
+
+    let err = match client.fetch_target_bytes(&view, &key) {
+        Ok(_) => panic!("expected sha mismatch"),
+        Err(e) => e,
+    };
+    let msg = format!("{err}");
+    assert!(msg.contains("sha256 mismatch") || msg.contains("InvalidData"), "{msg}");
+}
+
+#[test]
+fn invalid_root_bytes_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let err = match TufClient::with_root_bytes(&server.base_url, b"not-a-root") {
+        Ok(_) => panic!("expected InvalidRoot"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, Error::InvalidRoot(_)), "{err}");
+}
+
+#[test]
+fn refresh_surfaces_missing_metadata_as_http_error() {
+    // Empty tempdir -> server returns 404 for /metadata/*.
+    let tmp = tempfile::tempdir().unwrap();
+    // Mint a signer + a 1.root.json so the client can be
+    // constructed, but DO NOT publish anything (no targets /
+    // snapshot / timestamp).
+    let signer = fresh_signer();
+    // We still need a root.json on disk so we have valid root
+    // bytes to pass in. Easiest: run a one-shot publish_layer
+    // into a SEPARATE dir, then copy 1.root.json over.
+    let scratch = tempfile::tempdir().unwrap();
+    publish_one(scratch.path(), &signer, "x", b"x");
+    let root_bytes = std::fs::read(scratch.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = match client.refresh() {
+        Ok(_) => panic!("expected error fetching metadata from empty dir"),
+        Err(e) => e,
+    };
+    // 404 maps to NotFound with empty sha (metadata isn't sha-
+    // addressable). Either NotFound or TufChain is acceptable
+    // surface depending on which fetch fails first.
+    let msg = format!("{err}");
+    assert!(
+        matches!(err, Error::NotFound { .. }) || matches!(err, Error::Http { .. }),
+        "{msg}"
+    );
+}
+
+#[test]
+fn open_target_streams_bytes_with_per_byte_hashing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let manifest_bytes = publish_one(tmp.path(), &signer, "libfoo", b"streamable");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let key = view.pkg_meta_keys().next().unwrap().clone();
+
+    let mut reader = client.open_target(&view, &key).unwrap();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).expect("read");
+    assert_eq!(buf, manifest_bytes);
+}
+
+#[test]
+fn target_missing_from_view_surfaces_clearly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+
+    let err = match client.fetch_target_bytes(&view, "pkgs/ghost/main/1.0.0/1/x86_64/pkg-meta") {
+        Ok(_) => panic!("expected TargetMissing"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, Error::TargetMissing { .. }), "{err}");
+}
+
+#[test]
+fn two_publishes_visible_after_re_refresh() {
+    // Targets get added across publishes; a re-refresh sees both.
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view1 = client.refresh().unwrap();
+    assert_eq!(view1.pkg_meta_keys().count(), 1);
+
+    // Second publish into the same repo.
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let view2 = client.refresh().unwrap();
+    let keys: Vec<&String> = view2.pkg_meta_keys().collect();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().any(|k| k.contains("libfoo")));
+    assert!(keys.iter().any(|k| k.contains("libbar")));
+}
