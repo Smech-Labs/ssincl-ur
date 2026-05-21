@@ -2,8 +2,65 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: Job.started_at / finished_at / duration_s are now
+actually populated.
+
+Pre-fix, update_job_state in state_sqlite.rs wrote only the
+`state` column. The wire fields started_at / finished_at /
+duration_s -- defined on autobuilder_api::Job, declared
+`Option<String>` / `Option<u64>` with `skip_serializing_if =
+Option::is_none`, and with matching columns in the SQLite schema
+-- were never touched. /api/v1/jobs and /api/v1/jobs/{id}
+responses permanently omitted them; dispatch-web's #/builds
+duration column and job-detail meta rows rendered `--` for every
+job; Run.started_at was the only surviving timing field. The
+wire shape advertised the fields as optional ("dispatcher hasn't
+populated this yet") but a consumer had no way to distinguish
+that from "in-flight, not started yet."
+
+Fix: update_job_state now branches on the target state:
+  - Running: SET state, started_at = COALESCE(started_at, now).
+    COALESCE pins the original timestamp through any pathological
+    re-entry (the terminal-guard WHERE clause normally prevents
+    one, but the COALESCE makes the invariant explicit at the SQL
+    layer).
+  - Terminal (Succeeded / Failed / Cancelled / Skipped): SET
+    state, finished_at = now, duration_s = CASE WHEN started_at
+    IS NOT NULL THEN strftime('%s', now) - strftime('%s',
+    started_at) ELSE NULL END. The strftime path keeps the
+    duration in seconds (an `Option<u64>` on the wire) and the
+    NULL branch covers the aborted-pending path where a scheduler
+    skips a job that never entered Running.
+  - Pending: unchanged (the field stays as-is during admission).
+
+Same wall-clock sample (`now_rfc3339()`) feeds both finished_at
+and duration_s in one call so a same-millisecond start+finish
+shows duration_s = 0 deterministically.
+
+Regression tests (tests/state_sqlite.rs, 4 new):
+  update_job_state_stamps_started_at_on_running_transition
+    Pending->Running stamps started_at, leaves finished_at unset.
+  update_job_state_stamps_finished_at_and_duration_on_terminal_transition
+    Running->Succeeded preserves started_at, stamps finished_at,
+    fills duration_s.
+  update_job_state_running_re_entry_does_not_overwrite_started_at
+    COALESCE invariant: a Running->Running re-entry keeps the
+    original started_at.
+  update_job_state_terminal_without_running_leaves_duration_null
+    Pending->Skipped path: finished_at stamped, started_at and
+    duration_s both NULL.
+
+Test totals: state_sqlite.rs has 42 cases (was 38, 4 new).
+
+Wire / schema unchanged. Downstream (dispatch-web duration column,
+job-detail meta rows) now renders real values once a running
+dispatcher's existing jobs cycle through; historical jobs already
+in terminal state stay NULL since update_job_state's WHERE clause
+refuses terminal mutations and any timestamp backfill would have
+to come from a separate one-shot migration -- out of scope here.
+
 2026-05-20: `dispatch stage-repo retract` subcommand lands.
 
 Designer / scratch traffic stopped writing to canonical stage

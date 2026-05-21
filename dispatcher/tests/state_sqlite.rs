@@ -183,6 +183,130 @@ fn update_job_state_persists() {
 }
 
 #[test]
+fn update_job_state_stamps_started_at_on_running_transition() {
+    // Regression: pre-fix update_job_state wrote only the state
+    // column. The wire fields started_at / finished_at / duration_s
+    // were defined on Job and exposed in /api/v1/jobs but never
+    // populated -- every job's payload omitted them permanently,
+    // and the only post-insert mutator never touched them. Post-fix
+    // the running transition stamps started_at; the finished
+    // transition stamps finished_at + duration_s.
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert!(got.started_at.is_none(), "fresh pending job: {got:?}");
+    assert!(got.finished_at.is_none(), "fresh pending job: {got:?}");
+
+    store
+        .update_job_state(&job.id, JobState::Running)
+        .expect("running");
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert!(
+        got.started_at.is_some(),
+        "pending->running must stamp started_at, got: {got:?}"
+    );
+    assert!(
+        got.finished_at.is_none(),
+        "pending->running must not stamp finished_at, got: {got:?}"
+    );
+}
+
+#[test]
+fn update_job_state_stamps_finished_at_and_duration_on_terminal_transition() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+
+    store
+        .update_job_state(&job.id, JobState::Running)
+        .expect("running");
+    store
+        .update_job_state(&job.id, JobState::Succeeded)
+        .expect("succeeded");
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert!(
+        got.started_at.is_some(),
+        "running->succeeded must preserve started_at, got: {got:?}"
+    );
+    assert!(
+        got.finished_at.is_some(),
+        "running->succeeded must stamp finished_at, got: {got:?}"
+    );
+    assert!(
+        got.duration_s.is_some(),
+        "duration_s must be computed when started_at is set, got: {got:?}"
+    );
+}
+
+#[test]
+fn update_job_state_running_re_entry_does_not_overwrite_started_at() {
+    // A pathological pending->running->(refused terminal)->running re-entry
+    // must not move started_at forward. COALESCE on the started_at
+    // column keeps the original. (The terminal-guard on the WHERE
+    // clause normally prevents a re-entry, but the COALESCE makes the
+    // invariant explicit at the SQL layer rather than relying on the
+    // guard.)
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+
+    store
+        .update_job_state(&job.id, JobState::Running)
+        .expect("first running");
+    let first = store.get_job(&job.id).unwrap().unwrap();
+    let started = first.started_at.clone().expect("started_at on first running");
+
+    // Re-entry via Running -> Running. The guard allows it (Running
+    // isn't in the terminal list); started_at must stay pinned.
+    store
+        .update_job_state(&job.id, JobState::Running)
+        .expect("re-entry");
+    let again = store.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(
+        again.started_at.as_deref(),
+        Some(started.as_str()),
+        "started_at must be sticky across re-entry, got: {again:?}"
+    );
+}
+
+#[test]
+fn update_job_state_terminal_without_running_leaves_duration_null() {
+    // Aborted-pending path: scheduler skips a job without ever
+    // running it. Terminal stamp arrives with started_at still NULL;
+    // duration_s must stay NULL rather than wraparound or zero.
+    let store = open_in_mem();
+    let run = sample_run("01J6RUN");
+    store.create_run(&run).unwrap();
+    let job = sample_job("01J6JOB", "01J6RUN", "m4", 0, JobState::Pending);
+    store.create_job(&job).unwrap();
+
+    store
+        .update_job_state(&job.id, JobState::Skipped)
+        .expect("skipped from pending");
+    let got = store.get_job(&job.id).unwrap().unwrap();
+    assert!(
+        got.started_at.is_none(),
+        "skip-from-pending must not invent a started_at, got: {got:?}"
+    );
+    assert!(
+        got.finished_at.is_some(),
+        "terminal transition stamps finished_at unconditionally, got: {got:?}"
+    );
+    assert!(
+        got.duration_s.is_none(),
+        "duration_s must be NULL when started_at is NULL, got: {got:?}"
+    );
+}
+
+#[test]
 fn update_job_state_unknown_job_errors() {
     let store = open_in_mem();
     let err = store

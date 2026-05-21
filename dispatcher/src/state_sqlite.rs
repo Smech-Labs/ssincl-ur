@@ -380,12 +380,52 @@ impl StateStore for SqliteStateStore {
 
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
         let conn = self.lock_conn()?;
-        let n = conn.execute(
-            "UPDATE jobs SET state = ?1
-             WHERE id = ?2
-               AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
-            params![job_state_str(new), id.as_str()],
-        )?;
+        // Single wall-clock sample so the same value lands on both
+        // finished_at and duration_s (and so the test surface can
+        // assert duration_s = 0 when started_at and finished_at are
+        // stamped from the same call).
+        let now = now_rfc3339();
+        // pending -> running: stamp started_at (COALESCE so a
+        // pathological re-entry never overwrites the original).
+        // running -> terminal: stamp finished_at and compute
+        // duration_s from started_at. SQLite's strftime('%s', text)
+        // accepts RFC3339 strings; if started_at is somehow NULL
+        // (job that skipped Running -- e.g., aborted pending ->
+        // skipped) duration_s stays NULL. The terminal-guard NOT IN
+        // clause keeps the historical invariant that a terminal job
+        // is immutable.
+        let n = match new {
+            JobState::Running => conn.execute(
+                "UPDATE jobs SET
+                    state = ?1,
+                    started_at = COALESCE(started_at, ?2)
+                 WHERE id = ?3
+                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
+                params![job_state_str(new), now, id.as_str()],
+            )?,
+            JobState::Succeeded | JobState::Failed | JobState::Cancelled | JobState::Skipped => {
+                conn.execute(
+                    "UPDATE jobs SET
+                        state = ?1,
+                        finished_at = ?2,
+                        duration_s = CASE
+                            WHEN started_at IS NOT NULL THEN
+                                CAST(strftime('%s', ?2) AS INTEGER)
+                                - CAST(strftime('%s', started_at) AS INTEGER)
+                            ELSE NULL
+                        END
+                     WHERE id = ?3
+                       AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
+                    params![job_state_str(new), now, id.as_str()],
+                )?
+            }
+            JobState::Pending => conn.execute(
+                "UPDATE jobs SET state = ?1
+                 WHERE id = ?2
+                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
+                params![job_state_str(new), id.as_str()],
+            )?,
+        };
         if n == 1 {
             return Ok(true);
         }
@@ -624,6 +664,18 @@ impl StateStore for SqliteStateStore {
         }
         Ok(out)
     }
+}
+
+/// Wall-clock time formatted as an RFC3339 UTC string. Duplicates the
+/// helper in api.rs / executor.rs / scheduler_local.rs; a future cleanup
+/// could fold the three into a single module-private helper, but each
+/// site is private to its own module today.
+fn now_rfc3339() -> String {
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
 fn event_ts(event: &JobEvent) -> &str {

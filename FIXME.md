@@ -334,7 +334,7 @@ files at depth >= 2. depmod -a silently never ran on real
 module installs. Regression test:
 `triggers-core/tests/affected.rs::kernel_module_install_selects_depmod`.
 
-### dispatcher: job timestamps (started_at / finished_at / duration_s) are never written
+### ~~dispatcher: job timestamps (started_at / finished_at / duration_s) are never written~~ (FIXED)
 
 - **Files:** `dispatcher/src/state_sqlite.rs` (`update_job_state`),
   `dispatcher/src/executor.rs` (`update_job_state` call site),
@@ -358,14 +358,18 @@ module installs. Regression test:
   permanently. `Run.started_at` *is* populated, so wall-clock per
   invocation is recoverable from `/api/v1/runs`, but per-job timing is
   unavailable.
-- **Fix shape:** extend `update_job_state` (or thread it through the
-  executor's transition call site) so that pending->running stamps
-  `started_at` and any terminal transition (succeeded / failed /
-  cancelled / skipped) stamps `finished_at` plus `duration_s =
-  finished_at - started_at`. The SQL changes are additive
-  (`UPDATE jobs SET state = ?1, started_at = COALESCE(started_at, ?2)
-  WHERE ...` and a symmetric finished-side update); no schema or wire
-  change.
+- **Fix:** went with the `update_job_state` extension. The fn now
+  branches on the target state: Running stamps `started_at =
+  COALESCE(started_at, now)` so a re-entry can't overwrite the
+  original; Succeeded/Failed/Cancelled/Skipped stamp `finished_at =
+  now` and `duration_s = strftime('%s', now) - strftime('%s',
+  started_at)` (NULL if started_at is NULL, covering the
+  aborted-pending->skipped path). Pending is unchanged. Same
+  wall-clock sample feeds both finished_at and duration_s in one
+  call. SQL is additive; no schema or wire change. Four regression
+  tests in tests/state_sqlite.rs cover the four interesting paths
+  (running stamp, terminal stamp+duration, re-entry COALESCE,
+  skipped-from-pending NULL duration).
 - **Severity:** bug -- the wire shape advertises these fields as
   optional, so a consumer can't distinguish "dispatcher hasn't
   populated it yet" from "in-flight, not started yet". Every consumer
