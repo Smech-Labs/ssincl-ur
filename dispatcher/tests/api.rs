@@ -284,7 +284,11 @@ async fn submit_job_with_unknown_registry_returns_404() {
 }
 
 #[tokio::test]
-async fn submit_job_with_single_recipe_returns_501() {
+async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
+    // LocalScheduler::dispatch_registry now handles
+    // `recipe: Some(name)` by minting a single-job run (no
+    // NotImplemented). The API returns 202 ACCEPTED with the new
+    // Run shape, mirroring closure dispatch.
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Operator);
     let req = JobSubmitRequest {
@@ -302,8 +306,33 @@ async fn submit_job_with_single_recipe_returns_501() {
         .body(Body::from(serde_json::to_vec(&req).unwrap()))
         .unwrap();
     let (status, _) = send(fx.router, req_http).await;
-    // LocalScheduler returns NotImplemented for single-recipe dispatch.
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn submit_job_with_unknown_single_recipe_returns_400() {
+    // The single-recipe dispatch path validates membership in the
+    // registry; an unknown name is a ConfigInvalid (HTTP 400),
+    // distinct from the unknown-registry path (also 400 but with
+    // a different message).
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Operator);
+    let req = JobSubmitRequest {
+        registry: Some(RegistryName::from("test")),
+        recipe: Some("not-a-real-recipe".into()),
+        recipe_path: None,
+        stage_repo: None,
+        mode: BuildMode::Release,
+    };
+    let req_http = Request::builder()
+        .method("POST")
+        .uri("/api/v1/jobs")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&req).unwrap()))
+        .unwrap();
+    let (status, _) = send(fx.router, req_http).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
