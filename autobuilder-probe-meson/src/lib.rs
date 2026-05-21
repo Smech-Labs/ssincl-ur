@@ -47,7 +47,7 @@ impl Probe for MesonProbe {
             .arg("--prefix=/usr")
             .arg("--sysconfdir=/etc")
             .arg("--localstatedir=/var")
-            .arg("--libdir=lib")
+            .arg(format!("--libdir={}", env.libdir))
             .arg("--buildtype=release")
             .arg("--wrap-mode=nodownload");
 

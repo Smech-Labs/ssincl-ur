@@ -46,7 +46,7 @@ impl Probe for CmakeProbe {
             .arg("-DCMAKE_INSTALL_PREFIX=/usr")
             .arg("-DCMAKE_INSTALL_SYSCONFDIR=/etc")
             .arg("-DCMAKE_INSTALL_LOCALSTATEDIR=/var")
-            .arg("-DCMAKE_INSTALL_LIBDIR=lib")
+            .arg(format!("-DCMAKE_INSTALL_LIBDIR={}", env.libdir))
             .args(env.probe_args.iter().cloned());
 
         let build = Command::new("/usr/bin/cmake")

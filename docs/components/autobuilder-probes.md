@@ -56,6 +56,15 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 - `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs).
 - `owned_files()` declares ownership conservatively. Overlap with another applying probe must be a deliberate, documented design decision (not silent).
 - `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware.
+- **libdir is read from `BuildEnv`, never hardcoded.** Probes thread
+  `env.libdir` into their `--libdir` / `-DCMAKE_INSTALL_LIBDIR` /
+  equivalent flags (autotools: `--libdir=/usr/{libdir}`, cmake:
+  `-DCMAKE_INSTALL_LIBDIR={libdir}`, meson: `--libdir={libdir}`).
+  The pipeline populates `env.libdir` from `detect_libdir(sysroot)`
+  before invoking probes -- which means the `filesystem` recipe's
+  on-disk layout (which of `/usr/lib`, `/usr/lib64` is a real dir)
+  decides the value. A probe that hardcodes `lib` or `lib64`
+  breaks distros whose filesystem recipe disagrees.
 
 ## Test requirements (per probe)
 

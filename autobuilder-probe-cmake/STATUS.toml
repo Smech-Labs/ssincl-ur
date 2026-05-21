@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 30
-last_updated = "2026-05-15"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: libdir reads from BuildEnv instead of hardcoding.
+
+`.arg("-DCMAKE_INSTALL_LIBDIR=lib")` ->
+`.arg(format!("-DCMAKE_INSTALL_LIBDIR={}", env.libdir))`. The
+pipeline populates `env.libdir` from `detect_libdir(sysroot)`
+(autobuilder-core), so the value follows the on-disk shape the
+`filesystem` recipe declared.
+
+Two new tests:
+  - configure_phase_uses_env_libdir_default_lib64
+  - configure_phase_threads_env_libdir (flips to "lib")
+
+env() helper grows `libdir: "lib64".into()`.
+
+See autobuilder-core STATUS for the detection rule + helper.
+
 2026-05-15: Real Probe impl.
 
 Detection: top-level CMakeLists.txt file (not directory, not nested).
@@ -11,7 +27,7 @@ Detection: top-level CMakeLists.txt file (not directory, not nested).
 Build plan: Configure (out-of-tree `build/`) -> Build -> Install,
 all via `/usr/bin/cmake`. FHS prefixes pinned at configure time
 (-DCMAKE_INSTALL_PREFIX=/usr, SYSCONFDIR=/etc, LOCALSTATEDIR=/var,
-LIBDIR=lib). No Check phase in MVP (ctest skipped). net=None.
+LIBDIR=env.libdir). No Check phase in MVP (ctest skipped). net=None.
 SOURCE_DATE_EPOCH propagated; extra_env layered.
 
 Owned files: /usr/**, /etc/**. Tighter than autotools (no /var/**)

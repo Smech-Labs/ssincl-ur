@@ -829,6 +829,10 @@ fn collect_build_plans(
     sysroot: Option<&Path>,
 ) -> Vec<ProbePlan> {
     let staging_root = work_root.join("staging");
+    // Detect once per pipeline run: the sysroot is the same for
+    // every probe, and the layout (which dir is real, which is a
+    // symlink) doesn't change between probes.
+    let libdir = crate::probe::detect_libdir(sysroot);
     applying
         .iter()
         .map(|p| {
@@ -844,6 +848,7 @@ fn collect_build_plans(
                     .get(p.name())
                     .cloned()
                     .unwrap_or_default(),
+                libdir: libdir.clone(),
             };
             ProbePlan {
                 probe: p.name().to_string(),

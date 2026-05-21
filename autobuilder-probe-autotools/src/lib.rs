@@ -54,7 +54,7 @@ impl Probe for AutotoolsProbe {
             .arg("--prefix=/usr")
             .arg("--sysconfdir=/etc")
             .arg("--localstatedir=/var")
-            .arg("--libdir=/usr/lib")
+            .arg(format!("--libdir=/usr/{}", env.libdir))
             .arg(format!("--build={}-pc-linux-gnu", env.arch))
             .arg(format!("--host={}-pc-linux-gnu", env.arch))
             .args(env.probe_args.iter().cloned());

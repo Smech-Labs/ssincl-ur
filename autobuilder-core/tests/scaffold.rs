@@ -952,6 +952,7 @@ fn probe_trait_object_safe_and_usable() {
         staging: tmp.path().join("staging"),
         sysroot: None,
         probe_args: Vec::new(),
+        libdir: "lib64".into(),
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());

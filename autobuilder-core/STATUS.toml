@@ -2,8 +2,50 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: libdir introspection from the sysroot.
+
+`BuildEnv` gains a `libdir: String` field. The pipeline computes
+it once per run via `detect_libdir(sysroot)` (also new, public)
+and threads it through every probe's BuildEnv. The introspection
+rule reads what the filesystem recipe declared:
+
+  if  <sysroot>/usr/lib64 is a real dir (not a symlink)  -> "lib64"
+  elif <sysroot>/usr/lib  is a real dir                  -> "lib"
+  else                                                    -> "lib64" (default for x86_64)
+
+`is_real_dir` uses `fs::symlink_metadata` so an Arch-style layout
+where `/usr/lib64` is a symlink to `lib` correctly resolves to
+"lib". urlinux's filesystem recipe ships both as real dirs;
+detection lands on "lib64" (the lib64-is-canonical policy).
+
+Six unit tests cover the helper:
+  - detect_libdir_none_sysroot_falls_back_to_lib64
+  - detect_libdir_returns_lib64_when_usr_lib64_is_real_dir
+  - detect_libdir_returns_lib_when_usr_lib64_is_symlink_and_usr_lib_is_real
+  - detect_libdir_falls_back_to_lib64_when_neither_dir_present
+  - detect_libdir_falls_back_to_lib64_when_both_are_symlinks
+  - detect_libdir_prefers_lib64_when_both_are_real_dirs
+
+Public API change is additive (`libdir` field on BuildEnv,
+`detect_libdir` and re-export). api_stable=false on this crate
+holds; in-tree BuildEnv literals updated in the same commit
+cluster (dispatch.rs, scaffold.rs, 11 probe test files).
+
+Probes consume `env.libdir` rather than hardcoding "lib"; see
+`autobuilder-probe-autotools`, `-cmake`, `-meson` STATUS notes.
+Docs updated in docs/components/autobuilder-core.md (Key
+invariants) and docs/components/autobuilder-probes.md (Key
+invariants gains "libdir is read from BuildEnv, never
+hardcoded").
+
+Design context: data/recipes/DESIGN.md and the broader
+recipe-as-policy direction. The filesystem recipe (currently
+on-disk untracked in data/recipes/dev/recipes/filesystem/,
+destined for the separate data/ repo) is the source of truth
+for the libdir layout the detector reads.
+
 2026-05-20: recipe.toml-derived identity threaded through the
 pipeline.
 

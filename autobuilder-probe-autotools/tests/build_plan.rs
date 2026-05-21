@@ -15,6 +15,7 @@ fn env() -> BuildEnv {
         staging: PathBuf::from("/staging"),
         sysroot: None,
         probe_args: Vec::new(),
+        libdir: "lib64".into(),
     }
 }
 
@@ -168,7 +169,21 @@ fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
     assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
     assert!(cmd.args.iter().any(|a| a == "--sysconfdir=/etc"));
     assert!(cmd.args.iter().any(|a| a == "--localstatedir=/var"));
+    // Default env returns libdir=lib64 (urlinux x86_64 convention).
+    assert!(cmd.args.iter().any(|a| a == "--libdir=/usr/lib64"));
+}
+
+#[test]
+fn configure_phase_threads_env_libdir() {
+    let mut e = env();
+    e.libdir = "lib".into();
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
     assert!(cmd.args.iter().any(|a| a == "--libdir=/usr/lib"));
+    assert!(!cmd.args.iter().any(|a| a == "--libdir=/usr/lib64"));
 }
 
 #[test]

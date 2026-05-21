@@ -81,6 +81,14 @@ crates.
 - Classify pass divides staging output into subpackages by path-glob rules.
 - License discovery via askalono produces aggregate + per-file SPDX.
 - Output manifests are deterministic given the same inputs (reproducibility).
+- **libdir comes from the assembled sysroot, not from probe defaults.**
+  `BuildEnv.libdir` is populated by `detect_libdir(sysroot)` once
+  per pipeline run (lib64 if `<sysroot>/usr/lib64` is a real dir,
+  otherwise lib, defaulting to lib64 when no sysroot is set). Probes
+  read this rather than hardcoding -- see
+  [`autobuilder-probes.md`](autobuilder-probes.md) key invariants.
+  Policy (which dir is real) lives in the `filesystem` recipe; the
+  mechanism reads what the recipe declared.
 
 ## Test requirements
 

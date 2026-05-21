@@ -13,6 +13,7 @@ fn env() -> BuildEnv {
         staging: PathBuf::from("/staging"),
         sysroot: None,
         probe_args: Vec::new(),
+        libdir: "lib64".into(),
     }
 }
 
@@ -121,4 +122,35 @@ fn owned_files_covers_usr_and_etc() {
     let claims = probe().owned_files(&PathBuf::from("/src/foo"));
     assert!(claims.contains(&PathPattern::new("/usr/**")));
     assert!(claims.contains(&PathPattern::new("/etc/**")));
+}
+
+#[test]
+fn configure_phase_uses_env_libdir_default_lib64() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(
+        cmd.args
+            .iter()
+            .any(|a| a == "-DCMAKE_INSTALL_LIBDIR=lib64")
+    );
+}
+
+#[test]
+fn configure_phase_threads_env_libdir() {
+    let mut e = env();
+    e.libdir = "lib".into();
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_INSTALL_LIBDIR=lib"));
+    assert!(
+        !cmd.args
+            .iter()
+            .any(|a| a == "-DCMAKE_INSTALL_LIBDIR=lib64")
+    );
 }
