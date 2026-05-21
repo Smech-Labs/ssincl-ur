@@ -14,10 +14,18 @@
 //! `STATUS.toml`) until the MVP gates in the spec are met.
 
 mod error;
+mod id;
+mod journal;
+mod model;
+mod rows;
 mod spdx_tag;
 mod store_match;
 
 pub use error::Error;
+pub use id::{PatternEventId, PatternId};
+pub use journal::{Journal, SCHEMA_VERSION};
+pub use model::PatternStatus;
+pub use rows::{NewPattern, Pattern, PatternEvent};
 pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
 pub use store_match::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, StoreMatchOutcome, TemplateStore, match_store,

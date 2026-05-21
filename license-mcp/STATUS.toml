@@ -1,115 +1,95 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 25
+progress_pct = 40
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): tier 2 -- askalono template matching --
-landed alongside the corresponding tier-3 plumbing.
+2026-05-21 (latest): slice 3 -- journal schema + corpus
+materialization -- landed. Tier 3 bridge complete.
 
-`TemplateStore` wraps `askalono::Store` so the askalono dep stays
-internal -- callers see only license-mcp's own types. `new()` /
-`add(spdx, text)` / `len()` / `is_empty()` cover the construction
-surface; the inner Store is private.
+Migration 0001 (migrations/0001_initial.sql) creates the
+schema_version, patterns, and pattern_events tables. ULID TEXT
+primary keys, RFC3339 millisecond UTC timestamps via sqlite's
+strftime. Same conventions designer's journal uses so an
+operator inspecting both with sqlite3 sees a consistent shape.
 
-`match_store(bytes, store) -> StoreMatchOutcome` is the shared
-matcher for both tier 2 (whole-license-text against the builtin
-SPDX templates) and tier 3 (header snippet against license-mcp's
-curated corpus). The store is the variable, the matcher is
-shared.
+Journal API:
+  - open_or_init(path) / open_in_memory() apply migrations
+  - schema_version() reads the highest applied version
+  - insert_pattern(NewPattern) -> PatternId (always inserts
+    as Candidate; validates spdx via parse_mode(LAX); emits a
+    'created' pattern_events row in the same call)
+  - get_pattern(id) -> Option<Pattern>
+  - list_patterns_by_status(status) -> Vec<Pattern>
+  - promote_pattern(id, decided_by, note?) -> Pattern
+    (Candidate -> Proposed -> Curated; refuses Curated/Retired
+    sources; emits 'promoted' event row)
+  - retire_pattern(id, decided_by, reason) -> Pattern
+    (any non-Retired -> Retired; reason is mandatory -- empty
+    or whitespace-only surfaces RetireReasonRequired; emits
+    'retired' event row)
+  - increment_pattern_hit_count(id) -- called from the eventual
+    scan path when a Proposed/Curated pattern matches
+  - materialize_store() -> TemplateStore -- the tier-3 bridge:
+    reads every Proposed+Curated pattern and packs it into an
+    askalono Store. End-to-end self-match test pins the
+    behavior: insert pattern, promote, materialize, run
+    match_store on the same bytes -> Found with score near 1.0.
+  - list_pattern_events(pattern_id) -> Vec<PatternEvent>
 
-`StoreMatchOutcome` is a three-way enum (None / LowConfidence /
-Found) with score exposed -- the aggregator and the agent both
-benefit from seeing the score, even though autobuilder-license
-historically discarded it.
+PatternStatus enum (Candidate/Proposed/Curated/Retired) and
+the (from_status, to_status, event) shape on pattern_events
+give the curation UI / agent a faithful history per pattern.
 
-Confidence thresholds mirror autobuilder-license verbatim
-(HIGH_CONFIDENCE = 0.9, LOW_CONFIDENCE = 0.5) so the two
-crates' verdicts on the same file stay consistent. Re-exported
-as public constants for callers that want to interpret raw
-scores.
+Lifecycle policy reminder per spec:
+  - Candidate: NOT used at match time (no human signoff)
+  - Proposed: ACTIVE matching after one human confirm
+  - Curated: ACTIVE matching after second confirm + hit_count
+    >= 5 (the hit-count threshold is enforced by callers; the
+    journal just records the count)
+  - Retired: NOT used at match time, kept for replay
+    determinism (a frozen-corpus scan reproduces past verdicts)
 
-The builtin SPDX corpus is NOT shipped inside license-mcp at
-this scaffold phase -- callers construct a TemplateStore and
-feed it templates. Once the workspace-join lands,
-license-mcp depends on autobuilder-license and gets its corpus
-from there (single source of truth). Tests for tier 2 inline
-the real MIT SPDX template as a const &str, validate match
-behavior against an in-the-wild MIT instance, and assert
-unrelated prose does not produce a false positive.
+18 new unit tests on the journal cover: schema version on
+fresh open, no re-application on reopen (file-backed), insert
+lands as Candidate with the audit row attached, invalid-SPDX
+rejection is atomic (no partial writes), deprecated GPL-2.0
+accepted (mirrors tier-1 LAX policy), list_patterns_by_status
+filters correctly, full Candidate -> Proposed -> Curated walk
+with three audit rows, promote rejects Curated and Retired
+sources with IllegalPatternTransition, promote on unknown id
+returns PatternNotFound, retire requires non-empty reason
+(three whitespace variants), retire works from every non-
+Retired state, retire rejects already-Retired,
+increment_hit_count bumps by 1 each call,
+increment_hit_count on unknown id errors, materialize_store
+includes only Proposed+Curated (not Candidate or Retired),
+end-to-end materialize+match round trip with score >= 0.9,
+empty journal -> empty store.
 
-13 unit tests cover: empty-store + any input -> None, len/empty
-behavior, last-write-wins on duplicate add, real-world MIT
-matches at high confidence, self-match scores near 1.0,
-unrelated prose does not false-positive, short / empty /
-whitespace-only inputs return None, non-UTF-8 input returns
-None (no lossy decode), multi-template store picks the
-correct winner, PartialEq on the outcome enum distinguishes
-score, three repeated runs produce identical outcomes
-(determinism invariant).
+54 lib tests total now (up from 36 after tier 2).
+
+2026-05-21 (previous): tier 2 -- askalono template matching --
+landed. TemplateStore wraps askalono::Store; match_store(bytes,
+store) is the shared matcher for tiers 2 and 3. Thresholds
+mirror autobuilder-license (HIGH = 0.9, LOW = 0.5). 13 tests.
 
 2026-05-21 (previous): tier 1 -- SPDX-License-Identifier tag
-short-circuit -- landed.
-
-`detect_spdx_tag(bytes) -> SpdxTagOutcome` scans the whole file
-for `SPDX-License-Identifier:` markers, strips comment-marker
-noise (`*/`, `-->`, leading whitespace), validates the
-extracted expression via `spdx::Expression::parse_mode` in LAX
-mode, and reports `None` / `Found(spdx)` / `Conflict(Vec<spdx>)`.
-
-LAX (not Strict) is deliberate: kernel-derived headers use the
-deprecated `GPL-2.0` form (no `-only` / `-or-later` suffix), and
-"trust upstream's declared SPDX verbatim" means we accept it
-unchanged.
-
-The validator is the backstop against false-positive substring
-matches: a payload like `for the SPDX-License-Identifier: ...
-declaration` fails parsing and gets dropped silently.
-
-Multiple identical tags collapse to one Found; multiple
-different tags surface as Conflict (caller decides whether to
-record both, flag for review, etc. -- license-mcp's invariant
-is "record what upstream declared faithfully," not "guess what
-upstream meant").
-
-23 unit tests cover: empty input, no-tag files, every common
-comment style (`//`, `/* */`, `#`, `<!-- -->`, `--`, `;`, `*`
-continuation), CRLF, tag-on-last-line-no-newline, compound
-expressions with parentheses, WITH-exception clauses, multiple
-identical tags, multiple inconsistent tags (conflict),
-empty / whitespace-only payload rejection, invalid-SPDX
-rejection, deprecated-identifier (`GPL-99.0`) rejection,
-binary-file-with-and-without-embedded-tag, non-UTF-8 payload
-after marker, tag with no comment marker at start of file.
-
-No new external crates pulled in: tier 1 uses only `spdx` (already
-in deps) and std for byte-scanning.
+short-circuit -- landed. detect_spdx_tag(bytes) ->
+SpdxTagOutcome. LAX-mode spdx validation accepts kernel-style
+deprecated GPL-2.0. 23 tests.
 
 2026-05-21 (initial): scaffold landed.
 
-Crate compiles standalone via a temporary [workspace] block in
-Cargo.toml. Public surface is intentionally tiny: an Error type
-and a VERSION constant; the binary parses argv and reports
-version. The MCP server, scan tiers, journal schema, and tool
-surface are all design-only -- see docs/components/license-mcp.md
-for the spec the implementation slices follow.
-
-Triggering work: the surrounding `license_hint = required`
-change across autobuilder-deps, dispatcher, and designer means
-recipes without a declared license now fail to load. license-mcp
-is the planned MCP-driven path that lets designer (or any
-caller) discover the license from the unpacked tarball and
-populate license_hint without an operator having to hand-type
-SPDX expressions for every recipe.
-
 Next slices (in spec order):
-  3. Journal schema + corpus tables (patterns, lifecycle verbs,
-     scan history). Tier 3's custom store will then materialize
-     by reading the patterns table into a TemplateStore at
-     server startup.
   4. MCP JSON-RPC dispatch (mirrors designer-mcp's stdio loop).
-  5. resolve_unknown round-trip (tier 4): agent picks SPDX,
-     server inserts pattern as candidate, next scan matches.
+     This is where the bin/license-mcp.rs serve subcommand
+     turns from "not implemented" into a real read+write loop
+     over stdin/stdout.
+  5. resolve_unknown round-trip (tier 4): the agent picks SPDX
+     for a Candidate snippet via MCP; server calls
+     insert_pattern; next scan against the materialized store
+     hits.
   6. Aggregation policy layer + per-recipe [license_scan]
      override hatch.
   7. Blacklist + translations curated tables, ported from
