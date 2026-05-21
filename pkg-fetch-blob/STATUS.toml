@@ -1,0 +1,64 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/components/pkg-fetch-blob.md"
+progress_pct = 75
+last_updated = "2026-05-21"
+notes = """
+Initial scaffold. Implements pkg_install::PayloadStore over
+http(s):// against a remote repo laid out per
+docs/design/repo.md:
+
+  <base>/data/<sha[:2]>/<sha[2:4]>/<sha>
+
+Surface:
+  - HttpStore::new(base_url) -> Result<HttpStore, Error>
+  - HttpStore::with_max_bytes / with_read_timeout_secs (builder)
+  - HttpStore::blob_url(sha) -- pure: derive the URL a sha maps to
+  - <HttpStore as PayloadStore>::open(sha)
+      -> std::io::Result<Box<dyn Read>>
+    streams bytes through a VerifyingReader that catches a
+    truncated or tampered body on the EOF read.
+  - fetch_to(&store, sha, dest) -- convenience: streams + verifies +
+    tmp+rename onto dest. Not used by pkg-install (which streams
+    straight into pkg-payload); used by tests and by callers that
+    want a local cached copy.
+
+Trust model:
+  pkg-fetch-blob does ONE verification: sha256 of body matches the
+  sha embedded in the URL. The trust on the manifest itself (the
+  thing that said \"this blob has this sha\") is pkg-sign's
+  responsibility, applied to the pkg-meta before pkg-install builds
+  the FetchSpec. So pkg-fetch-blob doesn't talk to keys or
+  signatures.
+
+Tests (14 total):
+  - 7 lib unit tests (blob_url shape, base-url normalisation, bad
+    sha rejection, VerifyingReader happy + tamper + max_bytes).
+  - 7 integration tests against a tiny_http in-process server
+    (happy path, tampered body, 404 -> NotFound, 500 -> Other,
+    body over max_bytes, fetch_to atomic-rename happy path, and
+    fetch_to leaves destination untouched on mismatch).
+
+What's NOT in v0:
+  - Retry on transient HTTP errors (operator can wrap or front
+    with a CDN that retries).
+  - Redirect-allowlist policy. ureq follows redirects to the same
+    host by default; cross-host redirects would currently follow
+    silently. If this becomes an attack surface, gate redirects
+    behind a per-request host-allowed callback (same shape
+    pkg-fetch may grow).
+  - Multi-source / fallback URL list. One base URL per store;
+    multi-source is a higher-layer concern (mirror selection lives
+    in pkg-cli or above).
+  - TUF metadata consumption. pkg-fetch-blob only fetches data/
+    blobs; metadata/ goes through pkg-tuf separately.
+
+Carries a temporary [workspace] block in Cargo.toml so the crate
+builds in isolation. Per CLAUDE.md's \"scaffold workspace edit in
+its own commit\" rule, the workspace-join commit lands separately
+and drops the block + adds the crate to the root members array.
+"""
+
+[blockers]
+internal = []
+external = []
