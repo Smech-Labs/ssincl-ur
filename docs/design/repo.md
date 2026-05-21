@@ -57,3 +57,61 @@ Optional `pkgs/<name>/<subpkg>/versions.json` (signed) listing all versions of t
 - No per-arch index pages or HTML. The repo is data; humans use the browse tools.
 - No download stats endpoint. Stats live in CDN/origin logs.
 - No "latest stable / latest dev" stream concepts. Just versions; "stable" is a curation decision at the slice composition layer, not a repo concept.
+
+## Promotion from stage to release
+
+The on-disk shape is identical between [`stage-repo.md`](stage-repo.md) and this document; promotion is therefore not a translation step. It is:
+
+1. Pick a set of artifacts in a stage repo (operator-driven in v0; gated by an automated promoter once tests + reproducibility + license signals stabilise).
+2. For each artifact:
+   - Copy `data/<sha[:2]>/<sha[2:4]>/<sha>` byte-for-byte into the release repo's `data/` tree. Content-addressed -- already-present blobs are no-ops (idempotent).
+   - Read the stage `pkg-meta`, **re-sign the contained signature block** with the release key (per [`trust.md`](trust.md)), and write to the release repo's `pkgs/<...>/pkg-meta` path. The path is identical; only the signature changes.
+3. Roll release-side `targets.json` to add the new pkg-meta hashes, then re-sign `snapshot.json` and `timestamp.json`. The `timestamp.json` rename is the visibility commit point.
+
+Promotion does NOT carry forward TUF metadata from the stage. The release repo has its own offline-rooted TUF; the stage's hot-key signatures are out of band by the time bytes land here.
+
+The repo-server `Repo::promote_from` API takes a stage-shaped source directory and a list of artifacts; it does all three steps under a single advisory lock.
+
+## Refcount and garbage collection on `data/`
+
+Removing a `pkg-meta` (retraction or supersedence by a newer release) keeps the `data/<sha>` blob in place if any other `pkg-meta` still references it. The release repo enforces:
+
+- **No persistent refcount file.** Reference counts are derived by walking `pkgs/**/pkg-meta` on demand and aggregating `payload.sha256`. Drift is impossible because the source of truth is the manifest tree itself.
+- **GC is a separate pass.** A `Repo::gc(min_age)` operation walks `data/` and removes blobs older than `min_age` that have no references in the current `pkgs/` walk. The min-age window protects clients mid-download.
+- **GC never runs concurrently with publish.** It takes the same advisory lock as publish; an in-progress publish blocks GC and vice-versa.
+- **GC is idempotent.** Running it twice in a row is a no-op on the second pass.
+
+The stage repo has a different retention story (bounded by last-N runs / M weeks); see [`stage-repo.md`](stage-repo.md). The release repo's only retention rule is "until manually retracted".
+
+## Push model
+
+The release repo is a static file tree. Reaching users is:
+
+1. **Originating host:** repo-server writes the tree onto a local filesystem (or directly to an object store; see future work below).
+2. **Mirror push:** `rsync -a` (or any `rsync`-compatible incremental transport) from the originating host to a `MinIO` / `S3` / `R2` / `Backblaze B2` bucket. The push is incremental; only changed files cross the wire (essentially `timestamp.json`, `snapshot.json`, `targets.json`, and the deltas under `pkgs/` and `data/`).
+3. **CDN serves the bucket.** HTTPS, cache rules per the "CDN configuration" section above. Clients fetch via [`pkg-fetch-blob`](../components/pkg-fetch-blob.md).
+
+This deliberately avoids:
+
+- **Object-store SDKs in repo-server.** The crate writes static files; vendor-specific upload mechanics belong in the surrounding ops scripting. Keeps repo-server's audit surface small and provider-agnostic.
+- **A "push API" exposed by the originating host.** No daemon; no auth. The trust boundary stays at `timestamp.json` (TUF) + `pkg-meta` (pkg-sign). The transport is dumb file transfer.
+
+Future: direct S3-Multipart-PutObject from repo-server, gated behind a feature flag, for sites that don't want a staging filesystem in the loop. Not in v0.
+
+## Read model
+
+Clients are dumb -- they fetch static files over HTTPS and verify locally:
+
+1. Fetch `metadata/timestamp.json`, verify signature against the local trust root.
+2. Follow snapshot -> targets -> per-pkg-meta entries.
+3. Fetch the `pkg-meta` for the resolved version; verify hash from `targets.json` + signature inside the manifest.
+4. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
+
+No "list packages" endpoint, no "search" endpoint. Catalog metadata (search index, dependency closure precomputation) lives in a separate compose-time artifact, signed and distributed alongside; see [`catalog.md`](../components/catalog.md).
+
+## What's still open
+
+- **Per-pkg `versions.json` index.** Listed in the "Future" section above; concrete acceptance criteria TBD.
+- **Mirror selection by clients.** Today clients use one base URL; future may add `mirrors.json` listing pull-through-cache mirrors with priority. Defer until the mirror network is wider than one CDN.
+- **Air-gap export shape.** `.pkgtar` exists (`format.md`); the release repo does not currently emit one. Likely a `Repo::export_bundle(closure)` API on repo-server.
+- **Atomic multi-pkg promotion.** Today's `publish_layer` is per-call atomic; a promotion that wants "this entire snapshot or nothing" across many calls needs a higher-level transaction shape. Defer until the promoter is automated.
