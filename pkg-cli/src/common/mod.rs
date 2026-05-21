@@ -29,3 +29,66 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
         })),
     }
 }
+
+/// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
+/// discovery.
+///
+/// Routing rules:
+///
+/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = Some(path)`
+///   -> TUF discovery. Loads the root from `path`, builds a
+///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`],
+///   walks every `pkgs/<...>/pkg-meta` target key, fetches +
+///   verifies each, parses with `pkg_format::parse`, and inserts
+///   into a fresh [`RepoIndex`].
+///
+/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = None`
+///   -> [`Error::InvalidArg`]. `--repo-url` for blob fetches is
+///   fine without `--tuf-root`, but if the operator is asking
+///   for *manifest* discovery from a remote there must be a
+///   trust anchor.
+///
+/// - `ctx.repo_url = None` + `ctx.tuf_root = Some(_)`
+///   -> [`Error::InvalidArg`]. A trust anchor with no remote
+///   to anchor against is a misconfiguration.
+///
+/// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
+///   Same behaviour as the pre-TUF slice.
+pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    match (&ctx.repo_url, &ctx.tuf_root) {
+        (Some(url), Some(root_path)) => {
+            let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
+                path: root_path.clone(),
+                source,
+            })?;
+            let client = pkg_fetch_blob::TufClient::with_root_bytes(url.clone(), &root_bytes)
+                .map_err(|e| Error::InvalidArg(e.to_string()))?;
+            let view = client
+                .refresh()
+                .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+            let mut idx = pkg_resolve::RepoIndex::new();
+            for key in view.pkg_meta_keys() {
+                let bytes = client
+                    .fetch_target_bytes(&view, key)
+                    .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+                let manifest = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+                    path: std::path::PathBuf::from(key),
+                    source: Box::new(e),
+                })?;
+                idx.insert(manifest);
+            }
+            Ok(idx)
+        }
+        (Some(_), None) => Err(Error::InvalidArg(
+            "--repo-url is set but --tuf-root is not; \
+             remote manifest discovery needs an operator-supplied trust root"
+                .into(),
+        )),
+        (None, Some(_)) => Err(Error::InvalidArg(
+            "--tuf-root is set but --repo-url is not; \
+             the trust root only applies to a remote repo"
+                .into(),
+        )),
+        (None, None) => repo::load(&ctx.repo_dir),
+    }
+}

@@ -43,13 +43,26 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Base URL of a remote repo for fetching payload blobs over HTTP. \
-                When set, blobs come from <url>/data/<sha[:2]>/<sha[2:4]>/<sha> \
-                via pkg-fetch-blob. Manifests still load from --repo on local FS \
-                (remote manifest indexing lands with TUF integration). \
-                Takes precedence over --payload-dir."
+        help = "Base URL of a remote repo. When combined with --tuf-root, \
+                pkg-cli builds a TUF client that fetches + verifies signed \
+                metadata from <url>/metadata/ and fetches manifests + blobs \
+                under <url>/. Without --tuf-root, only blobs come from HTTP \
+                via pkg-fetch-blob and manifests still load from --repo on \
+                local FS. Takes precedence over --payload-dir for blobs."
     )]
     pub repo_url: Option<String>,
+
+    #[arg(
+        long,
+        global = true,
+        help = "Path to a TUF 1.root.json file holding the operator's trust \
+                anchor for --repo-url. Required when --repo-url is used for \
+                manifest discovery (without it, --repo-url only routes blob \
+                fetches). The root must be obtained out-of-band (with the \
+                installer, on a USB stick, baked into a release image -- not \
+                over the same URL the metadata lives at)."
+    )]
+    pub tuf_root: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,

@@ -1,9 +1,78 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 65
+progress_pct = 75
 last_updated = "2026-05-21"
 notes = """
+2026-05-21 (yet later): --tuf-root wires remote manifest
+discovery; pkg install over a signed HTTP repo now works end-
+to-end.
+
+New surface:
+  - Global: --tuf-root <path>. Operator-supplied 1.root.json
+    bytes; required when --repo-url is the manifest source.
+  - common::repo_index_for(ctx) routes:
+      repo_url + tuf_root   -> TufClient::refresh + walk
+                               pkg_meta_keys + fetch + parse.
+      repo_url only         -> InvalidArg (trust anchor missing).
+      tuf_root only         -> InvalidArg (no remote to anchor).
+      neither               -> repo::load(&ctx.repo_dir) (the
+                               existing local-FS path).
+
+install command rewired to use repo_index_for; the rest of
+the dispatch table still uses repo::load directly because none
+of those subcommands need TUF discovery yet (search/query/info
+operate against local files; sign/verify-sig take explicit
+paths). When those grow remote-discovery needs they slot in
+the same way.
+
+End-to-end remote install loop test (tests/remote_install_loop.rs):
+  - real signed canonical repo laid down by
+    repo_server::Repo::publish_layer + a fresh pkg_tuf::Signer
+  - tiny_http static-file server exposes the tempdir as HTTP
+  - pkg-cli's repo_index_for + payload_store_for build a TUF
+    client + HttpStore against the in-process URL
+  - pkg_install::Engine::open_with + plan + apply lands the
+    file at rootfs/usr/bin/hello with the expected mode + bytes
+  - error-surface tests: --repo-url without --tuf-root,
+    --tuf-root without --repo-url, missing root file, bad root
+    bytes
+
+5 new integration tests (was 4 in http_install_loop.rs). Total
+pkg-cli tests: 47 (was 42).
+
+Trycmd help snapshots regenerated for --tuf-root.
+
+What's now possible end-to-end:
+  pkg install foo --repo-url https://repo.example.com \\
+                  --tuf-root /etc/urlinux/1.root.json
+  # 1. TufClient fetches + verifies metadata/timestamp.json,
+  #    metadata/snapshot.json, metadata/targets.json against
+  #    the root.
+  # 2. For each pkgs/<...>/pkg-meta target, fetches + verifies
+  #    via VerifyingReader (sha256 from targets.json).
+  # 3. pkg_format::parse builds Manifests; RepoIndex assembled.
+  # 4. HttpStore fetches data blobs from <url>/data/<sha-shard>
+  #    streaming through the same verifier.
+  # 5. pkg-install plans + applies.
+
+What still needs a follow-up:
+  - --tuf-root caching. Today each invocation refetches the
+    full metadata chain. For interactive use this is fine
+    (single-digit MiB at most); for tight loops a local cache
+    of the verified Targets would help.
+  - Freshness / expiry policy. pkg_tuf::check_not_expired is
+    available; pkg-cli doesn't enforce it. A real consumer
+    should refuse stale targets.
+  - Rollback resistance. pkg_tuf::check_no_rollback needs a
+    persistent snapshot of previously-trusted state (per-
+    state-root checkpoint).
+  - Other subcommands (search/query/info) routing through
+    repo_index_for if the operator passes --repo-url +
+    --tuf-root.
+
+---
+
 2026-05-21 (later): --repo-url for HTTP-backed PayloadStore.
 
 pkg-cli now wires pkg-fetch-blob's HttpStore in behind the new

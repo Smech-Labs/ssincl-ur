@@ -44,6 +44,8 @@ pkg-sign = { path = "../pkg-sign" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-install = { path = "../pkg-install" }
 pkg-resolve = { path = "../pkg-resolve" }
+pkg-tuf = { path = "../pkg-tuf" }
+repo-server = { path = "../repo-server" }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # In-process HTTP server for the canonical-layout / http install
