@@ -224,8 +224,14 @@ the full entry below.
     `Error::DuplicateTrustRootPath { path, sha_a, sha_b }`. Same-path
     identical-sha accepted as legitimate dedup. Two regression tests in
     tests/trust.rs cover both paths.)
-24. **pkg-install: fetch_for silently drops missing-repo-manifest entries.**
-    Dry-run under-reports vs apply errors; story split.
+24. ~~**pkg-install: fetch_for silently drops missing-repo-manifest entries.**
+    Dry-run under-reports vs apply errors; story split.~~ (FIXED:
+    fetch_for/derive_fetches now Result-returning; build_plan,
+    plan_from_closure, Plan::from_closure cascade. ManifestMissing fires
+    at plan time, matching what apply_with already surfaced. compose-fhs
+    updated to `?` on both online and buildroot branches. Regression
+    test rewrote the old "silently_skipped" test as a positive
+    ManifestMissing assertion.)
 25. ~~**pkg-build: plan.sysroot is dropped on the floor.**~~ Fixed:
     `phase_spec` now takes a `sysroot: Option<PathBuf>` parameter
     and `run` passes `plan.sysroot.clone()` through. The
@@ -709,7 +715,7 @@ The existing `upgrade_surfaces_needs_restart_for_pinned_processes`
 was migrated to `apply_with(force: true)` -- pre-fix it
 inadvertently pinned the buggy "silent upgrade" behavior.
 
-### pkg-install: fetch_for silently drops fetches for missing repo manifests
+### ~~pkg-install: fetch_for silently drops fetches for missing repo manifests~~ (FIXED)
 
 - **File:** `pkg-install/src/engine.rs`, fn `fetch_for` (returns `Option`
   consumed by `derive_fetches`, which silently skips `None`).
@@ -722,10 +728,13 @@ inadvertently pinned the buggy "silent upgrade" behavior.
   inspecting the Plan without applying (the documented dry-run use case)
   sees "no bytes needed for this package" when actually "this package is
   un-fetchable." Two different stories for the same condition.
-- **Fix:** make `derive_fetches` return `Result<Vec<FetchSpec>, Error>`
-  and surface `ManifestMissing` at plan time. Or document that
-  `Plan.fetches` is best-effort and `apply` is the authoritative
-  validation point.
+- **Fix:** went with making `derive_fetches` return Result. Cascades to
+  `Engine::build_plan` / `Engine::plan_from_closure` / `Plan::from_closure`,
+  all of which now return `Result<Plan, Error>`. compose-fhs's
+  finalize() routes `?` on both online and buildroot branches. Plan and
+  apply now tell the same story for the same condition. Regression
+  test in tests/plan_from_closure.rs replaces the old
+  "silently_skipped" assertion with a positive ManifestMissing pin.
 - **Severity:** bug -- silent under-reporting in the dry-run path.
 
 ### ~~pkg-state: Transaction Drop deletes txn_dir on commit-error~~ (FIXED)

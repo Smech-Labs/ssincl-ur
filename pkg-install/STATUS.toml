@@ -2,8 +2,56 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: derive_fetches now surfaces ManifestMissing at plan
+time instead of silently dropping the fetch entry.
+
+Pre-fix, derive_fetches and fetch_for returned Vec/Option and
+silently skipped any Selected whose manifest could not be looked
+up in the repo. apply_with's own repo_manifest call still surfaced
+the same condition as Error::ManifestMissing, so apply caught it
+-- but a plan-only caller (dry-run, audit, compose UI) saw "this
+Selected needs zero bytes" when the truth was "this Selected
+cannot be fetched at all." Plan and apply told two different
+stories about one condition, undermining the crate's "two-phase:
+plan is observable, reviewable, dry-runnable" invariant.
+
+Signature changes (breaking, but in-tree consumers updated in
+this commit):
+  - fetch_for: Option<FetchSpec> -> Result<FetchSpec, Error>
+  - derive_fetches: Vec<FetchSpec> -> Result<Vec<FetchSpec>, Error>
+  - Engine::build_plan: Plan -> Result<Plan, Error>
+  - Engine::plan_from_closure: Plan -> Result<Plan, Error>
+  - Plan::from_closure: Self -> Result<Self, Error>
+
+Engine::plan was already Result; nothing to change there.
+sum_install_bytes still soft-skips missing manifests (it's an
+estimate and the hard error already fired earlier in
+derive_fetches), so the cosmetic-skew on the disk estimate goes
+away naturally.
+
+Downstream updates:
+  - compose-fhs/src/lib.rs: finalize() adds `?` (via
+    Error::from_pkg_install) on both branches of the
+    plan_from_closure / Plan::from_closure call.
+  - pkg-install/tests/plan_from_closure.rs: 6 call sites unwrap;
+    the "silently_skipped" test was rewritten as a regression
+    pinning ManifestMissing as the new plan-time error.
+  - pkg-install/tests/install_apply.rs: 1 call site unwraps.
+
+Regression test:
+  selected_missing_from_repo_surfaces_manifest_missing_at_plan_time
+    Two-Selected install closure where one Selected names a
+    version not in the repo. Asserts Plan::from_closure errors
+    with ManifestMissing naming the unfetchable package.
+
+api_stable remains false; the Plan::from_closure / plan_from_closure
+signature flip is the load-bearing change here. The signature is
+correct (lying about what fetching needs is worse than asking
+callers to handle one error) and only two real consumers
+(compose-fhs, tests) needed updating, so the cost was contained.
+
 2026-05-20 (latest): Engine::plan_from_closure exposes the GC-aware
 closure-side constructor.
 

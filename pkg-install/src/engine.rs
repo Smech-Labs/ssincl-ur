@@ -74,7 +74,7 @@ impl<'r, 's> Engine<'r, 's> {
         let view = state_view_from(&self.state);
         let resolver = Resolver::from_both(self.repo, &view);
         let closure = resolver.resolve(goals)?;
-        Ok(self.build_plan(closure))
+        self.build_plan(closure)
     }
 
     /// Build a Plan from a pre-resolved `Closure`, running the same
@@ -90,20 +90,20 @@ impl<'r, 's> Engine<'r, 's> {
     /// materialization, slice / OCI / disk-image composition where
     /// there is no `/proc` to scan and no installed-state to check
     /// against.
-    pub fn plan_from_closure(&self, closure: Closure) -> Plan {
+    pub fn plan_from_closure(&self, closure: Closure) -> Result<Plan, Error> {
         self.build_plan(closure)
     }
 
-    fn build_plan(&self, closure: Closure) -> Plan {
-        let fetches = derive_fetches(self.repo, &closure);
+    fn build_plan(&self, closure: Closure) -> Result<Plan, Error> {
+        let fetches = derive_fetches(self.repo, &closure)?;
         let estimated_disk = sum_install_bytes(self.repo, &closure);
         let gc_checks = self.scan_remove_blockers(&closure);
-        Plan {
+        Ok(Plan {
             closure,
             fetches,
             gc_checks,
             estimated_disk,
-        }
+        })
     }
 
     /// Apply a plan strictly: any GC blockers in `plan.gc_checks`
@@ -436,24 +436,33 @@ fn state_view_from(state: &State) -> StateView {
 
 /// Walk the closure and emit one `FetchSpec` per Selected that needs
 /// bytes (installs and the new side of upgrades). Removals don't fetch.
-pub(crate) fn derive_fetches(repo: &RepoIndex, closure: &Closure) -> Vec<FetchSpec> {
+///
+/// Errors with `Error::ManifestMissing(sel)` if the resolver picked a
+/// Selected that has no corresponding manifest in `repo`. Pre-fix this
+/// was a silent `None` skip, so `Plan.fetches` could under-report what
+/// a dry-run would actually need to fetch -- apply_with's own
+/// repo_manifest call still surfaced the same condition, so apply
+/// caught it, but plan-only callers (dry-run, audit) saw "no bytes
+/// needed" when the truth was "this package cannot be fetched at all."
+/// Two stories for one condition. Now plan and apply agree.
+pub(crate) fn derive_fetches(
+    repo: &RepoIndex,
+    closure: &Closure,
+) -> Result<Vec<FetchSpec>, Error> {
     let mut fetches = Vec::with_capacity(closure.install.len() + closure.upgrade.len());
     for sel in &closure.install {
-        if let Some(spec) = fetch_for(repo, sel) {
-            fetches.push(spec);
-        }
+        fetches.push(fetch_for(repo, sel)?);
     }
     for (_, new) in &closure.upgrade {
-        if let Some(spec) = fetch_for(repo, new) {
-            fetches.push(spec);
-        }
+        fetches.push(fetch_for(repo, new)?);
     }
-    fetches
+    Ok(fetches)
 }
 
-fn fetch_for(repo: &RepoIndex, selected: &Selected) -> Option<FetchSpec> {
-    let manifest = repo_manifest(repo, selected)?;
-    Some(FetchSpec {
+fn fetch_for(repo: &RepoIndex, selected: &Selected) -> Result<FetchSpec, Error> {
+    let manifest = repo_manifest(repo, selected)
+        .ok_or_else(|| Error::ManifestMissing(selected.clone()))?;
+    Ok(FetchSpec {
         selected: selected.clone(),
         meta_sha256: canonical_sha256_hex(manifest),
         data_sha256: manifest.payload.sha256.clone(),

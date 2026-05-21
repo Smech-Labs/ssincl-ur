@@ -1138,7 +1138,7 @@ fn plan_from_closure_runs_gc_scan() {
         upgrade: vec![],
     };
 
-    let plan = engine.plan_from_closure(closure);
+    let plan = engine.plan_from_closure(closure).unwrap();
     assert_eq!(
         plan.gc_checks.len(),
         1,

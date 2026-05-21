@@ -35,15 +35,15 @@ impl Plan {
     /// verification. The buildroot use case is the load-bearing one:
     /// the closure is pinned at recipe-build time and there is no
     /// `Goal` to re-derive from.
-    pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Self {
-        let fetches = crate::engine::derive_fetches(repo, &closure);
+    pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Result<Self, crate::Error> {
+        let fetches = crate::engine::derive_fetches(repo, &closure)?;
         let estimated_disk = crate::engine::sum_install_bytes(repo, &closure);
-        Self {
+        Ok(Self {
             closure,
             fetches,
             gc_checks: Vec::new(),
             estimated_disk,
-        }
+        })
     }
 }
 

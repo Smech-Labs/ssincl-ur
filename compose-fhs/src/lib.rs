@@ -195,9 +195,12 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         // silently skipped the entire --force machinery.
         // Engine::plan_from_closure runs the same scan plan() does.
         let plan = if self.is_online() {
-            engine.plan_from_closure(closure)
+            engine
+                .plan_from_closure(closure)
+                .map_err(Error::from_pkg_install)?
         } else {
             pkg_install::Plan::from_closure(self.repo, closure)
+                .map_err(Error::from_pkg_install)?
         };
 
         let opts = pkg_install::ApplyOptions {
