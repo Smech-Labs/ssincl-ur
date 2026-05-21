@@ -36,7 +36,7 @@ repo.example.com/
 - `pkgs/**/pkg-meta` -- `Cache-Control: public, immutable, max-age=31536000`. Once published, never changes.
 - `data/**` -- same as `pkgs/`. Content-addressed -> cannot mutate.
 
-CDN origin is any S3-shaped backend (MinIO, R2, Backblaze B2, plain S3). HTTPS, no other protocol assumed.
+CDN origin is any S3-compatible object store (Garage as the Rust-native open-source option, SeaweedFS, R2, Backblaze B2, plain S3, ...) OR any plain static-files HTTP server. The repo is just files; the deployment chooses the serving layer. urlinux does not depend on any specific implementation. HTTPS, no other protocol assumed.
 
 ## Mirroring
 
@@ -88,7 +88,7 @@ The stage repo has a different retention story (bounded by last-N runs / M weeks
 The release repo is a static file tree. Reaching users is:
 
 1. **Originating host:** repo-server writes the tree onto a local filesystem (or directly to an object store; see future work below).
-2. **Mirror push:** `rsync -a` (or any `rsync`-compatible incremental transport) from the originating host to a `MinIO` / `S3` / `R2` / `Backblaze B2` bucket. The push is incremental; only changed files cross the wire (essentially `timestamp.json`, `snapshot.json`, `targets.json`, and the deltas under `pkgs/` and `data/`).
+2. **Mirror push:** `rsync -a` (or any `rsync`-compatible incremental transport) from the originating host to wherever clients will read from -- a plain static-files HTTP server, an S3-compatible object store (Garage / SeaweedFS / R2 / B2 / plain S3 / ...), a mirror tree on another host. The push is incremental; only changed files cross the wire (essentially `timestamp.json`, `snapshot.json`, `targets.json`, and the deltas under `pkgs/` and `data/`). urlinux does not depend on any specific serving layer -- the canonical layout is the contract; everything else is a deployment choice.
 3. **CDN serves the bucket.** HTTPS, cache rules per the "CDN configuration" section above. Clients fetch via [`pkg-fetch-blob`](../components/pkg-fetch-blob.md).
 
 This deliberately avoids:

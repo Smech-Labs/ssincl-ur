@@ -180,9 +180,17 @@ shape.
 - **Promotion:** copy + re-sign from a stage-shaped source into a
   release-shaped destination; signature verifies against release
   root only, not stage root.
-- **Integration:** push the on-disk tree to a local MinIO,
-  fetch via HTTP through `pkg-fetch-blob`, install via pkg-cli;
-  end-to-end loop with both trust roots in play.
+- **Integration:** push the on-disk tree to a local static-files
+  HTTP server (`rsync` into a tempdir, serve via any plain HTTP
+  daemon), fetch via `pkg-fetch-blob`, install via pkg-cli;
+  end-to-end loop with both trust roots in play. The release
+  repo is a static-files tree; the integration test does not
+  need an S3-compatible backend to prove the on-disk shape
+  works. If the operator wants to additionally exercise the
+  S3-shaped deployment path locally, any S3-compatible server
+  (Garage is the Rust-native option; SeaweedFS, R2, B2, plain
+  S3 all also speak the API) drops in without changing this
+  crate.
 
 ## Acceptance criteria for stage-repo MVP
 
@@ -207,8 +215,11 @@ shape.
 - [ ] `validate()` rejects a tree with any of: missing pkg-meta
       for a target listed in `targets.json`, dangling `data/`
       reference, sha-content drift.
-- [ ] Output `rsync`-able to S3 (MinIO test); HTTPS-fetchable via
-      `pkg-fetch-blob`.
+- [ ] Output `rsync`-able to a static-files HTTP server and
+      (optionally) any S3-compatible object store; HTTPS-fetchable
+      via `pkg-fetch-blob`. urlinux does NOT depend on any
+      specific S3-compatible implementation -- the on-disk
+      layout is the contract, transport is unconstrained.
 
 ## Migration path
 
@@ -248,8 +259,9 @@ and no single commit churns more than one crate's lane.
 ## Anti-patterns
 
 - **Backend-specific writers in this crate.** repo-server writes
-  static files; S3 / MinIO / HTTP exposure lives one layer up
-  (an `rsync` job, an object-storage daemon, a CDN config).
+  static files; S3-compatible exposure / HTTP serving / object-
+  store push live one layer up (an `rsync` job, a static HTTP
+  daemon, an `s3` / `mc` / `garage` CLI, a CDN config).
   Embedding object-store SDKs here would bloat the trust-boundary
   surface and tie the on-disk shape to a vendor.
 - **Inventing a promotion side-channel.** Promotion copies bytes
