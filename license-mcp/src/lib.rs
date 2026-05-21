@@ -14,8 +14,10 @@
 //! `STATUS.toml`) until the MVP gates in the spec are met.
 
 mod error;
+mod spdx_tag;
 
 pub use error::Error;
+pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
 
 /// Crate version, exposed so external smoke tests can prove the
 /// crate is linked rather than mocked.

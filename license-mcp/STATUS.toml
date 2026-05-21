@@ -1,10 +1,47 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 5
+progress_pct = 15
 last_updated = "2026-05-21"
 notes = """
-2026-05-21: scaffold landed.
+2026-05-21 (latest): tier 1 -- SPDX-License-Identifier tag
+short-circuit -- landed.
+
+`detect_spdx_tag(bytes) -> SpdxTagOutcome` scans the whole file
+for `SPDX-License-Identifier:` markers, strips comment-marker
+noise (`*/`, `-->`, leading whitespace), validates the
+extracted expression via `spdx::Expression::parse_mode` in LAX
+mode, and reports `None` / `Found(spdx)` / `Conflict(Vec<spdx>)`.
+
+LAX (not Strict) is deliberate: kernel-derived headers use the
+deprecated `GPL-2.0` form (no `-only` / `-or-later` suffix), and
+"trust upstream's declared SPDX verbatim" means we accept it
+unchanged.
+
+The validator is the backstop against false-positive substring
+matches: a payload like `for the SPDX-License-Identifier: ...
+declaration` fails parsing and gets dropped silently.
+
+Multiple identical tags collapse to one Found; multiple
+different tags surface as Conflict (caller decides whether to
+record both, flag for review, etc. -- license-mcp's invariant
+is "record what upstream declared faithfully," not "guess what
+upstream meant").
+
+23 unit tests cover: empty input, no-tag files, every common
+comment style (`//`, `/* */`, `#`, `<!-- -->`, `--`, `;`, `*`
+continuation), CRLF, tag-on-last-line-no-newline, compound
+expressions with parentheses, WITH-exception clauses, multiple
+identical tags, multiple inconsistent tags (conflict),
+empty / whitespace-only payload rejection, invalid-SPDX
+rejection, deprecated-identifier (`GPL-99.0`) rejection,
+binary-file-with-and-without-embedded-tag, non-UTF-8 payload
+after marker, tag with no comment marker at start of file.
+
+No new external crates pulled in: tier 1 uses only `spdx` (already
+in deps) and std for byte-scanning.
+
+2026-05-21 (initial): scaffold landed.
 
 Crate compiles standalone via a temporary [workspace] block in
 Cargo.toml. Public surface is intentionally tiny: an Error type
@@ -22,12 +59,10 @@ populate license_hint without an operator having to hand-type
 SPDX expressions for every recipe.
 
 Next slices (in spec order):
-  1. SPDX-tag short-circuit (tier 1) -- pure regex, no askalono
-     dependency, easy to test in isolation.
-  2. askalono integration (tier 2) for the builtin SPDX store.
-  3. Journal schema + custom store (tier 3): patterns, lifecycle
-     verbs, the in-memory askalono Store built from journal
-     rows.
+  2. askalono integration for the builtin SPDX store (tier 2).
+  3. Journal schema + custom store (tier 3): patterns,
+     lifecycle verbs, the in-memory askalono Store built from
+     journal rows.
   4. MCP JSON-RPC dispatch (mirrors designer-mcp's stdio loop).
   5. resolve_unknown round-trip (tier 4): agent picks SPDX,
      server inserts pattern as candidate, next scan matches.
