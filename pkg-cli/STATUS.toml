@@ -1,9 +1,61 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 60
+progress_pct = 65
 last_updated = "2026-05-21"
 notes = """
+2026-05-21 (later): --repo-url for HTTP-backed PayloadStore.
+
+pkg-cli now wires pkg-fetch-blob's HttpStore in behind the new
+global --repo-url <url> flag. When set, blobs come from
+<url>/data/<sha[:2]>/<sha[2:4]>/<sha> over HTTP via the same
+sha256-streaming-verifier pkg-fetch-blob exposes for direct
+callers. Manifests still load from --repo on local FS;
+remote-manifest indexing lands when TUF integration arrives.
+
+Surface:
+  - Global: --repo-url <url> (optional). Mutually compatible
+    with --payload-dir; when both are set, --repo-url wins.
+  - common::payload_store_for(ctx) -> Box<dyn PayloadStore>
+    centralises the FilesystemStore vs HttpStore selection so
+    every subcommand that needs blobs hits the same code path.
+    install command rewired to use it.
+  - common is `pub mod` (via the lib.rs surface added in the
+    earlier slice); integration tests build a Ctx directly and
+    drive payload_store_for + pkg_install::Engine::open_with
+    against a tmp rootfs, the same shape the canonical-layout
+    test already uses.
+
+Tests added in tests/http_install_loop.rs (4 total):
+  - install_loop_against_http_repo_lands_file_on_rootfs:
+    tiny_http serves a canonical /data/aa/bb/cc blob; manifest
+    lives on local FS; the full publish-fetch-install loop runs
+    end-to-end and the file lands at rootfs/usr/bin/hello with
+    the expected mode + contents.
+  - http_store_streams_directly_from_server_each_open: confirms
+    no implicit caching -- two opens hit the server.
+  - payload_store_for_falls_back_to_filesystem_when_no_repo_url:
+    the no-flag path still works with the canonical local
+    layout.
+  - invalid_repo_url_surfaces_as_invalid_arg: bad scheme
+    rejected as Error::InvalidArg.
+
+Trycmd help snapshots regenerated for the new flag (18 .toml
+fixtures under tests/cmd/).
+
+Total tests: 42 (was 38).
+
+What's still NOT in pkg-cli's HTTP path:
+  - Remote manifest indexing. --repo still has to point at a
+    local FS root for manifests; the HTTP-backed equivalent
+    needs TUF targets.json walking + signed-snapshot
+    consumption. Slot for the next slice.
+  - Mirror selection / failover. One --repo-url at a time.
+  - HTTP retries. pkg-fetch-blob's STATUS already notes this
+    gap; the operator can front with a CDN that retries.
+
+---
+
 2026-05-21: canonical-layout consumers land, closing the
 publish -> fetch -> install loop on pkg-cli's side.
 
@@ -13,116 +65,52 @@ Two seams now accept the canonical repo layout from
   <root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta
   <root>/data/<sha[:2]>/<sha[2:4]>/<sha>
 
-What changed:
-  - common::repo::load() also walks <repo>/pkgs/**/pkg-meta
-    when present, in addition to the existing flat *.toml /
-    *.pkg-meta scan. Pointing `pkg --repo` at a published
-    stage-repo root works without flags.
+  - common::repo::load() walks <repo>/pkgs/**/pkg-meta when
+    present, in addition to the existing flat *.toml /
+    *.pkg-meta scan.
   - common::store::FilesystemStore::open(sha) tries
-    <dir>/data/<sha[:2]>/<sha[2:4]>/<sha> first, falls back
-    to the legacy <dir>/<sha>.pkg-data flat layout. Missing-
-    blob errors surface the canonical path so operators see
-    the layout we expect.
-  - --payload-dir is now optional (was a hard default to
-    /var/lib/urlinux/payloads). When unset, Ctx defaults it
-    to --repo, so a single canonical-layout root works as
-    --repo without a paired --payload-dir flag. Explicit
-    --payload-dir still wins and the flat-layout path is
-    preserved for existing tests / dev fixtures.
+    <dir>/data/<sha[:2]>/<sha[2:4]>/<sha> first, falls back to
+    the legacy <dir>/<sha>.pkg-data flat layout.
+  - --payload-dir defaults to --repo when unset, so a single
+    canonical root works without paired flags.
+  - src/lib.rs exposes the binary's internals for integration
+    tests; main.rs imports cli/cmd/output from pkg_cli.
 
-A src/lib.rs was added so integration tests can drive the
-same code the binary does (common::repo, common::store)
-without spawning. main.rs now uses pkg_cli::{cli, cmd,
-output}; same compiled code, library + binary.
-
-Tests added:
-  - 7 src-local unit tests under common::repo::tests +
-    common::store::tests: canonical walk picks up
-    pkgs/**/pkg-meta; combined flat + canonical in one
-    call; missing pkgs/ subdir is a no-op; store opens
-    canonical first; flat fallback when canonical missing;
-    canonical wins when both present; missing-blob error
-    names the canonical path.
-  - 3 tests in tests/canonical_layout.rs:
-      install_loop_against_canonical_repo_layout -- builds
-        a real .pkg-data with pkg_payload::write_payload,
-        writes it + the pkg-meta into the canonical paths,
-        drives pkg_install::Engine through plan + apply
-        using pkg-cli's FilesystemStore + repo::load,
-        asserts the file lands on a tmp rootfs.
-      search_finds_manifest_in_canonical_layout_via_binary
-        -- runs the actual `pkg` binary with --repo
-        pointed at a canonical root.
-      dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs
-        -- exercises the new --payload-dir default
-        (inherits --repo) by running `pkg install --dry-run`
-        with only --repo set, against a canonical layout.
-  - 1 trycmd help-snapshot regenerated for --payload-dir's
-    new help text (was: legacy default, now: documents
-    both layouts + --repo inheritance).
-
-Total tests: 38 across 6 binaries (was 24 across 5):
-  unittests (src/main.rs) -- 0
-  unittests (src/lib.rs)  -- 7   (new)
-  tests/cli.rs            -- 1
-  tests/cmd               -- 9
-  tests/e2e.rs            -- 15
-  tests/e2e_more.rs       -- ... (in e2e.rs binary)
-  tests/json_error.rs     -- 3
-  tests/canonical_layout.rs -- 3 (new)
-  doc-tests               -- 0
+Subsequent commits routed FilesystemStore::canonical_path
+through repo_layout::data_path so layout changes land in one
+place.
 
 Blockers cleared:
-  - pkg-install MVP (100%, 2026-05-21) -- the previous
-    blocker \"apply still NotImplemented\" is stale; apply
-    has been a working real-extract path since the
-    crash_recovery / install_apply suites landed. The
-    canonical_layout test exercises engine.apply() through
-    pkg-cli's consumers end-to-end and the rootfs file
-    lands as expected.
+  - pkg-install MVP (100%, 2026-05-21).
 
-What stays out of scope for this slice (qtodo #1's wider
-vision):
-  - HTTP-backed PayloadStore. Today's FilesystemStore is
-    local-disk only; pointing pkg-cli at a remote
-    repo-server requires a ureq-backed store that walks
-    the same canonical paths over http(s)://. Defer until
-    repo-server's design lands (qtodo's next bullet).
-  - TUF metadata consumption. pkg-cli walks pkgs/ + data/
-    but ignores <root>/metadata/ entirely. Trust-root
-    bootstrap is a separate piece.
-  - --rootfs flag on the binary. The install command still
-    hardcodes rootfs=/, so the binary path of the end-to-
-    end test goes only as far as --dry-run; the full-apply
-    branch is exercised through the library surface.
-
-Out of scope from the 2026-05-15 entry (still standing):
-real network transport for payload fetching, TUF root
-distribution for compose, `--force` to override gc
-blockers, single-envelope JSON for apply, structured
-success payload for `bundle` / `compose`.
+Out of scope from earlier entries (still standing):
+  - --force to override gc blockers.
+  - single-envelope JSON for apply (today emits plan + tx-
+    result back to back).
+  - structured success payload for `bundle` / `compose`.
+  - --rootfs flag on the binary. End-to-end apply tests still
+    go through the library surface (Engine::open_with).
 
 ---
 
 2026-05-15: original scaffold + wiring + JSON schema doc.
-Clap-based `pkg` binary with the full subcommand surface
-from the spec. Global `--json`, `--dry-run`,
-`--state-root`, `--repo`, `--payload-dir`.
+Clap-based `pkg` binary with the full subcommand surface from
+the spec. Global --json, --dry-run, --state-root, --repo,
+--payload-dir.
 
 Wired against current library surface:
   - install/remove/upgrade -> pkg-install Engine::plan/apply.
-  - search/query/info      -> pkg-format / pkg-state / pkg-resolve.
-  - compose slice/oci/image -> compose-core::compose against each backend.
-    oci/disk backends still return Unimplemented; the CLI surfaces that
-    as a compose error.
+  - search/query/info      -> pkg-format / pkg-state /
+                              pkg-resolve.
+  - compose slice/oci/image -> compose-core::compose against
+    each backend; oci/disk backends still return Unimplemented.
   - bundle create/install  -> pkg-tar write_bundle / read_bundle.
-  - sign / verify-sig      -> pkg-sign; sign rewrites the manifest
-    atomically (write to .tmp + rename).
-  - verify                 -> NotImplemented (no library exposes it).
+  - sign / verify-sig      -> pkg-sign; sign rewrites the
+    manifest atomically (write to .tmp + rename).
+  - verify                 -> NotImplemented.
 
 Documentation:
-  - pkg-cli/JSON.md pins the `--json` schema. Lives in-crate
-    because docs/ is shared-file territory.
+  - pkg-cli/JSON.md pins the `--json` schema.
 """
 
 [blockers]

@@ -40,6 +40,17 @@ pub struct Cli {
     )]
     pub payload_dir: Option<PathBuf>,
 
+    #[arg(
+        long,
+        global = true,
+        help = "Base URL of a remote repo for fetching payload blobs over HTTP. \
+                When set, blobs come from <url>/data/<sha[:2]>/<sha[2:4]>/<sha> \
+                via pkg-fetch-blob. Manifests still load from --repo on local FS \
+                (remote manifest indexing lands with TUF integration). \
+                Takes precedence over --payload-dir."
+    )]
+    pub repo_url: Option<String>,
+
     #[command(subcommand)]
     pub command: Command,
 }

@@ -1,8 +1,9 @@
+use pkg_install::PayloadStore;
 use pkg_resolve::Goal;
 
 use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{repo, store::FilesystemStore};
+use crate::common::{payload_store_for, repo};
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let goals: Vec<Goal> = args
@@ -11,10 +12,8 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .map(|s| parse_spec(s).map(Goal::Install))
         .collect::<Result<_, _>>()?;
     let repo_idx = repo::load(&ctx.repo_dir)?;
-    let store = FilesystemStore {
-        dir: ctx.payload_dir.clone(),
-    };
-    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
+    let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
+    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
     let plan = engine
         .plan(&goals)

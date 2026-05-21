@@ -14,6 +14,7 @@ Options:
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
+      --repo-url <REPO_URL>        Base URL of a remote repo for fetching payload blobs over HTTP. When set, blobs come from <url>/data/<sha[:2]>/<sha[2:4]>/<sha> via pkg-fetch-blob. Manifests still load from --repo on local FS (remote manifest indexing lands with TUF integration). Takes precedence over --payload-dir.
   -h, --help                       Print help
   -V, --version                    Print version
 """

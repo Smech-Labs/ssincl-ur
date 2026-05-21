@@ -5,6 +5,7 @@ use pkg_format::{
     RegularFile, Signature,
 };
 
+#[allow(dead_code)]
 pub fn pkg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_pkg")
 }

@@ -50,6 +50,7 @@ pub struct Ctx {
     pub state_root: PathBuf,
     pub repo_dir: PathBuf,
     pub payload_dir: PathBuf,
+    pub repo_url: Option<String>,
     pub json: bool,
 }
 
@@ -59,6 +60,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         state_root: cli.state_root,
         repo_dir: cli.repo,
         payload_dir,
+        repo_url: cli.repo_url,
         json: cli.json,
     };
     match cli.command {

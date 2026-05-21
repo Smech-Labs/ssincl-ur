@@ -21,6 +21,7 @@ pkg-tar = { path = "../pkg-tar" }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-payload = { path = "../pkg-payload" }
+pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 repo-layout = { path = "../repo-layout" }
 compose-core = { path = "../compose-core" }
 compose-slice = { path = "../compose-slice" }
@@ -40,3 +41,11 @@ serde_json = { workspace = true }
 pkg-format = { path = "../pkg-format" }
 pkg-state = { path = "../pkg-state" }
 pkg-sign = { path = "../pkg-sign" }
+pkg-payload = { path = "../pkg-payload" }
+pkg-install = { path = "../pkg-install" }
+pkg-resolve = { path = "../pkg-resolve" }
+sha2 = { workspace = true }
+hex = { workspace = true }
+# In-process HTTP server for the canonical-layout / http install
+# loop integration tests. Not in the runtime dep graph.
+tiny_http = "0.12"
