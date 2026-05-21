@@ -209,8 +209,14 @@ the full entry below.
 
 ### P3 -- localized, diagnostic, or narrow scope
 
-21. **compose-fhs: hardcoded /proc poisons buildroot output.** Composition
-    output carries unrelated host-process needs-restart noise.
+21. ~~**compose-fhs: hardcoded /proc poisons buildroot output.** Composition~~
+    ~~output carries unrelated host-process needs-restart noise.~~ (FIXED:
+    extracted `proc_dir_for(target_root)` helper. Online installs get
+    /proc; non-online get `target_root/.compose-fhs-no-proc-scan-sentinel`
+    which is never created. pkg-gc's NotFound short-circuit (already
+    covered by its own tests) turns that into zero scan entries
+    without enlarging pkg-install or pkg-gc public APIs. Three unit
+    tests in src/lib.rs pin the choice and the on-disk absence.)
 22. ~~**triggers-core: depmod watch glob is too shallow.**~~ Fixed:
     `/usr/lib/modules/*` -> `/usr/lib/modules/**` in `default.rs`.
     Single `*` doesn't cross `/`, so the old pattern only matched
@@ -613,7 +619,7 @@ key-iteration order, and asserts that order is lexicographic
 - **Severity:** bug (in diagnostic accuracy, not cycle detection itself).
   An operator debugging a registry sees `Cycle: "A"` and can't act on it.
 
-### compose-fhs: hardcoded /proc poisons buildroot composition output with host state
+### ~~compose-fhs: hardcoded /proc poisons buildroot composition output with host state~~ (FIXED)
 
 - **File:** `compose-fhs/src/lib.rs`, fn `finalize` (line 186).
 - **Issue:** `proc_dir` is hardcoded to `/proc` regardless of whether
@@ -624,12 +630,22 @@ key-iteration order, and asserts that order is lexicographic
   host's running processes -- routinely overlapping. Buildroots
   consequently emit `needs_restart` entries for unrelated host processes,
   contaminating `CompositionOutput.triggers` and any caller that
-  surfaces it.
-- **Fix:** pass an empty proc_dir for buildroots
-  (e.g., a fresh empty tmpdir, or a sentinel that pkg-gc treats as "no
-  processes to scan"). Or have pkg-install gate the scan on
-  `target_root == "/"`. Cleanest: pkg-install accepts an
-  `Option<&Path>` for proc_dir and skips the scan on None.
+  surfaces it. (Note: post-investigation, CompositionOutput.triggers
+  comes from tx.triggers_run, not tx.needs_restart, and skip_triggers
+  is true for non-online -- so the immediate observable damage is
+  zero. The contamination is realized in the TxResult that finalize
+  discards. Still structurally wrong, still worth fixing.)
+- **Fix:** chose the "sentinel path" variant. Extracted
+  `proc_dir_for(target_root) -> PathBuf` helper. Online installs
+  (target_root == "/") get /proc; non-online get
+  `target_root/.compose-fhs-no-proc-scan-sentinel` which is never
+  created. pkg-gc tolerates NotFound on proc_dir
+  (proc_maps::scan returns Ok(empty); proc_modules::loaded is
+  .unwrap_or_default()), so the scan short-circuits to zero entries
+  without enlarging pkg-install or pkg-gc public APIs. Tied to
+  target_root so it's deterministic and scoped. Three unit tests in
+  the cfg(test) module of compose-fhs/src/lib.rs pin the choice and
+  verify the sentinel is absent on disk.
 - **Severity:** bug -- buildroot composition output describes host state.
 
 ### ~~compose-fhs: GC pre-flight check is silently bypassed for online installs~~ (FIXED)

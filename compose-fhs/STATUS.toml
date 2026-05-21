@@ -2,8 +2,50 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: finalize() chooses proc_dir based on target_root
+instead of hardcoding /proc.
+
+Pre-fix, Engine::open_with always received PathBuf::from("/proc")
+regardless of target_root. For buildroots / slices / OCI / disk
+images, manifest paths look like /usr/bin/foo while the host's
+running processes routinely map /usr/bin/foo entries -- the
+intersection in pkg-install's needs_restart scan and pkg-gc's
+blocker scan contaminated downstream reports with state unrelated
+to the artifact being composed. (Buildroot path goes through
+Plan::from_closure which skips scan_remove_blockers, so the
+gc_checks contamination is currently latent; the needs_restart
+contamination is realized inside the TxResult that finalize
+discards. Either way, the proc_dir choice was structurally
+wrong.)
+
+Fix: extract proc_dir_for(target_root) helper. Online installs
+get /proc; non-online get target_root/.compose-fhs-no-proc-scan-sentinel
+which is never created. pkg-gc's proc_maps::scan returns Ok(empty)
+on NotFound (proc_maps.rs line 18) and proc_modules::loaded is
+.unwrap_or_default(), so an unspawned path is the cleanest "no
+processes to scan" signal without enlarging pkg-install or pkg-gc
+public APIs. Tying the sentinel to target_root keeps it
+deterministic and scoped to the artifact being composed.
+
+Regression tests (cfg(test) module in src/lib.rs):
+  online_target_root_gets_live_proc
+    proc_dir_for("/") == "/proc".
+  buildroot_target_root_gets_sentinel_under_target
+    proc_dir_for("/tmp/buildroot") ==
+      "/tmp/buildroot/.compose-fhs-no-proc-scan-sentinel".
+  sentinel_path_does_not_exist_after_choice
+    Build a real buildroot tempdir, call proc_dir_for, assert the
+    chosen path does not exist on disk -- the only structural
+    pre-req for pkg-gc's NotFound short-circuit to fire.
+
+The needs_restart short-circuit itself is covered in pkg-gc's
+test suite (proc_maps::scan and proc_modules::loaded both have
+NotFound tolerance tests). Re-asserting it here would require
+pulling pkg-gc into compose-fhs's deps just for one cross-check,
+which isn't worth it.
+
 2026-05-20 (latest): finalize now routes online installs through the
 GC-aware closure constructor.
 

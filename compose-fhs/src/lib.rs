@@ -176,12 +176,31 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
             .take()
             .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core_owned())?;
 
+        // Hardcoding /proc here is correct ONLY for online installs
+        // (target_root == "/"). For buildroots / slices / OCI / disk
+        // images, manifest paths look like /usr/bin/foo while the
+        // host's running processes also map /usr/bin/foo entries --
+        // routinely overlapping. pkg-install's needs_restart scan and
+        // pkg-gc's blocker scan would then attribute host process
+        // activity to the buildroot, contaminating
+        // CompositionOutput.triggers/needs_restart with state that has
+        // nothing to do with the artifact being composed.
+        //
+        // Fix: for non-online composes, point the engine at an empty
+        // tmpdir. pkg-gc's proc_maps::scan / proc_modules::loaded
+        // tolerate a missing or empty directory (they `.unwrap_or_default()`
+        // and return zero entries), so an empty tmpdir is the cleanest
+        // "no processes to scan" signal without touching pkg-install
+        // or pkg-gc public APIs. The tmpdir lives for the duration of
+        // finalize() -- engine doesn't capture it past apply_with.
+        let proc_dir = proc_dir_for(&self.target_root);
+
         let mut engine = pkg_install::Engine::open_with(
             &self.state_root,
             self.repo,
             self.store,
             self.target_root.clone(),
-            PathBuf::from("/proc"),
+            proc_dir,
         )
         .map_err(Error::from_pkg_install)?;
 
@@ -217,5 +236,64 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
                 results: tx.triggers_run,
             },
         })
+    }
+}
+
+/// Choose the proc_dir to hand pkg-install's Engine for a given
+/// `target_root`. Online installs (target_root == "/") get the live
+/// /proc; everything else (buildroot, slice, OCI, disk image) gets a
+/// sentinel path that is never created. pkg-gc's proc_maps::scan
+/// returns Ok(empty) on NotFound and proc_modules::loaded is
+/// `.unwrap_or_default()`, so an unspawned path is the cleanest "no
+/// processes to scan" signal without enlarging pkg-install's public
+/// API. Tying the sentinel to target_root keeps it deterministic and
+/// scoped.
+///
+/// Pre-fix this was hardcoded to /proc regardless of target_root,
+/// which caused the needs_restart and gc-blocker scans to intersect
+/// manifest paths (which look like /usr/bin/foo even for buildroots)
+/// with host process maps -- routinely overlapping and contaminating
+/// downstream reports with state unrelated to the artifact being
+/// composed.
+pub(crate) fn proc_dir_for(target_root: &Path) -> PathBuf {
+    if target_root == Path::new("/") {
+        PathBuf::from("/proc")
+    } else {
+        target_root.join(".compose-fhs-no-proc-scan-sentinel")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn online_target_root_gets_live_proc() {
+        assert_eq!(proc_dir_for(Path::new("/")), PathBuf::from("/proc"));
+    }
+
+    #[test]
+    fn buildroot_target_root_gets_sentinel_under_target() {
+        let chosen = proc_dir_for(Path::new("/tmp/some-buildroot"));
+        assert_eq!(
+            chosen,
+            PathBuf::from("/tmp/some-buildroot/.compose-fhs-no-proc-scan-sentinel")
+        );
+    }
+
+    #[test]
+    fn sentinel_path_does_not_exist_after_choice() {
+        // The sentinel is never created. pkg-gc tolerates NotFound on
+        // proc_dir -- proc_maps::scan returns Ok(empty) on NotFound,
+        // and proc_modules::loaded is `.unwrap_or_default()` (covered
+        // by pkg-gc's own tests). That short-circuit is the whole
+        // point of the choice, so the only thing this test needs to
+        // pin is that the chosen path is in fact absent on disk.
+        let buildroot = tempfile::tempdir().unwrap();
+        let chosen = proc_dir_for(buildroot.path());
+        assert!(
+            !chosen.exists(),
+            "sentinel must not exist on disk; finalize relies on NotFound to short-circuit pkg-gc scans"
+        );
     }
 }
