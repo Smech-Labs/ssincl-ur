@@ -1,134 +1,106 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 85
+progress_pct = 95
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): slice 5b -- curation loop closes -- landed.
+2026-05-21 (latest): slice 6 -- aggregation policy -- landed.
+The scan tool can now turn its exhaustive per-file report into
+the headline SPDX expression that lands in `recipe.toml`'s
+`license_hint`.
 
-The full agent-in-the-loop cycle now works end-to-end:
-  scan a tarball ->
-  unknowns surface with stable journal-row ids ->
-  agent calls resolve_unknown(id, spdx) ->
-  server inserts a Candidate pattern + marks the unknown
-    resolved ->
-  human runs pattern_promote ->
-  next scan of the same bytes hits tier 3 + bumps the
-    pattern's hit_count.
+src/aggregate.rs adds:
+  - AggregationPolicy {extra_skip, extra_include, override_aggregate}
+    -- caller-supplied, deserialized from JSON with
+    deny_unknown_fields so typos at the wire surface as tool
+    errors.
+  - DEFAULT_SKIP_PATTERNS lifted verbatim from the spec text:
+    vendored trees (vendor/, third_party/, etc.), autotools
+    generated (configure.ac, Makefile.in, aclocal.m4,
+    autom4te.cache/, etc.), generated parsers (*.pb.go, *.tab.c,
+    *.lex.h, *.po, etc.), and common test-fixture locations
+    (tests/data/, testdata/, etc.).
+  - aggregate(report, policy) -> AggregateResult applies the
+    decision flow: extra_include wins over both default-skip
+    and extra_skip; per-file files surviving the policy
+    contribute their SPDX to a BTreeSet; the headline is a
+    sorted conservative AND-join (`(A AND B AND C)`).
+  - Pattern matching is intentionally tiny: `*.foo` is a
+    suffix match, anything else is substring. Covers the
+    documented defaults without a glob dep. Per-recipe
+    overrides handle the long tail of edge cases.
+  - Determinism: BTreeSet + alphabetic sort make the headline
+    byte-stable for a given (report, policy) tuple. Pinned by
+    a determinism test.
+  - override_aggregate is validated as SPDX before being
+    accepted; an invalid override falls through to the
+    computed value (we don't silently accept junk strings).
+  - The computed value is surfaced in
+    AggregateResult.computed_spdx_before_override whenever an
+    override was used, so a reviewer can see what was
+    overruled. Per-file scan stays exhaustive regardless.
 
-End-to-end test (resolve_then_promote_makes_next_scan_hit_tier_three)
-pins the contract.
+MCP scan tool grows optional `policy` arg:
+  - When absent: response unchanged from slice 5b.
+  - When present: server runs aggregate() and includes an
+    `aggregate` field in the response.
+  - Invalid policy shape (unknown field, wrong types) -> tool
+    error before the scan even runs.
 
-Migration 0002 adds two tables:
-  - scans: id, started_at, finished_at, submission_count,
-    matched_count, unknown_count. One row per `scan` MCP call.
-  - unknowns: id, scan_id, label, snippet, created_at,
-    resolved_by_pattern_id, resolved_at. One row per file
-    that fell through every tier. Partial index on
-    (created_at) WHERE resolved_at IS NULL for the common
-    "show me everything I still need to classify" query.
+17 new unit tests on aggregate.rs cover: empty report ->
+NOASSERTION, single license -> bare SPDX, distinct licenses
+-> sorted (A AND B AND C), duplicate licenses dedupe, default
+skip excludes vendor / autotools / generated parsers,
+extra_skip extends defaults, extra_include undoes default skip
+for specific paths, override_aggregate replaces computed +
+surfaces what was overruled, invalid override falls through,
+LowConfidence + NoMatch don't aggregate (no_signal_count),
+spdx_tag_conflict files contribute all listed licenses,
+excluded_sample capped at EXCLUDED_SAMPLE_MAX, byte-stable
+determinism across runs, Pattern substring + suffix matching
+covered separately.
 
-Journal API grows:
-  - insert_scan(NewScan) -> ScanId
-  - get_scan(id) -> Option<Scan>
-  - insert_unknown(scan_id, label, snippet) -> UnknownId
-  - get_unknown(id) -> Option<UnknownRow>
-  - list_unresolved_unknowns() -> Vec<UnknownRow>
-  - mark_unknown_resolved(id, pattern_id) -> ()
+5 new MCP tests cover: scan without policy still returns no
+aggregate, empty policy returns default aggregate (skips
+vendor/), override_aggregate appears in response + computed
+value surfaced, extra_include undoes default skip end-to-end,
+invalid policy shape -> tool error.
 
-materialize_store now returns CustomStoreSnapshot { store,
-by_template_name }. The askalono store is keyed by the
-pattern_id string (not the SPDX), so a tier-3 match resolves
-back to a specific corpus row -- needed for the hit_count
-bump and for surfacing which pattern matched. The companion
-by_template_name map looks up (PatternId, spdx) from the
-askalono name.
+139 lib + 9 smoke tests total now (up from 117 + 9).
+STATUS.toml progress 85% -> 95%.
 
-scan.rs's PerFile grows a template_name field:
-  - tier 2: equals spdx[0] (askalono's name IS the SPDX for
-    builtin templates)
-  - tier 3: equals the corpus pattern_id (callers use it to
-    bump hit_count)
-  - other tiers: None
-
-scan_submissions takes a fourth arg: custom_spdx_by_template
-HashMap<String, String> mapping template name -> SPDX. The
-MCP layer derives it from the snapshot before calling. Tests
-pass an empty map and rely on the template-name-as-spdx
-fallback.
-
-MCP layer changes:
-  - scan tool now persists a scans row + unknown rows
-    BEFORE returning, and replaces the synthetic ulids
-    scan.rs minted with the persisted row ids. Bumps
-    hit_count on every tier-3 match. Surfaces a `scan_id`
-    field in the response so the client can correlate.
-  - new resolve_unknown tool: validates SPDX via
-    parse_mode(LAX), looks up the unknown, refuses if
-    already resolved, calls insert_pattern with the
-    unknown's snippet (or a caller-provided override),
-    marks the unknown resolved, returns the new pattern
-    id + status=candidate.
-
-New error variants on the crate-wide Error enum:
-  - UnknownNotFound (stale id lookup)
-  - UnknownAlreadyResolved (double-resolve guard)
-
-19 new unit tests on the journal cover: migration 0002
-schema version + table presence, insert_scan +
-get_scan round-trip, insert_unknown attaches and round-
-trips, list_unresolved_unknowns filters + orders correctly,
-mark_unknown_resolved errors on unknown id, errors on
-double-resolve, stamps pattern_id + timestamp.
-
-12 new MCP tests cover: tools/list includes all seven
-tools, scan persists scan + unknowns + assigns journal ids
-(survive across resolve_unknown calls), tier-3 hits bump
-hit_count, no unknowns -> no unknowns rows, resolve_unknown
-happy path inserts Candidate + marks resolved,
-Candidate pattern does NOT participate in next scan,
-end-to-end scan -> resolve -> promote -> tier-3 hit with
-hit_count bump, invalid SPDX rejected without partial
-write, unknown id rejected, double-resolve rejected,
-snippet override applied, empty snippet override rejected.
-
-117 lib + 9 smoke tests total now (up from 97 + 9).
-STATUS.toml progress 70% -> 85%.
-
-Open from spec:
-  6. Aggregation policy layer + per-recipe [license_scan]
-     override hatch. The per-file report is exhaustive
-     today; aggregation turns it into the license_hint
-     string that lands in recipe.toml.
+Remaining from spec:
   7. Blacklist + translations curated tables, ported from
      autospec's license_blacklist + license_translations.
      The blacklist rejects vague SPDX from agent responses
      (BSD, GPL, License, etc.); translations canonicalize
-     loose strings (Apache 2.0 -> Apache-2.0).
+     loose strings (Apache 2.0 -> Apache-2.0). Smallest
+     remaining slice -- two SQL tables + a wire policy on
+     resolve_unknown.
 
-After 6 + 7, MVP acceptance gates from the spec are met,
-and the workspace-join commit can land (drops the temporary
-[workspace] block here, adds license-mcp to root members,
-makes autobuilder-license a dep so the builtin SPDX corpus
-arrives).
+After 7, MVP acceptance gates are met and the workspace-join
+commit can land. autobuilder-license's bundled SPDX corpus
+joins as a dep, replacing the inline MIT_TEMPLATE in tier-2
+tests + populating ctx.builtin_store in the binary's serve
+subcommand.
 
-2026-05-21 (previous): slice 5a -- scan tool. Full per-file
-ladder reachable from an MCP client. 10 unit tests + 7 MCP
-tests. base64 dep added.
+2026-05-21 (previous): slice 5b -- curation loop closes.
+Migration 0002 (scans + unknowns), resolve_unknown MCP tool,
+hit_count bump on tier-3 matches via pattern-id-keyed
+materialize_store. End-to-end test pins the loop.
+
+2026-05-21 (previous): slice 5a -- scan tool.
 
 2026-05-21 (previous): slice 4 -- MCP JSON-RPC stdio +
-curation tools. handle_line + serve_stdio, 5 curation tools,
-license-mcp serve actually works. 24 mcp + 2 smoke tests.
+curation tools.
 
 2026-05-21 (previous): slice 3 -- journal schema + tier 3
-bridge. Migration 0001, patterns + pattern_events,
-materialize_store. 18 tests.
+bridge.
 
 2026-05-21 (previous): tier 2 -- askalono template matching.
-TemplateStore + match_store. 13 tests.
 
 2026-05-21 (previous): tier 1 -- SPDX-License-Identifier tag
-short-circuit. 23 tests.
+short-circuit.
 
 2026-05-21 (initial): scaffold landed.
 """

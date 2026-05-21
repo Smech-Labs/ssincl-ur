@@ -1,0 +1,581 @@
+//! Aggregation policy: turn the exhaustive per-file
+//! [`crate::ScanReport`] into a single headline SPDX
+//! expression -- the value designer writes into
+//! `recipe.toml`'s `license_hint`.
+//!
+//! Per `docs/components/license-mcp.md`:
+//!
+//! - The scanner walks every file (no skip-list at the scan
+//!   layer; surprises hide in files we'd be tempted to skip).
+//! - Aggregation is a **separate policy** layer on top of the
+//!   exhaustive report. The default policy ignores vendored
+//!   trees, autotools-generated files, generated parser
+//!   outputs, common test fixtures, etc. -- the noise that
+//!   doesn't represent the project's own license.
+//! - Distinct licenses combine with the conservative `<A>
+//!   AND <B>` join rule -- never silently the bare majority,
+//!   so the consumer sees the compatibility question.
+//! - Per-recipe `[license_scan]` blocks override the
+//!   defaults: `extra_skip` adds patterns to ignore,
+//!   `extra_include` undoes a default skip for specific
+//!   paths, `override_aggregate` is a last-resort manual
+//!   override for the rare case the operator wants to
+//!   overrule the computed value.
+//!
+//! Pattern matching is intentionally tiny:
+//!
+//! - A pattern starting with `*.` is a **suffix** match
+//!   (file extension): `*.pb.go` matches anything ending
+//!   in `.pb.go`.
+//! - Anything else is a **substring** match against the
+//!   file's label: `vendor/` matches any path containing
+//!   `vendor/` anywhere; `aclocal.m4` matches that exact
+//!   filename component. Coarse but covers the documented
+//!   defaults without a glob dep; per-recipe overrides
+//!   handle the edge cases.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::scan::{DetectionSource, ScanReport};
+
+/// One pattern rule. Held as the original string so the
+/// `kind()` decision happens at match time -- patterns come
+/// from caller-supplied JSON and re-parsing them per file is
+/// O(1) work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pattern(String);
+
+impl Pattern {
+    fn matches(&self, label: &str) -> bool {
+        if let Some(suffix) = self.0.strip_prefix("*.") {
+            // `*.pb.go` -- suffix match on the dot-prefixed
+            // extension, e.g. "src/foo.pb.go" ends with ".pb.go".
+            let needle = format!(".{suffix}");
+            label.ends_with(&needle)
+        } else {
+            label.contains(&self.0)
+        }
+    }
+}
+
+/// Caller-supplied aggregation policy. Lands on the wire as
+/// the optional `policy` arg on the MCP `scan` tool.
+///
+/// - `extra_skip`: append these patterns to the default skip
+///   list.
+/// - `extra_include`: undo the default skip for these patterns;
+///   a file is included if its label matches anything in
+///   `extra_include`, even if it would otherwise be skipped.
+/// - `override_aggregate`: manual override for the final SPDX
+///   value. The full per-file report still appears for
+///   auditability; only the headline aggregate changes. The
+///   value is validated as an SPDX expression before being
+///   accepted.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AggregationPolicy {
+    #[serde(default)]
+    pub extra_skip: Vec<String>,
+    #[serde(default)]
+    pub extra_include: Vec<String>,
+    #[serde(default)]
+    pub override_aggregate: Option<String>,
+}
+
+/// Result of running [`aggregate`] over a [`ScanReport`].
+#[derive(Debug, Clone, Serialize)]
+pub struct AggregateResult {
+    /// Final headline SPDX expression. May be the literal
+    /// string `"NOASSERTION"` when no usable per-file
+    /// verdict survived the policy (everything was skipped,
+    /// all unknowns, etc.). Callers should treat
+    /// `NOASSERTION` as "I cannot tell" -- not as a license.
+    pub spdx: String,
+    /// Number of per-file rows that contributed to the
+    /// aggregate (post-policy).
+    pub included_count: usize,
+    /// Number of per-file rows skipped by the policy.
+    pub excluded_count: usize,
+    /// Number of per-file rows that had no SPDX to contribute
+    /// (NoMatch or LowConfidence; included by the policy but
+    /// the aggregator can't use them).
+    pub no_signal_count: usize,
+    /// Up to `EXCLUDED_SAMPLE_MAX` labels of files the policy
+    /// skipped, surfaced for spot-check / debugging. Capped to
+    /// avoid blowing up the response on large trees; full
+    /// detail is in the per-file report.
+    pub excluded_sample: Vec<String>,
+    /// `true` when the result came from
+    /// `override_aggregate`; the per-file report's
+    /// computed aggregate (`computed_spdx_before_override`)
+    /// is also surfaced so a reviewer can see what was
+    /// overruled.
+    pub used_override: bool,
+    /// What the aggregator would have produced WITHOUT the
+    /// override. None when no override was supplied (in which
+    /// case `spdx` is already this value).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computed_spdx_before_override: Option<String>,
+}
+
+/// Cap on how many excluded labels we surface in the
+/// `excluded_sample` field. The full detail lives in the
+/// per-file report; the sample is for cheap human spot-check.
+pub const EXCLUDED_SAMPLE_MAX: usize = 8;
+
+/// The default skip-list patterns. Lifted from the spec text
+/// at `docs/components/license-mcp.md#aggregation-policy-separate-layer`.
+/// Per-recipe `extra_skip` extends this; per-recipe
+/// `extra_include` undoes it for specific paths.
+pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
+    // Vendored third-party trees.
+    "vendor/",
+    "third_party/",
+    "3rdparty/",
+    "external/",
+    "deps/",
+    "node_modules/",
+    "Godeps/",
+    "subprojects/",
+    // Autotools-generated files. The autotools license itself
+    // (GPL with autoconf-exception) is about the *build tool*,
+    // not the project's license -- including it would taint the
+    // aggregate.
+    "configure.ac",
+    "Makefile.am",
+    "Makefile.in",
+    "aclocal.m4",
+    "config.guess",
+    "config.sub",
+    "config.h.in",
+    "depcomp",
+    "install-sh",
+    "ltmain.sh",
+    "mkinstalldirs",
+    "ylwrap",
+    "autom4te.cache/",
+    // Generated parser / protobuf / translation output.
+    "*.pb.c",
+    "*.pb.h",
+    "*.pb.go",
+    "*.pb.py",
+    "*.tab.c",
+    "*.tab.h",
+    "*.lex.c",
+    "*.lex.h",
+    "*.po",
+    "*.gmo",
+    "*.mo",
+    // Common test-fixture locations. Fixtures often ship
+    // license-shaped text that isn't the project's license.
+    "tests/data/",
+    "test/fixtures/",
+    "testdata/",
+];
+
+/// Apply `policy` to `report` and produce an
+/// [`AggregateResult`]. The per-file report is not mutated.
+///
+/// The decision flow:
+///
+/// 1. If `policy.override_aggregate` is set, validate it as
+///    SPDX. If valid, that string becomes the headline `spdx`
+///    and `used_override = true`; we still compute what the
+///    natural aggregate would have been so the reviewer can
+///    see what was overruled.
+/// 2. Otherwise, walk `per_file`. For each entry:
+///    - if its label matches any `extra_include`: include it.
+///    - else if its label matches any default-skip or
+///      `extra_skip` pattern: exclude it.
+///    - else: include it.
+///    For included entries, collect their SPDX strings.
+/// 3. The aggregate is the conservative AND-join of the
+///    distinct collected SPDX strings, sorted lexicographically
+///    for byte-stable output. Zero distinct values ->
+///    `NOASSERTION`. One value -> that value. Multiple ->
+///    `(A AND B AND C)` (parenthesized for unambiguous
+///    SPDX expression syntax).
+pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateResult {
+    let default_patterns: Vec<Pattern> =
+        DEFAULT_SKIP_PATTERNS.iter().map(|s| Pattern(s.to_string())).collect();
+    let extra_skip: Vec<Pattern> = policy
+        .extra_skip
+        .iter()
+        .map(|s| Pattern(s.clone()))
+        .collect();
+    let extra_include: Vec<Pattern> = policy
+        .extra_include
+        .iter()
+        .map(|s| Pattern(s.clone()))
+        .collect();
+
+    let mut included_count = 0usize;
+    let mut excluded_count = 0usize;
+    let mut no_signal_count = 0usize;
+    let mut excluded_sample: Vec<String> = Vec::new();
+    let mut collected: BTreeSet<String> = BTreeSet::new();
+
+    for pf in &report.per_file {
+        let label = pf.label.as_str();
+        let policy_include = label_included(label, &default_patterns, &extra_skip, &extra_include);
+        if !policy_include {
+            excluded_count += 1;
+            if excluded_sample.len() < EXCLUDED_SAMPLE_MAX {
+                excluded_sample.push(label.to_string());
+            }
+            continue;
+        }
+        included_count += 1;
+        match pf.source {
+            DetectionSource::SpdxTag
+            | DetectionSource::SpdxTagConflict
+            | DetectionSource::AskalonoBuiltin
+            | DetectionSource::AskalonoCustom => {
+                for s in &pf.spdx {
+                    collected.insert(s.clone());
+                }
+            }
+            DetectionSource::LowConfidence | DetectionSource::NoMatch => {
+                no_signal_count += 1;
+            }
+        }
+    }
+
+    let computed = join_distinct(&collected);
+
+    if let Some(ovr) = &policy.override_aggregate {
+        // Validate the override as SPDX before accepting it.
+        // An invalid override falls through to the computed
+        // value -- callers should fix the override; we don't
+        // silently accept junk.
+        if spdx::Expression::parse_mode(ovr, spdx::ParseMode::LAX).is_ok() {
+            return AggregateResult {
+                spdx: ovr.clone(),
+                included_count,
+                excluded_count,
+                no_signal_count,
+                excluded_sample,
+                used_override: true,
+                computed_spdx_before_override: Some(computed),
+            };
+        }
+    }
+
+    AggregateResult {
+        spdx: computed,
+        included_count,
+        excluded_count,
+        no_signal_count,
+        excluded_sample,
+        used_override: false,
+        computed_spdx_before_override: None,
+    }
+}
+
+/// Apply the include/skip decision for one file label.
+///
+/// `extra_include` takes precedence over BOTH the default skip
+/// list AND `extra_skip` -- the override hatch.
+fn label_included(
+    label: &str,
+    default_skip: &[Pattern],
+    extra_skip: &[Pattern],
+    extra_include: &[Pattern],
+) -> bool {
+    if extra_include.iter().any(|p| p.matches(label)) {
+        return true;
+    }
+    if default_skip.iter().any(|p| p.matches(label)) {
+        return false;
+    }
+    if extra_skip.iter().any(|p| p.matches(label)) {
+        return false;
+    }
+    true
+}
+
+fn join_distinct(s: &BTreeSet<String>) -> String {
+    let mut items: Vec<&str> = s.iter().map(|s| s.as_str()).collect();
+    items.sort(); // BTreeSet is already sorted; explicit for the reader
+    match items.len() {
+        0 => "NOASSERTION".to_string(),
+        1 => items[0].to_string(),
+        _ => format!("({})", items.join(" AND ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{LowConfidenceHit, PerFile, ScanStats};
+
+    fn pf(label: &str, source: DetectionSource, spdx: &[&str]) -> PerFile {
+        PerFile {
+            label: label.to_string(),
+            source,
+            spdx: spdx.iter().map(|s| s.to_string()).collect(),
+            score: None,
+            low_confidence: None,
+            template_name: None,
+        }
+    }
+
+    fn report(per_file: Vec<PerFile>) -> ScanReport {
+        let mut stats = ScanStats::default();
+        stats.submitted = per_file.len();
+        ScanReport {
+            per_file,
+            unknowns: Vec::new(),
+            stats,
+        }
+    }
+
+    fn empty_policy() -> AggregationPolicy {
+        AggregationPolicy::default()
+    }
+
+    #[test]
+    fn empty_report_aggregates_to_noassertion() {
+        let r = report(vec![]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "NOASSERTION");
+        assert_eq!(a.included_count, 0);
+        assert_eq!(a.excluded_count, 0);
+    }
+
+    #[test]
+    fn single_mit_file_aggregates_to_mit() {
+        let r = report(vec![pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"])]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert!(!a.used_override);
+    }
+
+    #[test]
+    fn distinct_licenses_combine_with_conservative_and_join() {
+        let r = report(vec![
+            pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            pf("src/foo.c", DetectionSource::SpdxTag, &["Apache-2.0"]),
+            pf("src/bar.c", DetectionSource::SpdxTag, &["GPL-3.0-or-later"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        // Sorted alphabetically for byte-stable output.
+        assert_eq!(a.spdx, "(Apache-2.0 AND GPL-3.0-or-later AND MIT)");
+        assert_eq!(a.included_count, 3);
+    }
+
+    #[test]
+    fn duplicate_licenses_dedupe_in_aggregate() {
+        let r = report(vec![
+            pf("a.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("b.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("c.c", DetectionSource::SpdxTag, &["MIT"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 3);
+    }
+
+    #[test]
+    fn default_skip_excludes_vendor_paths() {
+        let r = report(vec![
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("vendor/sdl2/SDL.c", DetectionSource::SpdxTag, &["Zlib"]),
+            pf("third_party/lib/foo.c", DetectionSource::SpdxTag, &["GPL-2.0"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert_eq!(a.excluded_count, 2);
+        assert!(a.excluded_sample.iter().any(|l| l.contains("vendor/sdl2")));
+        assert!(a.excluded_sample.iter().any(|l| l.contains("third_party")));
+    }
+
+    #[test]
+    fn default_skip_excludes_autotools_generated() {
+        let r = report(vec![
+            pf("configure.ac", DetectionSource::SpdxTag, &["GPL-3.0"]),
+            pf("Makefile.in", DetectionSource::SpdxTag, &["GPL-3.0"]),
+            pf("aclocal.m4", DetectionSource::SpdxTag, &["GPL-3.0"]),
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert_eq!(a.excluded_count, 3);
+    }
+
+    #[test]
+    fn default_skip_excludes_generated_parsers_by_suffix() {
+        let r = report(vec![
+            pf("api/foo.pb.go", DetectionSource::SpdxTag, &["Apache-2.0"]),
+            pf("api/bar.pb.h", DetectionSource::SpdxTag, &["Apache-2.0"]),
+            pf("parser.tab.c", DetectionSource::SpdxTag, &["GPL-2.0"]),
+            pf("lexer.lex.h", DetectionSource::SpdxTag, &["GPL-2.0"]),
+            pf("po/de.po", DetectionSource::SpdxTag, &["GPL-2.0"]),
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert_eq!(a.excluded_count, 5);
+    }
+
+    #[test]
+    fn extra_skip_extends_the_default_list() {
+        let r = report(vec![
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("docs/example.c", DetectionSource::SpdxTag, &["GPL-3.0"]),
+        ]);
+        let mut p = empty_policy();
+        p.extra_skip = vec!["docs/".into()];
+        let a = aggregate(&r, &p);
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.excluded_count, 1);
+    }
+
+    #[test]
+    fn extra_include_undoes_default_skip_for_specific_path() {
+        // Bundled SDL2 ships under vendor/ but the operator
+        // wants its license reflected in the aggregate. Use
+        // extra_include to undo the default skip.
+        let r = report(vec![
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("vendor/sdl2/SDL.c", DetectionSource::SpdxTag, &["Zlib"]),
+            pf("vendor/openssl/ssl.c", DetectionSource::SpdxTag, &["Apache-2.0"]),
+        ]);
+        let mut p = empty_policy();
+        p.extra_include = vec!["vendor/sdl2/".into()];
+        let a = aggregate(&r, &p);
+        // SDL2 included (Zlib); openssl still excluded.
+        assert_eq!(a.spdx, "(MIT AND Zlib)");
+        assert_eq!(a.included_count, 2);
+        assert_eq!(a.excluded_count, 1);
+    }
+
+    #[test]
+    fn override_aggregate_replaces_computed_value() {
+        let r = report(vec![
+            pf("a.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("b.c", DetectionSource::SpdxTag, &["Apache-2.0"]),
+        ]);
+        let mut p = empty_policy();
+        p.override_aggregate = Some("MIT".to_string());
+        let a = aggregate(&r, &p);
+        assert_eq!(a.spdx, "MIT");
+        assert!(a.used_override);
+        assert_eq!(
+            a.computed_spdx_before_override.as_deref(),
+            Some("(Apache-2.0 AND MIT)"),
+            "the computed value must still be surfaced so a reviewer can audit the override"
+        );
+    }
+
+    #[test]
+    fn invalid_override_falls_through_to_computed() {
+        let r = report(vec![pf("a.c", DetectionSource::SpdxTag, &["MIT"])]);
+        let mut p = empty_policy();
+        p.override_aggregate = Some("GPL-99.0 not even close".into());
+        let a = aggregate(&r, &p);
+        // Override rejected -> computed used; used_override = false.
+        assert_eq!(a.spdx, "MIT");
+        assert!(!a.used_override);
+        assert!(a.computed_spdx_before_override.is_none());
+    }
+
+    #[test]
+    fn low_confidence_and_no_match_count_as_no_signal_not_aggregated() {
+        let r = report(vec![
+            pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            PerFile {
+                label: "src/weird.c".into(),
+                source: DetectionSource::LowConfidence,
+                spdx: vec![],
+                score: None,
+                low_confidence: Some(LowConfidenceHit {
+                    spdx: "MIT".into(),
+                    score: 0.6,
+                }),
+                template_name: None,
+            },
+            pf("src/random.c", DetectionSource::NoMatch, &[]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 3);
+        assert_eq!(
+            a.no_signal_count, 2,
+            "LowConfidence + NoMatch are included by the policy but contribute no SPDX"
+        );
+    }
+
+    #[test]
+    fn spdx_tag_conflict_files_contribute_all_listed_licenses() {
+        // A file with `(MIT, GPL-3.0-or-later)` conflicting
+        // tags is genuinely both licenses; both go into the
+        // aggregate.
+        let r = report(vec![pf(
+            "src/conflict.c",
+            DetectionSource::SpdxTagConflict,
+            &["MIT", "GPL-3.0-or-later"],
+        )]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "(GPL-3.0-or-later AND MIT)");
+    }
+
+    #[test]
+    fn excluded_sample_is_capped() {
+        // Submit 20 vendored files; excluded_sample should
+        // hold the first EXCLUDED_SAMPLE_MAX and stop.
+        let pfs: Vec<PerFile> = (0..20)
+            .map(|i| {
+                pf(
+                    &format!("vendor/lib/file-{i:02}.c"),
+                    DetectionSource::SpdxTag,
+                    &["BSD-3-Clause"],
+                )
+            })
+            .collect();
+        let r = report(pfs);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.excluded_count, 20);
+        assert_eq!(a.excluded_sample.len(), EXCLUDED_SAMPLE_MAX);
+    }
+
+    #[test]
+    fn aggregate_output_is_byte_stable_for_same_input() {
+        // The aggregator's output is part of the determinism
+        // story; same report + same policy must produce
+        // byte-identical AggregateResult.spdx. BTreeSet +
+        // sorted join makes this trivially true; pin it.
+        let r = report(vec![
+            pf("a.c", DetectionSource::SpdxTag, &["GPL-2.0"]),
+            pf("b.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("c.c", DetectionSource::SpdxTag, &["Apache-2.0"]),
+        ]);
+        let a1 = aggregate(&r, &empty_policy());
+        let a2 = aggregate(&r, &empty_policy());
+        let a3 = aggregate(&r, &empty_policy());
+        assert_eq!(a1.spdx, a2.spdx);
+        assert_eq!(a2.spdx, a3.spdx);
+        // And the order is deterministic (alpha).
+        assert_eq!(a1.spdx, "(Apache-2.0 AND GPL-2.0 AND MIT)");
+    }
+
+    #[test]
+    fn pattern_substring_match() {
+        assert!(Pattern("vendor/".into()).matches("vendor/sdl2/SDL.c"));
+        assert!(Pattern("vendor/".into()).matches("path/to/vendor/x.c"));
+        assert!(!Pattern("vendor/".into()).matches("src/main.c"));
+    }
+
+    #[test]
+    fn pattern_suffix_match() {
+        assert!(Pattern("*.pb.go".into()).matches("api/foo.pb.go"));
+        assert!(!Pattern("*.pb.go".into()).matches("api/foo.go"));
+        assert!(!Pattern("*.pb.go".into()).matches("pb.go"));
+    }
+}

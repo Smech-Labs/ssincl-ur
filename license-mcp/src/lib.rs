@@ -13,6 +13,7 @@
 //! in -- the surface stays unstable (`api_stable = false` in
 //! `STATUS.toml`) until the MVP gates in the spec are met.
 
+pub mod aggregate;
 mod error;
 mod id;
 mod journal;
@@ -23,6 +24,10 @@ pub mod scan;
 mod spdx_tag;
 mod store_match;
 
+pub use aggregate::{
+    AggregateResult, AggregationPolicy, DEFAULT_SKIP_PATTERNS, EXCLUDED_SAMPLE_MAX,
+    aggregate as aggregate_report,
+};
 pub use error::Error;
 pub use id::{PatternEventId, PatternId, ScanId, UnknownId};
 pub use journal::{CustomStoreSnapshot, Journal, SCHEMA_VERSION};

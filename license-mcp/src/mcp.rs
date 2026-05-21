@@ -36,6 +36,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::TemplateStore;
+use crate::aggregate::{AggregationPolicy, aggregate};
 use crate::error::Error;
 use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
@@ -212,7 +213,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "scan",
                 "description":
-                    "Run the per-file detection ladder against a batch of submissions. Each submission carries a `label` (the file's relative path inside the unpacked tarball) and `bytes_base64` (the file's contents, standard base64). The ladder is: SPDX-License-Identifier tag short-circuit -> askalono against the builtin SPDX templates -> askalono against license-mcp's curated custom corpus -> residue (emits an Unknown the agent can resolve via resolve_unknown). Returns a per-file report, an unknowns list with stable ids, and a stats summary. Max per-file size is 1 MiB; exceeding it surfaces as a tool error before the ladder runs.",
+                    "Run the per-file detection ladder against a batch of submissions. Each submission carries a `label` (the file's relative path inside the unpacked tarball) and `bytes_base64` (the file's contents, standard base64). The ladder is: SPDX-License-Identifier tag short-circuit -> askalono against the builtin SPDX templates -> askalono against license-mcp's curated custom corpus -> residue (emits an Unknown the agent can resolve via resolve_unknown). Returns a per-file report, an unknowns list with stable ids (these survive the call and are looked up by resolve_unknown), and a stats summary. Max per-file size is 1 MiB; exceeding it surfaces as a tool error before the ladder runs. Optional `policy` runs the aggregation policy layer over the per-file report and includes an `aggregate` field in the response: default policy excludes vendor/ + autotools-generated + generated parsers + common test-fixture paths; `extra_skip` / `extra_include` extend or undo the defaults; `override_aggregate` is a last-resort manual override that still leaves the per-file scan exhaustive.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -227,6 +228,15 @@ fn tools_list_result() -> Value {
                                 "required": ["label", "bytes_base64"],
                                 "additionalProperties": false
                             }
+                        },
+                        "policy": {
+                            "type": "object",
+                            "properties": {
+                                "extra_skip":         { "type": "array", "items": { "type": "string" } },
+                                "extra_include":      { "type": "array", "items": { "type": "string" } },
+                                "override_aggregate": { "type": "string" }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "required": ["submissions"],
@@ -479,12 +489,33 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         }
     }
 
+    // If the caller supplied an aggregation policy, compute
+    // the aggregate over the per-file report. Distinct call:
+    // the per-file report stays exhaustive even when an
+    // aggregate is computed, so the auditor can always see
+    // what got skipped vs included.
+    let aggregate_value = match args.get("policy") {
+        Some(policy_val) if !policy_val.is_null() => {
+            let policy: AggregationPolicy = serde_json::from_value(policy_val.clone())
+                .map_err(|e| format!("invalid policy: {e}"))?;
+            let agg = aggregate(&report, &policy);
+            Some(
+                serde_json::to_value(&agg)
+                    .map_err(|e| format!("serialize aggregate: {e}"))?,
+            )
+        }
+        _ => None,
+    };
+
     let mut value = serde_json::to_value(&report)
         .map_err(|e| format!("serialize scan report: {e}"))?;
     // Surface the scan id so the client can correlate with the
     // scans table later (e.g. for a "show me past scans" view).
     if let Some(obj) = value.as_object_mut() {
         obj.insert("scan_id".to_string(), json!(scan_id.to_string()));
+        if let Some(agg) = aggregate_value {
+            obj.insert("aggregate".to_string(), agg);
+        }
     }
     Ok(value)
 }
@@ -1075,6 +1106,114 @@ mod tests {
             ]}),
         );
         assert_eq!(j.get_pattern(&id).unwrap().unwrap().hit_count, 1);
+    }
+
+    #[test]
+    fn scan_without_policy_returns_no_aggregate_field() {
+        // Slice 5a behavior preserved: when no policy is
+        // supplied, the response has no `aggregate` field --
+        // the report stays as it was.
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c",
+                 "bytes_base64": b64(b"// SPDX-License-Identifier: MIT\nint x;\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        assert!(
+            report.get("aggregate").is_none(),
+            "no aggregate without policy; got {report}"
+        );
+    }
+
+    #[test]
+    fn scan_with_empty_policy_returns_default_aggregate() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({
+                "submissions": [
+                    {"label": "src/a.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: MIT\nint a;\n")},
+                    {"label": "vendor/lib/foo.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: GPL-2.0\nint f;\n")}
+                ],
+                "policy": {}
+            }),
+        );
+        let report = parse_tool_success(&result);
+        let agg = &report["aggregate"];
+        assert_eq!(agg["spdx"], "MIT");
+        assert_eq!(agg["included_count"], 1);
+        assert_eq!(agg["excluded_count"], 1, "default policy skips vendor/");
+        assert_eq!(agg["used_override"], false);
+    }
+
+    #[test]
+    fn scan_with_override_aggregate_returns_override_plus_computed() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({
+                "submissions": [
+                    {"label": "src/a.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: MIT\nint a;\n")},
+                    {"label": "src/b.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: Apache-2.0\nint b;\n")}
+                ],
+                "policy": {"override_aggregate": "MIT"}
+            }),
+        );
+        let report = parse_tool_success(&result);
+        let agg = &report["aggregate"];
+        assert_eq!(agg["spdx"], "MIT");
+        assert_eq!(agg["used_override"], true);
+        assert_eq!(
+            agg["computed_spdx_before_override"], "(Apache-2.0 AND MIT)",
+            "the computed value is surfaced even when overruled"
+        );
+    }
+
+    #[test]
+    fn scan_with_extra_include_undoes_default_skip() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({
+                "submissions": [
+                    {"label": "src/main.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: MIT\nint x;\n")},
+                    {"label": "vendor/sdl2/SDL.c",
+                     "bytes_base64": b64(b"// SPDX-License-Identifier: Zlib\nint y;\n")}
+                ],
+                "policy": {"extra_include": ["vendor/sdl2/"]}
+            }),
+        );
+        let report = parse_tool_success(&result);
+        let agg = &report["aggregate"];
+        assert_eq!(agg["spdx"], "(MIT AND Zlib)");
+        assert_eq!(agg["included_count"], 2);
+    }
+
+    #[test]
+    fn scan_with_invalid_policy_shape_returns_tool_error() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({
+                "submissions": [],
+                "policy": {"unknown_field": true}
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("policy"), "msg = {msg}");
     }
 
     #[test]
