@@ -235,8 +235,15 @@ the full entry below.
     "fully restored" rollback.
 28. **autobuilder-deps: find_cycle returns non-cyclic chain.** Cycle error
     fires correctly but the diagnostic chain is wrong / misleading.
-29. **catalog: MixedRegistryShape error variant has no call site.** Either
-    dead code or a documented validation that doesn't exist.
+29. ~~**catalog: MixedRegistryShape error variant has no call site.** Either
+    dead code or a documented validation that doesn't exist.~~ (FIXED:
+    removed the dead variant in catalog/src/error.rs. The implied
+    cross-check (catalog.toml shape vs registry.toml shape) requires
+    reading the registry tree, which the crate's "no I/O beyond root"
+    invariant forbids; the validation belongs to autobuilder-deps. Doc
+    sketch in docs/components/catalog.md and CLAUDE.md test categories
+    still mention it -- flagged for maintainer cleanup as shared/spec
+    edits.)
 
 ### Notes on triage
 
@@ -733,7 +740,7 @@ package and asserts the produced closures compare equal.
 - **Severity:** bug -- silent disagreement between operator intent and
   resolver behavior.
 
-### catalog: MixedRegistryShape error variant has no call site
+### ~~catalog: MixedRegistryShape error variant has no call site~~ (FIXED)
 
 - **Files:** `catalog/src/error.rs` (variant at line 74-75),
   `catalog/src/raw.rs` (no raise site).
@@ -743,11 +750,15 @@ package and asserts the produced closures compare equal.
   `RawRecipeRegistry` / `RawImageRegistry` exactly one `shape` field, so a
   "mixed entries" check has no obvious structural home in the current schema
   either. The variant is dead.
-- **Fix:** either (a) confirm with the catalog design doc that the rule
-  doesn't exist any more and delete the variant + its references in tests,
-  or (b) add the check the doc claims to enforce (likely a cross-registry
-  rule, e.g. "all recipe_registries that publish to the same stage_repo
-  must share a shape" or similar).
+- **Fix:** (a) chosen. The design rule docs/design/catalog.md describes
+  ("shape in catalog.toml must match the registry's own registry.toml
+  shape") cannot be enforced here because the catalog crate is
+  architecturally forbidden from reading the registry tree -- its
+  "no I/O beyond root" invariant defers that to autobuilder-deps. Deleted
+  the variant. Doc reference in docs/components/catalog.md (Error enum +
+  load() docstring) and catalog/CLAUDE.md test-categories list still say
+  "mixed-shape"; both are shared/spec edits flagged for a maintainer
+  cleanup pass.
 - **Severity:** bug -- the CLAUDE.md acceptance criterion is "every
   documented error mode reachable from at least one test"; this variant
   fails that. Either the documentation lies or the validation is missing.

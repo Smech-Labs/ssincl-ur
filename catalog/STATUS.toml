@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/catalog.md"
 progress_pct = 95
-last_updated = "2026-05-16"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: removed stranded Error::MixedRegistryShape variant.
+
+The variant had no call site and no test; the design intent it
+hinted at (shape declared in catalog.toml must match the
+registry's own registry.toml) requires reading the registry's
+contents, which the crate's "no I/O beyond root" invariant
+explicitly forbids. Per docs/design/catalog.md section
+[[recipe_registry]], that cross-check is a downstream
+responsibility (autobuilder-deps, which loads the registry
+tree). Keeping an architecturally unreachable variant in the
+public Error enum was misleading to consumers writing exhaustive
+match arms and to anyone reading the spec mapping.
+
+The doc reference to MixedRegistryShape in
+docs/components/catalog.md (Error enum sketch + load() docstring
+"rejects mixed-shape") and the CLAUDE.md test-categories entry
+mentioning "mixed-shape" are now stale; both are shared/spec
+edits and out of lane for this fix.
+
 2026-05-16: scaffolded -> mvp; api_stable flipped to true.
 
 All four implementing-phase pieces from docs/components/catalog.md
@@ -72,9 +91,6 @@ compat with the documented spec):
   - Error::ArchUnsupported(Arch) -- fires only when an Arch
     variant is recognized but unsupported by this orchestrator.
     v0 has only X86_64 which is supported.
-  - Error::MixedRegistryShape(RegistryName) -- reserved for a
-    future catalog-schema extension that might admit both inline-
-    path and git_url forms per registry.
 
 api_stable flips to true: downstream consumers (dispatcher,
 pkg-cli) can rely on the surface.

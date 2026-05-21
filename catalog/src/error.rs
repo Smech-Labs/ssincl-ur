@@ -70,7 +70,4 @@ pub enum Error {
 
     #[error("architecture not supported: {0:?}")]
     ArchUnsupported(Arch),
-
-    #[error("registry {0} has mixed local and federated entries")]
-    MixedRegistryShape(RegistryName),
 }
