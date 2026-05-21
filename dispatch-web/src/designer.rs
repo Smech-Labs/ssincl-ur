@@ -205,6 +205,61 @@ pub struct AttemptView {
 
 const RECENT_LIMIT: usize = 50;
 
+/// Per-target rollup projection returned by `GET /local/designer/targets/{id}`.
+///
+/// Combines the canonical target row (state, recipe_path, attempts_used,
+/// timestamps) with the cross-table rollups an operator needs to triage
+/// a single target: every attempt for this target (newest first, no
+/// limit -- targets cap at a small attempt budget per the spec), every
+/// open block, the current pending proposal if any, plus a decision
+/// history. `closure_id` + `closure_name` back-link to the parent
+/// closure on the main `#/designer` view.
+///
+/// Shaped so the SPA renders one full page from one HTTP call; no
+/// chained fetches from the client.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TargetDetailView {
+    pub target: TargetDetailRow,
+    pub closure_id: String,
+    pub closure_name: String,
+    /// Every attempt for this target, newest first. No limit -- the
+    /// per-target attempt cap (config-defined per failure class, ~3-20)
+    /// keeps this bounded.
+    pub attempts: Vec<AttemptView>,
+    pub open_blocks: Vec<BlockView>,
+    /// At most one pending proposal per target by spec (the journal
+    /// state machine refuses a second pending while one is open).
+    /// `None` when no pending row exists.
+    pub pending_proposal: Option<ProposalView>,
+    /// Approved / rejected / withdrawn proposals for this target,
+    /// newest decision first. Operator history; not capped because
+    /// the per-target proposal volume is small.
+    pub decided_proposals: Vec<ProposalView>,
+}
+
+/// Single-row target projection. Strict superset of [`TargetView`]: adds
+/// the upstream URL and the raw `recipe_path` (the closure-embedded
+/// `TargetView` only carries `has_recipe_path: bool` since the table
+/// row doesn't need the literal path).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TargetDetailRow {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub topo_rank: i64,
+    pub upstream: String,
+    pub recipe_path: Option<String>,
+    pub attempts_used: i64,
+    pub blocked_on: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Version + release lifted from `<recipe_path>/recipe.toml` when
+    /// the path is set and parseable. None for auto-seeded stubs or
+    /// when the recipe doesn't parse.
+    pub version: Option<String>,
+    pub release: Option<u32>,
+}
+
 use crate::recipe_nvr::read_recipe_vr as read_recipe_nvr;
 
 pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
@@ -264,6 +319,257 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         recent_attempts,
         totals,
     })
+}
+
+/// Load one target's full rollup: target row + parent closure + all
+/// attempts + open blocks + current proposal + decision history.
+///
+/// Returns `Err("target not found: <id>")` when the id does not match.
+/// Any sqlite error during a sub-query propagates with the same
+/// "<phase>: <e>" framing the top-level [`load_view`] uses.
+pub fn load_target_detail(
+    journal_path: &Path,
+    target_id: &str,
+) -> Result<TargetDetailView, String> {
+    if !journal_path.is_file() {
+        return Err(format!(
+            "journal {} does not exist (is designer initialised?)",
+            journal_path.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        journal_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+
+    let target = load_target_row(&conn, target_id)
+        .map_err(|e| format!("target: {e}"))?
+        .ok_or_else(|| format!("target not found: {target_id}"))?;
+
+    let (closure_id, closure_name) = load_closure_identity(&conn, &target.id)
+        .map_err(|e| format!("closure identity: {e}"))?;
+
+    let attempts = load_attempts_for_target(&conn, target_id)
+        .map_err(|e| format!("attempts: {e}"))?;
+    let open_blocks = load_open_blocks_for_target(&conn, target_id)
+        .map_err(|e| format!("open blocks: {e}"))?;
+    let pending_proposal = load_pending_proposal_for_target(&conn, target_id)
+        .map_err(|e| format!("pending proposal: {e}"))?;
+    let decided_proposals = load_decided_proposals_for_target(&conn, target_id)
+        .map_err(|e| format!("decided proposals: {e}"))?;
+
+    Ok(TargetDetailView {
+        target,
+        closure_id,
+        closure_name,
+        attempts,
+        open_blocks,
+        pending_proposal,
+        decided_proposals,
+    })
+}
+
+fn load_target_row(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Option<TargetDetailRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, state, topo_rank, upstream, recipe_path,
+                attempts_used, blocked_on, created_at, updated_at
+         FROM targets WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![target_id])?;
+    if let Some(row) = rows.next()? {
+        let recipe_path: Option<String> = row.get(5)?;
+        let (version, release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(Some(TargetDetailRow {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            state: row.get(2)?,
+            topo_rank: row.get(3)?,
+            upstream: row.get(4)?,
+            recipe_path,
+            attempts_used: row.get(6)?,
+            blocked_on: row.get(7)?,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
+            version,
+            release,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_closure_identity(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<(String, String)> {
+    conn.query_row(
+        "SELECT c.id, c.name
+         FROM targets t JOIN closures c ON c.id = t.closure_id
+         WHERE t.id = ?1",
+        rusqlite::params![target_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+fn load_attempts_for_target(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Vec<AttemptView>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.target_id, a.run_id, a.verdict, a.budget_class,
+                a.started_at, a.finished_at, a.created_at,
+                t.name, t.recipe_path
+         FROM attempts a
+         LEFT JOIN targets t ON t.id = a.target_id
+         WHERE a.target_id = ?1
+         ORDER BY a.created_at DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![target_id], |row| {
+        let target_name: Option<String> = row.get(8)?;
+        let recipe_path: Option<String> = row.get(9)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(AttemptView {
+            id: row.get(0)?,
+            target_id: row.get(1)?,
+            run_id: row.get(2)?,
+            verdict: row.get(3)?,
+            budget_class: row.get(4)?,
+            started_at: row.get(5)?,
+            finished_at: row.get(6)?,
+            created_at: row.get(7)?,
+            target_name,
+            target_version,
+            target_release,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_open_blocks_for_target(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Vec<BlockView>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.id, b.target_id, b.closure_id, b.kind, b.summary,
+                b.state, b.created_at,
+                t.name, t.recipe_path
+         FROM blocks b
+         LEFT JOIN targets t ON t.id = b.target_id
+         WHERE b.target_id = ?1 AND b.state = 'open'
+         ORDER BY b.created_at DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![target_id], |row| {
+        let target_name: Option<String> = row.get(7)?;
+        let recipe_path: Option<String> = row.get(8)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(BlockView {
+            id: row.get(0)?,
+            target_id: row.get(1)?,
+            closure_id: row.get(2)?,
+            kind: row.get(3)?,
+            summary: row.get(4)?,
+            state: row.get(5)?,
+            created_at: row.get(6)?,
+            target_name,
+            target_version,
+            target_release,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_pending_proposal_for_target(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Option<ProposalView>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+                t.name, t.recipe_path
+         FROM proposals p
+         LEFT JOIN targets t ON t.id = p.target_id
+         WHERE p.target_id = ?1 AND p.state = 'pending'
+         ORDER BY p.created_at DESC
+         LIMIT 1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![target_id])?;
+    if let Some(row) = rows.next()? {
+        let target_name: Option<String> = row.get(5)?;
+        let recipe_path: Option<String> = row.get(6)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(Some(ProposalView {
+            id: row.get(0)?,
+            target_id: row.get(1)?,
+            rationale: row.get(2)?,
+            state: row.get(3)?,
+            created_at: row.get(4)?,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+            target_name,
+            target_version,
+            target_release,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_decided_proposals_for_target(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Vec<ProposalView>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+                p.decided_at, p.decided_by, p.decision_note,
+                t.name, t.recipe_path
+         FROM proposals p
+         LEFT JOIN targets t ON t.id = p.target_id
+         WHERE p.target_id = ?1 AND p.state != 'pending' AND p.decided_at IS NOT NULL
+         ORDER BY p.decided_at DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![target_id], |row| {
+        let target_name: Option<String> = row.get(8)?;
+        let recipe_path: Option<String> = row.get(9)?;
+        let (target_version, target_release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(ProposalView {
+            id: row.get(0)?,
+            target_id: row.get(1)?,
+            rationale: row.get(2)?,
+            state: row.get(3)?,
+            created_at: row.get(4)?,
+            decided_at: row.get(5)?,
+            decided_by: row.get(6)?,
+            decision_note: row.get(7)?,
+            target_name,
+            target_version,
+            target_release,
+        })
+    })?;
+    rows.collect()
 }
 
 fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
@@ -1016,5 +1322,165 @@ release = 1
         // b3: no target_id at all -> name itself is None.
         assert_eq!(by_id["b3"].target_name, None);
         assert_eq!(by_id["b3"].target_version, None);
+    }
+
+    /// Build a journal with the schema columns load_target_detail
+    /// SELECTs (a strict superset of load_view's needs -- targets here
+    /// carries `upstream` + `created_at`, and proposals + blocks +
+    /// attempts carry the closure_id/parent_id columns referenced by
+    /// the cross-join helpers).
+    fn empty_target_detail_journal() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (7, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       upstream TEXT NOT NULL DEFAULT '',
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       created_at TEXT NOT NULL DEFAULT 't0',
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);",
+            )
+            .unwrap();
+        }
+        (tmp, p)
+    }
+
+    #[test]
+    fn load_target_detail_rejects_missing_journal() {
+        let err = load_target_detail(Path::new("/nonexistent/journal.sqlite"), "anything")
+            .unwrap_err();
+        assert!(err.contains("does not exist"), "got: {err}");
+    }
+
+    #[test]
+    fn load_target_detail_rejects_unknown_target() {
+        let (_tmp, p) = empty_target_detail_journal();
+        let err = load_target_detail(&p, "01J-NOT-PRESENT").unwrap_err();
+        assert!(
+            err.starts_with("target not found:"),
+            "expected 'target not found:' prefix, got: {err}"
+        );
+        assert!(err.contains("01J-NOT-PRESENT"), "missing id in error: {err}");
+    }
+
+    #[test]
+    fn load_target_detail_returns_empty_rollups_for_a_bare_target() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, topo_rank, upstream, created_at, updated_at)
+                     VALUES ('t1', 'c1', 'patch', 'pending', 7, 'https://ftp.gnu.org/gnu/patch/', 't0', 't0');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        assert_eq!(v.target.id, "t1");
+        assert_eq!(v.target.name, "patch");
+        assert_eq!(v.target.state, "pending");
+        assert_eq!(v.target.topo_rank, 7);
+        assert_eq!(v.target.upstream, "https://ftp.gnu.org/gnu/patch/");
+        assert_eq!(v.target.recipe_path, None);
+        assert_eq!(v.target.attempts_used, 0);
+        assert_eq!(v.closure_id, "c1");
+        assert_eq!(v.closure_name, "stage1");
+        assert!(v.attempts.is_empty());
+        assert!(v.open_blocks.is_empty());
+        assert!(v.pending_proposal.is_none());
+        assert!(v.decided_proposals.is_empty());
+    }
+
+    #[test]
+    fn load_target_detail_collects_attempts_newest_first() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'patch', 'building', 'https://example');
+                 INSERT INTO attempts (id, target_id, run_id, verdict, budget_class,
+                                       started_at, finished_at, created_at)
+                     VALUES
+                     ('a1', 't1', 'r1', 'fail', 'fast', 't1-s', 't1-f', '2026-05-21T00:00:00Z'),
+                     ('a2', 't1', 'r2', 'fail', 'fast', 't2-s', 't2-f', '2026-05-21T01:00:00Z'),
+                     ('a3', 't1', 'r3', 'pass', 'normal', 't3-s', 't3-f', '2026-05-21T02:00:00Z'),
+                     ('aX', 'tOTHER', 'rOTHER', 'pass', 'fast', 't-s', 't-f', '2026-05-21T03:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        let ids: Vec<&str> = v.attempts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["a3", "a2", "a1"],
+            "attempts must be newest-first and exclude other targets"
+        );
+        // Verdicts pass through, confirming the per-row projection
+        // wasn't swallowing a column.
+        let verdicts: Vec<Option<&str>> =
+            v.attempts.iter().map(|a| a.verdict.as_deref()).collect();
+        assert_eq!(verdicts, vec![Some("pass"), Some("fail"), Some("fail")]);
+    }
+
+    #[test]
+    fn load_target_detail_separates_pending_from_decided_proposals() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'patch', 'proposed', 'https://example');
+                 INSERT INTO proposals VALUES
+                     ('p1', 't1', 'first try',   'rejected', '2026-05-20T00:00:00Z', '2026-05-20T01:00:00Z', 'alice', 'nope'),
+                     ('p2', 't1', 'second try',  'pending',  '2026-05-21T00:00:00Z', NULL, NULL, NULL),
+                     ('pX', 'tOTHER', 'unrelated', 'pending', '2026-05-21T05:00:00Z', NULL, NULL, NULL);",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        let pending = v.pending_proposal.expect("pending proposal");
+        assert_eq!(pending.id, "p2");
+        assert_eq!(pending.state, "pending");
+        assert_eq!(v.decided_proposals.len(), 1, "only the rejected one");
+        assert_eq!(v.decided_proposals[0].id, "p1");
+        assert_eq!(v.decided_proposals[0].state, "rejected");
+        assert_eq!(v.decided_proposals[0].decided_by.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn load_target_detail_filters_blocks_to_open_for_this_target() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'patch', 'blocked', 'https://example');
+                 INSERT INTO blocks VALUES
+                     ('b-open',   't1', 'c1', 'missing_dep',  'needs foo',   'open',     '2026-05-21T00:00:00Z'),
+                     ('b-closed', 't1', 'c1', 'test_failure', 'fixed',       'resolved', '2026-05-20T00:00:00Z'),
+                     ('b-other',  'tX', 'c1', 'missing_dep',  'other target','open',     '2026-05-21T01:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        assert_eq!(v.open_blocks.len(), 1, "only b-open survives the filter");
+        assert_eq!(v.open_blocks[0].id, "b-open");
+        assert_eq!(v.open_blocks[0].state, "open");
     }
 }

@@ -15,7 +15,10 @@ use serde::Deserialize;
 use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
-use crate::designer::{LocalDesigner, load_view as load_designer_view};
+use crate::designer::{
+    LocalDesigner, load_target_detail as load_designer_target_detail,
+    load_view as load_designer_view,
+};
 use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
@@ -182,6 +185,10 @@ fn router(
         .with_state(local_catalog);
     let local_des = Router::new()
         .route("/local/designer", get(serve_local_designer))
+        .route(
+            "/local/designer/targets/{id}",
+            get(serve_local_designer_target),
+        )
         .with_state(local_designer);
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
@@ -233,6 +240,26 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     match load_designer_view(journal) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
+    }
+}
+
+async fn serve_local_designer_target(
+    State(ld): State<LocalDesigner>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let Some(journal) = ld.journal_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local designer not configured",
+            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
+        );
+    };
+    match load_designer_target_detail(journal, &id) {
+        Ok(v) => json_ok(&v),
+        Err(reason) if reason.starts_with("target not found:") => {
+            json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
+        }
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-target", &reason),
     }
 }
 
