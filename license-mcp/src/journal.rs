@@ -28,7 +28,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::Error;
 use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
-use crate::rows::{NewPattern, NewScan, Pattern, PatternEvent, Scan, UnknownRow};
+use crate::rows::{
+    BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry,
+    UnknownRow,
+};
 use crate::store_match::TemplateStore;
 
 /// Highest schema version this binary knows how to apply.
@@ -38,11 +41,12 @@ use crate::store_match::TemplateStore;
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Today's value is 1; bump in lockstep
 /// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_scans_and_unknowns.sql")),
+    (3, include_str!("../migrations/0003_blacklist_and_translations.sql")),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -469,6 +473,239 @@ impl Journal {
         Ok(out)
     }
 
+    // ---- blacklist + translations (migration 0003) ----
+
+    /// Add a new blacklist token. The token is matched
+    /// verbatim against post-translation SPDX submissions in
+    /// resolve_unknown. Returns an error if the token is
+    /// already present and active.
+    pub fn add_blacklist_token(
+        &self,
+        token: &str,
+        decided_by: &str,
+    ) -> Result<(), Error> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(Error::BlacklistTokenEmpty);
+        }
+        let now = now_rfc3339(&self.conn)?;
+        // Existing active row -> reject; existing retired ->
+        // un-retire by clearing retired_at and updating
+        // decided_by/at. The retire history is lost; if that
+        // matters in practice we can grow an audit table.
+        let existing: Option<BlacklistEntry> = self
+            .conn
+            .query_row(
+                "SELECT token, decided_by, decided_at, retired_at, retire_reason \
+                 FROM blacklist WHERE token = ?1",
+                params![trimmed],
+                row_to_blacklist,
+            )
+            .optional()?;
+        match existing {
+            Some(row) if row.retired_at.is_none() => {
+                Err(Error::BlacklistTokenAlreadyActive {
+                    token: trimmed.to_string(),
+                })
+            }
+            Some(_retired) => {
+                self.conn.execute(
+                    "UPDATE blacklist \
+                     SET decided_by = ?1, decided_at = ?2, \
+                         retired_at = NULL, retire_reason = NULL \
+                     WHERE token = ?3",
+                    params![decided_by, &now, trimmed],
+                )?;
+                Ok(())
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO blacklist (token, decided_by, decided_at) \
+                     VALUES (?1, ?2, ?3)",
+                    params![trimmed, decided_by, &now],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Retire a blacklist token (no longer enforced).
+    /// `reason` is mandatory.
+    pub fn retire_blacklist_token(
+        &self,
+        token: &str,
+        decided_by: &str,
+        reason: &str,
+    ) -> Result<(), Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::RetireReasonRequired {
+                id: token.to_string(),
+            });
+        }
+        let now = now_rfc3339(&self.conn)?;
+        let n = self.conn.execute(
+            "UPDATE blacklist \
+             SET retired_at = ?1, retire_reason = ?2, decided_by = ?3, decided_at = ?1 \
+             WHERE token = ?4 AND retired_at IS NULL",
+            params![&now, reason, decided_by, token],
+        )?;
+        if n == 0 {
+            return Err(Error::BlacklistTokenNotFound {
+                token: token.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// List blacklist rows. When `include_retired` is false
+    /// (the common case), only active rows are returned.
+    pub fn list_blacklist(
+        &self,
+        include_retired: bool,
+    ) -> Result<Vec<BlacklistEntry>, Error> {
+        let sql = if include_retired {
+            "SELECT token, decided_by, decided_at, retired_at, retire_reason \
+             FROM blacklist ORDER BY token ASC"
+        } else {
+            "SELECT token, decided_by, decided_at, retired_at, retire_reason \
+             FROM blacklist WHERE retired_at IS NULL ORDER BY token ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], row_to_blacklist)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// `true` when `token` is an active blacklist entry.
+    /// Comparison is verbatim against trimmed inputs.
+    pub fn is_blacklisted(&self, token: &str) -> Result<bool, Error> {
+        let trimmed = token.trim();
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM blacklist \
+             WHERE token = ?1 AND retired_at IS NULL",
+            params![trimmed],
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Add a translation rule. Errors if an active rule
+    /// already exists for `from_string`.
+    pub fn add_translation(
+        &self,
+        from_string: &str,
+        to_string: &str,
+        decided_by: &str,
+    ) -> Result<(), Error> {
+        let from_trim = from_string.trim();
+        let to_trim = to_string.trim();
+        if from_trim.is_empty() || to_trim.is_empty() {
+            return Err(Error::TranslationEmpty);
+        }
+        let now = now_rfc3339(&self.conn)?;
+        let existing: Option<TranslationEntry> = self
+            .conn
+            .query_row(
+                "SELECT from_string, to_string, decided_by, decided_at, \
+                        retired_at, retire_reason \
+                 FROM translations WHERE from_string = ?1",
+                params![from_trim],
+                row_to_translation,
+            )
+            .optional()?;
+        match existing {
+            Some(row) if row.retired_at.is_none() => {
+                Err(Error::TranslationAlreadyActive {
+                    from_string: from_trim.to_string(),
+                })
+            }
+            Some(_retired) => {
+                self.conn.execute(
+                    "UPDATE translations \
+                     SET to_string = ?1, decided_by = ?2, decided_at = ?3, \
+                         retired_at = NULL, retire_reason = NULL \
+                     WHERE from_string = ?4",
+                    params![to_trim, decided_by, &now, from_trim],
+                )?;
+                Ok(())
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO translations (from_string, to_string, decided_by, decided_at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![from_trim, to_trim, decided_by, &now],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Retire a translation. `reason` is mandatory.
+    pub fn retire_translation(
+        &self,
+        from_string: &str,
+        decided_by: &str,
+        reason: &str,
+    ) -> Result<(), Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::RetireReasonRequired {
+                id: from_string.to_string(),
+            });
+        }
+        let now = now_rfc3339(&self.conn)?;
+        let n = self.conn.execute(
+            "UPDATE translations \
+             SET retired_at = ?1, retire_reason = ?2, decided_by = ?3, decided_at = ?1 \
+             WHERE from_string = ?4 AND retired_at IS NULL",
+            params![&now, reason, decided_by, from_string],
+        )?;
+        if n == 0 {
+            return Err(Error::TranslationNotFound {
+                from_string: from_string.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn list_translations(
+        &self,
+        include_retired: bool,
+    ) -> Result<Vec<TranslationEntry>, Error> {
+        let sql = if include_retired {
+            "SELECT from_string, to_string, decided_by, decided_at, retired_at, retire_reason \
+             FROM translations ORDER BY from_string ASC"
+        } else {
+            "SELECT from_string, to_string, decided_by, decided_at, retired_at, retire_reason \
+             FROM translations WHERE retired_at IS NULL ORDER BY from_string ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], row_to_translation)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// If an active translation maps `from_string` to a
+    /// canonical SPDX, return the canonical value. Otherwise
+    /// return None; the caller uses `from_string` as-is.
+    pub fn lookup_translation(&self, from_string: &str) -> Result<Option<String>, Error> {
+        let trimmed = from_string.trim();
+        self.conn
+            .query_row(
+                "SELECT to_string FROM translations \
+                 WHERE from_string = ?1 AND retired_at IS NULL",
+                params![trimmed],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Stamp an unknown row with the pattern that resolved it.
     /// Surfaces:
     ///   - `Error::PatternNotFound` (variant name reused for
@@ -614,6 +851,27 @@ fn row_to_unknown(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnknownRow> {
         created_at: row.get(4)?,
         resolved_by_pattern_id: row.get(5)?,
         resolved_at: row.get(6)?,
+    })
+}
+
+fn row_to_blacklist(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlacklistEntry> {
+    Ok(BlacklistEntry {
+        token: row.get(0)?,
+        decided_by: row.get(1)?,
+        decided_at: row.get(2)?,
+        retired_at: row.get(3)?,
+        retire_reason: row.get(4)?,
+    })
+}
+
+fn row_to_translation(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranslationEntry> {
+    Ok(TranslationEntry {
+        from_string: row.get(0)?,
+        to_string: row.get(1)?,
+        decided_by: row.get(2)?,
+        decided_at: row.get(3)?,
+        retired_at: row.get(4)?,
+        retire_reason: row.get(5)?,
     })
 }
 
@@ -1061,10 +1319,12 @@ See the accompanying LICENSE file for the full text.
     }
 
     #[test]
-    fn migration_0002_lands_schema_version_two() {
+    fn fresh_open_lands_at_latest_schema_version() {
+        // Pinned to SCHEMA_VERSION so adding migrations
+        // doesn't require touching this test every time.
         let j = fresh();
-        assert_eq!(j.schema_version().unwrap(), Some(2));
-        // Sanity: the tables actually exist.
+        assert_eq!(j.schema_version().unwrap(), Some(SCHEMA_VERSION));
+        // Sanity: every table the slices add must be present.
         let mut stmt = j
             .conn()
             .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
@@ -1075,10 +1335,12 @@ See the accompanying LICENSE file for the full text.
             .map(Result::unwrap)
             .collect();
         for expected in [
+            "blacklist",
             "pattern_events",
             "patterns",
             "scans",
             "schema_version",
+            "translations",
             "unknowns",
         ] {
             assert!(
@@ -1192,5 +1454,153 @@ See the accompanying LICENSE file for the full text.
         assert_eq!(row.resolved_by_pattern_id.as_ref(), Some(&pid));
         assert!(row.resolved_at.is_some());
         assert!(row.resolved_at.as_ref().unwrap().contains('T'));
+    }
+
+    // ---- blacklist + translations (migration 0003) ----
+
+    #[test]
+    fn add_blacklist_token_succeeds_and_is_blacklisted_reports_true() {
+        let j = fresh();
+        assert!(!j.is_blacklisted("BSD").unwrap());
+        j.add_blacklist_token("BSD", "alice").unwrap();
+        assert!(j.is_blacklisted("BSD").unwrap());
+        // Trimmed lookups also match.
+        assert!(j.is_blacklisted("  BSD  ").unwrap());
+        assert!(!j.is_blacklisted("BSD-2-Clause").unwrap());
+    }
+
+    #[test]
+    fn add_blacklist_token_rejects_empty() {
+        let j = fresh();
+        for empty in ["", "   ", "\t\n"] {
+            let err = j.add_blacklist_token(empty, "alice").unwrap_err();
+            matches!(err, Error::BlacklistTokenEmpty);
+        }
+    }
+
+    #[test]
+    fn add_blacklist_token_rejects_active_duplicate() {
+        let j = fresh();
+        j.add_blacklist_token("BSD", "alice").unwrap();
+        let err = j.add_blacklist_token("BSD", "alice").unwrap_err();
+        match err {
+            Error::BlacklistTokenAlreadyActive { token } => assert_eq!(token, "BSD"),
+            other => panic!("expected BlacklistTokenAlreadyActive, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_blacklist_token_un_retires_a_retired_row() {
+        let j = fresh();
+        j.add_blacklist_token("BSD", "alice").unwrap();
+        j.retire_blacklist_token("BSD", "alice", "no longer needed").unwrap();
+        assert!(!j.is_blacklisted("BSD").unwrap());
+        j.add_blacklist_token("BSD", "bob").unwrap();
+        assert!(j.is_blacklisted("BSD").unwrap());
+    }
+
+    #[test]
+    fn retire_blacklist_token_requires_reason_and_active_row() {
+        let j = fresh();
+        j.add_blacklist_token("GPL", "alice").unwrap();
+        // Empty reason -> error.
+        let err = j.retire_blacklist_token("GPL", "alice", "  ").unwrap_err();
+        matches!(err, Error::RetireReasonRequired { .. });
+        // Unknown token -> error.
+        let err = j.retire_blacklist_token("NOSUCH", "alice", "x").unwrap_err();
+        matches!(err, Error::BlacklistTokenNotFound { .. });
+    }
+
+    #[test]
+    fn list_blacklist_filters_retired_by_default() {
+        let j = fresh();
+        j.add_blacklist_token("a", "x").unwrap();
+        j.add_blacklist_token("b", "x").unwrap();
+        j.retire_blacklist_token("b", "x", "test").unwrap();
+        let active = j.list_blacklist(false).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].token, "a");
+        let all = j.list_blacklist(true).unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn add_translation_and_lookup_round_trips() {
+        let j = fresh();
+        assert!(j.lookup_translation("Apache 2.0").unwrap().is_none());
+        j.add_translation("Apache 2.0", "Apache-2.0", "alice").unwrap();
+        assert_eq!(
+            j.lookup_translation("Apache 2.0").unwrap().as_deref(),
+            Some("Apache-2.0")
+        );
+        // Trim is applied on lookup too.
+        assert_eq!(
+            j.lookup_translation("  Apache 2.0  ").unwrap().as_deref(),
+            Some("Apache-2.0")
+        );
+        // Unknown -> None.
+        assert!(j.lookup_translation("something else").unwrap().is_none());
+    }
+
+    #[test]
+    fn add_translation_rejects_empty_strings() {
+        let j = fresh();
+        for (a, b) in [("", "x"), ("x", ""), ("   ", "x"), ("x", "  ")] {
+            let err = j.add_translation(a, b, "alice").unwrap_err();
+            matches!(err, Error::TranslationEmpty);
+        }
+    }
+
+    #[test]
+    fn add_translation_rejects_active_duplicate() {
+        let j = fresh();
+        j.add_translation("APL2", "Apache-2.0", "alice").unwrap();
+        let err = j
+            .add_translation("APL2", "Apache-2.0", "alice")
+            .unwrap_err();
+        match err {
+            Error::TranslationAlreadyActive { from_string } => {
+                assert_eq!(from_string, "APL2")
+            }
+            other => panic!("expected TranslationAlreadyActive, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_translation_un_retires_a_retired_row() {
+        let j = fresh();
+        j.add_translation("APL2", "Apache-2.0", "alice").unwrap();
+        j.retire_translation("APL2", "alice", "test").unwrap();
+        assert!(j.lookup_translation("APL2").unwrap().is_none());
+        // Re-add with a different target SPDX -- the new row
+        // takes over.
+        j.add_translation("APL2", "Apache-2.0", "bob").unwrap();
+        assert_eq!(
+            j.lookup_translation("APL2").unwrap().as_deref(),
+            Some("Apache-2.0")
+        );
+    }
+
+    #[test]
+    fn retire_translation_requires_reason_and_active_row() {
+        let j = fresh();
+        j.add_translation("GPLv3", "GPL-3.0", "alice").unwrap();
+        let err = j.retire_translation("GPLv3", "alice", "  ").unwrap_err();
+        matches!(err, Error::RetireReasonRequired { .. });
+        let err = j.retire_translation("NOPE", "alice", "x").unwrap_err();
+        matches!(err, Error::TranslationNotFound { .. });
+    }
+
+    #[test]
+    fn list_translations_filters_retired_by_default() {
+        let j = fresh();
+        j.add_translation("a", "A-1.0", "x").unwrap();
+        j.add_translation("b", "B-1.0", "x").unwrap();
+        j.retire_translation("b", "x", "test").unwrap();
+        let active = j.list_translations(false).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].from_string, "a");
+        let all = j.list_translations(true).unwrap();
+        assert_eq!(all.len(), 2);
     }
 }

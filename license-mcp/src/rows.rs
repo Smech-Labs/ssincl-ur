@@ -101,3 +101,29 @@ pub struct UnknownRow {
     pub resolved_by_pattern_id: Option<PatternId>,
     pub resolved_at: Option<String>,
 }
+
+/// A row from the `blacklist` table -- vague SPDX-looking
+/// tokens that the resolve_unknown gate rejects. Lifted in
+/// shape from autospec's `license_blacklist` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlacklistEntry {
+    pub token: String,
+    pub decided_by: String,
+    pub decided_at: String,
+    pub retired_at: Option<String>,
+    pub retire_reason: Option<String>,
+}
+
+/// A row from the `translations` table -- canonicalization
+/// rules applied to agent-returned SPDX strings before
+/// validation. Lifted in shape from autospec's
+/// `license_translations` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslationEntry {
+    pub from_string: String,
+    pub to_string: String,
+    pub decided_by: String,
+    pub decided_at: String,
+    pub retired_at: Option<String>,
+    pub retire_reason: Option<String>,
+}

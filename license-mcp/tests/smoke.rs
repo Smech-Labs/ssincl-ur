@@ -164,11 +164,19 @@ fn binary_serve_handles_initialize_and_tools_list_roundtrip() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     for expected in [
+        "scan",
+        "resolve_unknown",
         "corpus_stats",
         "pattern_list",
         "pattern_inspect",
         "pattern_promote",
         "pattern_retire",
+        "blacklist_add",
+        "blacklist_list",
+        "blacklist_retire",
+        "translation_add",
+        "translation_list",
+        "translation_retire",
     ] {
         assert!(
             names.contains(&expected.to_string()),

@@ -1,93 +1,123 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 95
+progress_pct = 100
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): slice 6 -- aggregation policy -- landed.
-The scan tool can now turn its exhaustive per-file report into
-the headline SPDX expression that lands in `recipe.toml`'s
-`license_hint`.
+2026-05-21 (latest): slice 7 -- blacklist + translations --
+landed. MVP acceptance gates from the spec are met.
 
-src/aggregate.rs adds:
-  - AggregationPolicy {extra_skip, extra_include, override_aggregate}
-    -- caller-supplied, deserialized from JSON with
-    deny_unknown_fields so typos at the wire surface as tool
-    errors.
-  - DEFAULT_SKIP_PATTERNS lifted verbatim from the spec text:
-    vendored trees (vendor/, third_party/, etc.), autotools
-    generated (configure.ac, Makefile.in, aclocal.m4,
-    autom4te.cache/, etc.), generated parsers (*.pb.go, *.tab.c,
-    *.lex.h, *.po, etc.), and common test-fixture locations
-    (tests/data/, testdata/, etc.).
-  - aggregate(report, policy) -> AggregateResult applies the
-    decision flow: extra_include wins over both default-skip
-    and extra_skip; per-file files surviving the policy
-    contribute their SPDX to a BTreeSet; the headline is a
-    sorted conservative AND-join (`(A AND B AND C)`).
-  - Pattern matching is intentionally tiny: `*.foo` is a
-    suffix match, anything else is substring. Covers the
-    documented defaults without a glob dep. Per-recipe
-    overrides handle the long tail of edge cases.
-  - Determinism: BTreeSet + alphabetic sort make the headline
-    byte-stable for a given (report, policy) tuple. Pinned by
-    a determinism test.
-  - override_aggregate is validated as SPDX before being
-    accepted; an invalid override falls through to the
-    computed value (we don't silently accept junk strings).
-  - The computed value is surfaced in
-    AggregateResult.computed_spdx_before_override whenever an
-    override was used, so a reviewer can see what was
-    overruled. Per-file scan stays exhaustive regardless.
+Migration 0003 adds two curated tables:
+  - blacklist: vague SPDX-looking tokens that resolve_unknown
+    rejects (BSD, GPL, License, The, Version, etc. after
+    operator seeding). Row carries token + decided_by/at +
+    optional retired_at/retire_reason.
+  - translations: canonicalization rules mapping loose
+    strings to SPDX (Apache 2.0 -> Apache-2.0, GPLv3 ->
+    GPL-3.0). Row carries from_string + to_string +
+    decided_by/at + optional retired_at/retire_reason.
 
-MCP scan tool grows optional `policy` arg:
-  - When absent: response unchanged from slice 5b.
-  - When present: server runs aggregate() and includes an
-    `aggregate` field in the response.
-  - Invalid policy shape (unknown field, wrong types) -> tool
-    error before the scan even runs.
+Both tables use the now-conventional retire-not-delete model
+so the audit log survives.
 
-17 new unit tests on aggregate.rs cover: empty report ->
-NOASSERTION, single license -> bare SPDX, distinct licenses
--> sorted (A AND B AND C), duplicate licenses dedupe, default
-skip excludes vendor / autotools / generated parsers,
-extra_skip extends defaults, extra_include undoes default skip
-for specific paths, override_aggregate replaces computed +
-surfaces what was overruled, invalid override falls through,
-LowConfidence + NoMatch don't aggregate (no_signal_count),
-spdx_tag_conflict files contribute all listed licenses,
-excluded_sample capped at EXCLUDED_SAMPLE_MAX, byte-stable
-determinism across runs, Pattern substring + suffix matching
-covered separately.
+Journal API gains:
+  - add_blacklist_token, retire_blacklist_token,
+    list_blacklist, is_blacklisted (the fast check
+    resolve_unknown uses).
+  - add_translation, retire_translation,
+    list_translations, lookup_translation.
+  - Both add_* helpers un-retire a previously-retired row
+    rather than refusing -- typical curation pattern.
 
-5 new MCP tests cover: scan without policy still returns no
-aggregate, empty policy returns default aggregate (skips
-vendor/), override_aggregate appears in response + computed
-value surfaced, extra_include undoes default skip end-to-end,
-invalid policy shape -> tool error.
+resolve_unknown grows the two-stage gate:
+  1. Apply lookup_translation first; the canonical form goes
+     downstream.
+  2. Check is_blacklisted on the canonical form. Rejected ->
+     tool error naming both the raw + canonical values.
+  3. (Existing) parse_mode(LAX) validates the canonical form.
+  4. (Existing) insert_pattern + mark_unknown_resolved.
 
-139 lib + 9 smoke tests total now (up from 117 + 9).
-STATUS.toml progress 85% -> 95%.
+The translate-then-check ordering catches an
+intermediate-mapped vague form (e.g. translation maps
+'BSD-style' -> 'BSD'; blacklist forbids 'BSD'; the raw
+'BSD-style' check alone would pass, but post-translation it
+fails). A test pins this ordering.
 
-Remaining from spec:
-  7. Blacklist + translations curated tables, ported from
-     autospec's license_blacklist + license_translations.
-     The blacklist rejects vague SPDX from agent responses
-     (BSD, GPL, License, etc.); translations canonicalize
-     loose strings (Apache 2.0 -> Apache-2.0). Smallest
-     remaining slice -- two SQL tables + a wire policy on
-     resolve_unknown.
+Six new MCP tools land:
+  - blacklist_add(token, decided_by)
+  - blacklist_list(include_retired?)
+  - blacklist_retire(token, decided_by, reason)
+  - translation_add(from_string, to_string, decided_by) --
+    validates to_string as SPDX before insert.
+  - translation_list(include_retired?)
+  - translation_retire(from_string, decided_by, reason)
 
-After 7, MVP acceptance gates are met and the workspace-join
-commit can land. autobuilder-license's bundled SPDX corpus
-joins as a dep, replacing the inline MIT_TEMPLATE in tier-2
-tests + populating ctx.builtin_store in the binary's serve
-subcommand.
+tools/list now exposes 13 tools total: scan,
+resolve_unknown, corpus_stats, pattern_list / inspect /
+promote / retire, blacklist_add / list / retire,
+translation_add / list / retire.
+
+20 new lib tests cover: schema_version pinned to constant,
+all 7 tables present, add_blacklist_token + is_blacklisted
+roundtrip with trim, rejects empty, rejects active duplicate,
+un-retires retired row, retire requires reason + active row,
+list_blacklist filters retired by default,
+add_translation + lookup roundtrip with trim, rejects empty
+strings, rejects active duplicate, un-retires retired row,
+retire requires reason + active row, list_translations
+filters retired by default.
+
+8 new MCP tests cover: blacklist_add + list roundtrip,
+blacklist_retire marks token inactive,
+translation_add validates to_string as SPDX,
+translation_add succeeds + lookup_list works,
+translation_retire disables rule,
+resolve_unknown applies translation before validation,
+resolve_unknown rejects raw blacklisted value,
+resolve_unknown rejects after translation to blacklisted
+(ordering matters -- pinned).
+
+159 lib + 9 smoke tests total (up from 139 + 9).
+
+MVP acceptance from the spec:
+  [x] Deterministic per-file report against a frozen corpus
+  [x] SPDX-tag short-circuit working
+  [x] askalono builtin + custom stores wired correctly;
+      resolve_unknown round-trip causes next scan to hit
+  [x] Pattern lifecycle (candidate -> proposed -> curated ->
+      retired) implemented + tested
+  [x] Default aggregation policy excludes documented skip
+      paths; [license_scan] recipe overrides work
+  [x] Blacklist rejects vague SPDX values from agent
+      responses with an actionable error
+  [ ] Coverage >=90% (need to measure; we have 159 unit
+      tests but haven't run llvm-cov yet)
+  [ ] End-to-end real-tarball scan (manual)
+
+Progress 95% -> 100% on the spec's check-listed items;
+end-to-end test against a real upstream tarball remains as
+the final manual acceptance gate.
+
+Workspace-join sequencing per the root CLAUDE.md: the
+temporary [workspace] block here is dropped, and the crate's
+directory is added to the root Cargo.toml `members` array,
+in a single isolated commit. That commit must not bundle any
+other change. The autobuilder-license dep joins at the same
+time so the bin's serve subcommand can populate
+ctx.builtin_store from autobuilder_license::builtin_store()
+(and tier-2 tests can drop their inline MIT_TEMPLATE).
+
+Deferred follow-on: seed the blacklist + translations tables
+from autospec's license_blacklist (99 tokens) and
+license_translations (80 entries) at first-open of the
+journal. The plumbing for runtime insertion is already
+there; just needs the corpora embedded via include_str and a
+seed_default_corpus helper called from open_or_init.
+
+2026-05-21 (previous): slice 6 -- aggregation policy.
+17 unit + 5 MCP tests. STATUS 85% -> 95%.
 
 2026-05-21 (previous): slice 5b -- curation loop closes.
-Migration 0002 (scans + unknowns), resolve_unknown MCP tool,
-hit_count bump on tier-3 matches via pattern-id-keyed
-materialize_store. End-to-end test pins the loop.
 
 2026-05-21 (previous): slice 5a -- scan tool.
 

@@ -41,7 +41,7 @@ use crate::error::Error;
 use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
 use crate::model::PatternStatus;
-use crate::rows::{NewPattern, NewScan, Pattern, PatternEvent};
+use crate::rows::{BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, TranslationEntry};
 use crate::scan::{
     DetectionSource, MAX_FILE_BYTES, ScanReport, Submission, scan_submissions,
 };
@@ -310,6 +310,89 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "blacklist_add",
+                "description":
+                    "Add a token to the SPDX blacklist. The token is matched verbatim against the post-translation SPDX value an agent submits to resolve_unknown. Use this to forbid vague entries (BSD, GPL, License, The, Version, etc.) and force the agent off them onto specific versioned SPDX expressions. Re-adding a previously-retired token un-retires it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "token":      { "type": "string" },
+                        "decided_by": { "type": "string" }
+                    },
+                    "required": ["token", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "blacklist_list",
+                "description":
+                    "List blacklist entries. When `include_retired` is true, retired entries are returned too; default is active-only.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "include_retired": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "blacklist_retire",
+                "description":
+                    "Retire a blacklist token (no longer enforced at resolve_unknown). Mandatory reason; retired rows stay in the journal so the audit trail survives.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "token":      { "type": "string" },
+                        "decided_by": { "type": "string" },
+                        "reason":     { "type": "string" }
+                    },
+                    "required": ["token", "decided_by", "reason"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "translation_add",
+                "description":
+                    "Add a translation rule: when an agent submits `from_string` as the SPDX value to resolve_unknown, it gets canonicalized to `to_string` before validation + blacklist enforcement. Example: from='Apache 2.0' to='Apache-2.0'. Re-adding a retired rule un-retires it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "from_string": { "type": "string" },
+                        "to_string":   { "type": "string" },
+                        "decided_by":  { "type": "string" }
+                    },
+                    "required": ["from_string", "to_string", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "translation_list",
+                "description":
+                    "List translation rules. When `include_retired` is true, retired rules are returned too; default is active-only.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "include_retired": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "translation_retire",
+                "description":
+                    "Retire a translation rule (no longer applied at resolve_unknown). Mandatory reason; retired rows stay in the journal.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "from_string": { "type": "string" },
+                        "decided_by":  { "type": "string" },
+                        "reason":      { "type": "string" }
+                    },
+                    "required": ["from_string", "decided_by", "reason"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "pattern_retire",
                 "description":
                     "Move a pattern to Retired with a mandatory free-form reason. Retired patterns no longer participate in matching but stay in the journal so frozen-corpus replays of past scans reproduce the same verdicts. Refuses to retire an already-retired pattern.",
@@ -343,6 +426,12 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "pattern_inspect" => tool_pattern_inspect(journal, &args),
         "pattern_promote" => tool_pattern_promote(journal, &args),
         "pattern_retire" => tool_pattern_retire(journal, &args),
+        "blacklist_add" => tool_blacklist_add(journal, &args),
+        "blacklist_list" => tool_blacklist_list(journal, &args),
+        "blacklist_retire" => tool_blacklist_retire(journal, &args),
+        "translation_add" => tool_translation_add(journal, &args),
+        "translation_list" => tool_translation_list(journal, &args),
+        "translation_retire" => tool_translation_retire(journal, &args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -522,9 +611,33 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
 
 fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let unknown_id_str = arg_string(args, "unknown_id")?;
-    let spdx = arg_string(args, "spdx")?;
+    let raw_spdx = arg_string(args, "spdx")?;
     let decided_by = arg_string(args, "decided_by")?;
     let snippet_override = opt_arg_string(args, "snippet");
+
+    // Apply the translations table FIRST so a loose string
+    // like "Apache 2.0" or "GPLv3" maps onto its canonical
+    // SPDX before validation / blacklist check. The blacklist
+    // then operates on the canonical form -- that's what
+    // catches "BSD" / "GPL" / "License" etc. regardless of
+    // how the agent phrased them.
+    let translated = ctx
+        .journal
+        .lookup_translation(&raw_spdx)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .unwrap_or_else(|| raw_spdx.trim().to_string());
+    if ctx
+        .journal
+        .is_blacklisted(&translated)
+        .map_err(|e| format!("sqlite: {e}"))?
+    {
+        return Err(format!(
+            "SPDX value {raw_spdx:?} is blacklisted (post-translation = {translated:?}); \
+             supply a specific versioned SPDX expression -- the blacklist exists to force \
+             the agent off vague entries (BSD, GPL, License) onto a real value."
+        ));
+    }
+    let spdx = translated;
 
     // Validate SPDX up front so a typo doesn't write a junk
     // Candidate pattern.
@@ -703,6 +816,106 @@ fn tool_pattern_retire(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
+// ---- blacklist / translations tool handlers ----
+
+fn tool_blacklist_add(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let token = arg_string(args, "token")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    journal
+        .add_blacklist_token(&token, &decided_by)
+        .map_err(|e| format!("{e}"))?;
+    Ok(json!({ "token": token, "status": "active" }))
+}
+
+fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let include_retired = args
+        .get("include_retired")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let rows = journal
+        .list_blacklist(include_retired)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(json!({
+        "count": rows.len(),
+        "tokens": rows.iter().map(blacklist_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn tool_blacklist_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let token = arg_string(args, "token")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let reason = arg_string(args, "reason")?;
+    journal
+        .retire_blacklist_token(&token, &decided_by, &reason)
+        .map_err(|e| format!("{e}"))?;
+    Ok(json!({ "token": token, "status": "retired" }))
+}
+
+fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let from_string = arg_string(args, "from_string")?;
+    let to_string = arg_string(args, "to_string")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    // Validate `to_string` as SPDX. We don't validate
+    // `from_string` -- the whole point is that loose strings
+    // get mapped onto SPDX, so the from-side IS the loose
+    // form.
+    spdx::Expression::parse_mode(&to_string, spdx::ParseMode::LAX)
+        .map_err(|e| format!("to_string {to_string:?} is not valid SPDX: {e}"))?;
+    journal
+        .add_translation(&from_string, &to_string, &decided_by)
+        .map_err(|e| format!("{e}"))?;
+    Ok(json!({
+        "from_string": from_string,
+        "to_string": to_string,
+        "status": "active",
+    }))
+}
+
+fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let include_retired = args
+        .get("include_retired")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let rows = journal
+        .list_translations(include_retired)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(json!({
+        "count": rows.len(),
+        "translations": rows.iter().map(translation_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn tool_translation_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let from_string = arg_string(args, "from_string")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let reason = arg_string(args, "reason")?;
+    journal
+        .retire_translation(&from_string, &decided_by, &reason)
+        .map_err(|e| format!("{e}"))?;
+    Ok(json!({ "from_string": from_string, "status": "retired" }))
+}
+
+fn blacklist_json(b: &BlacklistEntry) -> Value {
+    json!({
+        "token":         b.token,
+        "decided_by":    b.decided_by,
+        "decided_at":    b.decided_at,
+        "retired_at":    b.retired_at,
+        "retire_reason": b.retire_reason,
+    })
+}
+
+fn translation_json(t: &TranslationEntry) -> Value {
+    json!({
+        "from_string":   t.from_string,
+        "to_string":     t.to_string,
+        "decided_by":    t.decided_by,
+        "decided_at":    t.decided_at,
+        "retired_at":    t.retired_at,
+        "retire_reason": t.retire_reason,
+    })
+}
+
 // ---- helpers ----
 
 fn arg_string(args: &Value, key: &str) -> Result<String, String> {
@@ -879,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_includes_all_seven_tools() {
+    fn tools_list_includes_all_thirteen_tools() {
         let j = fresh();
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
@@ -897,6 +1110,12 @@ mod tests {
             "pattern_inspect",
             "pattern_promote",
             "pattern_retire",
+            "blacklist_add",
+            "blacklist_list",
+            "blacklist_retire",
+            "translation_add",
+            "translation_list",
+            "translation_retire",
         ] {
             assert!(
                 names.contains(&expected.to_string()),
@@ -1539,6 +1758,206 @@ mod tests {
         );
         let msg = parse_tool_error(&result);
         assert!(msg.contains("snippet"), "msg = {msg}");
+    }
+
+    // ---- blacklist + translations ----
+
+    #[test]
+    fn blacklist_add_and_list_roundtrips() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "blacklist_add",
+            json!({"token": "BSD", "decided_by": "alice"}),
+        );
+        let body = parse_tool_success(&result);
+        assert_eq!(body["token"], "BSD");
+        assert_eq!(body["status"], "active");
+
+        let listed = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "blacklist_list",
+            json!({}),
+        ));
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["tokens"][0]["token"], "BSD");
+        assert!(listed["tokens"][0]["retired_at"].is_null());
+    }
+
+    #[test]
+    fn blacklist_retire_marks_token_inactive() {
+        let j = fresh();
+        call_tool(
+            &ctx(&j),
+            "blacklist_add",
+            json!({"token": "GPL", "decided_by": "alice"}),
+        );
+        let result = call_tool(
+            &ctx(&j),
+            "blacklist_retire",
+            json!({"token": "GPL", "decided_by": "alice", "reason": "obsolete"}),
+        );
+        let body = parse_tool_success(&result);
+        assert_eq!(body["status"], "retired");
+        // Active list now empty; include_retired sees the row.
+        let active = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "blacklist_list",
+            json!({}),
+        ));
+        assert_eq!(active["count"], 0);
+        let all = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "blacklist_list",
+            json!({"include_retired": true}),
+        ));
+        assert_eq!(all["count"], 1);
+        assert_eq!(all["tokens"][0]["retire_reason"], "obsolete");
+    }
+
+    #[test]
+    fn translation_add_validates_to_string_as_spdx() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "translation_add",
+            json!({
+                "from_string": "Apache 2.0",
+                "to_string":   "totally not spdx",
+                "decided_by":  "alice",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("SPDX") || msg.contains("spdx"), "msg = {msg}");
+    }
+
+    #[test]
+    fn translation_add_succeeds_and_lookup_works() {
+        let j = fresh();
+        parse_tool_success(&call_tool(
+            &ctx(&j),
+            "translation_add",
+            json!({
+                "from_string": "Apache 2.0",
+                "to_string":   "Apache-2.0",
+                "decided_by":  "alice",
+            }),
+        ));
+        let listed = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "translation_list",
+            json!({}),
+        ));
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["translations"][0]["from_string"], "Apache 2.0");
+        assert_eq!(listed["translations"][0]["to_string"], "Apache-2.0");
+    }
+
+    #[test]
+    fn translation_retire_disables_rule() {
+        let j = fresh();
+        parse_tool_success(&call_tool(
+            &ctx(&j),
+            "translation_add",
+            json!({
+                "from_string": "GPLv3",
+                "to_string":   "GPL-3.0",
+                "decided_by":  "alice",
+            }),
+        ));
+        let result = call_tool(
+            &ctx(&j),
+            "translation_retire",
+            json!({"from_string": "GPLv3", "decided_by": "alice", "reason": "wrong-mapping"}),
+        );
+        assert_eq!(parse_tool_success(&result)["status"], "retired");
+        let active = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "translation_list",
+            json!({}),
+        ));
+        assert_eq!(active["count"], 0);
+    }
+
+    // ---- resolve_unknown gates ----
+
+    #[test]
+    fn resolve_unknown_translates_loose_string_before_validation() {
+        // Operator pre-loaded a translation Apache 2.0 ->
+        // Apache-2.0. The agent passes the loose form; the
+        // server canonicalizes; the resulting pattern carries
+        // the SPDX form.
+        let j = fresh();
+        j.add_translation("Apache 2.0", "Apache-2.0", "alice").unwrap();
+        let unknown_id = scan_to_one_unknown(&j);
+        let resolved = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "Apache 2.0",
+                "decided_by": "bob",
+            }),
+        ));
+        // Response surfaces the canonical SPDX (not what the
+        // agent typed). Pattern row carries the same.
+        assert_eq!(resolved["spdx"], "Apache-2.0");
+        let pid = resolved["pattern_id"].as_str().unwrap();
+        let p = j
+            .get_pattern(&crate::id::PatternId::from(pid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.spdx, "Apache-2.0");
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_blacklisted_value() {
+        let j = fresh();
+        j.add_blacklist_token("BSD", "alice").unwrap();
+        let unknown_id = scan_to_one_unknown(&j);
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "BSD",
+                "decided_by": "bob",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("blacklisted"), "msg = {msg}");
+        // No pattern was created; unknown stays unresolved.
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM patterns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_after_translation_to_blacklisted() {
+        // Translation collapses "BSD-style" to "BSD"; the
+        // blacklist forbids "BSD"; the post-translation gate
+        // catches it. Without the post-translation check, the
+        // raw-form "BSD-style" wouldn't be on the blacklist
+        // and the resolve would succeed -- showing the
+        // ordering matters.
+        let j = fresh();
+        j.add_translation("BSD-style", "BSD", "alice").unwrap();
+        j.add_blacklist_token("BSD", "alice").unwrap();
+        let unknown_id = scan_to_one_unknown(&j);
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "BSD-style",
+                "decided_by": "bob",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("blacklisted"), "msg = {msg}");
+        assert!(msg.contains("BSD"), "msg should name the canonical form: {msg}");
     }
 
     // ---- corpus_stats ----

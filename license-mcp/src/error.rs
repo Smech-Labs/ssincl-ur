@@ -64,4 +64,31 @@ pub enum Error {
     /// Candidate pattern; refuse.
     #[error("unknown {id} is already resolved")]
     UnknownAlreadyResolved { id: String },
+
+    #[error("blacklist token must be non-empty")]
+    BlacklistTokenEmpty,
+
+    #[error("blacklist token {token:?} is already active")]
+    BlacklistTokenAlreadyActive { token: String },
+
+    #[error("blacklist token {token:?} not found")]
+    BlacklistTokenNotFound { token: String },
+
+    /// Submitted SPDX expression collapses (post-translation,
+    /// post-trim) to a token that the blacklist forbids. The
+    /// blacklist exists to force the agent off vague entries
+    /// (`BSD`, `GPL`, `License`, etc.) onto versioned SPDX.
+    #[error(
+        "SPDX value {value:?} is blacklisted (post-translation = {canonical:?}); supply a specific versioned SPDX expression"
+    )]
+    SpdxBlacklisted { value: String, canonical: String },
+
+    #[error("translation from_string and to_string must both be non-empty")]
+    TranslationEmpty,
+
+    #[error("translation for {from_string:?} is already active")]
+    TranslationAlreadyActive { from_string: String },
+
+    #[error("translation from_string {from_string:?} not found")]
+    TranslationNotFound { from_string: String },
 }
