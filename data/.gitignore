@@ -18,6 +18,11 @@ catalog/trust-roots/*.json
 recipes/*/registry.toml
 recipes/*/recipes/*/sources.toml
 
+# The recipes themselves live in a separate repo (data/ as a whole
+# will be peeled off from urlinux); recipe contents under here are
+# per-developer for now.
+recipes/*/recipes/
+
 # Runtime output: stage repo writes, daemon state, bootstrap tarballs.
 repo/stage-dev/data/
 repo/stage-dev/pkgs/
