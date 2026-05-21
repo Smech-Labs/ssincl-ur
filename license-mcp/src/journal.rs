@@ -171,6 +171,25 @@ impl Journal {
         Ok(out)
     }
 
+    /// List every pattern in the journal, ordered by `created_at`
+    /// (oldest first). The unfiltered variant of
+    /// [`Self::list_patterns_by_status`]; used by the
+    /// `pattern_list` MCP tool when the caller didn't request a
+    /// status filter.
+    pub fn list_all_patterns(&self) -> Result<Vec<Pattern>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, snippet_text, spdx, status, created_by, created_at, \
+                    decided_by, decided_at, hit_count, retired_at, retire_reason \
+             FROM patterns ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_pattern)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Advance a pattern through the lifecycle:
     ///   Candidate -> Proposed -> Curated
     ///

@@ -16,6 +16,7 @@
 mod error;
 mod id;
 mod journal;
+pub mod mcp;
 mod model;
 mod rows;
 mod spdx_tag;

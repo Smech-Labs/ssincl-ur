@@ -1,12 +1,23 @@
 //! license-mcp binary -- MCP server entry point.
 //!
-//! Scaffold. The real server (JSON-RPC over stdio, tool surface
-//! defined in `docs/components/license-mcp.md`) lands in the
-//! next implementation slice. Today the binary parses argv and
-//! reports its version so a packaging/install test can confirm
-//! the executable was built.
+//! Today's surface:
+//!
+//!   license-mcp serve <data-dir>   start the MCP server reading
+//!                                  line-delimited JSON-RPC from
+//!                                  stdin, writing to stdout.
+//!                                  The corpus journal lives at
+//!                                  <data-dir>/journal.sqlite
+//!                                  (created if absent).
+//!   license-mcp version            print version + exit
+//!   license-mcp help               print usage + exit
+//!
+//! See docs/components/license-mcp.md for the architecture and
+//! license_mcp::mcp module docs for the wire protocol details.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
+
+use license_mcp::{Journal, mcp};
 
 const USAGE: &str = "\
 license-mcp -- MCP server for per-file license detection
@@ -15,8 +26,8 @@ usage:
     license-mcp serve   <data-dir>   start the MCP server reading
                                      JSON-RPC from stdin, writing
                                      to stdout. The corpus journal
-                                     lives at <data-dir>/journal.sqlite.
-                                     (not implemented yet)
+                                     lives at <data-dir>/journal.sqlite
+                                     (created if absent).
     license-mcp version              print version + exit
     license-mcp help                 print this message
 
@@ -34,17 +45,49 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Some("serve") => {
-            eprintln!(
-                "license-mcp serve: not implemented in scaffold. \
-                 See docs/components/license-mcp.md for the MVP \
-                 acceptance gates."
-            );
-            ExitCode::from(2)
-        }
+        Some("serve") => serve(args.next()),
         Some(other) => {
             eprintln!("license-mcp: unknown subcommand {other:?}\n\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn serve(data_dir_arg: Option<String>) -> ExitCode {
+    let data_dir = match data_dir_arg {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => {
+            eprintln!("license-mcp serve: missing <data-dir> argument\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if let Err(e) = std::fs::create_dir_all(&data_dir) {
+        eprintln!(
+            "license-mcp serve: create data-dir {}: {e}",
+            data_dir.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let journal_path = data_dir.join("journal.sqlite");
+    let journal = match Journal::open_or_init(&journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!(
+                "license-mcp serve: open journal {}: {e}",
+                journal_path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let ctx = mcp::Context::new(&journal);
+    match mcp::serve_stdio(&ctx) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("license-mcp serve: {e}");
+            ExitCode::FAILURE
         }
     }
 }

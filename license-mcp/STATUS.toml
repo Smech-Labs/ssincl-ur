@@ -1,99 +1,102 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 40
+progress_pct = 55
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): slice 3 -- journal schema + corpus
-materialization -- landed. Tier 3 bridge complete.
+2026-05-21 (latest): slice 4 -- MCP JSON-RPC stdio server +
+curation tool surface -- landed. `license-mcp serve` is now a
+real MCP server clients can connect to.
 
-Migration 0001 (migrations/0001_initial.sql) creates the
-schema_version, patterns, and pattern_events tables. ULID TEXT
-primary keys, RFC3339 millisecond UTC timestamps via sqlite's
-strftime. Same conventions designer's journal uses so an
-operator inspecting both with sqlite3 sees a consistent shape.
+mcp module (src/mcp.rs) mirrors designer-mcp's shape:
+  - handle_line(ctx, &str) -> Option<String> is the pure,
+    testable JSON-RPC dispatcher.
+  - serve_stdio(ctx) is the thin loop wrapping it; reads
+    line-delimited JSON-RPC from stdin, writes responses to
+    stdout, exits cleanly on EOF.
+  - Methods supported: initialize, tools/list, tools/call, ping.
+    Notifications (no id field) are accepted silently.
 
-Journal API:
-  - open_or_init(path) / open_in_memory() apply migrations
-  - schema_version() reads the highest applied version
-  - insert_pattern(NewPattern) -> PatternId (always inserts
-    as Candidate; validates spdx via parse_mode(LAX); emits a
-    'created' pattern_events row in the same call)
-  - get_pattern(id) -> Option<Pattern>
-  - list_patterns_by_status(status) -> Vec<Pattern>
-  - promote_pattern(id, decided_by, note?) -> Pattern
-    (Candidate -> Proposed -> Curated; refuses Curated/Retired
-    sources; emits 'promoted' event row)
-  - retire_pattern(id, decided_by, reason) -> Pattern
-    (any non-Retired -> Retired; reason is mandatory -- empty
-    or whitespace-only surfaces RetireReasonRequired; emits
-    'retired' event row)
-  - increment_pattern_hit_count(id) -- called from the eventual
-    scan path when a Proposed/Curated pattern matches
-  - materialize_store() -> TemplateStore -- the tier-3 bridge:
-    reads every Proposed+Curated pattern and packs it into an
-    askalono Store. End-to-end self-match test pins the
-    behavior: insert pattern, promote, materialize, run
-    match_store on the same bytes -> Found with score near 1.0.
-  - list_pattern_events(pattern_id) -> Vec<PatternEvent>
+Five tools live today, the corpus-curation surface:
+  - corpus_stats() -> counts per status. Cheap sanity tool.
+  - pattern_list({status?}) -> oldest-first list, optional
+    status filter.
+  - pattern_inspect({id}) -> pattern row + full audit trail
+    from pattern_events.
+  - pattern_promote({id, decided_by, note?}) walks Candidate
+    -> Proposed -> Curated. Enforces hit_count >= 5 on the
+    Proposed -> Curated step at the MCP boundary (the journal
+    accepts arbitrary promotion; policy lives in the tool
+    handler so it's visible + overridable later).
+  - pattern_retire({id, decided_by, reason}) -- mandatory
+    free-form reason. No silent retirements.
 
-PatternStatus enum (Candidate/Proposed/Curated/Retired) and
-the (from_status, to_status, event) shape on pattern_events
-give the curation UI / agent a faithful history per pattern.
+Tool errors go through MCP's "isError: true in the result
+envelope" path rather than JSON-RPC error codes. JSON-RPC
+errors stay reserved for transport-level failures (parse
+error, method not found, invalid request).
 
-Lifecycle policy reminder per spec:
-  - Candidate: NOT used at match time (no human signoff)
-  - Proposed: ACTIVE matching after one human confirm
-  - Curated: ACTIVE matching after second confirm + hit_count
-    >= 5 (the hit-count threshold is enforced by callers; the
-    journal just records the count)
-  - Retired: NOT used at match time, kept for replay
-    determinism (a frozen-corpus scan reproduces past verdicts)
+bin/license-mcp.rs's serve subcommand is now real: parses the
+data-dir, creates it if absent, opens (or migrates) the
+journal at <data-dir>/journal.sqlite, builds a Context, and
+hands stdin/stdout to mcp::serve_stdio.
 
-18 new unit tests on the journal cover: schema version on
-fresh open, no re-application on reopen (file-backed), insert
-lands as Candidate with the audit row attached, invalid-SPDX
-rejection is atomic (no partial writes), deprecated GPL-2.0
-accepted (mirrors tier-1 LAX policy), list_patterns_by_status
-filters correctly, full Candidate -> Proposed -> Curated walk
-with three audit rows, promote rejects Curated and Retired
-sources with IllegalPatternTransition, promote on unknown id
-returns PatternNotFound, retire requires non-empty reason
-(three whitespace variants), retire works from every non-
-Retired state, retire rejects already-Retired,
-increment_hit_count bumps by 1 each call,
-increment_hit_count on unknown id errors, materialize_store
-includes only Proposed+Curated (not Candidate or Retired),
-end-to-end materialize+match round trip with score >= 0.9,
-empty journal -> empty store.
+24 new unit tests on the mcp module cover: malformed-JSON ->
+parse_error envelope, notifications produce no response, ping
+returns empty object, missing method -> invalid_request,
+unknown method -> method_not_found, initialize returns
+protocol version + server info, tools/list contains every
+expected name, unknown tool -> method_not_found,
+corpus_stats on empty journal returns all-zero counts,
+corpus_stats counts each status independently,
+pattern_list returns every row when unfiltered,
+pattern_list filters correctly when status given,
+pattern_list rejects unknown status as a tool error,
+pattern_inspect returns pattern + events,
+pattern_inspect on unknown id -> tool error,
+pattern_inspect with missing id arg -> tool error,
+pattern_promote Candidate -> Proposed succeeds,
+pattern_promote Proposed -> Curated refuses when hit_count
+below threshold, succeeds once threshold met,
+pattern_promote unknown id -> tool error,
+pattern_promote missing decided_by -> tool error,
+pattern_retire records reason, rejects empty reason,
+rejects already-retired.
 
-54 lib tests total now (up from 36 after tier 2).
+Two new smoke tests on the binary spawn `license-mcp serve`
+with a real temp-dir journal and confirm:
+  - empty-stdin -> clean exit + journal.sqlite landed on disk.
+  - piped initialize + tools/list -> both responses come back
+    correctly framed.
+These are the "wire stack actually works end-to-end" gates.
+
+78 lib tests + 9 smoke tests total now.
+
+Open from spec for slice 5:
+  - scan tool (full per-file ladder: tier 1 -> tier 2 ->
+    tier 3 -> unknowns). The match-time hit_count increment
+    on Proposed/Curated patterns plumbs in here too.
+  - resolve_unknown round-trip (tier 4): agent picks SPDX for
+    a candidate snippet via MCP; server calls insert_pattern;
+    the resulting Candidate sits there until a human runs
+    pattern_promote on it.
+  - blacklist + translations curated tables (port from
+    autospec).
+
+2026-05-21 (previous): slice 3 -- journal schema + tier 3
+bridge -- landed. Migration 0001 creates schema_version,
+patterns, pattern_events. Journal API for insert/list/promote/
+retire/increment_hit_count/materialize_store. 18 tests.
 
 2026-05-21 (previous): tier 2 -- askalono template matching --
 landed. TemplateStore wraps askalono::Store; match_store(bytes,
-store) is the shared matcher for tiers 2 and 3. Thresholds
-mirror autobuilder-license (HIGH = 0.9, LOW = 0.5). 13 tests.
+store) is the shared matcher for tiers 2 and 3. 13 tests.
 
 2026-05-21 (previous): tier 1 -- SPDX-License-Identifier tag
 short-circuit -- landed. detect_spdx_tag(bytes) ->
-SpdxTagOutcome. LAX-mode spdx validation accepts kernel-style
-deprecated GPL-2.0. 23 tests.
+SpdxTagOutcome. LAX-mode spdx validation. 23 tests.
 
 2026-05-21 (initial): scaffold landed.
-
-Next slices (in spec order):
-  4. MCP JSON-RPC dispatch (mirrors designer-mcp's stdio loop).
-     This is where the bin/license-mcp.rs serve subcommand
-     turns from "not implemented" into a real read+write loop
-     over stdin/stdout.
-  5. resolve_unknown round-trip (tier 4): the agent picks SPDX
-     for a Candidate snippet via MCP; server calls
-     insert_pattern; next scan against the materialized store
-     hits.
-  6. Aggregation policy layer + per-recipe [license_scan]
-     override hatch.
-  7. Blacklist + translations curated tables, ported from
-     autospec's license_blacklist + license_translations.
 
 Workspace-join sequencing per the root CLAUDE.md: the
 temporary [workspace] block here is dropped, and the crate's

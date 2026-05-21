@@ -1,7 +1,10 @@
 //! Scaffold smoke tests: prove the crate builds, the library is
-//! linkable, and the binary's argv-parsing paths exit cleanly.
+//! linkable, the binary's argv-parsing paths exit cleanly, and
+//! the MCP serve loop completes a real JSON-RPC roundtrip
+//! against a temp-dir journal.
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 #[test]
 fn version_constant_matches_cargo_pkg_version() {
@@ -68,14 +71,108 @@ fn binary_unknown_subcommand_exits_two() {
 }
 
 #[test]
-fn binary_serve_subcommand_reports_not_implemented_and_exits_two() {
-    // The serve path is the MVP target. Until it lands, the
-    // scaffold reports not-implemented with exit 2 so a caller
-    // sees an actionable failure instead of a silent zero.
-    let (code, _stdout, stderr) = run(&["serve", "/tmp/license-mcp-scaffold"]);
+fn binary_serve_without_data_dir_exits_two() {
+    let (code, _stdout, stderr) = run(&["serve"]);
     assert_eq!(code, 2, "stderr = {stderr}");
     assert!(
-        stderr.contains("not implemented"),
-        "stderr did not surface the not-implemented marker: {stderr}"
+        stderr.contains("data-dir"),
+        "stderr should mention missing data-dir: {stderr}"
     );
+}
+
+#[test]
+fn binary_serve_with_empty_stdin_exits_zero_after_journal_init() {
+    // Hand the server a fresh temp dir and EOF on stdin. The
+    // serve loop should open / migrate the journal, see EOF, and
+    // exit cleanly. Also confirms journal.sqlite landed on disk.
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("license-data");
+    let bin = env!("CARGO_BIN_EXE_license-mcp");
+
+    let mut child = Command::new(bin)
+        .args(["serve", data_dir.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn license-mcp serve");
+    let output = child.wait_with_output().expect("wait on license-mcp serve");
+    assert!(
+        output.status.success(),
+        "serve exit was {:?}; stderr = {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        data_dir.join("journal.sqlite").is_file(),
+        "serve must create journal.sqlite under the supplied data-dir"
+    );
+}
+
+#[test]
+fn binary_serve_handles_initialize_and_tools_list_roundtrip() {
+    // End-to-end MCP smoke: send two JSON-RPC requests on stdin,
+    // assert both responses come back framed correctly with the
+    // expected protocol shape. Validates the full stack: argv
+    // parsing -> Journal::open_or_init -> mcp::serve_stdio ->
+    // handle_line -> stdout. The cheapest "real server actually
+    // works" gate.
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("license-data");
+    let bin = env!("CARGO_BIN_EXE_license-mcp");
+
+    let mut child = Command::new(bin)
+        .args(["serve", data_dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn license-mcp serve");
+
+    let mut stdin = child.stdin.take().expect("captured stdin");
+    let req_init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+    let req_tools = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+    writeln!(stdin, "{req_init}").unwrap();
+    writeln!(stdin, "{req_tools}").unwrap();
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("wait on license-mcp serve");
+    assert!(
+        output.status.success(),
+        "serve exit was {:?}; stderr = {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is utf-8");
+    let mut lines = stdout.lines();
+    let init_line = lines.next().expect("initialize response present");
+    let tools_line = lines.next().expect("tools/list response present");
+
+    let init_resp: serde_json::Value =
+        serde_json::from_str(init_line).expect("initialize is valid JSON");
+    assert_eq!(init_resp["jsonrpc"], "2.0");
+    assert_eq!(init_resp["id"], 1);
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], "license-mcp");
+
+    let tools_resp: serde_json::Value =
+        serde_json::from_str(tools_line).expect("tools/list is valid JSON");
+    assert_eq!(tools_resp["id"], 2);
+    let names: Vec<String> = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for expected in [
+        "corpus_stats",
+        "pattern_list",
+        "pattern_inspect",
+        "pattern_promote",
+        "pattern_retire",
+    ] {
+        assert!(
+            names.contains(&expected.to_string()),
+            "tools/list missing {expected}; got {names:?}"
+        );
+    }
 }
