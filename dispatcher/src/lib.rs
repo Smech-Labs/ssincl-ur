@@ -25,6 +25,8 @@
 mod api;
 mod auth;
 mod auth_paseto;
+mod cli_client;
+mod cli_rebuild;
 mod config;
 mod daemon;
 mod error;
@@ -45,6 +47,7 @@ mod worker_subprocess;
 pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
+pub use cli_rebuild::{RebuildArgs, RebuildWorldArgs, rebuild, rebuild_world};
 pub use config::{Config, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use daemon::Daemon;
 pub use error::Error;
