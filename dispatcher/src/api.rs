@@ -930,14 +930,19 @@ fn read_required(path: &std::path::Path) -> Result<String, ApiErr> {
 
 fn read_patch_series(patches_dir: &std::path::Path) -> Vec<String> {
     let series = patches_dir.join("series");
-    let Ok(content) = std::fs::read_to_string(&series) else {
+    let Ok(parsed) = autobuilder_patch::parse_series(&series) else {
         return Vec::new();
     };
-    content
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.to_string())
+    parsed
+        .patches
+        .into_iter()
+        .map(|entry| {
+            entry
+                .file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
         .collect()
 }
 
@@ -1001,7 +1006,7 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
         let Some((parsed, build_deps_count)) = parse_recipe_with_deps(&content) else {
             continue;
         };
-        let has_patches = dir.join("patches").join("series").is_file();
+        let has_patches = !read_patch_series(&dir.join("patches")).is_empty();
         out.push(RecipeSummary {
             name: RecipeName::from(parsed.name.as_str()),
             version: parsed.version,

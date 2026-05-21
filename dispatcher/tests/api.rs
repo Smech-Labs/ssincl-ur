@@ -510,6 +510,85 @@ async fn get_registry_recipe_unknown_recipe_returns_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+// Series files are TOML (see autobuilder-patch::parse_series).
+// `patches = []` is valid TOML for "no patches", and must report as
+// such on both list (has_patches=false) and detail (patches=[]) -- the
+// pre-fix code used a quilt-style line scan that reported has_patches
+// = true and surfaced the literal text "patches = []" as a fake entry.
+#[tokio::test]
+async fn empty_toml_patches_series_reports_no_patches() {
+    let fx = build_fixture();
+    let recipes_dir = fx._tmp.path().join("registry").join("recipes");
+    fs::create_dir_all(recipes_dir.join("m4").join("patches")).unwrap();
+    fs::write(
+        recipes_dir.join("m4").join("patches").join("series"),
+        "patches = []\n",
+    )
+    .unwrap();
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .header(&name, &value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
+    assert!(!m4.has_patches, "empty TOML series must not flag has_patches");
+
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/m4")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: RecipeDetail = serde_json::from_slice(&body).unwrap();
+    assert!(detail.patches.is_empty(), "detail must report zero patches, got {:?}", detail.patches);
+}
+
+#[tokio::test]
+async fn toml_patches_series_surfaces_filenames() {
+    let fx = build_fixture();
+    let recipes_dir = fx._tmp.path().join("registry").join("recipes");
+    let patches_dir = recipes_dir.join("m4").join("patches");
+    fs::create_dir_all(&patches_dir).unwrap();
+    fs::write(patches_dir.join("0001-fix.patch"), "").unwrap();
+    fs::write(
+        patches_dir.join("series"),
+        r#"[[patches]]
+file  = "0001-fix.patch"
+stage = "build"
+strip = 1
+"#,
+    )
+    .unwrap();
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .header(&name, &value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+    let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
+    let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
+    assert!(m4.has_patches);
+
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/m4")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: RecipeDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.patches, vec!["0001-fix.patch".to_string()]);
+}
+
 #[tokio::test]
 async fn get_registry_recipe_rejects_path_traversal() {
     // Axum's router strips/normalizes some forms, so the test
