@@ -163,27 +163,34 @@ pub fn build_contents_view_filtered(
 }
 
 fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
+    // pkg-meta doesn't carry uid/gid -- everything ships as root.
+    // Show it explicitly in `ls -ln` form so the listing is honest
+    // about ownership rather than silently dropping the column.
+    const OWNER: &str = "0:0";
     match e {
         FileEntry::Regular(r) => format!(
-            "[{:width$}]  {} {:>10}  {}",
+            "[{:width$}]  {} {} {:>10}  {}",
             subpkg,
             format_mode(r.mode, '-'),
+            OWNER,
             r.size,
             r.path,
             width = subpkg_width,
         ),
         FileEntry::Directory(d) => format!(
-            "[{:width$}]  {} {:>10}  {}",
+            "[{:width$}]  {} {} {:>10}  {}",
             subpkg,
             format_mode(d.mode, 'd'),
+            OWNER,
             "-",
             d.path,
             width = subpkg_width,
         ),
         FileEntry::Symlink(s) => format!(
-            "[{:width$}]  {} {:>10}  {} -> {}",
+            "[{:width$}]  {} {} {:>10}  {} -> {}",
             subpkg,
             "lrwxrwxrwx",
+            OWNER,
             "-",
             s.path,
             s.target,
@@ -335,12 +342,12 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(body.contains("hello 1.0.0-1.x86_64"), "{body}");
         assert!(body.contains("3 files"), "{body}");
         // Directory entry.
-        assert!(body.contains("drwxr-xr-x"), "{body}");
+        assert!(body.contains("drwxr-xr-x 0:0"), "{body}");
         // Regular file with size.
-        assert!(body.contains("-rwxr-xr-x"), "{body}");
+        assert!(body.contains("-rwxr-xr-x 0:0"), "{body}");
         assert!(body.contains("12345"), "{body}");
         // Symlink.
-        assert!(body.contains("lrwxrwxrwx"), "{body}");
+        assert!(body.contains("lrwxrwxrwx 0:0"), "{body}");
         assert!(body.contains("/usr/bin/h -> /usr/bin/hello"), "{body}");
         // Footer.
         assert!(body.contains("1 subpackage"), "{body}");
