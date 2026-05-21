@@ -230,9 +230,14 @@ the full entry below.
     and `phase_spec_none_sysroot_means_no_sysroot`.
 26. **pkg-resolve: Hold for non-installed id is a silent no-op.** Operator
     intent unmet, no error.
-27. **autobuilder-patch: reverse-apply failure during rollback silently
+27. ~~**autobuilder-patch: reverse-apply failure during rollback silently
     swallowed.** Tree may be in undefined state after a documented
-    "fully restored" rollback.
+    "fully restored" rollback.~~ (FIXED: new
+    `Error::RollbackIncomplete { original, rollback_failures }` variant.
+    apply_stage collects every reverse-apply failure into the Vec and
+    surfaces them with the original failure boxed inside. Regression
+    test in tests/rollback_incomplete.rs installs a shim `patch` on
+    PATH that refuses --reverse, asserts the new variant fires.)
 28. ~~**autobuilder-deps: find_cycle returns non-cyclic chain.** Cycle error
     fires correctly but the diagnostic chain is wrong / misleading.~~
     (FIXED: find_cycle now derives a reverse-adjacency (deps_of) inside
@@ -523,7 +528,7 @@ anchors the return type by name so any future revert breaks at
 compile time; `private_key_as_bytes_borrows_without_consuming`
 covers the new accessor.
 
-### autobuilder-patch: reverse-apply failure during rollback is silently swallowed
+### ~~autobuilder-patch: reverse-apply failure during rollback is silently swallowed~~ (FIXED)
 
 - **File:** `autobuilder-patch/src/apply.rs`, fn `apply_stage` (line 22).
 - **Issue:** On a patch-N failure, the rollback loop does
@@ -536,13 +541,17 @@ covers the new accessor.
   tree as it was on entry"). In practice, the tree may be in any state
   between "fully applied N-1 patches" and "fully restored," with no way
   to tell.
-- **Fix:** collect rollback failures into a Vec and surface them via a
-  new error variant such as
-  `Error::RollbackIncomplete { original_failure: Box<Error>,
-   rollback_failures: Vec<PatchEntry> }`.
-  The operator then knows the tree is in an inconsistent state and
-  human intervention (or the snapshot fallback the CLAUDE.md hints at)
-  is required.
+- **Fix:** added `Error::RollbackIncomplete { original: Box<Error>,
+  rollback_failures: Vec<Error> }`. apply_stage collects every
+  reverse-apply error and surfaces them all together with the original
+  failure boxed inside. When every rollback step succeeds, behavior is
+  unchanged (return the original PatchFailed directly). Only downstream
+  consumer is autobuilder-core's `#[from] autobuilder_patch::Error`
+  which transparently wraps -- no exhaustive-match call sites needed
+  updating. Regression test in tests/rollback_incomplete.rs is an
+  isolated test binary (like spawn_error.rs) that installs a shim
+  `patch` on PATH refusing --reverse, asserts the new variant fires
+  with the original and rollback_failures both populated.
 - **Severity:** bug -- silently violates a documented invariant that
   downstream automation depends on.
 

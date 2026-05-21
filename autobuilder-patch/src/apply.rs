@@ -18,10 +18,19 @@ pub fn apply_stage(
         match run_patch(entry, source_tree, false) {
             Ok(()) => applied.push(entry),
             Err(e) => {
+                let mut rollback_failures: Vec<Error> = Vec::new();
                 for back in applied.iter().rev() {
-                    let _ = run_patch(back, source_tree, true);
+                    if let Err(rb) = run_patch(back, source_tree, true) {
+                        rollback_failures.push(rb);
+                    }
                 }
-                return Err(e);
+                if rollback_failures.is_empty() {
+                    return Err(e);
+                }
+                return Err(Error::RollbackIncomplete {
+                    original: Box::new(e),
+                    rollback_failures,
+                });
             }
         }
     }

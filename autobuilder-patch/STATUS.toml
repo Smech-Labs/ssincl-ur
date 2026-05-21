@@ -2,8 +2,47 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-patch.md"
 progress_pct = 100
-last_updated = "2026-05-11"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: rollback failures during apply_stage now surface as
+Error::RollbackIncomplete instead of being swallowed.
+
+Pre-fix, the rollback loop did `let _ = run_patch(back, source_tree,
+true);` -- a reverse-apply failure (e.g. a patch that succeeds
+forward but cannot be cleanly reverted) was silently discarded and
+the caller saw the original PatchFailed. That violates the documented
+"fully succeeds or leaves the tree as it was on entry" invariant
+without giving the caller any way to detect it.
+
+Fix: collect reverse-apply errors into a Vec; if any rollback step
+failed, return a new Error::RollbackIncomplete { original, rollback_failures }
+wrapping the original PatchFailed plus every reverse-apply error.
+When every rollback succeeded the behavior is unchanged (return
+the original error directly). Callers that previously matched on
+PatchFailed will now also need to handle RollbackIncomplete to
+catch the inconsistent-tree case; the new variant's message
+explicitly names the consequence so an operator triaging logs is
+not in any doubt that intervention is required.
+
+Regression test (tests/rollback_incomplete.rs, isolated test
+binary because it mutates PATH like spawn_error.rs):
+  rollback_failure_surfaces_as_rollback_incomplete
+    Installs a shim `patch` on PATH that exits 1 whenever
+    `--reverse` is in argv and otherwise execs the real patch.
+    Two patches; the second fails forward; the shim then refuses
+    the rollback's reverse-apply. Asserts:
+      - err is Error::RollbackIncomplete
+      - original is PatchFailed on 0002.patch
+      - rollback_failures has length 1, PatchFailed on 0001.patch
+        with the shim's stderr marker present.
+
+Test totals: 29 (was 28, one new in the isolated binary).
+
+api_stable still false: this is an additive variant on the public
+Error enum. autobuilder-core's only consumer wraps via
+#[from] autobuilder_patch::Error, so exhaustive-match downstreams
+do not exist yet; the cost of adding the variant is contained.
+
 2026-05-11: real-world fixtures landed; coverage tightened to 100%;
 mutation kill rate 100%.
 
@@ -55,6 +94,13 @@ Error variants:
   Parse    -- TOML / unknown stage variant
   Spawn    -- /usr/bin/patch not on PATH (io::ErrorKind::NotFound)
   PatchFailed -- patch returned non-zero
+  RollbackIncomplete -- forward apply failed AND one or more
+                        reverse-apply steps also failed; the
+                        source tree is in an inconsistent state
+                        and the documented "fully restored on
+                        failure" invariant does not hold for this
+                        call. Carries the original PatchFailed
+                        plus every rollback failure for triage.
 
 Tests (28 total, all green):
   tests/parse.rs (12) -- default stage / default strip / all three
