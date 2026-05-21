@@ -65,6 +65,16 @@ pub enum Stage {
 /// `registry.require_pins` is true) cross-check the registry's
 /// `[[recipe]]` version + sha256 pins against the recipe's own
 /// `recipe.toml` and primary source. Mismatch is a hard error.
+///
+/// When `[registry].required_in_closure` is set (typical urlinux
+/// value: `"filesystem"`), `load()` also asserts that every non-
+/// bootstrap recipe's transitive build_deps closure reaches the
+/// named recipe. Exempt: the named recipe itself (self-exclusion),
+/// and recipes whose `stage_max == stage0` (pure-bootstrap; they
+/// only ever build against the seed sysroot). Violators surface as
+/// `RequiredInClosureMissing { required, offenders }`. See "Closure
+/// enforcement" under Key invariants and `data/recipes/DESIGN.md`
+/// for the rationale.
 pub fn load(root: &Path) -> Result<Registry, Error>;
 
 /// A topologically ordered partition of the registry's recipes.
@@ -111,6 +121,15 @@ skip the resolver entirely.
 - **Stage compatibility.** A `stage2`-pinned recipe cannot depend on a
   recipe whose `stage_max < stage2`. Surfaces as a clear error, not a
   silent reordering.
+- **Closure enforcement, registry-driven.** When the registry
+  declares `required_in_closure = "<name>"`, every non-bootstrap
+  recipe must have `<name>` reachable through its transitive
+  build_deps closure. The mechanism reads the name from the
+  registry; it is not hardcoded in Rust source. A different distro
+  with a different bootstrap shape declares a different name. This
+  catches a non-bootstrap recipe with `needed = []` (or with deps
+  that don't transitively reach the required recipe) at registry
+  load -- not when its pkg-meta later collides at compose time.
 - **No build-step knowledge.** The crate never invokes autobuilder-
   core, never spawns sandboxes, never reads tarballs. It reads TOML
   and computes a graph.
@@ -123,6 +142,11 @@ skip the resolver entirely.
   - Cross-check failures (registry version != sources.toml version).
   - Stage compatibility errors.
   - Deterministic layer ordering.
+  - `required_in_closure` enforcement: absent-field back-compat,
+    satisfied via direct / transitive / host_only deps, missing
+    with offender list (sorted, multi-offender case), named-recipe
+    self-exclusion, stage0 exemption, named-recipe-not-in-registry
+    error.
 - **Integration:**
   - Load a fixture registry from `test-corpus` (a 10-recipe synthetic
     bootstrap) and assert the produced `BuildOrder` matches a golden.
@@ -138,6 +162,8 @@ skip the resolver entirely.
 - [ ] `order()` produces deterministic layers and rejects cycles.
 - [ ] `closure()` is correct against a stub resolver.
 - [ ] Stage compatibility checked.
+- [ ] `required_in_closure` enforced when set; absent-field
+      back-compat preserved.
 - [ ] Coverage >=90%.
 - [ ] Reproducibility: identical input -> identical output bytes (the
       layer vectors round-trip through serialization byte-identically).

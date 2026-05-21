@@ -278,6 +278,11 @@ name = \"urlinux-dev\"
 description = \"Dev recipe registry\"
 seed = \"bootstrap-assets@dev-stub\"
 stage_max = \"stage2\"
+# Every non-stage0 recipe in this registry must reach \"filesystem\"
+# through its build_deps closure. autobuilder-deps asserts this at
+# registry-load and errors with the offender list otherwise. See
+# data/recipes/DESIGN.md \"Closure enforcement\" for the rationale.
+required_in_closure = \"filesystem\"
 $registry_recipes"
 atomic_write "$registry_body" "$RECIPES/registry.toml"
 
