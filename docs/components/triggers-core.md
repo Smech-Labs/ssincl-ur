@@ -27,7 +27,15 @@ pub struct TriggerRule {
 pub fn default_ruleset() -> Vec<TriggerRule>;
 
 pub fn affected_rules(rules: &[TriggerRule], changed_paths: &[PathBuf]) -> Vec<&TriggerRule>;
+
+pub fn ghost_paths() -> &'static [&'static str];
 ```
+
+`ghost_paths` returns absolute paths that triggers generate as single files
+(e.g. `/usr/share/info/dir`, `/etc/ld.so.cache`). Packagers consume this list
+to strip those entries from manifests so the trigger -- not the package --
+owns the file. Each entry must correspond to a `SandboxSpec::write_paths`
+entry on some rule in `default_ruleset`; a test enforces the link.
 
 ## Default ruleset (initial)
 

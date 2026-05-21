@@ -13,8 +13,10 @@
 pub mod glob;
 mod affected;
 mod default;
+mod ghost;
 mod rule;
 
 pub use affected::affected_rules;
 pub use default::default_ruleset;
+pub use ghost::ghost_paths;
 pub use rule::{Command, PathPattern, SandboxSpec, TriggerRule};
