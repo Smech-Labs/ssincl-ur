@@ -16,6 +16,8 @@
 //! tool layer can call it (and tests can drive it without going
 //! through MCP).
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 
 use crate::TemplateStore;
@@ -89,6 +91,14 @@ pub struct PerFile {
     /// the curation UI can prompt for review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub low_confidence: Option<LowConfidenceHit>,
+    /// For tier-2 / tier-3 matches, the askalono template
+    /// "name" that produced the match. For tier 2 this is the
+    /// SPDX identifier (same as `spdx[0]`); for tier 3 this is
+    /// the corpus row's pattern_id (caller uses this to bump
+    /// hit_count via the journal). None for non-askalono
+    /// verdicts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,10 +166,21 @@ const UNKNOWN_SNIPPET_BYTES: usize = 500;
 /// corpus (tier 3), typically materialized from the journal.
 /// Either may be empty -- empty stores simply produce zero
 /// matches at their tier and the ladder falls through.
+///
+/// `custom_spdx_by_template` maps each custom-store template
+/// name (which the journal layer sets to the corpus row's
+/// pattern_id string) to the SPDX expression that pattern
+/// represents. Used to translate a tier-3 match's askalono
+/// name (= pattern_id) into the SPDX value the agent / caller
+/// actually wants in the report. Pass an empty map when the
+/// custom store is empty; missing entries fall back to using
+/// the template name verbatim, which keeps the function usable
+/// in standalone tests.
 pub fn scan_submissions(
     submissions: &[Submission<'_>],
     builtin_store: &TemplateStore,
     custom_store: &TemplateStore,
+    custom_spdx_by_template: &HashMap<String, String>,
 ) -> ScanReport {
     let mut per_file = Vec::with_capacity(submissions.len());
     let mut unknowns = Vec::new();
@@ -168,7 +189,7 @@ pub fn scan_submissions(
 
     for sub in submissions {
         let (entry, maybe_unknown) =
-            scan_one(sub, builtin_store, custom_store);
+            scan_one(sub, builtin_store, custom_store, custom_spdx_by_template);
         match entry.source {
             DetectionSource::SpdxTag => stats.spdx_tag += 1,
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
@@ -196,6 +217,7 @@ fn scan_one(
     sub: &Submission<'_>,
     builtin: &TemplateStore,
     custom: &TemplateStore,
+    custom_spdx_by_template: &HashMap<String, String>,
 ) -> (PerFile, Option<Unknown>) {
     // Tier 1: SPDX tag short-circuit.
     match detect_spdx_tag(sub.bytes) {
@@ -207,6 +229,7 @@ fn scan_one(
                     spdx: vec![spdx],
                     score: None,
                     low_confidence: None,
+                    template_name: None,
                 },
                 None,
             );
@@ -219,6 +242,7 @@ fn scan_one(
                     spdx: spdx_list,
                     score: None,
                     low_confidence: None,
+                    template_name: None,
                 },
                 None,
             );
@@ -227,15 +251,18 @@ fn scan_one(
     }
 
     // Tier 2: askalono against the builtin SPDX store.
+    // The store's askalono name IS the SPDX identifier for
+    // builtin templates, so the template_name equals spdx[0].
     match match_store(sub.bytes, builtin) {
         StoreMatchOutcome::Found { spdx, score } => {
             return (
                 PerFile {
                     label: sub.label.to_string(),
                     source: DetectionSource::AskalonoBuiltin,
-                    spdx: vec![spdx],
+                    spdx: vec![spdx.clone()],
                     score: Some(score),
                     low_confidence: None,
+                    template_name: Some(spdx),
                 },
                 None,
             );
@@ -248,6 +275,7 @@ fn scan_one(
                     spdx: Vec::new(),
                     score: None,
                     low_confidence: Some(LowConfidenceHit { spdx, score }),
+                    template_name: None,
                 },
                 None,
             );
@@ -256,27 +284,46 @@ fn scan_one(
     }
 
     // Tier 3: askalono against license-mcp's custom store.
+    // Askalono's `name` here is the corpus row's pattern_id
+    // string; the caller-supplied lookup map translates that
+    // to the SPDX expression the agent / aggregator wants.
     match match_store(sub.bytes, custom) {
-        StoreMatchOutcome::Found { spdx, score } => {
+        StoreMatchOutcome::Found { spdx: template_name, score } => {
+            let resolved_spdx = custom_spdx_by_template
+                .get(&template_name)
+                .cloned()
+                .unwrap_or_else(|| template_name.clone());
             return (
                 PerFile {
                     label: sub.label.to_string(),
                     source: DetectionSource::AskalonoCustom,
-                    spdx: vec![spdx],
+                    spdx: vec![resolved_spdx],
                     score: Some(score),
                     low_confidence: None,
+                    template_name: Some(template_name),
                 },
                 None,
             );
         }
-        StoreMatchOutcome::LowConfidence { spdx, score } => {
+        StoreMatchOutcome::LowConfidence { spdx: template_name, score } => {
+            // Low-confidence tier-3 hit. Surface the SPDX (via
+            // the lookup map) for the UI even though we won't
+            // auto-accept it.
+            let resolved_spdx = custom_spdx_by_template
+                .get(&template_name)
+                .cloned()
+                .unwrap_or(template_name);
             return (
                 PerFile {
                     label: sub.label.to_string(),
                     source: DetectionSource::LowConfidence,
                     spdx: Vec::new(),
                     score: None,
-                    low_confidence: Some(LowConfidenceHit { spdx, score }),
+                    low_confidence: Some(LowConfidenceHit {
+                        spdx: resolved_spdx,
+                        score,
+                    }),
+                    template_name: None,
                 },
                 None,
             );
@@ -285,7 +332,10 @@ fn scan_one(
     }
 
     // Tier 4: residue. Emit an Unknown with a stable id so the
-    // agent can call resolve_unknown on it.
+    // agent can call resolve_unknown on it. The MCP layer
+    // replaces the id with a persisted-row id from the
+    // unknowns table; standalone scan_submissions callers see
+    // the synthetic ULID here.
     let id = ulid::Ulid::new().to_string();
     let snippet = first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
     (
@@ -295,6 +345,7 @@ fn scan_one(
             spdx: Vec::new(),
             score: None,
             low_confidence: None,
+            template_name: None,
         },
         Some(Unknown {
             id,
@@ -392,13 +443,17 @@ own risk and please do not bother the maintainers about anything obvious.
         TemplateStore::new()
     }
 
+    fn no_lookup() -> HashMap<String, String> {
+        HashMap::new()
+    }
+
     fn sub<'a>(label: &'a str, bytes: &'a [u8]) -> Submission<'a> {
         Submission { label, bytes }
     }
 
     #[test]
     fn empty_submission_list_returns_empty_report() {
-        let r = scan_submissions(&[], &empty(), &empty());
+        let r = scan_submissions(&[], &empty(), &empty(), &no_lookup());
         assert!(r.per_file.is_empty());
         assert!(r.unknowns.is_empty());
         assert_eq!(r.stats.submitted, 0);
@@ -415,12 +470,14 @@ own risk and please do not bother the maintainers about anything obvious.
             &[sub("foo.c", bytes)],
             &builtin_with_mit(),
             &empty(),
+            &no_lookup(),
         );
         assert_eq!(r.per_file.len(), 1);
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::SpdxTag);
         assert_eq!(pf.spdx, vec!["MIT".to_string()]);
         assert!(pf.score.is_none());
+        assert!(pf.template_name.is_none(), "tier 1 sets no template_name");
         assert_eq!(r.stats.spdx_tag, 1);
         assert_eq!(r.stats.askalono_builtin, 0);
         assert!(r.unknowns.is_empty());
@@ -435,6 +492,7 @@ own risk and please do not bother the maintainers about anything obvious.
             &[sub("foo.c", bytes)],
             &empty(),
             &empty(),
+            &no_lookup(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::SpdxTagConflict);
@@ -450,31 +508,64 @@ own risk and please do not bother the maintainers about anything obvious.
             &[sub("LICENSE", MIT_REAL_INSTANCE)],
             &builtin_with_mit(),
             &empty(),
+            &no_lookup(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoBuiltin);
         assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert_eq!(
+            pf.template_name.as_deref(),
+            Some("MIT"),
+            "tier 2 template_name equals the SPDX since that IS the askalono name"
+        );
         assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
         assert_eq!(r.stats.askalono_builtin, 1);
         assert!(r.unknowns.is_empty());
     }
 
     #[test]
-    fn tier_three_custom_store_matches_when_builtin_empty() {
-        // Custom store has the project-specific header; builtin
-        // is empty; expect AskalonoCustom verdict.
+    fn tier_three_custom_store_translates_template_name_to_spdx_via_lookup() {
+        // Mimics what the journal layer feeds in: store is keyed
+        // by a pseudo pattern_id; lookup maps it to the real SPDX.
+        let mut custom = TemplateStore::new();
+        custom.add("01PATTERN0001", CUSTOM_HEADER);
+        let mut lookup: HashMap<String, String> = HashMap::new();
+        lookup.insert("01PATTERN0001".to_string(), "MIT".to_string());
+        let r = scan_submissions(
+            &[sub("src/foo.c", CUSTOM_HEADER.as_bytes())],
+            &empty(),
+            &custom,
+            &lookup,
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoCustom);
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert_eq!(
+            pf.template_name.as_deref(),
+            Some("01PATTERN0001"),
+            "tier 3 template_name is the corpus pattern_id, used by callers to bump hit_count"
+        );
+        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
+        assert_eq!(r.stats.askalono_custom, 1);
+    }
+
+    #[test]
+    fn tier_three_lookup_missing_falls_back_to_template_name() {
+        // Standalone callers that don't supply a lookup get the
+        // template name as the "spdx" -- the function stays
+        // usable without journal-side machinery.
         let mut custom = TemplateStore::new();
         custom.add("MIT", CUSTOM_HEADER);
         let r = scan_submissions(
             &[sub("src/foo.c", CUSTOM_HEADER.as_bytes())],
             &empty(),
             &custom,
+            &no_lookup(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoCustom);
         assert_eq!(pf.spdx, vec!["MIT".to_string()]);
-        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
-        assert_eq!(r.stats.askalono_custom, 1);
+        assert_eq!(pf.template_name.as_deref(), Some("MIT"));
     }
 
     #[test]
@@ -485,6 +576,7 @@ own risk and please do not bother the maintainers about anything obvious.
             &[sub("src/main.c", unrelated)],
             &builtin_with_mit(),
             &empty(),
+            &no_lookup(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::NoMatch);
@@ -510,6 +602,7 @@ own risk and please do not bother the maintainers about anything obvious.
             ],
             &builtin_with_mit(),
             &empty(),
+            &no_lookup(),
         );
         assert_eq!(r.per_file.len(), 3);
         assert_eq!(r.per_file[0].source, DetectionSource::SpdxTag);
@@ -583,6 +676,7 @@ own risk and please do not bother the maintainers about anything obvious.
             ],
             &empty(),
             &empty(),
+            &no_lookup(),
         );
         assert_eq!(r.unknowns.len(), 3);
         let mut ids: Vec<&str> = r.unknowns.iter().map(|u| u.id.as_str()).collect();

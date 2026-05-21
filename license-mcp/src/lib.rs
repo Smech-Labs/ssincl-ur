@@ -24,10 +24,10 @@ mod spdx_tag;
 mod store_match;
 
 pub use error::Error;
-pub use id::{PatternEventId, PatternId};
-pub use journal::{Journal, SCHEMA_VERSION};
+pub use id::{PatternEventId, PatternId, ScanId, UnknownId};
+pub use journal::{CustomStoreSnapshot, Journal, SCHEMA_VERSION};
 pub use model::PatternStatus;
-pub use rows::{NewPattern, Pattern, PatternEvent};
+pub use rows::{NewPattern, NewScan, Pattern, PatternEvent, Scan, UnknownRow};
 pub use scan::{
     DetectionSource, LowConfidenceHit, MAX_FILE_BYTES, PerFile, ScanReport, ScanStats,
     Submission, Unknown, scan_submissions,

@@ -1,100 +1,124 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 70
+progress_pct = 85
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): slice 5a -- scan tool -- landed. The full
-per-file detection ladder is now reachable from an MCP client.
+2026-05-21 (latest): slice 5b -- curation loop closes -- landed.
 
-src/scan.rs implements the ladder:
-  1. detect_spdx_tag (tier 1) -> SpdxTag / SpdxTagConflict
-  2. match_store against ctx.builtin_store (tier 2) ->
-     AskalonoBuiltin or LowConfidence
-  3. match_store against the journal-materialized custom
-     store (tier 3) -> AskalonoCustom or LowConfidence
-  4. residue -> Unknown with a stable ULID id
+The full agent-in-the-loop cycle now works end-to-end:
+  scan a tarball ->
+  unknowns surface with stable journal-row ids ->
+  agent calls resolve_unknown(id, spdx) ->
+  server inserts a Candidate pattern + marks the unknown
+    resolved ->
+  human runs pattern_promote ->
+  next scan of the same bytes hits tier 3 + bumps the
+    pattern's hit_count.
 
-scan_submissions(submissions, builtin, custom) -> ScanReport
-is the pure entry point. ScanReport carries:
-  - per_file: one PerFile per submission with source (the tier
-    that produced the verdict), spdx (Vec<String> -- usually
-    one, multiple for tag conflicts), score (Option<f32>,
-    for askalono tiers), low_confidence (Option<LowConfidenceHit>)
-  - unknowns: Vec<Unknown> for files that fell through every
-    tier; each carries a 26-char ULID id, the label, and a
-    UTF-8-clean snippet (up to 500 bytes) for agent context.
-    NB: in slice 5a unknowns are NOT persisted to the journal;
-    the id is stable only for the response. Slice 5b lands the
-    scans + unknowns tables and stable-across-restart ids.
-  - stats: counts per source for cheap rendering
+End-to-end test (resolve_then_promote_makes_next_scan_hit_tier_three)
+pins the contract.
 
-DetectionSource enum serializes to snake_case (spdx_tag,
-spdx_tag_conflict, askalono_builtin, askalono_custom,
-low_confidence, no_match). Wire shape pinned by tests.
+Migration 0002 adds two tables:
+  - scans: id, started_at, finished_at, submission_count,
+    matched_count, unknown_count. One row per `scan` MCP call.
+  - unknowns: id, scan_id, label, snippet, created_at,
+    resolved_by_pattern_id, resolved_at. One row per file
+    that fell through every tier. Partial index on
+    (created_at) WHERE resolved_at IS NULL for the common
+    "show me everything I still need to classify" query.
 
-scan MCP tool wraps scan_submissions:
-  - args: {submissions: [{label, bytes_base64}]}
-  - bytes carried as standard base64 (JSON can't carry raw
-    bytes). base64 = "0.22" added to deps.
-  - per-submission cap of 1 MiB enforced before the ladder
-    runs; oversize is a tool error before any work happens.
-  - rejects invalid base64 with a per-submission error
-    naming the index + label.
-  - materializes the custom store fresh on every call so
-    curation edits (promote/retire) become visible without
-    a server restart. Slice 5+ may cache it for cost.
+Journal API grows:
+  - insert_scan(NewScan) -> ScanId
+  - get_scan(id) -> Option<Scan>
+  - insert_unknown(scan_id, label, snippet) -> UnknownId
+  - get_unknown(id) -> Option<UnknownRow>
+  - list_unresolved_unknowns() -> Vec<UnknownRow>
+  - mark_unknown_resolved(id, pattern_id) -> ()
 
-Context grows a builtin_store field. Today's default is an
-empty store (the workspace-join wires in autobuilder-license's
-real SPDX corpus). Tests inject their own builtin via the
-existing TemplateStore API, so tier-2 behavior is exercised
-even before the corpus arrives.
+materialize_store now returns CustomStoreSnapshot { store,
+by_template_name }. The askalono store is keyed by the
+pattern_id string (not the SPDX), so a tier-3 match resolves
+back to a specific corpus row -- needed for the hit_count
+bump and for surfacing which pattern matched. The companion
+by_template_name map looks up (PatternId, spdx) from the
+askalono name.
 
-While in the weeds I also fixed an ordering bug in
-list_pattern_events: tiebreaker on `id` (a ULID) was
-non-deterministic for events in the same millisecond, since
-ULIDs have a random tail. Switched to sqlite's rowid which is
-monotonic on insertion.
+scan.rs's PerFile grows a template_name field:
+  - tier 2: equals spdx[0] (askalono's name IS the SPDX for
+    builtin templates)
+  - tier 3: equals the corpus pattern_id (callers use it to
+    bump hit_count)
+  - other tiers: None
 
-Test counts up from 78 + 9 to 97 + 9:
-  - 10 unit tests on scan.rs cover: empty input, tier-1 short
-    circuit including conflict, tier-2 askalono builtin match,
-    tier-3 custom store match, unknown residue with ULID
-    snippet, multi-submission batch with mixed verdicts,
-    snake_case wire shape lock, UTF-8 truncation handles
-    multi-byte boundaries, invalid-leading-bytes returns
-    empty snippet, distinct ULIDs for multiple unknowns in
-    one call.
-  - 7 new MCP tests cover the scan tool wire shape: empty
-    submissions, tier-1 happy path, no_match -> unknown with
-    26-char id, tier-3 hit after insert+promote, invalid
-    base64, oversize, missing args.
+scan_submissions takes a fourth arg: custom_spdx_by_template
+HashMap<String, String> mapping template name -> SPDX. The
+MCP layer derives it from the snapshot before calling. Tests
+pass an empty map and rely on the template-name-as-spdx
+fallback.
 
-Open from spec for slice 5b:
-  - migration 0002 adding `scans` + `unknowns` tables; the
-    scan tool writes both before returning.
-  - resolve_unknown tool: agent picks SPDX for an unknown_id;
-    server validates via spdx::Expression::parse_mode(LAX);
-    calls insert_pattern (lands as Candidate); marks the
-    unknown row resolved; returns the new pattern id.
-  - hit_count increment on Proposed/Curated matches inside
-    the scan tool (the per-file report already records
-    pattern_id; the bump is one UPDATE per match).
+MCP layer changes:
+  - scan tool now persists a scans row + unknown rows
+    BEFORE returning, and replaces the synthetic ulids
+    scan.rs minted with the persisted row ids. Bumps
+    hit_count on every tier-3 match. Surfaces a `scan_id`
+    field in the response so the client can correlate.
+  - new resolve_unknown tool: validates SPDX via
+    parse_mode(LAX), looks up the unknown, refuses if
+    already resolved, calls insert_pattern with the
+    unknown's snippet (or a caller-provided override),
+    marks the unknown resolved, returns the new pattern
+    id + status=candidate.
 
-Open for slice 6:
-  - aggregation policy layer (default skip-list +
-    per-recipe [license_scan] overrides).
+New error variants on the crate-wide Error enum:
+  - UnknownNotFound (stale id lookup)
+  - UnknownAlreadyResolved (double-resolve guard)
 
-Open for slice 7:
-  - blacklist + translations curated tables, ported from
-    autospec's license_blacklist + license_translations.
+19 new unit tests on the journal cover: migration 0002
+schema version + table presence, insert_scan +
+get_scan round-trip, insert_unknown attaches and round-
+trips, list_unresolved_unknowns filters + orders correctly,
+mark_unknown_resolved errors on unknown id, errors on
+double-resolve, stamps pattern_id + timestamp.
 
-2026-05-21 (previous): slice 4 -- MCP JSON-RPC stdio server +
-curation tools. handle_line + serve_stdio, 5 tools
-(corpus_stats, pattern_list, pattern_inspect, pattern_promote
-with hit_count >= 5 gate, pattern_retire). 24 mcp tests + 2
-new smoke tests. license-mcp serve actually works now.
+12 new MCP tests cover: tools/list includes all seven
+tools, scan persists scan + unknowns + assigns journal ids
+(survive across resolve_unknown calls), tier-3 hits bump
+hit_count, no unknowns -> no unknowns rows, resolve_unknown
+happy path inserts Candidate + marks resolved,
+Candidate pattern does NOT participate in next scan,
+end-to-end scan -> resolve -> promote -> tier-3 hit with
+hit_count bump, invalid SPDX rejected without partial
+write, unknown id rejected, double-resolve rejected,
+snippet override applied, empty snippet override rejected.
+
+117 lib + 9 smoke tests total now (up from 97 + 9).
+STATUS.toml progress 70% -> 85%.
+
+Open from spec:
+  6. Aggregation policy layer + per-recipe [license_scan]
+     override hatch. The per-file report is exhaustive
+     today; aggregation turns it into the license_hint
+     string that lands in recipe.toml.
+  7. Blacklist + translations curated tables, ported from
+     autospec's license_blacklist + license_translations.
+     The blacklist rejects vague SPDX from agent responses
+     (BSD, GPL, License, etc.); translations canonicalize
+     loose strings (Apache 2.0 -> Apache-2.0).
+
+After 6 + 7, MVP acceptance gates from the spec are met,
+and the workspace-join commit can land (drops the temporary
+[workspace] block here, adds license-mcp to root members,
+makes autobuilder-license a dep so the builtin SPDX corpus
+arrives).
+
+2026-05-21 (previous): slice 5a -- scan tool. Full per-file
+ladder reachable from an MCP client. 10 unit tests + 7 MCP
+tests. base64 dep added.
+
+2026-05-21 (previous): slice 4 -- MCP JSON-RPC stdio +
+curation tools. handle_line + serve_stdio, 5 curation tools,
+license-mcp serve actually works. 24 mcp + 2 smoke tests.
 
 2026-05-21 (previous): slice 3 -- journal schema + tier 3
 bridge. Migration 0001, patterns + pattern_events,
@@ -107,15 +131,6 @@ TemplateStore + match_store. 13 tests.
 short-circuit. 23 tests.
 
 2026-05-21 (initial): scaffold landed.
-
-Workspace-join sequencing per the root CLAUDE.md: the
-temporary [workspace] block here is dropped, and the crate's
-directory is added to the root Cargo.toml `members` array, in
-a single isolated commit. That commit must not bundle any
-other change. The autobuilder-license dep joins at that point
-too, replacing the inline MIT_TEMPLATE in tier-2 tests with a
-call into autobuilder-license::builtin_store, and the bin's
-serve subcommand starts populating ctx.builtin_store from it.
 """
 
 [blockers]

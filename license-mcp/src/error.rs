@@ -51,4 +51,17 @@ pub enum Error {
     /// useful; no silent retirements.
     #[error("retire requires a non-empty reason for pattern {id}")]
     RetireReasonRequired { id: String },
+
+    /// A lookup against the `unknowns` table missed. Typically
+    /// the caller passed a stale id (the journal was deleted /
+    /// recreated, or the agent kept an id around longer than
+    /// the row's lifetime).
+    #[error("unknown {id} not found")]
+    UnknownNotFound { id: String },
+
+    /// resolve_unknown was called on a row that was already
+    /// resolved. Re-resolving would orphan the previous
+    /// Candidate pattern; refuse.
+    #[error("unknown {id} is already resolved")]
+    UnknownAlreadyResolved { id: String },
 }

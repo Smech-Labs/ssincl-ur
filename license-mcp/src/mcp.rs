@@ -29,6 +29,7 @@
 //!
 //! Scan + resolve_unknown tools land in slice 5.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 
 use base64::Engine;
@@ -36,11 +37,13 @@ use serde_json::{Value, json};
 
 use crate::TemplateStore;
 use crate::error::Error;
-use crate::id::PatternId;
+use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
 use crate::model::PatternStatus;
-use crate::rows::{Pattern, PatternEvent};
-use crate::scan::{MAX_FILE_BYTES, ScanReport, Submission, scan_submissions};
+use crate::rows::{NewPattern, NewScan, Pattern, PatternEvent};
+use crate::scan::{
+    DetectionSource, MAX_FILE_BYTES, ScanReport, Submission, scan_submissions,
+};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
@@ -231,6 +234,22 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "resolve_unknown",
+                "description":
+                    "Classify a previously-emitted Unknown by supplying an SPDX expression. The snippet (defaults to the unknown's captured snippet; can be overridden) is inserted as a Candidate pattern in the corpus, and the unknown row is stamped resolved. The new pattern does NOT participate in matching until a human runs pattern_promote on it (Candidate -> Proposed gate). Refuses if the unknown is already resolved or if the supplied SPDX does not parse.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "unknown_id": { "type": "string" },
+                        "spdx":       { "type": "string" },
+                        "decided_by": { "type": "string" },
+                        "snippet":    { "type": "string" }
+                    },
+                    "required": ["unknown_id", "spdx", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "corpus_stats",
                 "description":
                     "Counts of patterns by status. Cheap sanity tool for clients verifying the server is alive and has corpus data.",
@@ -308,6 +327,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let journal = ctx.journal;
     let payload = match name {
         "scan" => tool_scan(ctx, &args),
+        "resolve_unknown" => tool_resolve_unknown(ctx, &args),
         "corpus_stats" => tool_corpus_stats(journal),
         "pattern_list" => tool_pattern_list(journal, &args),
         "pattern_inspect" => tool_pattern_inspect(journal, &args),
@@ -378,26 +398,168 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         decoded.push((label.to_string(), bytes));
     }
 
+    let started_at =
+        now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+
     // Materialize the custom store fresh: curation edits (a
     // promote, a retire) become visible on the next scan
     // without a server restart. Slice 5+ may cache this and
-    // invalidate on writes for cost; for now correctness over
-    // cleverness.
-    let custom = ctx
+    // invalidate on writes for cost.
+    let snapshot = ctx
         .journal
         .materialize_store()
         .map_err(|e| format!("materialize custom store: {e}"))?;
+    // scan_submissions only needs name->spdx; the
+    // by_template_name map carries (pattern_id, spdx). Strip
+    // pattern_id for the scan call; we'll use it below to bump
+    // hit_count when tier 3 hits.
+    let spdx_by_template: HashMap<String, String> = snapshot
+        .by_template_name
+        .iter()
+        .map(|(name, (_pid, spdx))| (name.clone(), spdx.clone()))
+        .collect();
 
     let submissions: Vec<Submission<'_>> = decoded
         .iter()
         .map(|(label, bytes)| Submission { label, bytes })
         .collect();
 
-    let report: ScanReport =
-        scan_submissions(&submissions, &ctx.builtin_store, &custom);
+    let mut report: ScanReport = scan_submissions(
+        &submissions,
+        &ctx.builtin_store,
+        &snapshot.store,
+        &spdx_by_template,
+    );
 
-    serde_json::to_value(&report)
-        .map_err(|e| format!("serialize scan report: {e}"))
+    // Persist the scan + every unknown row. The unknowns get
+    // journal ids that REPLACE the synthetic ULIDs scan.rs
+    // minted, so the ids the client sees in the response are
+    // the same ones it'll pass to resolve_unknown later. If
+    // any sqlite write fails we abandon the whole scan -- a
+    // partial-write would leave dangling unknowns that point
+    // at a missing scans row.
+    let finished_at =
+        now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+    let matched_count = (report.stats.spdx_tag
+        + report.stats.spdx_tag_conflict
+        + report.stats.askalono_builtin
+        + report.stats.askalono_custom) as i64;
+    let scan_id = ctx
+        .journal
+        .insert_scan(&NewScan {
+            started_at,
+            finished_at,
+            submission_count: report.stats.submitted as i64,
+            matched_count,
+            unknown_count: report.stats.unknowns as i64,
+        })
+        .map_err(|e| format!("insert scan row: {e}"))?;
+
+    for u in report.unknowns.iter_mut() {
+        let row_id = ctx
+            .journal
+            .insert_unknown(&scan_id, &u.label, &u.snippet)
+            .map_err(|e| format!("insert unknown row: {e}"))?;
+        u.id = row_id.to_string();
+    }
+
+    // Bump hit_count on every tier-3 match. The hit count
+    // drives the Proposed -> Curated lifecycle threshold; the
+    // journal records it, the MCP curation tool enforces the
+    // policy at promotion time.
+    for pf in &report.per_file {
+        if pf.source == DetectionSource::AskalonoCustom {
+            if let Some(name) = &pf.template_name {
+                if let Some((pattern_id, _)) = snapshot.by_template_name.get(name) {
+                    ctx.journal
+                        .increment_pattern_hit_count(pattern_id)
+                        .map_err(|e| format!("increment hit_count for {pattern_id}: {e}"))?;
+                }
+            }
+        }
+    }
+
+    let mut value = serde_json::to_value(&report)
+        .map_err(|e| format!("serialize scan report: {e}"))?;
+    // Surface the scan id so the client can correlate with the
+    // scans table later (e.g. for a "show me past scans" view).
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("scan_id".to_string(), json!(scan_id.to_string()));
+    }
+    Ok(value)
+}
+
+fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let unknown_id_str = arg_string(args, "unknown_id")?;
+    let spdx = arg_string(args, "spdx")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let snippet_override = opt_arg_string(args, "snippet");
+
+    // Validate SPDX up front so a typo doesn't write a junk
+    // Candidate pattern.
+    spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX)
+        .map_err(|e| format!("invalid SPDX expression {spdx:?}: {e}"))?;
+
+    let unknown_id = UnknownId::from(unknown_id_str.as_str());
+    let unknown = ctx
+        .journal
+        .get_unknown(&unknown_id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("unknown {unknown_id_str:?} not found"))?;
+    if unknown.resolved_at.is_some() {
+        return Err(format!(
+            "unknown {unknown_id_str:?} is already resolved (by pattern {pid:?} at {at:?})",
+            pid = unknown
+                .resolved_by_pattern_id
+                .as_ref()
+                .map(|p| p.to_string()),
+            at = unknown.resolved_at,
+        ));
+    }
+
+    // Default the snippet to the unknown's snippet (what the
+    // scan captured). The agent can override -- typical use is
+    // to extract a cleaner / tighter substring after looking
+    // at the full context -- but the default is the safe
+    // call.
+    let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
+    if snippet.trim().is_empty() {
+        return Err(
+            "snippet is empty after defaulting; cannot create a pattern with no text"
+                .to_string(),
+        );
+    }
+
+    let pattern_id = ctx
+        .journal
+        .insert_pattern(&NewPattern {
+            snippet_text: snippet,
+            spdx: spdx.clone(),
+            created_by: decided_by.clone(),
+        })
+        .map_err(|e| format!("insert pattern: {e}"))?;
+
+    ctx.journal
+        .mark_unknown_resolved(&unknown_id, &pattern_id)
+        .map_err(|e| format!("mark unknown resolved: {e}"))?;
+
+    Ok(json!({
+        "pattern_id": pattern_id.to_string(),
+        "status": PatternStatus::Candidate.as_str(),
+        "unknown_id": unknown_id_str,
+        "spdx": spdx,
+        "note":
+            "Pattern lands as Candidate. Run pattern_promote(decided_by=...) to advance it to Proposed; \
+             it will not participate in future scans until then.",
+    }))
+}
+
+fn now_rfc3339(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {
@@ -686,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_includes_all_five_curation_tools() {
+    fn tools_list_includes_all_seven_tools() {
         let j = fresh();
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
@@ -697,6 +859,8 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
         for expected in [
+            "scan",
+            "resolve_unknown",
             "corpus_stats",
             "pattern_list",
             "pattern_inspect",
@@ -842,6 +1006,109 @@ mod tests {
     }
 
     #[test]
+    fn scan_persists_scan_row_and_assigns_journal_ids_to_unknowns() {
+        // The ids the client sees in the response MUST be the
+        // ids the journal wrote, so a follow-up resolve_unknown
+        // call works. Slice 5a returned synthetic in-memory
+        // ulids; slice 5b replaces them with persisted row ids.
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c",
+                 "bytes_base64": b64(b"int main(void) { return 0; }\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        let scan_id_str = report["scan_id"].as_str().expect("scan_id present");
+        assert_eq!(scan_id_str.len(), 26);
+        // The scans row landed.
+        let scan = j
+            .get_scan(&crate::id::ScanId::from(scan_id_str))
+            .unwrap()
+            .expect("scan row present");
+        assert_eq!(scan.submission_count, 1);
+        assert_eq!(scan.unknown_count, 1);
+        // The unknowns row landed and the report's id matches.
+        let unknown_id_str = report["unknowns"][0]["id"].as_str().unwrap();
+        let row = j
+            .get_unknown(&crate::id::UnknownId::from(unknown_id_str))
+            .unwrap()
+            .expect("unknown row present");
+        assert_eq!(row.label, "src/main.c");
+        assert!(row.resolved_at.is_none());
+    }
+
+    #[test]
+    fn scan_bumps_hit_count_on_tier_three_matches() {
+        // Insert + promote a Proposed pattern; scan a matching
+        // file; observe hit_count went from 0 to 1.
+        let j = fresh();
+        let header = "Permission is hereby granted, free of charge, to anyone obtaining this file \
+                      to use, modify and redistribute the software under the terms of the GPL-3.0 license. \
+                      The software is provided as-is with no warranty of any kind, express or implied.";
+        let id = insert(&j, header, "GPL-3.0");
+        j.promote_pattern(&id, "alice", None).unwrap();
+        assert_eq!(j.get_pattern(&id).unwrap().unwrap().hit_count, 0);
+
+        call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/foo.c", "bytes_base64": b64(header.as_bytes())}
+            ]}),
+        );
+        assert_eq!(
+            j.get_pattern(&id).unwrap().unwrap().hit_count,
+            1,
+            "tier-3 hit must bump the matched pattern's hit_count"
+        );
+
+        // A second scan against a non-matching file does NOT
+        // bump.
+        call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/other.c", "bytes_base64": b64(b"int x = 1;\n")}
+            ]}),
+        );
+        assert_eq!(j.get_pattern(&id).unwrap().unwrap().hit_count, 1);
+    }
+
+    #[test]
+    fn scan_persists_zero_unknowns_when_everything_classifies() {
+        // No unknowns -> no rows inserted into the unknowns
+        // table. unknown_count on the scans row is 0.
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/a.c",
+                 "bytes_base64": b64(b"// SPDX-License-Identifier: MIT\nint a;\n")},
+                {"label": "src/b.c",
+                 "bytes_base64": b64(b"// SPDX-License-Identifier: Apache-2.0\nint b;\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        assert_eq!(report["unknowns"].as_array().unwrap().len(), 0);
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM unknowns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        let scan_id_str = report["scan_id"].as_str().unwrap();
+        let scan = j
+            .get_scan(&crate::id::ScanId::from(scan_id_str))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.unknown_count, 0);
+        assert_eq!(scan.matched_count, 2);
+    }
+
+    #[test]
     fn scan_missing_submissions_arg_returns_tool_error() {
         let j = fresh();
         let result = call_tool(&ctx(&j), "scan", json!({}));
@@ -861,6 +1128,278 @@ mod tests {
         );
         let msg = parse_tool_error(&result);
         assert!(msg.contains("label"), "msg = {msg}");
+    }
+
+    // ---- resolve_unknown ----
+
+    /// Helper: run a scan that produces exactly one unknown,
+    /// return its id from the response.
+    fn scan_to_one_unknown(j: &Journal) -> String {
+        let result = call_tool(
+            &ctx(j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c",
+                 "bytes_base64": b64(b"int main(void) { return 0; }\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        report["unknowns"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn resolve_unknown_inserts_candidate_pattern_and_marks_unknown_resolved() {
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+            }),
+        );
+        let body = parse_tool_success(&result);
+        let new_pattern_id = body["pattern_id"].as_str().expect("pattern_id");
+        assert_eq!(new_pattern_id.len(), 26);
+        assert_eq!(body["status"], "candidate");
+        assert_eq!(body["spdx"], "MIT");
+
+        // Pattern row exists in Candidate state with the
+        // snippet copied from the unknown row.
+        let p = j
+            .get_pattern(&crate::id::PatternId::from(new_pattern_id))
+            .unwrap()
+            .expect("pattern row");
+        assert_eq!(p.status, PatternStatus::Candidate);
+        assert_eq!(p.spdx, "MIT");
+        assert_eq!(p.created_by, "alice");
+
+        // Unknown row is stamped resolved.
+        let u = j
+            .get_unknown(&crate::id::UnknownId::from(unknown_id.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            u.resolved_by_pattern_id.map(|p| p.to_string()),
+            Some(new_pattern_id.to_string())
+        );
+        assert!(u.resolved_at.is_some());
+    }
+
+    #[test]
+    fn resolve_unknown_does_not_make_pattern_active_until_promoted() {
+        // A Candidate pattern must NOT participate in the
+        // next scan; the human-gate is the whole point of the
+        // lifecycle. Scan a matching file after resolve and
+        // confirm it stays as a no_match.
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+            }),
+        );
+        // Same bytes; no SPDX tag; no askalono builtin loaded;
+        // the new pattern is Candidate so it stays out of the
+        // active store. Expect another no_match -> another
+        // unknown row.
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c",
+                 "bytes_base64": b64(b"int main(void) { return 0; }\n")}
+            ]}),
+        );
+        let report = parse_tool_success(&result);
+        assert_eq!(report["per_file"][0]["source"], "no_match");
+        assert_eq!(report["unknowns"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resolve_then_promote_makes_next_scan_hit_tier_three() {
+        // Closes the curation loop end-to-end: scan ->
+        // resolve_unknown -> pattern_promote -> scan again ->
+        // tier-3 match.
+        let j = fresh();
+        let bytes = b"int main(void) { return 0; }\n";
+        // First scan: unknown.
+        let result = call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c", "bytes_base64": b64(bytes)}
+            ]}),
+        );
+        let unknown_id = parse_tool_success(&result)["unknowns"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Resolve.
+        let resolved = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+            }),
+        ));
+        let pattern_id = resolved["pattern_id"].as_str().unwrap().to_string();
+
+        // Promote to Proposed.
+        parse_tool_success(&call_tool(
+            &ctx(&j),
+            "pattern_promote",
+            json!({
+                "id":         pattern_id,
+                "decided_by": "alice",
+            }),
+        ));
+
+        // Second scan of the same bytes -> tier-3 hit, no
+        // unknown.
+        let r2 = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "scan",
+            json!({"submissions": [
+                {"label": "src/main.c", "bytes_base64": b64(bytes)}
+            ]}),
+        ));
+        let pf = &r2["per_file"][0];
+        assert_eq!(pf["source"], "askalono_custom");
+        assert_eq!(pf["spdx"][0], "MIT");
+        assert_eq!(pf["template_name"].as_str().unwrap(), pattern_id);
+        assert_eq!(r2["unknowns"].as_array().unwrap().len(), 0);
+
+        // The pattern's hit_count bumped from 0 to 1.
+        let p = j
+            .get_pattern(&crate::id::PatternId::from(pattern_id.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.hit_count, 1);
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_invalid_spdx() {
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "GPL-99.0 AND nope",
+                "decided_by": "alice",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("SPDX") || msg.contains("spdx"), "msg = {msg}");
+        // No pattern was inserted.
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM patterns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        // Unknown stays unresolved.
+        let u = j
+            .get_unknown(&crate::id::UnknownId::from(unknown_id.as_str()))
+            .unwrap()
+            .unwrap();
+        assert!(u.resolved_at.is_none());
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_unknown_id() {
+        let j = fresh();
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": "01NOPE00000000000000000000",
+                "spdx":       "MIT",
+                "decided_by": "alice",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("not found"), "msg = {msg}");
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_already_resolved() {
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+            }),
+        );
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "Apache-2.0",
+                "decided_by": "bob",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("already resolved"), "msg = {msg}");
+    }
+
+    #[test]
+    fn resolve_unknown_snippet_override_is_used() {
+        // The agent may extract a tighter snippet than the
+        // scan captured; the override lands as the pattern's
+        // snippet_text.
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        let custom_snippet = "Permission is hereby granted, free of charge, under the MIT license terms.";
+        let resolved = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+                "snippet":    custom_snippet,
+            }),
+        ));
+        let pid = resolved["pattern_id"].as_str().unwrap();
+        let p = j
+            .get_pattern(&crate::id::PatternId::from(pid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.snippet_text, custom_snippet);
+    }
+
+    #[test]
+    fn resolve_unknown_rejects_empty_snippet_override() {
+        let j = fresh();
+        let unknown_id = scan_to_one_unknown(&j);
+        let result = call_tool(
+            &ctx(&j),
+            "resolve_unknown",
+            json!({
+                "unknown_id": unknown_id,
+                "spdx":       "MIT",
+                "decided_by": "alice",
+                "snippet":    "   ",
+            }),
+        );
+        let msg = parse_tool_error(&result);
+        assert!(msg.contains("snippet"), "msg = {msg}");
     }
 
     // ---- corpus_stats ----

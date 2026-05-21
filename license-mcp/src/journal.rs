@@ -20,14 +20,15 @@
 //! migrations applied in order with the highest applied
 //! version recorded in the `schema_version` table).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
-use crate::id::{PatternEventId, PatternId};
+use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
-use crate::rows::{NewPattern, Pattern, PatternEvent};
+use crate::rows::{NewPattern, NewScan, Pattern, PatternEvent, Scan, UnknownRow};
 use crate::store_match::TemplateStore;
 
 /// Highest schema version this binary knows how to apply.
@@ -37,11 +38,27 @@ use crate::store_match::TemplateStore;
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Today's value is 1; bump in lockstep
 /// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_scans_and_unknowns.sql")),
 ];
+
+/// Snapshot returned by [`Journal::materialize_store`].
+///
+/// The askalono Store is keyed by **pattern_id** (not SPDX),
+/// because two distinct patterns can share an SPDX expression
+/// (e.g. an MIT header from project A and another from project
+/// B; both are valid MIT but the snippets differ enough that
+/// they need separate templates). The companion map looks up
+/// the (PatternId, spdx) tuple for the askalono name a match
+/// reports, so callers can both surface the SPDX to the agent
+/// and bump the pattern's hit_count.
+pub struct CustomStoreSnapshot {
+    pub store: TemplateStore,
+    pub by_template_name: HashMap<String, (PatternId, String)>,
+}
 
 /// Thin wrapper around a `rusqlite::Connection` carrying the
 /// license-mcp corpus.
@@ -321,30 +338,164 @@ impl Journal {
         Ok(())
     }
 
-    /// Materialize a [`TemplateStore`] from every pattern
+    /// Materialize a [`CustomStoreSnapshot`] from every pattern
     /// currently in an active-matching status (Proposed or
     /// Curated). The bridge from the persisted corpus to the
     /// tier-3 matcher.
     ///
-    /// Called once at server startup to populate the in-memory
-    /// store; the server re-materializes whenever the corpus
-    /// changes (e.g. after `resolve_unknown` or `promote_pattern`)
-    /// to keep matches consistent with what's in the journal.
-    pub fn materialize_store(&self) -> Result<TemplateStore, Error> {
+    /// The askalono store is keyed by **pattern_id** (not by
+    /// SPDX expression) so a tier-3 match resolves back to a
+    /// specific corpus row -- needed for the hit_count bump and
+    /// for surfacing which pattern matched in the per-file
+    /// report. The companion `by_template_name` map looks up
+    /// the (PatternId, spdx) tuple from the askalono name.
+    ///
+    /// Called by the scan tool on every call (so curation edits
+    /// take effect without a server restart); slice 5+ may
+    /// cache.
+    pub fn materialize_store(&self) -> Result<CustomStoreSnapshot, Error> {
         let mut store = TemplateStore::new();
+        let mut by_template_name: HashMap<String, (PatternId, String)> = HashMap::new();
         let mut stmt = self.conn.prepare(
-            "SELECT spdx, snippet_text FROM patterns \
+            "SELECT id, spdx, snippet_text FROM patterns \
              WHERE status IN ('proposed', 'curated') \
              ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, PatternId>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         for r in rows {
-            let (spdx, text) = r?;
-            store.add(&spdx, &text);
+            let (pattern_id, spdx, text) = r?;
+            let template_name = pattern_id.as_str().to_string();
+            store.add(&template_name, &text);
+            by_template_name.insert(template_name, (pattern_id, spdx));
         }
-        Ok(store)
+        Ok(CustomStoreSnapshot {
+            store,
+            by_template_name,
+        })
+    }
+
+    // ---- scans + unknowns (migration 0002) ----
+
+    /// Insert a `scans` row. The id is minted by the journal;
+    /// timings and counts come from the caller (the MCP scan
+    /// tool already has them after running the ladder).
+    pub fn insert_scan(&self, new: &NewScan) -> Result<ScanId, Error> {
+        let id = ScanId::new();
+        self.conn.execute(
+            "INSERT INTO scans \
+                 (id, started_at, finished_at, submission_count, matched_count, unknown_count) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                &id,
+                &new.started_at,
+                &new.finished_at,
+                new.submission_count,
+                new.matched_count,
+                new.unknown_count,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Look up one scan by id. Returns `Ok(None)` when missing.
+    pub fn get_scan(&self, id: &ScanId) -> Result<Option<Scan>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, started_at, finished_at, submission_count, matched_count, unknown_count \
+                 FROM scans WHERE id = ?1",
+                params![id],
+                row_to_scan,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Insert an `unknowns` row tied to a previously-inserted
+    /// scan. The id is minted by the journal and returned for
+    /// the caller to surface to the agent.
+    pub fn insert_unknown(
+        &self,
+        scan_id: &ScanId,
+        label: &str,
+        snippet: &str,
+    ) -> Result<UnknownId, Error> {
+        let id = UnknownId::new();
+        let now = now_rfc3339(&self.conn)?;
+        self.conn.execute(
+            "INSERT INTO unknowns (id, scan_id, label, snippet, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&id, scan_id, label, snippet, &now],
+        )?;
+        Ok(id)
+    }
+
+    /// Look up one unknown by id. Returns `Ok(None)` when
+    /// missing (e.g. the agent passed a stale id from a journal
+    /// that was deleted or recreated).
+    pub fn get_unknown(&self, id: &UnknownId) -> Result<Option<UnknownRow>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, scan_id, label, snippet, created_at, \
+                        resolved_by_pattern_id, resolved_at \
+                 FROM unknowns WHERE id = ?1",
+                params![id],
+                row_to_unknown,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Every unknown that hasn't been resolved yet, oldest
+    /// first. Powers the curation UI "things waiting for me to
+    /// classify" pane.
+    pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, scan_id, label, snippet, created_at, \
+                    resolved_by_pattern_id, resolved_at \
+             FROM unknowns WHERE resolved_at IS NULL \
+             ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_unknown)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Stamp an unknown row with the pattern that resolved it.
+    /// Surfaces:
+    ///   - `Error::PatternNotFound` (variant name reused for
+    ///     consistency) when the unknown id is unknown.
+    ///   - A `not-already-resolved` invariant: re-resolving a
+    ///     resolved row is a no-op + return error so callers
+    ///     don't silently double-write.
+    pub fn mark_unknown_resolved(
+        &self,
+        id: &UnknownId,
+        pattern_id: &PatternId,
+    ) -> Result<(), Error> {
+        let current = self.get_unknown(id)?.ok_or_else(|| Error::UnknownNotFound {
+            id: id.to_string(),
+        })?;
+        if current.resolved_at.is_some() {
+            return Err(Error::UnknownAlreadyResolved {
+                id: id.to_string(),
+            });
+        }
+        let now = now_rfc3339(&self.conn)?;
+        self.conn.execute(
+            "UPDATE unknowns SET resolved_by_pattern_id = ?1, resolved_at = ?2 \
+             WHERE id = ?3",
+            params![pattern_id, &now, id],
+        )?;
+        Ok(())
     }
 
     /// List every audit-log row for a pattern, oldest event
@@ -440,6 +591,29 @@ fn row_to_pattern(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pattern> {
         hit_count: row.get(8)?,
         retired_at: row.get(9)?,
         retire_reason: row.get(10)?,
+    })
+}
+
+fn row_to_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<Scan> {
+    Ok(Scan {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        finished_at: row.get(2)?,
+        submission_count: row.get(3)?,
+        matched_count: row.get(4)?,
+        unknown_count: row.get(5)?,
+    })
+}
+
+fn row_to_unknown(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnknownRow> {
+    Ok(UnknownRow {
+        id: row.get(0)?,
+        scan_id: row.get(1)?,
+        label: row.get(2)?,
+        snippet: row.get(3)?,
+        created_at: row.get(4)?,
+        resolved_by_pattern_id: row.get(5)?,
+        resolved_at: row.get(6)?,
     })
 }
 
@@ -810,12 +984,21 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         j.retire_pattern(&ret, "alice", "false positive").unwrap();
 
-        let store = j.materialize_store().unwrap();
+        let snapshot = j.materialize_store().unwrap();
         assert_eq!(
-            store.len(),
+            snapshot.store.len(),
             2,
             "store must contain exactly the Proposed and Curated patterns (not Candidate, not Retired)"
         );
+        assert_eq!(
+            snapshot.by_template_name.len(),
+            2,
+            "lookup map must mirror the store size 1:1"
+        );
+        // Lookup keys are pattern_id strings, not SPDX, so we
+        // can confirm the right two patterns are present:
+        assert!(snapshot.by_template_name.contains_key(prop.as_str()));
+        assert!(snapshot.by_template_name.contains_key(cur.as_str()));
         let _ = cand; // silence unused; the assertion already covers exclusion
     }
 
@@ -831,27 +1014,183 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         j.promote_pattern(&id, "alice", None).unwrap();
 
-        let store = j.materialize_store().unwrap();
-        assert_eq!(store.len(), 1);
+        let snapshot = j.materialize_store().unwrap();
+        assert_eq!(snapshot.store.len(), 1);
 
-        // Feed the same header back -- askalono should produce a
-        // near-perfect self-match.
-        match match_store(SAMPLE_HEADER.as_bytes(), &store) {
-            StoreMatchOutcome::Found { spdx, score } => {
-                assert_eq!(spdx, "MIT");
+        // Feed the same header back. The store is keyed by
+        // pattern_id, so the askalono name on the match equals
+        // the inserted pattern's id. Cross-check via the
+        // by_template_name map that pattern_id maps back to
+        // ("MIT", id).
+        match match_store(SAMPLE_HEADER.as_bytes(), &snapshot.store) {
+            StoreMatchOutcome::Found { spdx: template_name, score } => {
+                assert_eq!(template_name, id.as_str());
                 assert!(
                     score >= HIGH_CONFIDENCE,
                     "self-match scored {score}, expected >= {HIGH_CONFIDENCE}"
                 );
+                let (resolved_pid, resolved_spdx) = snapshot
+                    .by_template_name
+                    .get(&template_name)
+                    .expect("template name must be in the lookup map");
+                assert_eq!(resolved_pid, &id);
+                assert_eq!(resolved_spdx, "MIT");
             }
-            other => panic!("expected Found(MIT), got {other:?}"),
+            other => panic!("expected Found(pattern_id), got {other:?}"),
         }
     }
 
     #[test]
     fn materialize_store_empty_when_no_patterns() {
         let j = fresh();
-        let store = j.materialize_store().unwrap();
-        assert!(store.is_empty());
+        let snapshot = j.materialize_store().unwrap();
+        assert!(snapshot.store.is_empty());
+        assert!(snapshot.by_template_name.is_empty());
+    }
+
+    // ---- scans + unknowns (migration 0002) ----
+
+    fn sample_new_scan() -> NewScan {
+        NewScan {
+            started_at: "2026-05-21T12:00:00.000Z".into(),
+            finished_at: "2026-05-21T12:00:01.500Z".into(),
+            submission_count: 10,
+            matched_count: 8,
+            unknown_count: 2,
+        }
+    }
+
+    #[test]
+    fn migration_0002_lands_schema_version_two() {
+        let j = fresh();
+        assert_eq!(j.schema_version().unwrap(), Some(2));
+        // Sanity: the tables actually exist.
+        let mut stmt = j
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for expected in [
+            "pattern_events",
+            "patterns",
+            "scans",
+            "schema_version",
+            "unknowns",
+        ] {
+            assert!(
+                names.contains(&expected.to_string()),
+                "expected table {expected} missing; got {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn insert_scan_round_trips_through_get() {
+        let j = fresh();
+        let id = j.insert_scan(&sample_new_scan()).unwrap();
+        let row = j.get_scan(&id).unwrap().expect("scan row");
+        assert_eq!(row.id, id);
+        assert_eq!(row.started_at, "2026-05-21T12:00:00.000Z");
+        assert_eq!(row.submission_count, 10);
+        assert_eq!(row.matched_count, 8);
+        assert_eq!(row.unknown_count, 2);
+    }
+
+    #[test]
+    fn get_scan_unknown_id_returns_none() {
+        let j = fresh();
+        let fake = ScanId::new();
+        assert!(j.get_scan(&fake).unwrap().is_none());
+    }
+
+    #[test]
+    fn insert_unknown_attaches_to_scan_and_round_trips() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let uid = j
+            .insert_unknown(&scan_id, "src/main.c", "some snippet text here")
+            .unwrap();
+        let row = j.get_unknown(&uid).unwrap().expect("unknown row");
+        assert_eq!(row.id, uid);
+        assert_eq!(row.scan_id, scan_id);
+        assert_eq!(row.label, "src/main.c");
+        assert_eq!(row.snippet, "some snippet text here");
+        assert!(row.resolved_by_pattern_id.is_none());
+        assert!(row.resolved_at.is_none());
+        // created_at must be a non-empty RFC3339 string.
+        assert!(row.created_at.contains('T'));
+    }
+
+    #[test]
+    fn list_unresolved_unknowns_returns_only_open_rows_oldest_first() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let u1 = j.insert_unknown(&scan_id, "a", "snippet a").unwrap();
+        let u2 = j.insert_unknown(&scan_id, "b", "snippet b").unwrap();
+        let u3 = j.insert_unknown(&scan_id, "c", "snippet c").unwrap();
+
+        // Resolve u2 so it disappears from the list.
+        let pid = j
+            .insert_pattern(&new_pattern("resolver pattern text body", "MIT"))
+            .unwrap();
+        j.mark_unknown_resolved(&u2, &pid).unwrap();
+
+        let open = j.list_unresolved_unknowns().unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].id, u1, "u1 first (oldest)");
+        assert_eq!(open[1].id, u3, "u3 second");
+    }
+
+    #[test]
+    fn mark_unknown_resolved_unknown_id_errors() {
+        let j = fresh();
+        let pid = j
+            .insert_pattern(&new_pattern("any text body content", "MIT"))
+            .unwrap();
+        let fake = UnknownId::new();
+        let err = j.mark_unknown_resolved(&fake, &pid).unwrap_err();
+        match err {
+            Error::UnknownNotFound { .. } => {}
+            other => panic!("expected UnknownNotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mark_unknown_resolved_twice_errors() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let uid = j.insert_unknown(&scan_id, "a", "snippet").unwrap();
+        let pid = j
+            .insert_pattern(&new_pattern("any text", "MIT"))
+            .unwrap();
+        j.mark_unknown_resolved(&uid, &pid).unwrap();
+        let err = j.mark_unknown_resolved(&uid, &pid).unwrap_err();
+        match err {
+            Error::UnknownAlreadyResolved { .. } => {}
+            other => panic!("expected UnknownAlreadyResolved, got {other:?}"),
+        }
+        // And the row is unchanged (resolved_by_pattern_id is
+        // still the first pattern).
+        let row = j.get_unknown(&uid).unwrap().unwrap();
+        assert_eq!(row.resolved_by_pattern_id.as_ref(), Some(&pid));
+    }
+
+    #[test]
+    fn mark_unknown_resolved_sets_pattern_id_and_timestamp() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let uid = j.insert_unknown(&scan_id, "a", "snippet").unwrap();
+        let pid = j
+            .insert_pattern(&new_pattern("any text", "MIT"))
+            .unwrap();
+        j.mark_unknown_resolved(&uid, &pid).unwrap();
+        let row = j.get_unknown(&uid).unwrap().unwrap();
+        assert_eq!(row.resolved_by_pattern_id.as_ref(), Some(&pid));
+        assert!(row.resolved_at.is_some());
+        assert!(row.resolved_at.as_ref().unwrap().contains('T'));
     }
 }

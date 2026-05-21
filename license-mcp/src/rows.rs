@@ -5,7 +5,7 @@
 //! Kept in their own module so call sites can `use crate::rows::*`
 //! and not have to type `crate::journal::NewPattern` everywhere.
 
-use crate::id::{PatternEventId, PatternId};
+use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
 
 /// Input shape for [`crate::Journal::insert_pattern`].
@@ -57,4 +57,47 @@ pub struct PatternEvent {
     pub decided_by: String,
     pub decided_at: String,
     pub note: Option<String>,
+}
+
+/// Input shape for [`crate::Journal::insert_scan`]. Timings and
+/// counts are computed by the caller (typically the MCP scan
+/// tool around its `scan_submissions` call) and handed in; the
+/// journal fills in the id only.
+#[derive(Debug, Clone)]
+pub struct NewScan {
+    pub started_at: String,
+    pub finished_at: String,
+    pub submission_count: i64,
+    pub matched_count: i64,
+    pub unknown_count: i64,
+}
+
+/// A row from the `scans` table -- one record per `scan` MCP
+/// call. Used for audit + the (future) "show me past scans" UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    pub id: ScanId,
+    pub started_at: String,
+    pub finished_at: String,
+    pub submission_count: i64,
+    pub matched_count: i64,
+    pub unknown_count: i64,
+}
+
+/// A row from the `unknowns` table. Each scan that emitted
+/// `no_match` verdicts writes one row per file here; the agent
+/// later picks an SPDX expression for the snippet via
+/// `resolve_unknown`, which inserts a Candidate pattern AND
+/// fills in `resolved_by_pattern_id` + `resolved_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownRow {
+    pub id: UnknownId,
+    pub scan_id: ScanId,
+    pub label: String,
+    pub snippet: String,
+    pub created_at: String,
+    /// `None` until the agent runs `resolve_unknown` against
+    /// this id.
+    pub resolved_by_pattern_id: Option<PatternId>,
+    pub resolved_at: Option<String>,
 }
