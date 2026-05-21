@@ -1,0 +1,46 @@
+phase = "design"
+api_stable = false
+spec = "docs/components/license-mcp.md"
+progress_pct = 5
+last_updated = "2026-05-21"
+notes = """
+2026-05-21: scaffold landed.
+
+Crate compiles standalone via a temporary [workspace] block in
+Cargo.toml. Public surface is intentionally tiny: an Error type
+and a VERSION constant; the binary parses argv and reports
+version. The MCP server, scan tiers, journal schema, and tool
+surface are all design-only -- see docs/components/license-mcp.md
+for the spec the implementation slices follow.
+
+Triggering work: the surrounding `license_hint = required`
+change across autobuilder-deps, dispatcher, and designer means
+recipes without a declared license now fail to load. license-mcp
+is the planned MCP-driven path that lets designer (or any
+caller) discover the license from the unpacked tarball and
+populate license_hint without an operator having to hand-type
+SPDX expressions for every recipe.
+
+Next slices (in spec order):
+  1. SPDX-tag short-circuit (tier 1) -- pure regex, no askalono
+     dependency, easy to test in isolation.
+  2. askalono integration (tier 2) for the builtin SPDX store.
+  3. Journal schema + custom store (tier 3): patterns, lifecycle
+     verbs, the in-memory askalono Store built from journal
+     rows.
+  4. MCP JSON-RPC dispatch (mirrors designer-mcp's stdio loop).
+  5. resolve_unknown round-trip (tier 4): agent picks SPDX,
+     server inserts pattern as candidate, next scan matches.
+  6. Aggregation policy layer + per-recipe [license_scan]
+     override hatch.
+  7. Blacklist + translations curated tables, ported from
+     autospec's license_blacklist + license_translations.
+
+Workspace-join sequencing per the root CLAUDE.md: the
+temporary [workspace] block here is dropped, and the crate's
+directory is added to the root Cargo.toml `members` array, in
+a single isolated commit. That commit must not bundle any
+other change.
+"""
+
+[blockers]

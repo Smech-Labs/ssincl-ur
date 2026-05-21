@@ -1,0 +1,42 @@
+# Temporary [workspace] block lets the crate build in isolation
+# (via `cargo build --manifest-path license-mcp/Cargo.toml`)
+# before it joins the root workspace `members` array. The join
+# is a separate isolated commit per the workspace convention in
+# the root CLAUDE.md.
+[workspace]
+
+[package]
+name = "license-mcp"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "MCP server for per-file license detection: SPDX-tag short-circuit, askalono builtin store, license-mcp curated header-pattern store, and an agent-driven curation loop for the residue. See docs/components/license-mcp.md."
+
+[lib]
+
+[[bin]]
+name = "license-mcp"
+path = "src/bin/license-mcp.rs"
+
+[dependencies]
+# Detection engine. Same version as autobuilder-license uses;
+# the two crates will share a Store API down the line.
+askalono = { version = "0.5", default-features = false, features = ["spdx"] }
+# SPDX expression parsing / canonicalization for agent-returned
+# values before they enter the corpus.
+spdx = { version = "0.13", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
+# Journal storage. `bundled` is mandatory: urlinux's
+# reproducibility CI gate would otherwise depend on the host's
+# libsqlite3. Same convention as designer.
+rusqlite = { version = "0.32", features = ["bundled"] }
+# ULID row ids (sortable + stable across journal compaction).
+ulid = "1"
+
+[dev-dependencies]
+tempfile = "3"

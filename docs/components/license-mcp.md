@@ -1,0 +1,358 @@
+# license-mcp
+
+> **Crate name:** `license-mcp`. **Binary:** `license-mcp` (an MCP
+> server). The crate name and binary name are the same; there is
+> no library half exposed under a different name.
+
+**Layer:** Recipe-authoring infrastructure (Tier 5, alongside
+`designer`).
+**Sizing:** M (~5-6 weeks for the scan engine + curation surface;
+pattern corpus grows continuously after that).
+**Status:** Design (this document is the spec; crate scaffold
+landing alongside).
+
+## Purpose
+
+A standalone MCP server that takes file bytes and returns a
+per-file SPDX verdict. Combines three deterministic detection
+tiers with an MCP-driven curation loop:
+
+1. `SPDX-License-Identifier:` tag in the file: trust verbatim.
+2. `askalono` against the builtin SPDX template store: high-
+   confidence whole-license-text match.
+3. `askalono` against a license-mcp-curated store of header
+   snippets (the corpus this component owns and grows).
+4. Residue: surface to the connected agent via a `resolve_unknown`
+   tool. The agent picks an SPDX expression; the server stores
+   the (snippet, SPDX, confidence) tuple as a new candidate
+   pattern. Over time the corpus matures and the agent gets
+   called less.
+
+The model maps onto the clear-linux `clr-license` shape (2018):
+HTTP-submitted candidate files, LLM-classified headers, curated
+corpus, false-positive feedback loop. License-mcp is the urlinux
+rebuild of that pattern, expressed as an MCP server with a Claude
+agent (or any MCP client) as the inference partner.
+
+## Position in architecture
+
+```
+caller (designer at scaffold time;
+        dispatcher at build time;       per-file submissions
+        ad-hoc CLI)              ----bytes----> license-mcp ---read+write--> data/license/journal.sqlite
+                                                     |                                ^
+                                                     | resolve_unknown                |
+                                                     v                                |
+                                                 connected agent                      |
+                                                 (Claude via MCP)                     |
+                                                     |                                |
+                                                     +--decides SPDX, returns---------+
+```
+
+License-mcp is intentionally separate from `designer` and
+`autobuilder-license`. The boundaries:
+
+- **`autobuilder-license`** (askalono, deterministic, already MVP)
+  is the *library* used by license-mcp at tiers 2 and 3. Its
+  per-file detection over whole LICENSE files stays as the
+  build-time deterministic gate inside `autobuilder-core`. It
+  does not know about license-mcp.
+- **`license-mcp`** is the *MCP server* that wraps askalono with
+  a custom corpus store, adds SPDX-tag short-circuit, and exposes
+  the curation surface to an agent. License-mcp depends on
+  autobuilder-license; the reverse is not true.
+- **`designer`** is the typical caller at scaffold time. designer
+  fetches + unpacks + enumerates files + submits bytes; designer
+  reads the per-file report; designer writes the resulting
+  `license_hint` into the stub recipe. designer does not link
+  license-mcp; it speaks MCP to it.
+- **`dispatcher`** may also invoke license-mcp during the build
+  pipeline (as a refinement of autobuilder-license's verdict).
+  Open question deferred to implementation.
+
+## Authoritative references
+
+- Recipe shape: [`../design/recipes.md`](../design/recipes.md) --
+  `license_hint` is a required field; license-mcp produces the
+  value that lands there.
+- License detector library: [`autobuilder-license.md`](autobuilder-license.md).
+- Designer architecture: [`designer.md`](designer.md) -- the
+  reference shape for an MCP server with a curation surface and
+  a journal-backed corpus.
+- Upstream prior art (informational): the clearlinux `autospec`
+  source under `~/clr/projects/autospec/autospec/`, especially
+  `license.py`, `license_hashes`, `license_blacklist`,
+  `license_translations`.
+
+## Core invariants
+
+These are policy, not deductions:
+
+- **Scan every file, no exceptions.** The walker does not have a
+  skip-list. Even autotools-generated files, vendored third-party
+  trees, test fixtures, and generated parser output get scanned
+  and reported per-file. Whether a file enters the *aggregate*
+  SPDX expression is a separate aggregation-policy decision (see
+  below). The point of exhaustive scanning is no blind spots --
+  the surprises hide in the corners.
+- **Trust declared SPDX tags verbatim.** When a file carries a
+  `SPDX-License-Identifier: <expr>` tag, the value is the answer.
+  No askalono. No agent. No "verify against the LICENSE file."
+  Not urlinux's job to audit upstream's stated licenses.
+- **Send-style ingestion.** The caller submits file bytes in MCP
+  tool args. license-mcp never opens files from caller-supplied
+  paths; the process can be landlocked to its own data dir.
+  Hostile-tarball risk lives entirely on the caller side, which
+  must read into ephemeral memory (tmpfs / streamed unpack) and
+  discard after submission.
+- **Deterministic per-run output.** A given (corpus state, input
+  bytes) tuple produces a byte-identical `LicenseReport`. Matches
+  the determinism invariant `autobuilder-license` already carries.
+  The corpus changes over time, but a fixed-corpus replay is
+  byte-stable.
+- **Pattern lifecycle gated by humans.** Agent-proposed patterns
+  enter the corpus as `candidate`. Promotion to `proposed`
+  requires one human confirm via a curation tool; promotion to
+  `curated` requires a second confirm after the pattern has fired
+  on N >= 5 real scans without retraction. Retired patterns stay
+  in the journal for replay determinism.
+- **No regex in patterns.** Patterns are canonical text snippets
+  stored as askalono-compatible templates. askalono's existing
+  fuzzy-match machinery handles whitespace, comment-marker, and
+  Unicode-normalization variance. License-mcp does not invent its
+  own canonicalization rules.
+
+## Aggregation policy (separate layer)
+
+The scan produces an exhaustive per-file report. A configurable
+aggregator turns that into the SPDX expression that lands in
+`license_hint`. Default policy:
+
+- Exclude vendored trees: `vendor/`, `third_party/`, `3rdparty/`,
+  `external/`, `deps/`, `node_modules/`, `Godeps/`, `subprojects/`.
+- Exclude autotools-generated: `configure`, `configure.ac`,
+  `Makefile.am`, `Makefile.in`, `aclocal.m4`, `config.guess`,
+  `config.sub`, `config.h.in`, `compile`, `depcomp`, `install-sh`,
+  `ltmain.sh`, `missing`, `mkinstalldirs`, `ylwrap`,
+  `autom4te.cache/`.
+- Exclude generated parsers / translations: `*.pb.{c,h,go,py}`,
+  `*.tab.{c,h}`, `*.lex.{c,h}`, `*.po`, `*.gmo`, `*.mo`.
+- Exclude common test-fixture locations: `tests/data/`,
+  `test/fixtures/`, `testdata/`, `fixtures/`.
+
+The aggregator combines remaining files with the conservative
+`A AND B` rule from `autobuilder-license` (distinct licenses get
+AND'd, not silently merged).
+
+Per-recipe override hatch lives in `recipe.toml`:
+
+```toml
+[license_scan]
+extra_include = ["vendor/sdl2/"]  # include despite default skip
+extra_skip = ["doc/examples/"]    # skip despite default include
+override_aggregate = "MIT"        # last-resort manual override;
+                                  # use sparingly, reviewer-visible
+```
+
+`override_aggregate` is for the rare case where the scan finds
+something correct that the operator wants to overrule (e.g. a
+project bundles GPL example code but the package shipped doesn't
+include it). The full per-file scan still appears in the report
+for auditability; only the headline aggregate changes.
+
+## Authoritative blacklist + translations
+
+Ported verbatim from autospec, then maintained in-tree:
+
+- **`license_blacklist`** -- tokens that look license-ish but
+  carry no version / specificity information (`BSD`, `GPL`,
+  `License`, `The`, `Version`, etc.). When the agent returns a
+  proposed SPDX via `resolve_unknown`, the value runs through
+  this blacklist; matches are rejected with a tool error asking
+  the agent to commit to a specific versioned SPDX. Forces "I
+  can't tell" to be surfaced honestly instead of laundered into a
+  vague-but-accepted answer.
+- **`license_translations`** -- canonicalization map from
+  loosely-written license strings to canonical SPDX
+  (`Apache 2.0` -> `Apache-2.0`, `GPLv3` -> `GPL-3.0`, etc.).
+  Applied to agent responses before storage. Catches the LLM's
+  natural sloppy phrasing.
+
+Both files are checked into the crate and editable by anyone
+running `license-mcp`; new entries are reviewed at promotion
+time same as patterns.
+
+## MCP tool surface
+
+Read-only tools (idempotent, safe for ad-hoc agent inspection):
+
+| Tool | Args | Returns |
+|---|---|---|
+| `scan` | `submissions: [{label: string, bytes: base64-string}]` | `{report: {per_file: [{label, spdx?, source, pattern_id?}], unknowns: [{id, snippet, label}], stats}}` |
+| `pattern_list` | `status?: candidate|proposed|curated|retired, limit?: int` | `[{id, snippet_head, spdx, status, hit_count, created_at}]` |
+| `pattern_inspect` | `id: string` | full pattern row including snippet text + history |
+| `corpus_stats` | -- | counts per status, total patterns, recent activity |
+| `scan_history_list` | `limit?: int` | recent scan invocations (labels + verdict counts; no bytes) |
+
+Decide / mutate tools (agent or human authored, all decisions
+recorded in the journal):
+
+| Tool | Args | Returns |
+|---|---|---|
+| `resolve_unknown` | `unknown_id: string, spdx: string, snippet: string, confidence: 0.0..1.0, decided_by: string` | new pattern row; the next `scan` of the same bytes will match |
+| `pattern_promote` | `id: string, decided_by: string, note?: string` | candidate -> proposed -> curated lifecycle step |
+| `pattern_retire` | `id: string, decided_by: string, note: string` | marks the pattern retired; future scans skip it but past reports replay deterministically |
+| `blacklist_add` / `blacklist_remove` | `token: string, decided_by: string` | edits the curated blacklist |
+| `translation_add` / `translation_remove` | `from: string, to: string, decided_by: string` | edits the curated translations map |
+
+Source of truth is the SQLite journal at
+`data/license/journal.sqlite`. The MCP server holds a read-write
+handle; the journal can be inspected with `sqlite3` for debugging
+but tool calls are the supported mutation path.
+
+## Scan flow per file
+
+```
+input bytes
+    |
+    v
+1. SPDX tag regex over first ~30 lines and any line containing
+   "SPDX-License-Identifier:"
+       -> if found: per_file[label] = {spdx, source: "spdx_tag"}
+          skip remaining tiers
+    |
+    v
+2. askalono::detect against the builtin SPDX template store
+       -> if score >= HIGH_CONFIDENCE:
+            per_file[label] = {spdx, source: "askalono_builtin"}
+            skip remaining tiers
+    |
+    v
+3. askalono::detect against license-mcp's custom Store built
+   from the journal's curated + proposed patterns
+       -> if score >= HIGH_CONFIDENCE:
+            per_file[label] = {spdx, source: "askalono_custom",
+                               pattern_id}
+            increment pattern hit_count
+            skip remaining tiers
+    |
+    v
+4. residue: emit to `unknowns` with a label, a snippet (first
+   matched-but-low-confidence chunk or first ~500 bytes of the
+   file), and a stable id. The agent calls `resolve_unknown` to
+   classify; the next `scan` of the same bytes hits tier 3.
+```
+
+A file with no recognizable license content (random data, binary
+asset, build artifact, image) gets `{spdx: null, source: "none"}`
+in the per-file report. The aggregator can choose how to treat
+those; the default ignores them.
+
+## Caller contract
+
+Callers (designer, dispatcher, an ad-hoc CLI) own:
+
+- Fetching the tarball.
+- Unpacking into ephemeral memory or a tmpfs (NOT the corpus dir).
+- Enumerating files. License-mcp expects a `label` per file that
+  is the file's relative path inside the tree; this is what the
+  per-file report keys on and what aggregation policy filters
+  against.
+- Reading bytes (cap individual files at some sensible limit,
+  e.g. 1 MiB; license-mcp will refuse oversized submissions with
+  a tool error since license text never needs that much).
+- Discarding the unpacked tree after submission.
+
+License-mcp does not unpack, does not fetch, does not touch
+disk except its own data dir. Process is landlock-safe with
+read-only access to `/` and read-write only to `data/license/`.
+
+## Persistence
+
+`data/license/journal.sqlite` -- SQLite with WAL mode, schema
+versioned, same protocol as designer's journal. Tables:
+
+- `patterns`: `id, snippet_text, spdx, status, created_by,
+   created_at, decided_by, decided_at, hit_count, retired_at,
+   retire_reason`
+- `pattern_events`: append-only audit log of status transitions
+- `scans`: `id, started_at, finished_at, submission_count,
+   matched_count, unknown_count, summary_json`
+- `unknowns`: `scan_id, label, snippet, resolved_by_pattern_id,
+   resolved_at`
+- `blacklist`: `token, decided_by, decided_at, retired_at,
+   retire_reason`
+- `translations`: `from, to, decided_by, decided_at, retired_at,
+   retire_reason`
+
+Atomic-rename writes apply to any plain-file artifact that lives
+alongside the journal (same protocol as `STATUS.toml`).
+
+## Out of scope
+
+- Generating recipes. License-mcp is a *consultant*; recipe
+  authoring lives in designer.
+- Re-validating askalono's verdicts. license-mcp trusts the
+  detector; if askalono is wrong on a builtin template, that's
+  an askalono bug, not a license-mcp one.
+- Calling out to Claude / LLMs directly. License-mcp talks MCP;
+  the agent on the other end of the JSON-RPC connection is
+  whatever the operator runs. Designer-style "park questions in
+  the journal" is the integration model.
+- Mass-edit operations across the corpus. Pattern lifecycle moves
+  one row at a time; deliberate.
+
+## Acceptance for MVP
+
+- [ ] `scan` returns a deterministic per-file report for a given
+      corpus + input.
+- [ ] SPDX-tag detection short-circuits all other tiers.
+- [ ] askalono builtin + custom stores both wire correctly; a
+      `resolve_unknown` round-trip causes the next scan of the
+      same bytes to match the new pattern.
+- [ ] `pattern_promote` / `pattern_retire` lifecycle works and
+      is exercised in tests.
+- [ ] Default aggregation policy excludes the documented skip
+      paths.
+- [ ] Per-recipe `[license_scan]` overrides parse and apply.
+- [ ] Blacklist rejects vague SPDX values from agent responses
+      with an actionable error.
+- [ ] Coverage >=90%.
+- [ ] One end-to-end test: scan a real upstream tarball
+      (libxcrypt or similar), confirm the per-file report covers
+      every file, confirm the aggregate matches the upstream's
+      declared license.
+
+## Notes on dependencies
+
+- `askalono` (external crate) -- the detection engine. Direct
+  dep, same way `autobuilder-license` uses it.
+- `autobuilder-license` -- internal dep for the Store API and any
+  shared helper types as MVP fills in. Initial scaffold may
+  depend only on `askalono` directly; the autobuilder-license dep
+  joins when the custom-store integration lands.
+- `rusqlite` 0.32 bundled -- same convention as designer; keeps
+  reproducibility CI gate independent of host sqlite.
+- `ulid` 1 for journal row ids.
+- `serde` + `toml` + `serde_json` for MCP wire + config parsing.
+- `thiserror` for the error enum.
+- The MCP JSON-RPC server uses the same minimal stdio dispatch
+  designer-mcp uses; no separate MCP framework dependency.
+
+## Open questions deferred to implementation
+
+- Whether dispatcher invokes license-mcp during the build
+  pipeline (as a refinement on top of autobuilder-license inside
+  autobuilder-core) or whether build-time stays askalono-only and
+  license-mcp is purely a scaffold-time tool. Both are
+  defensible; defer until the scaffold-time flow is working
+  end-to-end and we have a real-world signal on whether the
+  build-time gate misses things scaffold-time would have caught.
+- Whether the corpus + the autobuilder-license builtin store
+  ever merge. Likely not in MVP; revisit after a few hundred
+  recipes have grown the corpus.
+- Whether to expose a `scan_path` variant alongside `scan` for
+  trusted callers (e.g. dispatcher inside an already-sandboxed
+  worker). Deferred -- send-style only for MVP; path-style adds
+  a sandboxing surface that's easier to leave out than to remove
+  later.

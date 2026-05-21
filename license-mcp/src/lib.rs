@@ -1,0 +1,22 @@
+//! license-mcp: a standalone MCP server for per-file license
+//! detection.
+//!
+//! The crate is in early scaffold. See
+//! `docs/components/license-mcp.md` for the design; `STATUS.toml`
+//! tracks where on that spec the code currently stands.
+//!
+//! Public API at scaffold time is intentionally tiny: an error
+//! type, a binary build target (the MCP server itself), and a
+//! `VERSION` constant so callers can sanity-check the crate is
+//! linked. The richer types (`LicenseReport`, the scan tiers,
+//! the MCP tool surface) land as the implementation slices fill
+//! in -- the surface stays unstable (`api_stable = false` in
+//! `STATUS.toml`) until the MVP gates in the spec are met.
+
+mod error;
+
+pub use error::Error;
+
+/// Crate version, exposed so external smoke tests can prove the
+/// crate is linked rather than mocked.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
