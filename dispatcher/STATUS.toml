@@ -4,6 +4,38 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: make probe wired into default_probes; demo-synth
+fallback removed.
+
+`default_probes()` now lists `autobuilder-probe-make` after the
+build-system-specific probes. make-probe backs off when any
+more-specific marker (configure / CMakeLists.txt / meson.build
+/ Cargo.toml / go.mod / configure.ac / configure.in) is present,
+so it only matches plain-Makefile recipes -- including urlinux's
+tiny installer-style recipes (filesystem, sysusers, os-release).
+
+The 0-artefacts fallback in `run_demo_worker` is gone. Pre-fix,
+when `pipeline::run` produced zero manifests (no probe applied),
+the worker silently fell through to a "demo synthesis" path that
+emitted an empty placeholder pkg-meta plus a fake payload, and
+the job reported "succeeded". That masked recipes producing
+empty pkg-meta -- the very bug the make-probe fixes for the
+installer recipes. Post-fix, the worker returns
+`Error::Publish { message: "no probe applied to <name> source
+tree -- pipeline produced 0 artefacts ..." }` with a pointer to
+docs/components/autobuilder-probes.md.
+
+The previously-passing test
+`demo_worker_real_pipeline_falls_through_when_no_probe_applies`
+is rewritten as `demo_worker_real_pipeline_errors_when_no_probe_applies`
+-- same fixture (README-only tarball), inverted assertion (expects
+the hard error rather than the synthesized success). The probe-set
+expectation test grows "make" to the expected name set.
+
+Cross-lane: autobuilder-probe-make is a new crate landing in
+the same commit cluster (Cargo.toml workspace members + dispatcher
+Cargo.toml dep + the probe registration + the spec doc).
+
 2026-05-21: scheduler primitive for single-recipe registry dispatch.
 
 LocalScheduler::dispatch_registry no longer returns

@@ -150,10 +150,13 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     )?;
 
     // If the real autobuilder-core pipeline is enabled, run it and
-    // publish every (manifest, payload) the build emits. Falls
-    // through to the synthesise path below if the run produces no
-    // manifests -- documented behaviour while the probe set ramps
-    // up.
+    // publish every (manifest, payload) the build emits. A run
+    // that produces 0 artefacts is a hard error: it almost always
+    // means no probe matched the recipe's source tree, and
+    // pretending it succeeded by emitting a synthesized empty
+    // manifest masked real bugs (recipes silently building empty
+    // pkg-meta). If a future test needs the synthesis path, it
+    // sets `worker_run_pipeline = false` explicitly.
     if cfg.worker_run_pipeline {
         let published = run_real_pipeline(
             &cfg.state_dir,
@@ -174,10 +177,15 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             store.update_job_artifacts(&job_id, &published)?;
             return Ok(());
         }
-        eprintln!(
-            "worker: real pipeline produced 0 artefacts \
-             (no probes apply yet); falling back to demo synthesis"
-        );
+        return Err(Error::Publish {
+            message: format!(
+                "no probe applied to {} source tree -- pipeline produced 0 artefacts. \
+                 The recipe needs a build-system marker that one of the registered \
+                 probes recognizes (Makefile, configure, CMakeLists.txt, meson.build, \
+                 Cargo.toml, etc.). See docs/components/autobuilder-probes.md.",
+                recipe_ref.name.as_str()
+            ),
+        });
     }
 
     let (artifact, manifest_bytes, payload_bytes) = build_manifest_and_payload(
@@ -743,6 +751,12 @@ pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
         Box::new(autobuilder_probe_yarn::probe()),
         Box::new(autobuilder_probe_maven::probe()),
         Box::new(autobuilder_probe_gradle::probe()),
+        // make-probe is intentionally last: it backs off whenever
+        // a more specific marker (configure / CMakeLists.txt /
+        // meson.build / etc.) is present, so its absolute position
+        // doesn't affect detection, but listing it after the
+        // build-system-specific probes is the right mental model.
+        Box::new(autobuilder_probe_make::probe()),
     ]
 }
 

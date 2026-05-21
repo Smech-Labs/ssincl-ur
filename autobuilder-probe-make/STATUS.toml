@@ -1,0 +1,67 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/autobuilder-probes.md"
+progress_pct = 35
+last_updated = "2026-05-21"
+notes = """
+2026-05-21: First cut.
+
+Plain-Makefile probe. applies() iff source_tree has top-level
+`Makefile` AND none of: `configure`, `configure.ac`,
+`configure.in`, `CMakeLists.txt`, `meson.build`, `Cargo.toml`,
+`go.mod`. The back-off list lets more specific probes own trees
+that happen to ship a Makefile alongside their primary build
+system (common for autotools-generated and cmake-generated
+Makefiles, and for some upstream cargo projects that ship a
+top-level Makefile as a convenience wrapper).
+
+Build plan:
+  - No Configure phase (deliberate). Plain-Makefile recipes
+    don't have a configure-style detection step; the build /
+    install commands act directly on the Makefile.
+  - Build = `/usr/bin/make` with `env.probe_args` threaded in
+    (recipes can pass `-j4`, `V=1`, etc. via overrides.toml's
+    `[probe_args].make`).
+  - Install = `/usr/bin/make install`. DESTDIR is supplied by
+    pkg-build's install-phase canonical env layer.
+  - net = NetMode::None (hermetic; recipes that need network
+    handling shouldn't be using make-probe).
+
+Reproducibility: only `SOURCE_DATE_EPOCH` is propagated. Unlike
+the autotools probe, no CFLAGS/LDFLAGS injection -- plain-Makefile
+recipes are typically installer scripts (file-placement only) and
+have no compiler step the autobuilder should be inflicting flags
+on. Recipes that genuinely need compiler flags supply their own
+via `extra_env` in overrides.toml.
+
+Owned files: /usr/**, /etc/**, /var/** -- mirrors autotools-probe.
+Overlap with another applying probe is impossible for make-probe
+because applies() backs off whenever a more specific marker is
+present.
+
+Initial customers in the urlinux dev registry: filesystem,
+sysusers, os-release. Each ships a hand-rolled Makefile that
+installs config files / dirs / symlinks under DESTDIR. Pre-make-
+probe these recipes built into empty pkg-meta via the dispatcher's
+demo-synthesis fallback; the dispatcher's fallback is removed in
+the same commit cluster (hard-errors on 0 probes apply).
+
+Tests: 15 in tests/build_plan.rs covering applies/owned_files/
+build_plan shape + back-off cases (configure, CMakeLists.txt,
+meson.build, Cargo.toml, go.mod, configure.ac, configure.in) +
+probe_args threading + SOURCE_DATE_EPOCH propagation + sysroot
+threading + determinism + NetMode::None.
+
+Deferred (post-MVP):
+  - Recipe-corpus integration: a real >=10-project corpus of
+    Makefile-only upstreams to validate detection precision.
+    For now, the dev registry's three recipes are the entire
+    customer base.
+  - Out-of-tree builds (BUILD/ vs source/) -- plain Makefiles
+    rarely support this; recipes that need it can layer their
+    own build directory.
+"""
+
+[blockers]
+internal = []
+external = []

@@ -90,3 +90,9 @@ The first four probes (covering ~70% of common upstreams):
 4. **cargo** -- needed for the toolchain itself.
 
 The other 7 follow once the autobuilder is operational with the first four.
+
+**make** -- plain top-level `Makefile` only (no autoconf, cmake, meson, cargo, or go marker). The probe backs off when any more-specific marker is present, so the more-specific probes own those trees. Primary customers in the urlinux dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match.
+
+## No-probe handling
+
+The dispatcher hard-errors when no probe applies to a recipe's source tree (`"no probe applied to <name> source tree -- pipeline produced 0 artefacts"`). Prior to that change, the runner silently fell through to a "demo synthesis" path that emitted an empty placeholder pkg-meta -- a footgun that masked recipes producing zero files. With the make probe shipped, the no-probe case should be rare; recipes that legitimately need a build mechanism we don't have should add a new probe rather than rely on a fallback.

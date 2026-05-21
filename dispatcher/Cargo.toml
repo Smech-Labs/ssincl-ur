@@ -50,6 +50,7 @@ autobuilder-probe-npm = { path = "../autobuilder-probe-npm" }
 autobuilder-probe-yarn = { path = "../autobuilder-probe-yarn" }
 autobuilder-probe-maven = { path = "../autobuilder-probe-maven" }
 autobuilder-probe-gradle = { path = "../autobuilder-probe-gradle" }
+autobuilder-probe-make = { path = "../autobuilder-probe-make" }
 autobuilder-patch = { path = "../autobuilder-patch" }
 
 [dev-dependencies]

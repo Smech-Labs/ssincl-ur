@@ -551,6 +551,7 @@ fn default_probes_contains_all_build_systems() {
         "yarn",
         "maven",
         "gradle",
+        "make",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -571,28 +572,26 @@ fn default_probes_have_no_duplicate_names() {
     }
 }
 
-/// End-to-end: real pipeline + autotools probe wired, but the recipe
-/// tarball has no buildable shape (no `configure`, no
-/// `configure.ac + Makefile.am`). pipeline::run returns zero
-/// manifests; the worker falls back to demo synthesis and the
-/// synthesised artefact is published to the stage repo.
+/// End-to-end: real pipeline + every probe wired, but the recipe
+/// tarball has no buildable shape (a README only, no `configure`,
+/// no `Makefile`, no `CMakeLists.txt`, ...). pipeline::run returns
+/// zero manifests; the worker now hard-errors with a "no probe
+/// applied" message rather than falling back to demo synthesis.
 ///
-/// This exercises the runner's real-pipeline call site through
-/// pipeline::run end-to-end (fetch from the primed cache, unpack the
-/// tarball, run probe detection, see "no probe applies", return
-/// empty manifests). The wiring contract is: a primed-cache fetch
-/// works offline + autotools is iterated as a probe + the fall-
-/// through publishes via the demo synth path.
+/// This was previously a "falls through to synthesis" test that
+/// silently masked recipes producing empty pkg-meta. Removing the
+/// fallback is the third pillar of the recipe-driven build story
+/// (alongside the make probe and required_in_closure enforcement).
 #[test]
-fn demo_worker_real_pipeline_falls_through_when_no_probe_applies() {
+fn demo_worker_real_pipeline_errors_when_no_probe_applies() {
     use std::io::Write;
     use tar::{Builder, Header};
 
     let tmp = tempfile::tempdir().unwrap();
 
-    // Build a tar.zst containing a single non-autotools file. The
-    // probe set (autotools) will not detect a buildable shape, so
-    // pipeline::run emits zero manifests.
+    // Build a tar.zst containing a single non-buildable file (no
+    // Makefile, no configure, etc.). Every probe -- including the
+    // new make probe -- must decline.
     let mut tar_bytes = Vec::new();
     {
         let mut builder = Builder::new(&mut tar_bytes);
@@ -616,10 +615,6 @@ fn demo_worker_real_pipeline_falls_through_when_no_probe_applies() {
     h.update(&archive);
     let archive_sha = hex::encode(h.finalize());
 
-    // Recipe registry pointing at example.invalid with a sha that
-    // matches the planted cache entry. The URL parses as
-    // (name="nothing", version="1.0"), so identity resolution
-    // succeeds even with no [package] overrides.
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
     write(
@@ -660,8 +655,6 @@ unpack_to = "."
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
-    // Prime the autobuilder-core fetch cache so pipeline::run
-    // doesn't try to hit the network.
     let cache_root = state_dir.join("cache");
     let cached = autobuilder_core::cache_path(&cache_root, &archive_sha);
     fs::create_dir_all(cached.parent().unwrap()).unwrap();
@@ -697,42 +690,20 @@ unpack_to = "."
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
     seed_run_and_job(&state, "R1", "J1", "nothing");
 
-    run_demo_worker(DemoWorkerArgs {
+    let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
         config_path,
     })
-    .expect("worker should fall through to demo synth and publish");
-
-    // Pipeline produced 0 manifests; the demo synth path published
-    // its synthesised "urlinux-demo-build:nothing/1.0\n" artefact.
-    let payload = b"urlinux-demo-build:nothing/1.0\n";
-    let mut h = Sha256::new();
-    h.update(payload);
-    let payload_sha = hex::encode(h.finalize());
-    let data = data_blob_path(&stage_repo_root, &payload_sha);
+    .expect_err("no probe applies -- worker must hard-error");
+    let msg = err.to_string();
     assert!(
-        data.exists(),
-        "demo-synth fall-through data blob missing at {data:?}"
+        msg.contains("no probe applied"),
+        "expected 'no probe applied' diagnostic, got: {msg}"
     );
-    assert_eq!(fs::read(&data).unwrap(), payload);
-
-    let artifact = ArtifactRef {
-        name: "nothing".into(),
-        subpkg: "main".into(),
-        version: "1.0".into(),
-        release: 1,
-        arch: "x86_64".into(),
-        sha256: payload_sha.clone(),
-    };
-    let meta_path = pkg_meta_path(&stage_repo_root, &artifact);
-    assert!(meta_path.exists(), "pkg-meta missing at {meta_path:?}");
-    let manifest = pkg_format::parse(&fs::read(&meta_path).unwrap()).unwrap();
-    assert_eq!(manifest.package.name, "nothing");
-    assert_eq!(manifest.package.version, "1.0");
-    let pubkey =
-        pkg_sign::decode_pubkey(&manifest.signature.public_key).unwrap();
-    let sig = pkg_sign::Signature::from_hex(&manifest.signature.value).unwrap();
-    pkg_sign::verify(&pubkey, &manifest, &sig).expect("signature verifies");
+    assert!(
+        msg.contains("nothing"),
+        "expected the recipe name in the diagnostic, got: {msg}"
+    );
 }
 
 #[test]
