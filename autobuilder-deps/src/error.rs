@@ -85,6 +85,19 @@ pub enum Error {
     #[error("recipe {recipe}: unknown stage value {value}")]
     StageUnknown { recipe: String, value: String },
 
+    #[error(
+        "registry's required_in_closure names {required}, but that recipe is not in the registry"
+    )]
+    RequiredInClosureNotInRegistry { required: String },
+
+    #[error(
+        "registry requires {required} in every non-stage-0 recipe's build_deps closure; missing in: {offenders}"
+    )]
+    RequiredInClosureMissing {
+        required: String,
+        offenders: String,
+    },
+
     #[error(transparent)]
     Core(#[from] autobuilder_core::Error),
 }

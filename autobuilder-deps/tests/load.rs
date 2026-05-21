@@ -781,3 +781,314 @@ force_rebuild_consumers = false
     let m4 = r.recipes.get(&RecipeName::from("m4")).unwrap();
     assert!(!m4.abi.force_rebuild_consumers);
 }
+
+#[test]
+fn required_in_closure_absent_skips_assertion() {
+    // Back-compat: registries without the field load fine even
+    // when no recipe declares any deps.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "no-enforcement"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/loner"
+"#,
+    );
+    write_recipe(root, "loner", "1.0.0", SHA_A, "");
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_satisfied_by_direct_dep() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "enforced"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/leaf"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(
+        root,
+        "leaf",
+        "1.0.0",
+        SHA_B,
+        r#"
+[build_deps]
+needed = ["filesystem"]
+"#,
+    );
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_satisfied_transitively() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "transitive"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/glibc"
+
+[[recipe]]
+path = "recipes/leaf"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(
+        root,
+        "glibc",
+        "2.40",
+        SHA_B,
+        r#"
+[build_deps]
+needed = ["filesystem"]
+"#,
+    );
+    let sha_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    write_recipe(
+        root,
+        "leaf",
+        "1.0.0",
+        sha_c,
+        r#"
+[build_deps]
+needed = ["glibc"]
+"#,
+    );
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_satisfied_via_host_only() {
+    // host_only deps still count for build-time reachability.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "host-only"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/tool"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(
+        root,
+        "tool",
+        "1.0.0",
+        SHA_B,
+        r#"
+[build_deps]
+needed = []
+host_only = ["filesystem"]
+"#,
+    );
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_missing_errors_with_offender_list() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "broken"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/orphan"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(root, "orphan", "1.0.0", SHA_B, "");
+    match load(root) {
+        Err(Error::RequiredInClosureMissing {
+            required,
+            offenders,
+        }) => {
+            assert_eq!(required, "filesystem");
+            assert_eq!(offenders, "orphan");
+        }
+        other => panic!("expected RequiredInClosureMissing, got {other:?}"),
+    }
+}
+
+#[test]
+fn required_in_closure_missing_lists_all_offenders_sorted() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    let sha_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let sha_d = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "multi-offender"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/zeta"
+
+[[recipe]]
+path = "recipes/alpha"
+
+[[recipe]]
+path = "recipes/middle"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(root, "zeta", "1.0.0", SHA_B, "");
+    write_recipe(root, "alpha", "1.0.0", sha_c, "");
+    // middle is fine -- depends on filesystem.
+    write_recipe(
+        root,
+        "middle",
+        "1.0.0",
+        sha_d,
+        r#"
+[build_deps]
+needed = ["filesystem"]
+"#,
+    );
+    match load(root) {
+        Err(Error::RequiredInClosureMissing { offenders, .. }) => {
+            assert_eq!(offenders, "alpha, zeta");
+        }
+        other => panic!("expected RequiredInClosureMissing, got {other:?}"),
+    }
+}
+
+#[test]
+fn required_in_closure_exempts_the_named_recipe_itself() {
+    // filesystem itself can't (and shouldn't) depend on filesystem.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "fs-only"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_exempts_stage0_max_recipes() {
+    // A pure-bootstrap recipe (stage_max == stage0) builds against
+    // the seed sysroot exclusively; the seed provides the FHS
+    // skeleton, so the recipe needn't declare it in needed.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "bootstrap-exempt"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/filesystem"
+
+[[recipe]]
+path = "recipes/seedtool"
+"#,
+    );
+    write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
+    write_recipe(
+        root,
+        "seedtool",
+        "1.0.0",
+        SHA_B,
+        r#"
+[stage]
+max = "stage0"
+"#,
+    );
+    load(root).unwrap();
+}
+
+#[test]
+fn required_in_closure_names_nonexistent_recipe_errors() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "misconfigured"
+seed = "stub"
+required_in_closure = "filesystem"
+
+[[recipe]]
+path = "recipes/glibc"
+"#,
+    );
+    // No filesystem recipe; require_in_closure points at a name
+    // not present in the registry.
+    write_recipe(
+        root,
+        "glibc",
+        "2.40",
+        SHA_A,
+        r#"
+[build_deps]
+needed = ["filesystem"]
+"#,
+    );
+    match load(root) {
+        Err(Error::RequiredInClosureNotInRegistry { required }) => {
+            assert_eq!(required, "filesystem");
+        }
+        other => panic!("expected RequiredInClosureNotInRegistry, got {other:?}"),
+    }
+}

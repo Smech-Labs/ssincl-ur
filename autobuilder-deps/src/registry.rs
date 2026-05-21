@@ -151,6 +151,25 @@ pub struct RegistryHeader {
     /// every save.
     #[serde(default)]
     pub require_pins: bool,
+    /// Name of a recipe that must appear in every non-stage-0
+    /// recipe's effective `[build_deps]` closure. Typically
+    /// `"filesystem"` for urlinux registries -- catches the
+    /// failure mode where a non-bootstrap recipe with
+    /// `needed = []` (or with deps that don't transitively reach
+    /// the FHS skeleton) silently ships pkg-meta that fabricates
+    /// `/usr/bin` etc. as fresh dirs and conflicts at compose
+    /// time. The assertion runs at registry-load and is exempt
+    /// for the named recipe itself (self-exclusion) and for
+    /// recipes whose `stage_max == stage0` (they only ever build
+    /// against the seed sysroot, never against the registry's
+    /// outputs). `None` disables the check, suitable for
+    /// scratch / test registries.
+    ///
+    /// The mechanism reads this string from the registry; the
+    /// name "filesystem" is not hardcoded in source. Policy
+    /// stays in the registry.
+    #[serde(default)]
+    pub required_in_closure: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -376,11 +395,85 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         );
     }
 
+    // Closure enforcement (see `RegistryHeader::required_in_closure`).
+    // Runs after every recipe has been parsed so the closure walk has
+    // the full registry to traverse. Exempt: the named recipe itself
+    // and recipes whose stage_max == stage0 (pure-bootstrap).
+    if let Some(required_str) = manifest.registry.required_in_closure.as_deref() {
+        let required = RecipeName::from(required_str);
+        if !recipes.contains_key(&required) {
+            return Err(Error::RequiredInClosureNotInRegistry {
+                required: required_str.to_string(),
+            });
+        }
+        let mut offenders: Vec<String> = Vec::new();
+        for r in recipes.values() {
+            if r.name == required {
+                continue;
+            }
+            if r.stage_max == Stage::Stage0 {
+                continue;
+            }
+            if !recipe_closure_contains(&recipes, &r.name, &required) {
+                offenders.push(r.name.0.clone());
+            }
+        }
+        if !offenders.is_empty() {
+            offenders.sort();
+            return Err(Error::RequiredInClosureMissing {
+                required: required_str.to_string(),
+                offenders: offenders.join(", "),
+            });
+        }
+    }
+
     Ok(Registry {
         root: root.to_path_buf(),
         manifest,
         recipes,
     })
+}
+
+/// Returns true iff `target` is reachable from `start` by walking
+/// `build_deps_needed` + `build_deps_host_only` transitively through
+/// the registry. Deps that name a recipe not in the registry are
+/// silently skipped here -- they surface as `UnknownDep` when
+/// [`order`] runs, which is the right layer for that error.
+fn recipe_closure_contains(
+    recipes: &BTreeMap<RecipeName, RecipeRef>,
+    start: &RecipeName,
+    target: &RecipeName,
+) -> bool {
+    let mut visited: BTreeSet<RecipeName> = BTreeSet::new();
+    let mut queue: VecDeque<RecipeName> = VecDeque::new();
+    if let Some(r) = recipes.get(start) {
+        for d in r
+            .build_deps_needed
+            .iter()
+            .chain(r.build_deps_host_only.iter())
+        {
+            if visited.insert(d.clone()) {
+                queue.push_back(d.clone());
+            }
+        }
+    }
+    while let Some(name) = queue.pop_front() {
+        if &name == target {
+            return true;
+        }
+        if let Some(r) = recipes.get(&name) {
+            for d in r
+                .build_deps_needed
+                .iter()
+                .chain(r.build_deps_host_only.iter())
+            {
+                if visited.insert(d.clone()) {
+                    queue.push_back(d.clone());
+                }
+            }
+        }
+    }
+    false
 }
 
 fn stage_with_recipe(err: Error, recipe: &str) -> Error {

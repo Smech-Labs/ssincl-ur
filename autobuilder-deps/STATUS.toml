@@ -4,6 +4,75 @@ spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: required_in_closure assertion added to load().
+
+New `RegistryHeader::required_in_closure: Option<String>` field
+(serde-defaulted) names a recipe that must appear in every non-
+bootstrap recipe's effective build_deps closure. Typical urlinux
+value: "filesystem". Catches the failure mode where a non-
+bootstrap recipe with `needed = []` (or with a `needed` list that
+doesn't transitively reach the FHS skeleton) silently produces
+pkg-meta that fabricates /usr/bin etc. as fresh directories and
+then conflicts with `filesystem`'s pkg-meta at compose time.
+
+Enforcement runs at the end of `load()`, after every recipe has
+been parsed. Exempt: (a) the named recipe itself (self-
+exclusion -- filesystem can't depend on filesystem), and (b)
+recipes whose stage_max == stage0 (pure-bootstrap; they only
+ever build against the seed sysroot, never against the
+registry's outputs).
+
+Two new error variants:
+  - RequiredInClosureNotInRegistry { required: String }
+      registry names a recipe in `required_in_closure` that
+      doesn't exist in the registry.
+  - RequiredInClosureMissing { required: String, offenders: String }
+      one or more non-bootstrap recipes have closures that don't
+      reach `required`. `offenders` is a comma-separated sorted
+      list of recipe names.
+
+Mechanism reads the required-recipe name from the registry
+string field; the literal "filesystem" is not hardcoded in Rust
+source. A different consumer (different distro, different
+bootstrap shape) declares a different name and the assertion
+works the same.
+
+Schema change is additive (`required_in_closure` is
+`#[serde(default)]`), so existing registry.toml files still
+load. api_stable holds: the four in-crate test files that
+construct `RegistryHeader` literally were updated in the same
+commit cluster (order.rs, closure.rs, reproducibility.rs,
+proptest_order.rs); they all pass `required_in_closure: None`.
+
+Nine new tests in tests/load.rs:
+  - required_in_closure_absent_skips_assertion
+  - required_in_closure_satisfied_by_direct_dep
+  - required_in_closure_satisfied_transitively
+  - required_in_closure_satisfied_via_host_only
+  - required_in_closure_missing_errors_with_offender_list
+  - required_in_closure_missing_lists_all_offenders_sorted
+  - required_in_closure_exempts_the_named_recipe_itself
+  - required_in_closure_exempts_stage0_max_recipes
+  - required_in_closure_names_nonexistent_recipe_errors
+
+Test totals: 31 in tests/load.rs (was 22); workspace consumer
+suites (dispatcher etc.) unaffected.
+
+Follow-up out-of-lane (not landed here):
+  - docs/components/autobuilder-deps.md needs a section on
+    `required_in_closure` (docs/ tree is shared, deferred to
+    maintainer).
+  - data/setup.sh emits registry.toml from scratch and needs to
+    preserve / inject the `required_in_closure = "filesystem"`
+    line when regenerating the dev registry. Lives in the data/
+    tree (which is being peeled off into its own repo), so also
+    deferred.
+
+Design context: data/recipes/DESIGN.md ("Closure enforcement"
+subsection) describes why this is enforcement (not injection)
+and how it preserves the natural-dependencies property of the
+recipe graph.
+
 2026-05-21: find_cycle now walks dependency edges, not dependent
 edges, so the Cycle error chain is a real cycle for every layout.
 
