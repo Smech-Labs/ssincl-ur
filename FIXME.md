@@ -233,8 +233,15 @@ the full entry below.
 27. **autobuilder-patch: reverse-apply failure during rollback silently
     swallowed.** Tree may be in undefined state after a documented
     "fully restored" rollback.
-28. **autobuilder-deps: find_cycle returns non-cyclic chain.** Cycle error
-    fires correctly but the diagnostic chain is wrong / misleading.
+28. ~~**autobuilder-deps: find_cycle returns non-cyclic chain.** Cycle error
+    fires correctly but the diagnostic chain is wrong / misleading.~~
+    (FIXED: find_cycle now derives a reverse-adjacency (deps_of) inside
+    the function and walks dependency edges instead of dependent
+    edges. Every remaining node has indegree > 0, so dep-walks can't
+    dead-end inside `remaining` and must revisit within |remaining|
+    hops. Regression test pins the "leaf consumer alphabetically
+    earlier than the cycle" layout that previously returned chain
+    "a".)
 29. ~~**catalog: MixedRegistryShape error variant has no call site.** Either
     dead code or a documented validation that doesn't exist.~~ (FIXED:
     removed the dead variant in catalog/src/error.rs. The implied
@@ -560,7 +567,7 @@ detects a tree, asserts two `detect()` calls produce identical
 key-iteration order, and asserts that order is lexicographic
 (the BTreeMap contract).
 
-### autobuilder-deps: find_cycle can return a non-cyclic chain in the Cycle error
+### ~~autobuilder-deps: find_cycle can return a non-cyclic chain in the Cycle error~~ (FIXED)
 
 - **File:** `autobuilder-deps/src/registry.rs`, fn `find_cycle` (lines
   488-516).
@@ -571,10 +578,12 @@ key-iteration order, and asserts that order is lexicographic
   and returns the chain as just `[A]`. The `Error::Cycle { chain }` fires
   correctly (the frontier is empty so a cycle exists somewhere), but the
   chain string reported to the operator is `A` -- not a cycle.
-- **Fix:** either (a) traverse the depends-on direction (follow indegree
-  edges by inverting adj), so a tail-node walks INTO the cycle; or (b) loop
-  over remaining keys and retry find_cycle from the next unseen node when
-  the first hits a dead end. Option (b) is the smaller change.
+- **Fix:** (a) chosen. Derive `deps_of` (reverse of adj) inside
+  find_cycle and walk that. Every remaining node has indegree > 0, so
+  dependency-walks cannot dead-end inside `remaining` and must revisit a
+  node within |remaining| hops. Single function-local mutation; no API
+  change. Regression test in tests/order.rs covers the leaf-consumer
+  layout that previously misreported.
 - **Severity:** bug (in diagnostic accuracy, not cycle detection itself).
   An operator debugging a registry sees `Cycle: "A"` and can't act on it.
 

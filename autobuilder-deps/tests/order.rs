@@ -183,6 +183,46 @@ fn three_node_cycle_rejected() {
 }
 
 #[test]
+fn cycle_chain_is_a_real_cycle_even_when_smallest_remaining_is_a_leaf_consumer() {
+    // Regression: pre-fix find_cycle started at the smallest remaining
+    // node and walked dependents (adj). With a layout where the
+    // alphabetically-smallest node is a "leaf consumer" -- it depends
+    // on the cycle but nothing in `remaining` depends on it -- that walk
+    // dead-ended on the first hop and returned a single-node "chain"
+    // like "a", not a real cycle. Post-fix the walk follows dependency
+    // edges instead, which from any remaining node must revisit a node
+    // within |remaining| hops.
+    //
+    // Layout: a depends on m; m and n form a cycle (m -> n -> m).
+    // Nothing depends on `a`, so adj[a] is empty.
+    let r = registry(vec![
+        recipe("a", &["m"], &[]),
+        recipe("m", &["n"], &[]),
+        recipe("n", &["m"], &[]),
+    ]);
+    match order(&r, Stage::Native) {
+        Err(Error::Cycle { chain }) => {
+            assert!(
+                chain.matches("->").count() >= 2,
+                "chain {chain:?} is not a real cycle (no repeating arrow)"
+            );
+            assert!(
+                chain.contains('m') && chain.contains('n'),
+                "chain {chain:?} should name the cycle nodes m and n"
+            );
+            let parts: Vec<&str> = chain.split(" -> ").collect();
+            assert!(parts.len() >= 3, "chain {chain:?} too short to be a cycle");
+            assert_eq!(
+                parts.first(),
+                parts.last(),
+                "chain {chain:?} should start and end on the same node to denote a cycle"
+            );
+        }
+        other => panic!("expected Cycle, got {other:?}"),
+    }
+}
+
+#[test]
 fn stage_inversion_rejected() {
     let r = registry(vec![recipe_staged(
         "a",

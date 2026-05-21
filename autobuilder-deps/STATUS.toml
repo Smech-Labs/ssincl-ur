@@ -2,8 +2,39 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-05-18"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: find_cycle now walks dependency edges, not dependent
+edges, so the Cycle error chain is a real cycle for every layout.
+
+Pre-fix, find_cycle started at the alphabetically-smallest
+remaining node and followed `adj` (which is the
+"things-that-depend-on-n" direction Kahn's walks to decrement
+indegrees). In a layout where the smallest remaining node is a
+"leaf consumer" -- it depends on the cycle but nothing in
+`remaining` depends on it -- adj[start] is empty and the walk
+dead-ends on the first hop, returning a single-node chain like
+"a". Cycle detection itself was still correct (the empty frontier
+proved a cycle existed), but the diagnostic told the operator the
+cycle was on a node that wasn't even in one.
+
+Fix: at the start of find_cycle, derive deps_of (the reverse of
+adj) and walk that. Every remaining node has indegree > 0 (it
+depends on something still remaining, or it'd be in the frontier),
+so dependency-walks can never dead-end inside `remaining`; they
+must revisit a node within |remaining| hops, producing a real
+cycle slice. The fn comment captures the why so a future reader
+doesn't re-invert.
+
+Regression test (tests/order.rs):
+  cycle_chain_is_a_real_cycle_even_when_smallest_remaining_is_a_leaf_consumer
+    Layout: a -> m, m <-> n. Pre-fix returned chain "a"; post-fix
+    chain starts and ends on the same node with the cycle nodes
+    named. Asserts >=3 parts and first == last.
+
+Test totals: 15 in tests/order.rs (was 14); 55 crate-wide
+(was 54).
+
 2026-05-18: [abi] section added to recipe.toml schema, consumed
 by autobuilder-rebuild per docs/design/abi-rebuild.md.
 

@@ -489,6 +489,21 @@ fn find_cycle(
     adj: &BTreeMap<RecipeName, BTreeSet<RecipeName>>,
     remaining: &BTreeMap<RecipeName, usize>,
 ) -> String {
+    // `adj[n]` is "things that depend on n" (the direction Kahn's
+    // decrement walks). A cycle is reachable by following the OPPOSITE
+    // direction -- a node's dependencies -- because every remaining
+    // node has indegree > 0 (it depends on something), so dependency
+    // walks never dead-end inside `remaining`; they must revisit a node
+    // within |remaining| hops. Walking `adj` instead would dead-end at
+    // any remaining "leaf consumer" (depended-on by nothing) and
+    // return a non-cyclic singleton chain.
+    let mut deps_of: BTreeMap<RecipeName, BTreeSet<RecipeName>> = BTreeMap::new();
+    for (src, dependents) in adj {
+        for dst in dependents {
+            deps_of.entry(dst.clone()).or_default().insert(src.clone());
+        }
+    }
+
     let start = remaining
         .keys()
         .next()
@@ -505,7 +520,7 @@ fn find_cycle(
         }
         seen.insert(cur.clone(), chain.len());
         chain.push(cur.clone());
-        let next = adj
+        let next = deps_of
             .get(&cur)
             .and_then(|s| s.iter().find(|n| remaining.contains_key(n)).cloned());
         match next {
