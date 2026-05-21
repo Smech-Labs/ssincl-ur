@@ -1,0 +1,20 @@
+[package]
+name = "repo-layout"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Pure path computations and atomic-write semantics for the canonical repo layout in docs/design/repo.md. No I/O policy, no TUF, no trust roots -- just <root>/pkgs/... and <root>/data/<sha[:2]>/<sha[2:4]>/<sha> plus a tmp+rename helper."
+
+[lib]
+
+# Temporary [workspace] block so the crate builds in isolation
+# while it lives outside the workspace `members` array. Per
+# CLAUDE.md's "scaffold workspace edit in its own commit" rule.
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
