@@ -3,8 +3,51 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: designer target detail page + clickable target_id
+cells across the SPA. Closes the FIXME enhancement that called
+out the missing target-detail route.
+
+Landed in three commits:
+
+(1) GET /local/designer/targets/{id} backend + 6 unit tests:
+    new TargetDetailView projection serves one target's full
+    rollup in one HTTP call (target row + parent closure +
+    every attempt newest-first + open blocks + pending
+    proposal + decision history). Tests pin the four
+    interesting paths (missing journal, unknown id, bare
+    target with no rollups, attempts ordering + per-target
+    filter, pending/decided split, open-blocks filter).
+
+(2) SPA view + clickable IDs: new `#/designer/targets/<id>`
+    route, new `viewDesignerTarget` / `renderTargetDetail` /
+    `targetHref` / `targetCellLink` helpers. Every target_id
+    cell in the designer proposals / blocks / attempts tables,
+    the targets-by-closure expandable section, AND the activity
+    feed (both the ID column and the entity NVR label) now
+    navigates to the detail page. Smoke test pins the new
+    route's wiring + 404 short-circuit.
+
+(3) Cross-target navigation polish: AttemptView grows
+    `parent_id: Option<String>` so attempt chains carry through
+    the projection; the attempts table grows a `parent` column
+    rendering a "↑ <short>" chip whose onclick scrolls to and
+    flashes the parent row via `data-attempt-id`. Target detail
+    meta dl recognises the conventional
+    `<...>/recipes/<reg>/recipes/<name>/` shape and surfaces
+    the recipe_path with a "(<reg>/<name>)" follow-link into
+    the existing #/registries/<reg>/recipes/<name> detail view.
+
+Removed the long-standing
+  // Target ULID has no detail page yet (no #/targets/...)
+code comment in bundle.js's activity-feed builder.
+
+Test totals: 60 designer unit tests (was 53, +7); 20 smoke
+tests (was 19, +1). JS validated via `node --check`; no JS
+unit-test framework in this crate, the projection's correctness
+lives in designer::tests::load_target_detail_*.
+
 2026-05-20: /local/scratch endpoint + Scratch view land.
 
 Designer + scratch dispatches now publish per-attempt under

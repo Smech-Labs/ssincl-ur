@@ -303,7 +303,7 @@ landing one targeted PR per seam.
 
 ## Enhancements
 
-### dispatch-web: target_id cells should link to a target detail view
+### ~~dispatch-web: target_id cells should link to a target detail view~~ (DONE)
 
 - **Files:** `dispatch-web/src/designer.rs` (ProposalView, BlockView,
   AttemptView), `dispatch-web/static/bundle.js` (renderProposalsTable,
@@ -313,10 +313,26 @@ landing one targeted PR per seam.
   text with the full ULID in a `title` tooltip but no navigation.
 - **Gap:** there's no per-target detail view in dispatch-web. An operator
   inspecting "what is target 01KRYVV...?" has to `journal_query` by hand.
-- **Fix shape:** add a `#/designer/targets/<target_id>` SPA route + a
-  matching backend projection (the target row + its attempts + open blocks +
-  current proposal if any + recipe_path with a follow-link). Then turn every
-  existing target_id cell into an anchor.
+- **Resolution:** delivered in three commits (backend + tests; SPA view +
+  clickable IDs; cross-target navigation polish):
+  - `GET /local/designer/targets/{id}` returns a `TargetDetailView`
+    projection (target row + parent closure + every attempt + open
+    blocks + pending proposal + decision history) in one HTTP call;
+    six unit tests cover the projection paths.
+  - New `#/designer/targets/<id>` SPA route + `viewDesignerTarget` /
+    `renderTargetDetail` / `targetHref` / `targetCellLink` helpers.
+    Every target_id cell across the designer tables, the
+    targets-by-closure expandable section, AND the activity feed (both
+    the ID column and the entity NVR label) navigates to the detail
+    page. The long-standing "Target ULID has no detail page yet" code
+    comment in bundle.js's activity-feed builder is gone.
+  - AttemptView gains `parent_id: Option<String>`; the attempts table
+    grows a `parent` column rendering a "↑ <short>" chip whose onclick
+    scrolls to and flashes the parent row via `data-attempt-id`. The
+    target detail meta dl recognises the conventional
+    `<...>/recipes/<reg>/recipes/<name>/` path shape and surfaces
+    `recipe_path` with a "(<reg>/<name>)" follow-link into the
+    existing `#/registries/<reg>/recipes/<name>` view.
 - **Severity:** UX gap, not a bug. Worth doing once an operator has
   navigated past a couple of pending proposals / open blocks by hand and
   wished for a "show me this target" shortcut.

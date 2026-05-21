@@ -2388,6 +2388,12 @@
           null,
           h("th", null, "when"),
           h("th", null, "target"),
+          // `parent` is only navigationally useful on the target
+          // detail page (parent attempts are sibling rows above);
+          // on the main #/designer recent_attempts table it's still
+          // informational ("this attempt is a retry of X") even if
+          // the scroll-to misses because X isn't in the visible set.
+          h("th", null, "parent"),
           h("th", null, "verdict"),
           h("th", null, "budget"),
           h("th", null, "build"),
@@ -2401,13 +2407,18 @@
             a.target_name || null,
             a.target_id ? `id=${a.target_id}` : null,
           ].filter(Boolean).join(" ");
+          // data-attempt-id pairs with attemptParentChip's onclick
+          // so clicking "↑ parent" finds the parent row in the same
+          // table and scrolls/highlights it. No hash mutation so we
+          // don't trigger the SPA's hashchange router.
           return h(
             "tr",
-            null,
+            { "data-attempt-id": a.id },
             h("td", null, fmtAgo(a.created_at)),
             h("td", { title: targetTitle },
               targetCellLink(a, designerTargetLabel(a)),
             ),
+            h("td", null, attemptParentChip(a)),
             h(
               "td",
               { class: a.verdict === "fail" ? stateClass("failed") : null },
@@ -2433,6 +2444,93 @@
             ),
           );
         }),
+      ),
+    );
+  }
+
+  // Render the parent-attempt indicator inside the attempts table's
+  // `parent` column. When parent_id is set, build an anchor that on
+  // click finds the sibling row with matching data-attempt-id,
+  // scrolls it into view, and briefly flashes `attempt-row-highlight`
+  // so the operator sees where the chain leads. Falls back to "--"
+  // (root attempts).
+  //
+  // The href stays "#" with preventDefault so the SPA's hashchange
+  // router isn't disturbed -- a real href like `#attempt-...` would
+  // reroute to a not-found view.
+  function attemptParentChip(a) {
+    if (!a.parent_id) return "--";
+    const short = shortHash(a.parent_id);
+    return h(
+      "a",
+      {
+        class: "attempt-parent",
+        href: "#",
+        title: `retry of ${a.parent_id}`,
+        onclick: (ev) => {
+          ev.preventDefault();
+          const sel = `tr[data-attempt-id="${cssEscape(a.parent_id)}"]`;
+          const row = document.querySelector(sel);
+          if (!row) return;
+          row.scrollIntoView({ behavior: "smooth", block: "center" });
+          row.classList.add("attempt-row-highlight");
+          setTimeout(() => row.classList.remove("attempt-row-highlight"), 2000);
+        },
+      },
+      "↑ ",
+      short,
+    );
+  }
+
+  // Minimal CSS.escape polyfill -- the ULIDs we put in attempt-id
+  // selectors only contain [0-9A-Z], so the standard escape is
+  // strictly speaking unnecessary, but routing through it keeps the
+  // selector safe against any future id-format change.
+  function cssEscape(s) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(s);
+    }
+    return String(s).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+  }
+
+  // Designer recipe paths follow the convention
+  // `<...>/recipes/<registry>/recipes/<name>/...`. When the path
+  // matches that shape, return `{ registry, name }`; otherwise
+  // null. Used by the target detail meta dl to surface the path as
+  // a follow-link into the existing #/registries/<reg>/recipes/<name>
+  // detail view.
+  function parseRecipeRegistryPath(p) {
+    if (!p) return null;
+    const parts = p.split("/").filter(Boolean);
+    // Find the last `recipes/<reg>/recipes/<name>` window. Last wins
+    // so a nested test fixture path doesn't trip on an earlier match.
+    for (let i = parts.length - 4; i >= 0; i--) {
+      if (parts[i] === "recipes" && parts[i + 2] === "recipes") {
+        return { registry: parts[i + 1], name: parts[i + 3] };
+      }
+    }
+    return null;
+  }
+
+  // Render the recipe_path cell in the target detail meta dl. When
+  // the path matches the conventional layout, render as a
+  // path-string + a clickable "(<registry>/<name>)" link to the
+  // recipe detail view. Otherwise plain text. None -> friendly stub
+  // message.
+  function renderRecipePathCell(recipePath) {
+    if (!recipePath) return "(none -- auto-seeded stub)";
+    const reg = parseRecipeRegistryPath(recipePath);
+    if (!reg) return recipePath;
+    const href = `#/registries/${encodeURIComponent(reg.registry)}/recipes/${encodeURIComponent(reg.name)}`;
+    return h(
+      "span",
+      null,
+      recipePath,
+      " ",
+      h(
+        "a",
+        { class: "recipe-path-link", href, title: `open ${reg.registry}/${reg.name} recipe` },
+        `(${reg.registry}/${reg.name})`,
       ),
     );
   }
@@ -2523,7 +2621,7 @@
       h(
         "dd",
         { class: t.recipe_path ? null : "empty" },
-        t.recipe_path || "(none -- auto-seeded stub)",
+        renderRecipePathCell(t.recipe_path),
       ),
       h("dt", null, "attempts used"),
       h("dd", null, String(t.attempts_used)),

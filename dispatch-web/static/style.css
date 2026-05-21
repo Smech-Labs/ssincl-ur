@@ -485,3 +485,37 @@ table.packages td.subs {
 }
 .designer-detail td.kind { font-weight: 600; }
 .designer-detail td.desc { color: var(--fg-mute); }
+
+/* Attempts table: the parent-id chip + a row-flash class wired by
+   attemptParentChip's onclick scroll-to. Keeps the chip subdued so
+   it doesn't compete with the target / verdict / build cells, and
+   gives the flash enough contrast to be unmistakable for the ~2s
+   window the JS holds it. */
+.attempt-parent {
+  color: var(--fg-mute);
+  text-decoration: none;
+}
+.attempt-parent:hover { text-decoration: underline; }
+.attempt-row-highlight {
+  background-color: rgba(255, 220, 90, 0.35) !important;
+  transition: background-color 0.4s ease-in-out;
+}
+
+/* Target detail page: meta dl + the recipe-path follow-link. */
+.designer-target-detail .target-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2em 1em;
+  margin-bottom: 1.2em;
+}
+.designer-target-detail .target-meta dt {
+  color: var(--fg-mute);
+  font-weight: 600;
+}
+.designer-target-detail .target-meta dd { margin: 0; }
+.designer-target-detail .target-meta dd.empty { color: var(--fg-mute); }
+.recipe-path-link {
+  margin-left: 0.3em;
+  color: var(--fg-mute);
+  font-size: 0.9em;
+}
