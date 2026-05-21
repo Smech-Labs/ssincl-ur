@@ -419,6 +419,56 @@ pub fn add_build_dep(
     Ok(candidate_dir)
 }
 
+/// Clone an existing curated recipe directory into a fresh
+/// candidate dir for a `designer redo` flow. Returns the absolute
+/// path to the new candidate.
+///
+/// Behavior:
+/// - Validates `src_recipe_dir/recipe.toml` exists and parses as
+///   TOML. Anything else (missing file, non-UTF8, malformed) errors
+///   before any filesystem changes.
+/// - Creates `<dirs.candidates>/<name>/<ulid>/` (fresh ULID so older
+///   redo attempts remain on disk for audit).
+/// - Clones every file under `src_recipe_dir` verbatim via
+///   `clone_dir_contents`; symlinks and other non-file entries are
+///   skipped, matching `add_build_dep`'s behavior.
+/// - Ensures `patches/series` exists in the candidate -- the
+///   autobuilder probes a uniform shape.
+///
+/// Designer mutates the *copy*, never the canonical recipe; the
+/// "designer never writes outside data/designer/" invariant is
+/// preserved because the destination lives under `dirs.candidates`.
+pub fn redo_from_recipe(
+    dirs: &DataDirs,
+    name: &str,
+    src_recipe_dir: &Path,
+) -> Result<PathBuf, Error> {
+    let src_recipe_path = src_recipe_dir.join("recipe.toml");
+    let bytes = std::fs::read(&src_recipe_path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", src_recipe_path.display()),
+    })?;
+    // Parse-only validation; we keep the file byte-identical in the
+    // candidate. Errors here surface as the operator's misconfig
+    // rather than a partially-written candidate dir.
+    let _doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", src_recipe_path.display()),
+    })?;
+
+    let candidate_dir = dirs.candidates.join(name).join(Ulid::new().to_string());
+    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
+
+    let patches_dir = candidate_dir.join("patches");
+    std::fs::create_dir_all(&patches_dir)?;
+    let series = patches_dir.join("series");
+    if !series.exists() {
+        write_atomic(&series, b"")?;
+    }
+    Ok(candidate_dir)
+}
+
 /// Recursively copy every file in `src` into `dst`, preserving
 /// directory structure. `dst` is created if absent. Used by
 /// `add_build_dep` to clone an existing recipe directory before
@@ -802,6 +852,95 @@ needed = "not an array"
         let a = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
         let b = add_build_dep(&dirs, &src, "m4", "ncurses").unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn redo_from_recipe_clones_recipe_into_fresh_candidate_dir() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        std::fs::write(src.join("overrides.toml"), b"[probe]\nautotools = true\n").unwrap();
+
+        let out = redo_from_recipe(&dirs, "m4", &src).expect("redo");
+
+        assert!(out.starts_with(&dirs.candidates.join("m4")));
+        // recipe.toml is byte-identical to source (redo does not
+        // mutate -- mutation is the design loop's job).
+        assert_eq!(read(&out.join("recipe.toml")), BASE_RECIPE);
+        // Unknown artifacts (overrides.toml, etc.) clone verbatim.
+        assert_eq!(
+            read(&out.join("overrides.toml")),
+            "[probe]\nautotools = true\n"
+        );
+        // patches/series exists even though source's was non-empty
+        // (the helper does not stomp existing series files; the
+        // source's content survives).
+        assert_eq!(read(&out.join("patches/series")), "01-fix.patch\n");
+    }
+
+    #[test]
+    fn redo_from_recipe_produces_fresh_candidate_dir_per_call() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        let a = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        let b = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        assert_ne!(a, b, "each redo must mint a distinct ULID-named dir");
+        assert!(a.is_dir() && b.is_dir());
+    }
+
+    #[test]
+    fn redo_from_recipe_creates_patches_series_when_source_lacks_one() {
+        // Some canonical recipes carry no patches/ subdir at all.
+        // The autobuilder expects a uniform shape; the candidate
+        // must have an empty patches/series.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = tmp.path().join("bare-recipe");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("recipe.toml"), BASE_RECIPE).unwrap();
+
+        let out = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        assert!(out.join("patches/series").is_file());
+        assert_eq!(read(&out.join("patches/series")), "");
+    }
+
+    #[test]
+    fn redo_from_recipe_rejects_missing_recipe_toml() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = tmp.path().join("empty");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let err = redo_from_recipe(&dirs, "m4", &src).unwrap_err();
+        // The IO error path (missing file). We don't care which
+        // variant exactly, just that it failed *before* creating a
+        // candidate dir.
+        let _ = err;
+        assert!(!dirs.candidates.join("m4").exists());
+    }
+
+    #[test]
+    fn redo_from_recipe_rejects_malformed_toml() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = tmp.path().join("bad-recipe");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("recipe.toml"), b"this is not toml = [[[").unwrap();
+
+        let err = redo_from_recipe(&dirs, "m4", &src).unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("parse") || msg.contains("recipe.toml"),
+            "expected toml-parse error, got: {msg}"
+        );
+        // Validation failed before clone: no candidate dir on disk.
+        assert!(!dirs.candidates.join("m4").exists());
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub use flow::{AcceptOutcome, apply_accept};
 pub use promote::{PromoteOutcome, RebuildRequest, promote_proposal};
 pub use recipe_gen::{
     FetchAndWriteOutcome, FetchSpec, StubRecipe, VerifyMode, fetch_and_write_stub,
-    parse_name_version_from_url, write_stub,
+    parse_name_version_from_url, redo_from_recipe, write_stub,
 };
 pub use review::{RebuildDispatcher, run_review};
 pub use seed_corpus::{BUNDLED_CORPUS, SeedOutcome, seed_classification_corpus};

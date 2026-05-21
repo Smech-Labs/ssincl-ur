@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         Some("status") => status(args),
         Some("load-closure") => load_closure(args),
         Some("add-seed") => add_seed(args),
+        Some("redo") => redo(args),
         Some("suggest") => suggest(args),
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
@@ -66,6 +67,18 @@ usage:
                                                       under data/designer/candidates/<name>/<id>/.
                                                       --license is REQUIRED with --from-url
                                                       (SPDX expression; no placeholder accepted).
+    designer redo         <data-dir> <closure> <name> --recipe-path PATH
+                                                      re-run designer over an existing
+                                                      curated recipe. PATH is the canonical
+                                                      recipe directory (e.g.
+                                                      data/recipes/<reg>/recipes/<pkg>/);
+                                                      the recipe is cloned verbatim into a
+                                                      fresh candidate dir under
+                                                      data/designer/candidates/<name>/ and
+                                                      a new target row is filed under
+                                                      <closure>. Output is reviewed via
+                                                      `designer review` exactly like a
+                                                      from-scratch designer attempt.
     designer suggest      <data-dir> <name> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       `designer-mcp suggestion_accept` later
@@ -388,6 +401,137 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer add-seed: insert target: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `designer redo <data-dir> <closure> <name> --recipe-path PATH`
+/// subcommand body.
+///
+/// Re-run designer over an existing curated recipe. Clones the
+/// canonical recipe into a fresh candidate dir (designer never
+/// mutates outside data/designer/), then files a new target in the
+/// named closure. The operator iterates as for any other designer
+/// target -- `designer run`, review proposals, promote.
+fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    if args.len() < 3 {
+        eprintln!(
+            "designer redo: needs <data-dir> <closure> <name> --recipe-path PATH"
+        );
+        return ExitCode::from(2);
+    }
+    let data_dir = &args[0];
+    let closure_name = &args[1];
+    let seed_name = &args[2];
+    let mut recipe_path_arg: Option<String> = None;
+    let mut upstream: Option<String> = None;
+    let mut i = 3;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let take_value = |slot: &mut Option<String>, args: &[String], i: usize| -> Result<usize, ExitCode> {
+            let v = args.get(i + 1).cloned().ok_or_else(|| {
+                eprintln!("designer redo: {flag:?} needs a value");
+                ExitCode::from(2)
+            })?;
+            *slot = Some(v);
+            Ok(i + 1)
+        };
+        let next = match flag {
+            "--recipe-path" => take_value(&mut recipe_path_arg, &args, i),
+            "--upstream" => take_value(&mut upstream, &args, i),
+            other => {
+                eprintln!("designer redo: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        };
+        i = match next {
+            Ok(n) => n + 1,
+            Err(code) => return code,
+        };
+    }
+
+    let src = match recipe_path_arg.as_deref() {
+        Some(s) if !s.is_empty() => Path::new(s).to_path_buf(),
+        _ => {
+            eprintln!("designer redo: --recipe-path PATH is required");
+            return ExitCode::from(2);
+        }
+    };
+    if !src.join("recipe.toml").is_file() {
+        eprintln!(
+            "designer redo: {}/recipe.toml: file not found",
+            src.display()
+        );
+        return ExitCode::from(2);
+    }
+
+    let dirs = DataDirs::at(data_dir);
+    if let Err(e) = init_data_dir(&dirs) {
+        eprintln!("designer redo: layout: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let candidate_dir = match designer::redo_from_recipe(&dirs, seed_name, &src) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("designer redo: clone recipe: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer redo: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let closure_id = match journal.closure_by_name(closure_name) {
+        Ok(Some(c)) => c.id,
+        Ok(None) => match journal.insert_closure(&NewClosure {
+            name: closure_name.clone(),
+            spec_path: String::new(),
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("designer redo: create closure: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) => {
+            eprintln!("designer redo: lookup closure: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let upstream_for_row = upstream
+        .unwrap_or_else(|| format!("(redo of {})", src.display()));
+    let recipe_path_str = candidate_dir.display().to_string();
+    let new_target = NewTarget {
+        closure_id: closure_id.clone(),
+        name: seed_name.clone(),
+        upstream: upstream_for_row,
+        topo_rank: 0,
+        recipe_path: Some(recipe_path_str.clone()),
+    };
+    match journal.insert_target(&new_target) {
+        Ok(id) => {
+            let auto_seeded = closure::seed_build_deps_from_recipe(
+                &journal,
+                &closure_id,
+                Path::new(&recipe_path_str),
+                seed_name,
+            )
+            .unwrap_or(0);
+            println!(
+                "designer redo: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  build_deps:   {auto_seeded} suggestion(s)"
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer redo: insert target: {e}");
             ExitCode::FAILURE
         }
     }
