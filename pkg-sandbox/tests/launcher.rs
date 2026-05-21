@@ -150,41 +150,150 @@ fn invalid_spec_is_rejected_before_any_fork() {
         .expect("expected RelativePath validation error");
 }
 
-#[test]
-fn multi_range_uid_map_is_rejected_by_unprivileged_launcher() {
-    skip_unless_userns!();
-    let mut spec = launchable("/tmp");
-    spec.uid_map.uid_ranges.push(IdRange {
-        inside: 1,
-        outside: 100000,
-        count: 65535,
-    });
-    let cmd = Command::new("/bin/true");
-    let err = spawn_command(spec, cmd).unwrap_err();
-    matches!(err, Error::MultiRangeMapUnsupported)
-        .then_some(())
-        .expect("expected MultiRangeMapUnsupported");
+/// Returns the operator's subordinate uid range start + count from
+/// /etc/subuid (the line `<user>:<start>:<count>`). Returns None
+/// when the user isn't listed -- in that case multi-range tests
+/// skip rather than fail (the host hasn't been configured for
+/// rootless containers / userns sub-allocation).
+fn read_subuid_for_self() -> Option<(u32, u32)> {
+    let uid = unsafe { libc::getuid() };
+    let user = unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return None;
+        }
+        let name_ptr = (*pw).pw_name;
+        if name_ptr.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(name_ptr)
+            .to_str()
+            .ok()?
+            .to_string()
+    };
+    let text = std::fs::read_to_string("/etc/subuid").ok()?;
+    for line in text.lines() {
+        let mut parts = line.splitn(3, ':');
+        let name = parts.next()?;
+        if name != user {
+            continue;
+        }
+        let start: u32 = parts.next()?.parse().ok()?;
+        let count: u32 = parts.next()?.parse().ok()?;
+        return Some((start, count));
+    }
+    None
+}
+
+fn newuidmap_present() -> bool {
+    std::path::Path::new("/usr/bin/newuidmap").is_file()
+        && std::path::Path::new("/usr/bin/newgidmap").is_file()
+}
+
+macro_rules! skip_unless_subuid {
+    () => {
+        skip_unless_userns!();
+        if !newuidmap_present() {
+            eprintln!("skipping: /usr/bin/newuidmap or newgidmap missing");
+            return;
+        }
+        if read_subuid_for_self().is_none() {
+            eprintln!("skipping: caller has no entry in /etc/subuid");
+            return;
+        }
+    };
 }
 
 #[test]
-fn multi_range_gid_map_alone_is_rejected_by_unprivileged_launcher() {
-    // Mirrors multi_range_uid_map_is_rejected. The launcher's
-    // MultiRangeMapUnsupported gate is an OR over uid and gid ranges; a
-    // multi-range gid_map with a single-range uid_map must hit the same
-    // error. Without this test, a mutation that breaks only the gid_ranges
-    // half of the OR is indistinguishable from correct code.
-    skip_unless_userns!();
+fn multi_range_uid_map_succeeds_via_newuidmap() {
+    skip_unless_subuid!();
+    let (sub_start, sub_count) = read_subuid_for_self().unwrap();
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    // /etc/subgid may have a different range than /etc/subuid;
+    // in practice they match on standard distro layouts and the
+    // helper will reject mismatches with a clear error.
     let mut spec = launchable("/tmp");
-    spec.uid_map.gid_ranges.push(IdRange {
-        inside: 1,
-        outside: 100000,
-        count: 65535,
-    });
+    spec.uid_map.uid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: uid,
+            count: 1,
+        },
+        IdRange {
+            inside: 1,
+            outside: sub_start,
+            count: sub_count,
+        },
+    ];
+    spec.uid_map.gid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: gid,
+            count: 1,
+        },
+        IdRange {
+            inside: 1,
+            outside: sub_start,
+            count: sub_count,
+        },
+    ];
     let cmd = Command::new("/bin/true");
-    let err = spawn_command(spec, cmd).unwrap_err();
-    matches!(err, Error::MultiRangeMapUnsupported)
-        .then_some(())
-        .expect("expected MultiRangeMapUnsupported");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "multi-range sandbox should succeed; got {:?} / stderr={}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn multi_range_proc_uid_map_lists_both_ranges() {
+    // Stronger property than just exit-0: verify the kernel actually
+    // wrote a 2-range uid_map for the child by reading
+    // /proc/self/uid_map from inside the sandbox.
+    skip_unless_subuid!();
+    let (sub_start, sub_count) = read_subuid_for_self().unwrap();
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.uid_map.uid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: uid,
+            count: 1,
+        },
+        IdRange {
+            inside: 1,
+            outside: sub_start,
+            count: sub_count,
+        },
+    ];
+    spec.uid_map.gid_ranges = vec![
+        IdRange {
+            inside: 0,
+            outside: gid,
+            count: 1,
+        },
+        IdRange {
+            inside: 1,
+            outside: sub_start,
+            count: sub_count,
+        },
+    ];
+    spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
+    let cmd = Command::new("/bin/cat").arg("/proc/self/uid_map");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "cat /proc/self/uid_map failed: {:?}", o.status);
+    let text = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "uid_map should list two ranges, got: {text}"
+    );
 }
 
 #[test]

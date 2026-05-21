@@ -4,6 +4,48 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-21"
 notes = """
+2026-05-21: install phase now uses multi-range uid map.
+
+`current_user_to_root()` in `src/uid.rs` returns a two-range
+map: inside-uid 0 -> operator's real uid (one entry, as
+before), plus inside-uids 1..=N -> the operator's
+/etc/subuid allocation (typically 524288..=589823 on
+Fedora's default config). pkg-sandbox sees the multi-range
+shape and invokes /usr/bin/newuidmap / newgidmap to
+materialize the map for the install-phase child. Same shape
+for the gid map via /etc/subgid.
+
+This lets the install phase resolve `install -o mail` and
+chown to any uid in the subordinate range. Pure-root installs
+behave identically -- inside-uid 0 still maps to operator's
+real uid, the rest of the map is harmless until a future
+recipe with a sysusers dep brings non-root files into the
+staging tree.
+
+Hard requirement on the host: `/etc/subuid` and `/etc/subgid`
+must grant the operator a subordinate range. Two new error
+variants surface configuration gaps loudly:
+`Error::SubuidMissing { reason }` and
+`Error::SubgidMissing { reason }`. Future CI must meet this
+requirement (maintainer decision); the autobuilder cannot
+produce correct multi-uid ownership without it.
+
+Signature change: `uid_map_for_phase` and `phase_spec` now
+return `Result<_, crate::Error>` because the install-phase
+arm can fail at /etc/subuid lookup time. All in-crate call
+sites and tests were updated in the same commit cluster.
+
+Test update: install_phase_maps_to_namespace_root was
+extended into install_phase_maps_to_namespace_root_and_subuid_range
+and now asserts uid_ranges.len() == 2, the first range is
+[0, operator, count=1], the second range is
+[1, subuid_start, subuid_count > 0]. The test skips
+gracefully when the operator has no /etc/subuid entry rather
+than failing on hosts not configured for rootless userns.
+
+Cross-lane: pkg-sandbox gained the multi-range support that
+this change drives.
+
 2026-05-21: staging walk captures uid/gid from inode.
 
 `staging.rs`'s walk now reads `meta.uid()` / `meta.gid()` via

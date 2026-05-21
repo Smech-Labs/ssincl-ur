@@ -59,4 +59,12 @@ pub enum Error {
     EmptySymlinkTarget(PathBuf),
     #[error("unsupported file type at {path:?} (st_mode = {mode:#o})")]
     UnsupportedFileType { path: PathBuf, mode: u32 },
+    #[error(
+        "could not read /etc/subuid for current user ({reason}); install phase needs a subuid range for multi-range userns -- see subuid(5)"
+    )]
+    SubuidMissing { reason: String },
+    #[error(
+        "could not read /etc/subgid for current user ({reason}); install phase needs a subgid range -- see subgid(5)"
+    )]
+    SubgidMissing { reason: String },
 }

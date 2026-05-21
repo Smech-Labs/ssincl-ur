@@ -62,7 +62,7 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             staging,
             phase_env,
             plan.sysroot.clone(),
-        );
+        )?;
         log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
         write_phase_trace(&mut log, &spec.env, cmd);
         let out = spawn_command(spec, cmd.clone()).map_err(Error::SandboxLaunch)?;
@@ -146,12 +146,12 @@ fn phase_spec(
     staging: &Path,
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
-) -> SandboxSpec {
-    SandboxSpec {
+) -> Result<SandboxSpec, crate::Error> {
+    Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
         syscall_allow: SyscallProfile::Build,
         net: effective_net_for_phase(phase, plan_net),
-        uid_map: uid_map_for_phase(phase),
+        uid_map: uid_map_for_phase(phase)?,
         working_dir: source_tree.to_path_buf(),
         env,
         timeout: PHASE_TIMEOUT,
@@ -161,7 +161,7 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
-    }
+    })
 }
 
 /// Per-phase user-namespace identity policy.
@@ -173,11 +173,11 @@ fn phase_spec(
 /// real uid (identity-mapped into the namespace), so build tools
 /// that refuse to run as root (npm, yarn) and autotools macros
 /// that switch behavior under uid 0 both see a normal user.
-pub(crate) fn uid_map_for_phase(phase: &Phase) -> pkg_sandbox::UidMap {
+pub(crate) fn uid_map_for_phase(phase: &Phase) -> Result<pkg_sandbox::UidMap, crate::Error> {
     match phase {
         Phase::Install(_) => current_user_to_root(),
         Phase::Configure(_) | Phase::Build(_) | Phase::Check(_) | Phase::Lua(_) => {
-            current_user_identity()
+            Ok(current_user_identity())
         }
     }
 }
@@ -274,7 +274,8 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             Some(sysroot.clone()),
-        );
+        )
+        .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
     }
 
@@ -292,7 +293,8 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             None,
-        );
+        )
+        .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
     }
 
@@ -544,14 +546,34 @@ mod tests {
     }
 
     #[test]
-    fn install_phase_maps_to_namespace_root() {
+    fn install_phase_maps_to_namespace_root_and_subuid_range() {
         // DESTDIR install needs uid 0 inside for chown / setuid
         // mode bits to take effect. Inside == 0 -> outside ==
-        // operator's real uid (no real-root escalation).
-        let map = uid_map_for_phase(&Phase::Install(c()));
-        assert_eq!(map.uid_ranges.len(), 1);
+        // operator's real uid (no real-root escalation). A second
+        // range covers the operator's /etc/subuid allocation so
+        // `install -o foo` resolves at chown time via newuidmap.
+        // Skip on hosts where the operator has no /etc/subuid entry
+        // (CI runners without rootless config; rare on dev hosts).
+        let map = match uid_map_for_phase(&Phase::Install(c())) {
+            Ok(m) => m,
+            Err(crate::Error::SubuidMissing { .. })
+            | Err(crate::Error::SubgidMissing { .. }) => {
+                eprintln!(
+                    "skipping: /etc/subuid or /etc/subgid is not configured for current user"
+                );
+                return;
+            }
+            Err(e) => panic!("unexpected error: {e}"),
+        };
+        assert_eq!(map.uid_ranges.len(), 2, "expected operator->root + subuid range");
         assert_eq!(map.uid_ranges[0].inside, 0);
         assert_eq!(map.uid_ranges[0].count, 1);
+        assert_eq!(map.uid_ranges[1].inside, 1);
+        assert!(
+            map.uid_ranges[1].count > 0,
+            "subuid range count must be non-zero"
+        );
+        assert_eq!(map.gid_ranges.len(), 2, "gid_ranges parallel uid_ranges");
     }
 
     #[test]
@@ -569,7 +591,7 @@ mod tests {
             Phase::Build,
             Phase::Check,
         ] {
-            let map = uid_map_for_phase(&ctor(c()));
+            let map = uid_map_for_phase(&ctor(c())).expect("non-install phases are infallible");
             assert_eq!(map.uid_ranges.len(), 1);
             assert_eq!(
                 map.uid_ranges[0].inside, map.uid_ranges[0].outside,
@@ -585,7 +607,8 @@ mod tests {
         let lua_map = uid_map_for_phase(&Phase::Lua(LuaScript {
             name: "test".into(),
             source: "-- noop".into(),
-        }));
+        }))
+        .expect("lua phase is infallible");
         assert_eq!(
             lua_map.uid_ranges[0].inside, lua_map.uid_ranges[0].outside,
             "lua phase must be identity-mapped"

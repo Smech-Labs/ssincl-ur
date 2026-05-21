@@ -46,8 +46,19 @@ pub enum Error {
     #[error("userns setup failed: {0}")]
     UsernsSetup(std::io::Error),
 
-    #[error("multi-range uid/gid maps are not supported by the unprivileged launcher")]
-    MultiRangeMapUnsupported,
+    #[error(
+        "multi-range uid/gid map requested but newuidmap / newgidmap are not available on this host (install shadow-utils and configure /etc/subuid)"
+    )]
+    NewuidmapUnavailable,
+
+    #[error("newuidmap helper failed: {0}")]
+    NewuidmapFailed(String),
+
+    #[error("newgidmap helper failed: {0}")]
+    NewgidmapFailed(String),
+
+    #[error("idmap sync pipe failed: {0}")]
+    IdmapSyncPipe(std::io::Error),
 
     #[error("unknown syscall name in syscall allowlist: {0}")]
     UnknownSyscall(String),

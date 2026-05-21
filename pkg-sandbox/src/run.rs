@@ -25,10 +25,26 @@
 //! output to disk or to a log multiplexer without buffering it all in
 //! RAM and without waiting for child exit to see the first byte.
 //!
-//! Multi-range uid/gid maps require `newuidmap`/`newgidmap` setuid helpers
-//! (or CAP_SETUID), which is out of scope for this slice. We accept only
-//! single-range maps and reject the rest with a typed error -- the spec
-//! validation accepts them, but the launcher refuses to act on them.
+//! Single-range uid/gid maps (one inside-range, one outside-range) are
+//! written by the child itself into `/proc/self/uid_map` -- the kernel
+//! lets an unprivileged process do that for its own outside-uid only.
+//! Multi-range maps require the setuid `newuidmap` / `newgidmap` helpers
+//! (shadow-utils) because they cover outside-uids the unprivileged
+//! process doesn't own. The host must have:
+//!   - `/etc/subuid` and `/etc/subgid` granting the caller a subordinate
+//!     range (typical default: 65536 contiguous uids).
+//!   - `newuidmap` and `newgidmap` installed and setuid-root.
+//! When either is missing the launcher errors with
+//! `Error::NewuidmapUnavailable` rather than silently degrading.
+//!
+//! Coordination for the multi-range path: the parent creates two pipes
+//! before spawn. In `pre_exec` the child unshares CLONE_NEWUSER, writes
+//! `setgroups=deny`, sends its PID to the parent over one pipe, then
+//! blocks reading from the other pipe. A helper thread in the parent
+//! reads the child PID, invokes `newuidmap` and `newgidmap` against it,
+//! then writes a one-byte signal to wake the child. The child continues
+//! its post-userns setup (NEWNET, bind mounts, landlock, seccomp) and
+//! `exec`s. Single-range callers skip the helper thread entirely.
 //!
 //! `pre_exec` runs after `fork` in async-signal-safe context: no
 //! allocations, no locks. We keep all formatting in the parent and pass
@@ -146,8 +162,10 @@ where
     W2: Write + Send + 'static,
 {
     spec.validate()?;
-    if spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1 {
-        return Err(Error::MultiRangeMapUnsupported);
+    let needs_helpers =
+        spec.uid_map.uid_ranges.len() > 1 || spec.uid_map.gid_ranges.len() > 1;
+    if needs_helpers {
+        ensure_idmap_helpers_available()?;
     }
 
     let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
@@ -175,16 +193,83 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    unsafe {
-        std_cmd.pre_exec(move || {
-            setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode, &mounts)?;
-            landlock_apply::apply(&fs_allow)?;
-            seccomp_apply::apply(&seccomp_bpf)?;
+    // Multi-range needs parent-coordinated newuidmap/newgidmap. The
+    // child unshares CLONE_NEWUSER, writes setgroups=deny, sends its
+    // PID to the parent over pid_pipe, then blocks reading from
+    // proceed_pipe. A helper thread in the parent does the helper
+    // invocation and writes the signal. Single-range skips all of
+    // this and writes uid_map / gid_map from the child directly.
+    let helper_handle = if needs_helpers {
+        let (pid_rd, pid_wr) = create_pipe()?;
+        let (proceed_rd, proceed_wr) = create_pipe()?;
+        let pid_wr_for_child = pid_wr;
+        let proceed_rd_for_child = proceed_rd;
+        let uid_ranges = spec.uid_map.uid_ranges.clone();
+        let gid_ranges = spec.uid_map.gid_ranges.clone();
+        let helper = thread::spawn(move || -> Result<(), Error> {
+            // pid_rd holds the parent's read end; pid_wr's child copy
+            // gets closed by exec (CLOEXEC). We close the parent's
+            // unused proceed_rd via the move/drop pattern.
+            let pid = read_child_pid(pid_rd)?;
+            invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, false)?;
+            invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, true)?;
+            // Wake the child.
+            write_byte_to_fd(proceed_wr, 1u8)?;
             Ok(())
         });
-    }
+        // pre_exec captures child-side pipe ends.
+        unsafe {
+            std_cmd.pre_exec(move || {
+                multi_range_setup_namespaces(
+                    pid_wr_for_child,
+                    proceed_rd_for_child,
+                    net_mode,
+                    &mounts,
+                )?;
+                landlock_apply::apply(&fs_allow)?;
+                seccomp_apply::apply(&seccomp_bpf)?;
+                Ok(())
+            });
+        }
+        Some(helper)
+    } else {
+        unsafe {
+            std_cmd.pre_exec(move || {
+                setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode, &mounts)?;
+                landlock_apply::apply(&fs_allow)?;
+                seccomp_apply::apply(&seccomp_bpf)?;
+                Ok(())
+            });
+        }
+        None
+    };
 
-    let mut child = std_cmd.spawn().map_err(Error::Spawn)?;
+    let spawn_result = std_cmd.spawn();
+    // Whether spawn succeeded or failed, the helper thread must run to
+    // completion (it may be blocked on a pipe). Join it and propagate
+    // any helper error, taking precedence over a spawn error caused by
+    // the child failing because the helper closed its end of the pipe.
+    let helper_err = if let Some(h) = helper_handle {
+        match h.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some(Error::IdmapSyncPipe(std::io::Error::other(
+                "idmap helper thread panicked",
+            ))),
+        }
+    } else {
+        None
+    };
+    if let Some(e) = helper_err {
+        if let Ok(mut c) = spawn_result {
+            unsafe {
+                libc::kill(c.id() as libc::pid_t, libc::SIGKILL);
+            }
+            let _ = c.wait();
+        }
+        return Err(e);
+    }
+    let mut child = spawn_result.map_err(Error::Spawn)?;
 
     // Drain stdout and stderr in dedicated threads. If the child writes
     // more than the pipe buffer (~64 KiB on Linux) and we only read at the
@@ -457,6 +542,271 @@ mod sysroot_mount_tests {
         assert!(src_str.starts_with('/'));
         assert!(src_str.ends_with("/usr"));
     }
+}
+
+/// `pre_exec` variant for the multi-range path. Same shape as
+/// `setup_namespaces` except the uid_map / gid_map writes happen
+/// in the parent (via `newuidmap` / `newgidmap`) rather than from
+/// the child. The child waits at the read end of `proceed_rd`
+/// until the parent's helper thread writes one byte, signalling
+/// that both maps are in place.
+///
+/// Async-signal-safe context: only libc syscalls, no allocations.
+unsafe fn multi_range_setup_namespaces(
+    pid_wr: i32,
+    proceed_rd: i32,
+    net: NetMode,
+    mounts: &[MountSpec],
+) -> std::io::Result<()> {
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWUSER) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // setgroups must be denied before gid_map is written. The
+        // parent will write gid_map next via newgidmap, so this
+        // ordering still applies.
+        write_proc_file(b"/proc/self/setgroups\0", b"deny")?;
+
+        // Send our PID to the parent. Use a tiny stack buffer; the
+        // kernel's pid_max is 4194304 (7 digits) at most.
+        let pid = libc::getpid();
+        let mut buf = [0u8; 16];
+        let len = format_pid_into(pid, &mut buf);
+        write_all_fd(pid_wr, &buf[..len])?;
+        // Don't close pid_wr here -- it's CLOEXEC, exec will. (We
+        // can't safely call libc::close in pre_exec without risking
+        // a double-close if the runtime also touches the fd. Letting
+        // exec/CLOEXEC do the cleanup is the safe path.)
+
+        // Block until the parent finishes newuidmap/newgidmap. A
+        // successful one-byte read signals proceed; 0 bytes (EOF)
+        // means the helper failed and dropped its write end, in
+        // which case we bail with EIO.
+        let mut one = [0u8; 1];
+        let n = libc::read(
+            proceed_rd,
+            one.as_mut_ptr() as *mut libc::c_void,
+            1,
+        );
+        if n != 1 {
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
+        // At this point the kernel has written uid_map and gid_map
+        // for this PID. We're now namespace-uid 0.
+
+        // Network namespace + mounts -- identical to single-range path.
+        if matches!(net, NetMode::None | NetMode::Loopback)
+            && libc::unshare(libc::CLONE_NEWNET) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if !mounts.is_empty() {
+            if libc::unshare(libc::CLONE_NEWNS) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let slash = b"/\0".as_ptr() as *const libc::c_char;
+            let null_ptr = std::ptr::null::<libc::c_char>();
+            if libc::mount(
+                null_ptr,
+                slash,
+                null_ptr,
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            for m in mounts {
+                if libc::mount(
+                    m.source.as_ptr() as *const libc::c_char,
+                    m.target.as_ptr() as *const libc::c_char,
+                    null_ptr,
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
+    }
+    if matches!(net, NetMode::Loopback) {
+        netns_loopback::bring_up_lo()?;
+    }
+    Ok(())
+}
+
+/// Format a pid as decimal-ASCII into the supplied buffer; returns
+/// the number of bytes written. Async-signal-safe.
+fn format_pid_into(pid: libc::pid_t, buf: &mut [u8]) -> usize {
+    if pid == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 16];
+    let mut n = pid as i64;
+    let neg = n < 0;
+    if neg {
+        n = -n;
+    }
+    let mut i = 0;
+    while n > 0 {
+        tmp[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        i += 1;
+    }
+    let mut out = 0;
+    if neg {
+        buf[out] = b'-';
+        out += 1;
+    }
+    while i > 0 {
+        i -= 1;
+        buf[out] = tmp[i];
+        out += 1;
+    }
+    out
+}
+
+unsafe fn write_all_fd(fd: i32, data: &[u8]) -> std::io::Result<()> {
+    let mut written = 0;
+    while written < data.len() {
+        let r = unsafe {
+            libc::write(
+                fd,
+                data.as_ptr().add(written) as *const libc::c_void,
+                data.len() - written,
+            )
+        };
+        if r < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if r == 0 {
+            return Err(std::io::Error::other("short write to idmap sync pipe"));
+        }
+        written += r as usize;
+    }
+    Ok(())
+}
+
+/// CLOEXEC pipe (`pipe2(O_CLOEXEC)`). Returns `(read_fd, write_fd)`.
+/// CLOEXEC means the child's copies are closed automatically on
+/// `exec`; pre_exec uses them before exec runs.
+fn create_pipe() -> Result<(i32, i32), Error> {
+    let mut fds: [libc::c_int; 2] = [-1, -1];
+    let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    if r != 0 {
+        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// Read the child PID from the sync pipe. The child writes its
+/// decimal-ASCII PID (no newline). We read up to 16 bytes; the
+/// child closes the write end via CLOEXEC on `exec`, but in our
+/// flow we block on the proceed pipe before exec, so closure
+/// happens after the helper has already returned. Reading any
+/// number of bytes is fine as long as we get the digits.
+fn read_child_pid(rd: i32) -> Result<libc::pid_t, Error> {
+    let mut buf = [0u8; 16];
+    let n = unsafe {
+        libc::read(
+            rd,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+        )
+    };
+    // Drop the read end now that we're done.
+    unsafe { libc::close(rd) };
+    if n <= 0 {
+        return Err(Error::IdmapSyncPipe(std::io::Error::other(
+            "child did not send PID over idmap sync pipe",
+        )));
+    }
+    let s = std::str::from_utf8(&buf[..n as usize]).map_err(|_| {
+        Error::IdmapSyncPipe(std::io::Error::other("PID bytes not utf-8"))
+    })?;
+    s.trim()
+        .parse::<libc::pid_t>()
+        .map_err(|e| Error::IdmapSyncPipe(std::io::Error::other(e.to_string())))
+}
+
+/// Write one byte to a fd, then close. Used to signal the child
+/// that uid_map / gid_map have been written by the helper.
+fn write_byte_to_fd(fd: i32, byte: u8) -> Result<(), Error> {
+    let b = [byte];
+    let r = unsafe { libc::write(fd, b.as_ptr() as *const libc::c_void, 1) };
+    let close_err = unsafe { libc::close(fd) };
+    if r != 1 {
+        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
+    }
+    if close_err != 0 {
+        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Verify the host has `/usr/bin/newuidmap` and `/usr/bin/newgidmap`.
+/// They must be setuid-root in the standard install; we don't check
+/// setuid here because `newuidmap` itself fails loudly if it lacks
+/// the bit. The path is fixed (vs PATH-search) because the helper
+/// must be the trusted shadow-utils binary, not whatever an
+/// untrusted PATH points at.
+fn ensure_idmap_helpers_available() -> Result<(), Error> {
+    for tool in ["/usr/bin/newuidmap", "/usr/bin/newgidmap"] {
+        if !Path::new(tool).is_file() {
+            return Err(Error::NewuidmapUnavailable);
+        }
+    }
+    Ok(())
+}
+
+/// Invoke `newuidmap` or `newgidmap` for the given child PID and
+/// id-ranges. The helper validates the ranges against /etc/subuid /
+/// /etc/subgid and writes the corresponding /proc/<pid>/uid_map or
+/// /proc/<pid>/gid_map. A non-zero exit propagates as
+/// `NewuidmapFailed` / `NewgidmapFailed` with captured stderr so
+/// operators can see "user is not in /etc/subuid" or similar.
+fn invoke_idmap_helper(
+    program: &str,
+    pid: libc::pid_t,
+    ranges: &[IdRange],
+    is_gid: bool,
+) -> Result<(), Error> {
+    let mut args: Vec<String> = Vec::with_capacity(1 + ranges.len() * 3);
+    args.push(pid.to_string());
+    for r in ranges {
+        args.push(r.inside.to_string());
+        args.push(r.outside.to_string());
+        args.push(r.count.to_string());
+    }
+    let out = StdCommand::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| {
+            if is_gid {
+                Error::NewgidmapFailed(format!("spawn {program}: {e}"))
+            } else {
+                Error::NewuidmapFailed(format!("spawn {program}: {e}"))
+            }
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            format!("{program} exited with status {:?}", out.status.code())
+        } else {
+            format!("{program}: {stderr}")
+        };
+        return Err(if is_gid {
+            Error::NewgidmapFailed(detail)
+        } else {
+            Error::NewuidmapFailed(detail)
+        });
+    }
+    Ok(())
 }
 
 unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<()> {
