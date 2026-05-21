@@ -228,8 +228,14 @@ the full entry below.
     tests:
     `pkg-build/src/run.rs::tests::phase_spec_threads_plan_sysroot_into_sandbox_spec`
     and `phase_spec_none_sysroot_means_no_sysroot`.
-26. **pkg-resolve: Hold for non-installed id is a silent no-op.** Operator
-    intent unmet, no error.
+26. ~~**pkg-resolve: Hold for non-installed id is a silent no-op.** Operator~~
+    ~~intent unmet, no error.~~ (FIXED: new
+    `ResolutionError::HoldOnNonInstalled(PackageId)` variant.
+    apply_goals checks `installed_versions(id).is_empty()` before
+    inserting into the holds set. Option (a) chosen -- matches the
+    spec's "pins every installed instance" wording and the existing
+    Remove-of-non-installed precedent. Two regression tests in
+    tests/goals.rs.)
 27. ~~**autobuilder-patch: reverse-apply failure during rollback silently
     swallowed.** Tree may be in undefined state after a documented
     "fully restored" rollback.~~ (FIXED: new
@@ -742,7 +748,7 @@ before falling through to `pick_candidate`. Regression test:
 builds two StateView orderings of the same set + a dependent
 package and asserts the produced closures compare equal.
 
-### pkg-resolve: Hold for non-installed id is a silent no-op
+### ~~pkg-resolve: Hold for non-installed id is a silent no-op~~ (FIXED)
 
 - **File:** `pkg-resolve/src/resolver.rs`, fn `apply_goals` /
   `install_goal`.
@@ -753,8 +759,19 @@ package and asserts the produced closures compare equal.
   `Install` of any version. Two reasonable semantics: (a) reject Hold on a
   non-installed id, or (b) interpret Hold as "this id cannot be installed."
   Currently the resolver does neither -- silent no-op.
-- **Fix:** decide on semantics (a) or (b) and implement. (a) is the closer
-  to apt/dnf precedent; (b) is more powerful but needs a wider design call.
+- **Fix:** option (a) chosen. Added
+  `ResolutionError::HoldOnNonInstalled(PackageId)`. apply_goals checks
+  `installed_versions(id).is_empty()` before inserting into the holds
+  set; if empty, fail fast before any other goal handler runs. Matches
+  the spec's "pins every installed instance" wording (the goal is
+  meaningless when there's nothing to pin) and the existing
+  Remove-of-non-installed precedent in remove_goal. Note: apt/dnf
+  actually do (b) -- "mark hold" on uninstalled names blacklists future
+  installs -- but extending Hold that way would require a spec update
+  and a separate decision on how Hold interacts with transitive
+  dependency resolution; out of scope for a P3 fix. Two regression
+  tests in tests/goals.rs cover both forms of the bug (Hold+Install
+  and standalone Hold).
 - **Severity:** bug -- silent disagreement between operator intent and
   resolver behavior.
 

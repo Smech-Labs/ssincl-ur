@@ -25,6 +25,17 @@ pub enum ResolutionError {
     #[error("hold violated: '{id}' must remain at version '{version}'")]
     HoldViolated { id: PackageId, version: String },
 
+    // Goal::Hold(id) only has meaning when there is an installed instance
+    // to pin. Spec (docs/components/pkg-resolve.md): "pins every installed
+    // instance of `id`. No upgrades or removes of any instance may proceed
+    // while the hold is in effect." Holding a not-yet-installed id pins
+    // nothing -- silently accepting it lets the operator believe a future
+    // Install will be blocked when it will not. Reject loudly so the
+    // operator can either install first or remove the Hold from the
+    // goals.
+    #[error("hold on not-installed package: '{0}' is not present in state; there is nothing to pin")]
+    HoldOnNonInstalled(PackageId),
+
     #[error(
         "cannot remove '{being_removed}': '{dependent}' still requires '{requirement}'"
     )]

@@ -154,6 +154,9 @@ impl<'a> Session<'a> {
     fn apply_goals(&mut self, goals: &[Goal]) -> Result<(), ResolutionError> {
         for g in goals {
             if let Goal::Hold(id) = g {
+                if self.installed_versions(id).is_empty() {
+                    return Err(ResolutionError::HoldOnNonInstalled(id.clone()));
+                }
                 self.holds.insert(id.clone());
             }
         }

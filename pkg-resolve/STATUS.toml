@@ -2,8 +2,51 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: Goal::Hold(id) for a not-installed id is now rejected
+with a new ResolutionError::HoldOnNonInstalled variant rather than
+silently accepted.
+
+Pre-fix, apply_goals registered every Hold in self.holds
+unconditionally. install_goal then only consulted holds when
+`!installed.is_empty()` (line 187), so holding a not-yet-installed
+id pinned nothing and a follow-on Install(id, ...) silently
+succeeded. Operator intent ("don't let this be installed") and
+resolver behavior ("yes, install it") diverged silently.
+
+The spec (docs/components/pkg-resolve.md) says Hold "pins every
+installed instance of `id`". When there is no installed instance,
+the goal is meaningless. Reject loudly, consistent with the
+existing precedent of remove_goal returning NotFound for a
+not-installed id (line 211). This is option (a) from FIXME.md
+P3 #26; option (b) ("Hold = blacklist future installs") would
+have required a spec extension and a separate decision about
+transitive-dependency interactions, which is out of scope for a
+P3 fix.
+
+Implementation: in apply_goals, before inserting into self.holds,
+check `installed_versions(id).is_empty()` and return
+HoldOnNonInstalled if so. Fail-fast: errors before any other goal
+handler runs, so the closure under construction is never observed
+in an inconsistent state.
+
+Regression tests (tests/goals.rs):
+  hold_on_non_installed_id_rejected
+    Empty state, Hold(foo) + Install(foo). Pre-fix the install
+    silently succeeded; post-fix HoldOnNonInstalled fires.
+  hold_alone_on_non_installed_id_rejected
+    Hold by itself with no follow-on goal. Pre-fix silent
+    empty-closure success; post-fix HoldOnNonInstalled. Mirrors
+    the Remove-of-non-installed precedent.
+
+Test totals: 11 in goals.rs (was 9); workspace tests for pkg-resolve
+total 121 cases (was 119, two new).
+
+Downstream impact: only consumer is pkg-install's
+`#[from] pkg_resolve::ResolutionError`, which transparently wraps;
+no exhaustive-match call sites needed updating.
+
 2026-05-20 (latest): satisfy_pkg_id and satisfy_virtual now pick the
 highest matching state version, matching pick_candidate's repo-side
 policy.

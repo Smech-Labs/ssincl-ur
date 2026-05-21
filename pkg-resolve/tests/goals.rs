@@ -84,6 +84,53 @@ fn hold_blocks_remove() {
 }
 
 #[test]
+fn hold_on_non_installed_id_rejected() {
+    // Regression: pre-fix, Goal::Hold(id) for an id not present in state
+    // was silently accepted. Because install_goal only consulted the
+    // holds set when `!installed.is_empty()`, the operator could issue
+    // Hold(foo) followed by Install(foo, ...) and the install would
+    // succeed -- the hold pinned nothing because there was nothing to
+    // pin, but no error was surfaced. Per the spec ("pins every
+    // installed instance"), holding a not-installed id is meaningless.
+    // Post-fix the resolver rejects it with HoldOnNonInstalled so the
+    // operator can either install first or drop the Hold.
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "main", "1.0"));
+    let state = StateView::new();
+    let resolver = Resolver::from_both(&repo, &state);
+    let err = resolver
+        .resolve(&[
+            Goal::Hold(PackageId::new("foo", "main")),
+            Goal::Install(PackageSpec {
+                id: PackageId::new("foo", "main"),
+                constraint: VersionConstraint::any(),
+            }),
+        ])
+        .unwrap_err();
+    assert!(
+        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "main")),
+        "{err}"
+    );
+}
+
+#[test]
+fn hold_alone_on_non_installed_id_rejected() {
+    // Even with no follow-on goal, a Hold for an id that's not installed
+    // is meaningless and should refuse, not silently succeed with an
+    // empty closure. Mirrors the existing "Remove of non-installed is
+    // NotFound" precedent in remove_goal.
+    let state = StateView::new();
+    let resolver = Resolver::from_state(&state);
+    let err = resolver
+        .resolve(&[Goal::Hold(PackageId::new("foo", "main"))])
+        .unwrap_err();
+    assert!(
+        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "main")),
+        "{err}"
+    );
+}
+
+#[test]
 fn explicit_conflict_rejected() {
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
