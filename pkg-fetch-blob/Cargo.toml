@@ -1,31 +1,18 @@
 [package]
 name = "pkg-fetch-blob"
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "Client-side HTTP transport for content-addressed .pkg-data blobs. Implements pkg_install::PayloadStore against a remote repo laid out per docs/design/repo.md, streaming bytes through a sha256 verifier so a tampered or truncated body surfaces as an error rather than reaching pkg-payload."
 
 [lib]
 
-# Temporary [workspace] block so the crate builds in isolation
-# while it lives outside the workspace `members` array. Per
-# CLAUDE.md's "scaffold workspace edit in its own commit" rule:
-# the new-crate scaffold lands first, then a separate isolated
-# commit drops this block AND adds the crate to the root
-# Cargo.toml's `members`. Until that commit lands no other agent
-# pulling main sees this crate, so the workspace stays green.
-#
-# package fields above are explicit (not inherited) because
-# `[workspace] = {}` here would otherwise shadow the root
-# workspace's package table.
-[workspace]
-
 [dependencies]
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
-hex = { version = "0.4", default-features = false, features = ["std"] }
-thiserror = "1"
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
 pkg-install = { path = "../pkg-install" }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
