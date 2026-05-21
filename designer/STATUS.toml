@@ -2,8 +2,55 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-20"
+last_updated = "2026-05-21"
 notes = """
+2026-05-21: `designer redo` subcommand lands.
+
+Operator workflow: re-run designer over an existing curated
+recipe without restarting from scratch. The canonical recipe at
+the operator-supplied --recipe-path is cloned verbatim into a
+fresh candidate dir under `data/designer/candidates/<pkg>/<ulid>/`
+and a new target row is filed under the named closure. The
+design loop then mutates the candidate the same way it would
+mutate a fresh add-seed target; the canonical recipe is never
+written through. The "designer never writes outside
+data/designer/" invariant is preserved.
+
+Usage:
+
+  designer redo <data-dir> <closure> <name> \\
+      --recipe-path PATH [--upstream URL]
+
+Where PATH is e.g.
+`data/recipes/<reg>/recipes/<pkg>/`. Required; no implicit
+lookup. Missing or malformed `recipe.toml` is detected before
+any journal mutation; `dirs.candidates/<name>/` does not appear
+on disk on failure.
+
+Library surface (new public helper):
+
+  designer::redo_from_recipe(dirs, name, src_recipe_dir)
+      -> Result<PathBuf, Error>
+
+Validates `src/recipe.toml` parses, clones the entire src tree
+via the existing `clone_dir_contents` (handles overrides.toml,
+multi-arch shards, etc. without designer needing to know about
+them), ensures `patches/series` exists, returns the new
+candidate path.
+
+Tests: 5 new in `recipe_gen::tests` covering happy-path clone,
+fresh-ULID per call, missing-patches-dir source, missing
+recipe.toml, malformed-toml rejection. Designer test count:
+403 (+ ~5).
+
+Companion to the dispatcher-side `dispatch rebuild` and
+`dispatch rebuild-world` CLI subcommands; together these are
+the three workflows specified in `docs/design/rebuilds.md`.
+The shared theme is operator-driven re-application without
+rule-version stamping -- which the design doc explicitly
+rejects as the wrong abstraction once the designer ruleset
+stabilises.
+
 2026-05-20: classification-rule seed corpus shipped.
 
 designer/fixtures/classification-corpus.toml carries the six
