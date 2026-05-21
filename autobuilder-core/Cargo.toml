@@ -16,6 +16,7 @@ pkg-lua = { path = "../pkg-lua" }
 autobuilder-classify = { path = "../autobuilder-classify" }
 autobuilder-license = { path = "../autobuilder-license" }
 autobuilder-patch = { path = "../autobuilder-patch" }
+triggers-core = { path = "../triggers-core" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-sign = { path = "../pkg-sign" }
 serde = { workspace = true }

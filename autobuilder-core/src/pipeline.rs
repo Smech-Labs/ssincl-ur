@@ -638,14 +638,24 @@ fn discover_licenses(source_tree: &PathBuf) -> Result<LicenseReport, Error> {
 /// `overrides.toml`). The result is keyed by subpackage name
 /// (`"libs"`, `"devel"`, `"lang/de_DE"`, ...); the package name
 /// is folded in at the manifest-emit stage, not here.
+///
+/// Trigger-owned ghost paths (see `triggers_core::ghost_paths`) are
+/// dropped before classification: those files are generated at install
+/// time by a trigger and must not appear in any package manifest.
 fn classify_outputs(
     outputs: &[(String, BuildOutput)],
     overrides: &autobuilder_classify::ClassifyOverrides,
 ) -> BTreeMap<String, Vec<FileEntry>> {
     let classifier = from_overrides(&default_classifier(), overrides);
+    let ghosts = triggers_core::ghost_paths();
     let mut files: Vec<FileEntry> = Vec::new();
     for (_probe, output) in outputs {
-        files.extend(output.files.iter().cloned());
+        for f in &output.files {
+            if ghosts.iter().any(|g| *g == f.path()) {
+                continue;
+            }
+            files.push(f.clone());
+        }
     }
     classifier.classify(&files)
 }
@@ -1037,5 +1047,81 @@ mod identity_tests {
             work_root_unpacked_basename(Path::new("/nonexistent-path-for-test-12345")),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod classify_outputs_tests {
+    use super::*;
+    use pkg_build::EnvHash;
+    use pkg_format::{DirectoryEntry, RegularFile};
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.into(),
+            mode: 0o644,
+            sha256: "0".repeat(64),
+            size: 0,
+        })
+    }
+
+    fn dir(path: &str) -> FileEntry {
+        FileEntry::Directory(DirectoryEntry {
+            path: path.into(),
+            mode: 0o755,
+        })
+    }
+
+    fn output(files: Vec<FileEntry>) -> (String, BuildOutput) {
+        (
+            "probe".to_string(),
+            BuildOutput {
+                staging: std::path::PathBuf::from("/dev/null"),
+                files,
+                log: Vec::new(),
+                env_hash: EnvHash([0u8; 32]),
+            },
+        )
+    }
+
+    #[test]
+    fn ghost_paths_are_dropped_before_classification() {
+        let outputs = vec![output(vec![
+            reg("/usr/bin/tar"),
+            reg("/usr/share/info/tar.info"),
+            reg("/usr/share/info/dir"),
+            reg("/etc/ld.so.cache"),
+        ])];
+        let overrides = autobuilder_classify::ClassifyOverrides::default();
+        let buckets = classify_outputs(&outputs, &overrides);
+
+        let all_paths: Vec<&str> = buckets
+            .values()
+            .flat_map(|v| v.iter().map(|f| f.path()))
+            .collect();
+        assert!(!all_paths.contains(&"/usr/share/info/dir"));
+        assert!(!all_paths.contains(&"/etc/ld.so.cache"));
+        assert!(all_paths.contains(&"/usr/bin/tar"));
+        assert!(all_paths.contains(&"/usr/share/info/tar.info"));
+    }
+
+    #[test]
+    fn ghost_filter_does_not_swallow_directory_entries_in_ghosted_trees() {
+        // /usr/share/info itself (the directory) is not in the ghost list;
+        // only the specific generated `dir` file is. The directory entry
+        // must still be packaged so the trigger has a place to write `dir`.
+        let outputs = vec![output(vec![
+            dir("/usr/share/info"),
+            reg("/usr/share/info/dir"),
+        ])];
+        let overrides = autobuilder_classify::ClassifyOverrides::default();
+        let buckets = classify_outputs(&outputs, &overrides);
+
+        let all_paths: Vec<&str> = buckets
+            .values()
+            .flat_map(|v| v.iter().map(|f| f.path()))
+            .collect();
+        assert!(all_paths.contains(&"/usr/share/info"));
+        assert!(!all_paths.contains(&"/usr/share/info/dir"));
     }
 }

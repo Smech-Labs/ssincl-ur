@@ -56,7 +56,7 @@ Can all start on day one, in parallel.
 |---|---|
 | `pkg-tar` | pkg-format, pkg-payload, pkg-tuf |
 | `pkg-install` | pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-runner |
-| `autobuilder-core` | pkg-format, pkg-build, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch |
+| `autobuilder-core` | pkg-format, pkg-build, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch, triggers-core |
 | `compose-core` | pkg-format, pkg-payload, pkg-resolve, triggers-runner |
 | `repo-server` | pkg-format, pkg-tuf |
 | `catalog` | pkg-sign, pkg-tuf, pkg-format |
