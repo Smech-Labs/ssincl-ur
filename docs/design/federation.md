@@ -450,6 +450,89 @@ recipes for audit and rebuild-on-demand. Storage is cheap; the build
 farm doesn't have to execute the audit registry unless a recovery run
 is triggered.
 
+## Multi-upstream coherence is the derivative's problem
+
+The mechanics of N coexisting `[[upstream_repo]]` entries are clean:
+TUF delegation resolves, path prefixes partition, priorities break
+ties. What does **not** fall out of those mechanics is *coherence
+across the upstream boundary* -- the assurance that bytes from one
+upstream link, run, and behave correctly against bytes from another.
+
+What still holds in a multi-upstream derivative:
+
+- **Per-package signatures.** Each delegated `.pkg-meta` is verified
+  against the upstream that signed it.
+- **Per-file hashes.** Payload integrity is preserved end-to-end.
+- **Per-package reproducibility.** A user can fetch the originating
+  recipe from whichever upstream built each package and byte-compare.
+
+What does **not** hold automatically:
+
+- **ABI compatibility across the boundary.** Upstream A's `kernel-lts`
+  was built against A's `glibc`. If the derivative delegates `kernel-
+  lts` to A but `glibc` to B (or to the derivative itself), there is
+  no compose-time check that A's kernel headers, syscalls, or build-
+  time ABI assumptions match what B's `glibc` actually exposes.
+  pkg-resolve walks `Requires` edges and confirms presence; it does
+  not reason about symbol-level compatibility.
+- **Coherent build snapshots across upstreams.** Each upstream pinned
+  its own snapshot of *its* dependencies at build time. A derivative
+  combining two upstreams gets one snapshot of A plus one snapshot of
+  B -- those two snapshots were never tested together.
+- **Trigger-set agreement.** Cache-regeneration triggers
+  ([`triggers.md`](triggers.md)) assume a fixed system-level ruleset.
+  If two upstreams disagree on what counts as a trigger-worthy path,
+  the derivative inherits whichever ruleset compose-* picks; the other
+  upstream's expectations may silently lapse.
+- **Default-config agreement.** `/usr/share/factory/` entries from two
+  upstreams can collide on the same `/etc/<file>` target. The
+  classify rules are per-package; collisions surface at compose time,
+  not at delegation time.
+
+How a derivative manages this in practice:
+
+1. **Social baselines.** Pick upstreams that publish against a shared
+   ABI baseline by agreement -- for instance, an upstream toolchain
+   vendor that explicitly tracks urlinux-main's glibc snapshots. The
+   coherence guarantee then lives in the upstream's release notes, not
+   in the catalog schema.
+2. **Override the boundary packages.** If A's kernel needs B's glibc
+   to be at exactly the version A built against, the derivative
+   forks one of them into their own recipe registry and rebuilds.
+   This is the override path the rest of the design already specifies;
+   the only thing federation adds is making it explicit that *some*
+   such overrides are mandatory when upstreams disagree.
+3. **Audit registries.** The convention from
+   [Reproducibility implications](#reproducibility-implications) of
+   pairing each `[[upstream_repo]]` with a mirror `[[recipe_registry]]`
+   pointing at the upstream's recipes -- when run on demand against
+   the unified view, this surfaces ABI drift by producing a rebuild
+   that *can* be byte-compared. Drift in the comparison is the
+   warning signal.
+4. **Image-level pinning as a soft check.** An image's
+   `[packages].needed` list plus a pinned `repo_snapshot` resolves to
+   a specific closure on a specific date. Composing that image
+   against a different snapshot (e.g., after an upstream pushes a new
+   glibc) is a deliberate operator decision; the derivative can hold
+   the snapshot to delay exposure to upstream churn until they have
+   tested the new closure.
+
+This is not a urlinux-specific weakness. RHEL + EPEL, Debian + third-
+party repos, NixOS overlays, Arch + AUR -- every system that allows
+mixed-provenance package consumption inherits the same problem. The
+architecture's job is to make the mechanics safe and the provenance
+visible; the coherence judgment is operational and lives with whoever
+curates the catalog.
+
+A future-work hook worth keeping in mind: the
+[`autobuilder-abi-symbols`](../components/autobuilder-abi-symbols.md)
+filter that prunes ABI rebuild blast radius is, structurally, the
+same kind of analysis a federation-coherence check would need to run.
+A v2 `federation-check` tool that takes a unified catalog, resolves
+the cross-upstream closure, and reports symbol-level mismatches across
+delegation boundaries is the natural next step -- spec'd separately
+when there is a real multi-upstream derivative asking for it.
+
 ## Brand and identity
 
 Trademark on "Ur Linux" requires a derivative to rename
@@ -521,6 +604,13 @@ recipe overrides -- is a one-person project that runs no build farm.
   upstream's gcc-13, then publish targeting upstream's gcc-14
   delegation" produces packages that link against a `glibc` they were
   not built against. Pin one snapshot of upstream per build cycle.
+- **Treating multi-upstream delegation as automatically coherent.**
+  TUF delegation makes the mechanics safe; it does not make the
+  *bytes* compatible. A derivative that delegates `kernel-lts` to one
+  upstream and `glibc` to another inherits whatever ABI agreement
+  exists between those upstreams' release cycles. See
+  [Multi-upstream coherence](#multi-upstream-coherence-is-the-derivatives-problem).
+  Catalog authors must do this analysis themselves; the schema cannot.
 
 ## What's deliberately not here
 
@@ -579,3 +669,12 @@ recipe overrides -- is a one-person project that runs no build farm.
   edge cases (compression normalization, JSON canonicalization
   differences across TUF implementations) need a small conformance
   test in `pkg-tuf`. Track as a `pkg-tuf` task once federation lands.
+- **Cross-upstream ABI coherence checking.** A v2 `federation-check`
+  tool that resolves the unified closure across delegation
+  boundaries and reports symbol-level mismatches would make the
+  multi-upstream coherence story tractable for derivatives that
+  cannot rely on social baselines. Structurally similar to
+  [`autobuilder-abi-symbols`](../components/autobuilder-abi-symbols.md);
+  spec when a real multi-upstream consumer exists. Not a v1 blocker
+  -- the v1 doc admits the gap and tells operators to manage it
+  manually.
