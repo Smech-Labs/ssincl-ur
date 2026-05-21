@@ -23,11 +23,7 @@ pub struct FilesystemStore {
 
 impl FilesystemStore {
     fn canonical_path(&self, sha256: &str) -> PathBuf {
-        self.dir
-            .join("data")
-            .join(&sha256[..2])
-            .join(&sha256[2..4])
-            .join(sha256)
+        repo_layout::data_path(&self.dir, sha256)
     }
 
     fn flat_path(&self, sha256: &str) -> PathBuf {

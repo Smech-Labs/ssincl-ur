@@ -112,11 +112,9 @@ impl HttpStore {
     pub fn blob_url(&self, sha256: &str) -> Result<String, Error> {
         validate_sha256(sha256)?;
         Ok(format!(
-            "{}/data/{}/{}/{}",
+            "{}/{}",
             self.base_url,
-            &sha256[..2],
-            &sha256[2..4],
-            sha256
+            repo_layout::data_target_key(sha256)
         ))
     }
 }

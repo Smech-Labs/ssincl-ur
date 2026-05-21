@@ -21,6 +21,7 @@ pkg-tar = { path = "../pkg-tar" }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-payload = { path = "../pkg-payload" }
+repo-layout = { path = "../repo-layout" }
 compose-core = { path = "../compose-core" }
 compose-slice = { path = "../compose-slice" }
 compose-oci = { path = "../compose-oci" }
