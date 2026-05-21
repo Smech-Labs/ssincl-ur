@@ -1,22 +1,18 @@
 [package]
 name = "repo-server"
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "Static-files writer for the canonical repo layout in docs/design/repo.md. Backs both stage repos (orchestrator-driven publishes) and release repos (promoted, release-trust-root-signed)."
 
 [lib]
 
-# Temporary [workspace] block so the crate builds in isolation
-# while it lives outside the workspace `members` array.
-[workspace]
-
 [dependencies]
-thiserror = "1"
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
-hex = { version = "0.4", default-features = false, features = ["std"] }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }
 
