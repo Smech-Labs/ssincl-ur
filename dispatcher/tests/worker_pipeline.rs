@@ -42,6 +42,7 @@ path = "recipes/m4"
 name = "m4"
 version = "1.4.21"
 release = 1
+license_hint = "GPL-3.0-or-later"
 
 [build_deps]
 needed = []
@@ -637,6 +638,7 @@ path = "recipes/nothing"
 name = "nothing"
 version = "1.0"
 release = 1
+license_hint = "MIT"
 
 [build_deps]
 needed = []
@@ -925,6 +927,7 @@ path = "recipes/hello"
 name = "hello"
 version = "1.0.0"
 release = 1
+license_hint = "GPL-3.0-or-later"
 
 [build_deps]
 needed = []

@@ -34,6 +34,13 @@ pub struct StubRecipe<'a> {
     /// Optional one-line description. Empty if the operator didn't
     /// provide one.
     pub description: &'a str,
+    /// Required SPDX license expression. Operators must supply a
+    /// real value -- the scaffolder refuses an empty string. No
+    /// placeholder ("UNKNOWN", "TBD") is written; that just
+    /// pushes the problem downstream. autobuilder-license still
+    /// re-scans on every build and may propose a refinement; this
+    /// hint is the authoritative starting point.
+    pub license_hint: &'a str,
 }
 
 /// Verification policy for [`fetch_and_write_stub`]: matches the
@@ -81,6 +88,10 @@ pub struct FetchSpec<'a> {
     pub version: Option<&'a str>,
     /// Free-form one-liner. Empty string when absent.
     pub description: &'a str,
+    /// SPDX license expression. Required: empty or
+    /// whitespace-only is rejected up front so the stub on disk
+    /// is never license-less.
+    pub license_hint: &'a str,
 }
 
 /// Result of [`fetch_and_write_stub`]: the absolute candidate
@@ -106,6 +117,16 @@ pub fn fetch_and_write_stub(
     dirs: &DataDirs,
     spec: &FetchSpec<'_>,
 ) -> Result<FetchAndWriteOutcome, Error> {
+    if spec.license_hint.trim().is_empty() {
+        return Err(Error::ConfigInvalid {
+            field: "license_hint",
+            reason: "an SPDX license expression is required; \
+                     the scaffolder refuses to write a recipe with \
+                     no license (no 'UNKNOWN' placeholder either -- \
+                     supply a real value)"
+                .to_string(),
+        });
+    }
     std::fs::create_dir_all(&dirs.work)?;
 
     // Per-recipe trust path: the pubkey is supplied inline by the
@@ -172,6 +193,7 @@ pub fn fetch_and_write_stub(
         sha256: &fetched.sha256,
         size: fetched.size,
         description: spec.description,
+        license_hint: spec.license_hint,
     };
     let candidate_dir = write_stub(dirs, &stub)?;
 
@@ -193,6 +215,15 @@ pub fn fetch_and_write_stub(
 /// to the candidate directory; designer writes that into the
 /// target row's `recipe_path` so the runner picks it up.
 pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, Error> {
+    if recipe.license_hint.trim().is_empty() {
+        return Err(Error::ConfigInvalid {
+            field: "license_hint",
+            reason: "stub recipes must carry a real SPDX license \
+                     expression; the scaffolder does not write a \
+                     placeholder"
+                .to_string(),
+        });
+    }
     let candidate_dir = dirs
         .candidates
         .join(recipe.name)
@@ -207,10 +238,11 @@ pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, E
 # data/designer/candidates/{name}/ as designer iterates.
 
 [recipe]
-name        = "{name}"
-version     = "{version}"
-release     = {release}
-description = "{description}"
+name         = "{name}"
+version      = "{version}"
+release      = {release}
+description  = "{description}"
+license_hint = "{license_hint}"
 
 [build_deps]
 needed = []
@@ -220,6 +252,7 @@ host_only = []
         version = recipe.version,
         release = recipe.release,
         description = recipe.description.replace('"', "\\\""),
+        license_hint = recipe.license_hint.replace('"', "\\\""),
     );
 
     // Field shape matches autobuilder-core's parse_sources_str
@@ -484,6 +517,7 @@ mod tests {
             sha256: "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96",
             size: 1654908,
             description: "GNU m4 macro processor",
+            license_hint: "GPL-3.0-or-later",
         };
         let dir = write_stub(&dirs, &recipe).unwrap();
         assert!(dir.starts_with(&dirs.candidates));
@@ -491,9 +525,13 @@ mod tests {
         assert!(dir.join("sources.toml").is_file());
         assert!(dir.join("patches/series").is_file());
         let body = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
-        assert!(body.contains("name        = \"m4\""));
-        assert!(body.contains("version     = \"1.4.19\""));
-        assert!(body.contains("release     = 1"));
+        assert!(body.contains("name         = \"m4\""));
+        assert!(body.contains("version      = \"1.4.19\""));
+        assert!(body.contains("release      = 1"));
+        assert!(
+            body.contains("license_hint = \"GPL-3.0-or-later\""),
+            "license_hint must land verbatim in the generated recipe.toml: {body}"
+        );
         let sources = std::fs::read_to_string(dir.join("sources.toml")).unwrap();
         assert!(sources.contains("[[source]]"),
             "sources.toml must use the singular `[[source]]` table \
@@ -538,10 +576,11 @@ mod tests {
             sha256: &"a".repeat(64),
             size: 1,
             description: r#"has a "quoted" word"#,
+            license_hint: "MIT",
         };
         let dir = write_stub(&dirs, &recipe).unwrap();
         let body = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
-        assert!(body.contains(r#"description = "has a \"quoted\" word""#));
+        assert!(body.contains(r#"description  = "has a \"quoted\" word""#));
     }
 
     #[test]
@@ -557,10 +596,40 @@ mod tests {
             sha256: &"a".repeat(64),
             size: 1,
             description: "",
+            license_hint: "MIT",
         };
         let d1 = write_stub(&dirs, &r).unwrap();
         let d2 = write_stub(&dirs, &r).unwrap();
         assert_ne!(d1, d2, "candidate dirs must use a fresh ULID per call");
+    }
+
+    #[test]
+    fn write_stub_rejects_empty_license_hint() {
+        // The scaffolder is the chokepoint: it must refuse to
+        // emit a recipe without a real license_hint. No
+        // placeholder, no Option<>, no silent default. Empty +
+        // whitespace-only are both rejected.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        for bad in ["", "   ", "\t\n"] {
+            let r = StubRecipe {
+                name: "foo",
+                version: "1.0",
+                release: 1,
+                url: "u",
+                sha256: &"a".repeat(64),
+                size: 1,
+                description: "",
+                license_hint: bad,
+            };
+            let err = write_stub(&dirs, &r).unwrap_err();
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("license_hint"),
+                "error must mention license_hint for input {bad:?}; got: {msg}"
+            );
+        }
     }
 
     #[test]
@@ -834,6 +903,7 @@ needed = "not an array"
                 },
                 version: Some("1.0"),
                 description: "test stub",
+                license_hint: "GPL-3.0-or-later",
             },
         )
         .unwrap();
@@ -841,7 +911,11 @@ needed = "not an array"
         assert_eq!(outcome.sha256.len(), 64);
         let recipe_toml = std::fs::read_to_string(outcome.candidate_dir.join("recipe.toml"))
             .unwrap();
-        assert!(recipe_toml.contains("name        = \"foo\""), "{recipe_toml}");
+        assert!(recipe_toml.contains("name         = \"foo\""), "{recipe_toml}");
+        assert!(
+            recipe_toml.contains("license_hint = \"GPL-3.0-or-later\""),
+            "license_hint must land verbatim in the stub recipe: {recipe_toml}"
+        );
         let sources_toml =
             std::fs::read_to_string(outcome.candidate_dir.join("sources.toml")).unwrap();
         assert!(sources_toml.contains(&outcome.sha256), "{sources_toml}");
@@ -883,6 +957,7 @@ needed = "not an array"
                 },
                 version: Some("2.0"),
                 description: "",
+                license_hint: "BSD-2-Clause",
             },
         )
         .unwrap();
@@ -921,6 +996,7 @@ needed = "not an array"
                 },
                 version: Some("1.0"),
                 description: "",
+                license_hint: "Apache-2.0",
             },
         )
         .unwrap_err();

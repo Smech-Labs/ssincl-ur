@@ -94,6 +94,7 @@ path = "recipes/make"
 name = "{name}"
 version = "{version}"
 release = 1
+license_hint = "GPL-3.0-or-later"
 
 [build_deps]
 needed = [{needed}]
@@ -451,6 +452,106 @@ async fn list_registry_recipes_returns_summaries() {
     assert!(!m4.has_patches);
     let make = recipes.iter().find(|r| r.name == RecipeName::from("make")).unwrap();
     assert_eq!(make.build_deps_count, 1, "make declares one build_dep");
+}
+
+#[tokio::test]
+async fn list_registry_recipes_rejects_recipe_with_missing_license() {
+    // A recipe whose recipe.toml has no license_hint must not
+    // appear in the listing. The dispatcher surfaces this as a
+    // 500 with a message naming the offending file so an
+    // operator (or the web UI) can find and fix it. Mirrors the
+    // hard-required constraint in
+    // autobuilder_deps::read_recipe_toml; a stub without a
+    // license cannot quietly sit in a registry.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write(
+        &registry_path.join("registry.toml"),
+        r#"[registry]
+name = "test"
+seed = "bootstrap-assets@stub"
+
+[[recipe]]
+path = "recipes/nolicense"
+"#,
+    );
+    let dir = registry_path.join("recipes/nolicense");
+    write(
+        &dir.join("recipe.toml"),
+        r#"[recipe]
+name = "nolicense"
+version = "1.0"
+release = 1
+"#,
+    );
+    write(
+        &dir.join("sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/nolicense.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
+"#
+        ),
+    );
+
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_stage_repo: "test-stage".into(),
+        default_mode: BuildMode::Release,
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        registries: Arc::new(registries),
+        state_dir,
+    };
+    let router = routes(app_state);
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(router, req).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let body_str = String::from_utf8_lossy(&body);
+    assert!(
+        body_str.contains("license_hint") || body_str.contains("license"),
+        "expected error to mention license; got: {body_str}"
+    );
+    assert!(
+        body_str.contains("nolicense/recipe.toml"),
+        "expected error to name the offending file; got: {body_str}"
+    );
 }
 
 #[tokio::test]

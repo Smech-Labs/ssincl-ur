@@ -867,11 +867,11 @@ async fn get_registry_recipe(
     let sources_toml = std::fs::read_to_string(recipe_dir.join("sources.toml")).unwrap_or_default();
     let overrides_toml = std::fs::read_to_string(recipe_dir.join("overrides.toml")).ok();
     let patches = read_patch_series(&recipe_dir.join("patches"));
-    let parsed = parse_recipe_minimal(&recipe_toml).ok_or_else(|| {
+    let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
         ApiErr::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ERR_INTERNAL,
-            format!("recipe.toml in {} is unparseable", recipe_dir.display()),
+            format!("recipe.toml in {}: {reason}", recipe_dir.display()),
         )
     })?;
     Ok(Json(RecipeDetail {
@@ -953,8 +953,11 @@ struct ParsedRecipeMinimal {
     release: u32,
     #[serde(default)]
     description: Option<String>,
-    #[serde(default)]
-    license_hint: Option<String>,
+    /// SPDX license expression. Required: matches the
+    /// constraint enforced by `autobuilder_deps::read_recipe_toml`
+    /// so the listing endpoint surfaces the same error as the
+    /// registry refresh path.
+    license_hint: String,
 }
 
 #[derive(Deserialize)]
@@ -970,19 +973,33 @@ struct BuildDepsMinimal {
     needed: Vec<String>,
 }
 
-fn parse_recipe_minimal(toml_str: &str) -> Option<ParsedRecipeMinimal> {
-    let file: RecipeFileMinimal = toml::from_str(toml_str).ok()?;
-    Some(file.recipe)
+fn parse_recipe_minimal(toml_str: &str) -> Result<ParsedRecipeMinimal, String> {
+    let file: RecipeFileMinimal =
+        toml::from_str(toml_str).map_err(|e| format!("recipe.toml parse: {e}"))?;
+    if file.recipe.license_hint.trim().is_empty() {
+        return Err(format!(
+            "recipe {:?}: license_hint is required (empty or absent)",
+            file.recipe.name
+        ));
+    }
+    Ok(file.recipe)
 }
 
-fn parse_recipe_with_deps(toml_str: &str) -> Option<(ParsedRecipeMinimal, u32)> {
-    let file: RecipeFileMinimal = toml::from_str(toml_str).ok()?;
+fn parse_recipe_with_deps(toml_str: &str) -> Result<(ParsedRecipeMinimal, u32), String> {
+    let file: RecipeFileMinimal =
+        toml::from_str(toml_str).map_err(|e| format!("recipe.toml parse: {e}"))?;
     let deps_count = file
         .build_deps
         .as_ref()
         .map(|d| d.needed.len() as u32)
         .unwrap_or(0);
-    Some((file.recipe, deps_count))
+    if file.recipe.license_hint.trim().is_empty() {
+        return Err(format!(
+            "recipe {:?}: license_hint is required (empty or absent)",
+            file.recipe.name
+        ));
+    }
+    Ok((file.recipe, deps_count))
 }
 
 fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSummary>, ApiErr> {
@@ -1003,16 +1020,20 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
         let Ok(content) = std::fs::read_to_string(&recipe_toml_path) else {
             continue;
         };
-        let Some((parsed, build_deps_count)) = parse_recipe_with_deps(&content) else {
-            continue;
-        };
+        let (parsed, build_deps_count) = parse_recipe_with_deps(&content).map_err(|reason| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("{}: {reason}", recipe_toml_path.display()),
+            )
+        })?;
         let has_patches = !read_patch_series(&dir.join("patches")).is_empty();
         out.push(RecipeSummary {
             name: RecipeName::from(parsed.name.as_str()),
             version: parsed.version,
             release: parsed.release,
             description: parsed.description,
-            license_hint: parsed.license_hint,
+            license_hint: Some(parsed.license_hint),
             build_deps_count,
             has_patches,
         });

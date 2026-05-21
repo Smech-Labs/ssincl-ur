@@ -56,13 +56,16 @@ usage:
     designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
     designer add-seed     <data-dir> <closure> <name>
                           [--upstream URL] [--recipe-path PATH]
-                          [--from-url URL [--sha256 HEX] [--verify auto|none]
+                          [--from-url URL --license SPDX
+                                          [--sha256 HEX] [--verify auto|none]
                                           [--version V] [--description TEXT]]
                                                       add a target row directly; creates the
                                                       closure if absent (scratchpad mode).
                                                       --from-url fetches + verifies the source
                                                       via pkg-fetch and writes a stub recipe
                                                       under data/designer/candidates/<name>/<id>/.
+                                                      --license is REQUIRED with --from-url
+                                                      (SPDX expression; no placeholder accepted).
     designer suggest      <data-dir> <name> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       `designer-mcp suggestion_accept` later
@@ -246,6 +249,7 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut verify_mode: Option<String> = None;
     let mut version: Option<String> = None;
     let mut description: Option<String> = None;
+    let mut license_hint: Option<String> = None;
     let mut i = 3;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -265,6 +269,7 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             "--verify" => needs_value(&mut verify_mode, &args, i),
             "--version" => needs_value(&mut version, &args, i),
             "--description" => needs_value(&mut description, &args, i),
+            "--license" => needs_value(&mut license_hint, &args, i),
             other => {
                 eprintln!("designer add-seed: unknown flag {other:?}");
                 return ExitCode::from(2);
@@ -290,6 +295,17 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             eprintln!("designer add-seed: --from-url and --recipe-path are mutually exclusive");
             return ExitCode::from(2);
         }
+        let license = match license_hint.as_deref() {
+            Some(s) if !s.trim().is_empty() => s,
+            _ => {
+                eprintln!(
+                    "designer add-seed: --license is required with --from-url; \
+                     supply an SPDX expression (no placeholder accepted). \
+                     Example: --license \"GPL-3.0-or-later\""
+                );
+                return ExitCode::from(2);
+            }
+        };
         match fetch_and_write_stub(
             &dirs,
             seed_name,
@@ -298,6 +314,7 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             verify_mode.as_deref().unwrap_or("auto"),
             version.as_deref(),
             description.as_deref().unwrap_or(""),
+            license,
         ) {
             Ok((candidate_dir, sha, size)) => {
                 recipe_path = Some(candidate_dir.display().to_string());
@@ -389,6 +406,7 @@ fn fetch_and_write_stub(
     verify_mode: &str,
     version_cli: Option<&str>,
     description: &str,
+    license_hint: &str,
 ) -> Result<(std::path::PathBuf, String, u64), ExitCode> {
     let verify = match (sha256, verify_mode) {
         (Some(_), _) | (None, "auto") => designer::VerifyMode::Auto,
@@ -424,6 +442,7 @@ fn fetch_and_write_stub(
             verify,
             version: version_cli,
             description,
+            license_hint,
         },
     ) {
         Ok(o) => o,

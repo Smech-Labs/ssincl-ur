@@ -34,6 +34,7 @@ fn write_recipe(root: &Path, name: &str, version: &str, sha256: &str, recipe_ext
 name = "{name}"
 version = "{version}"
 release = 1
+license_hint = "GPL-3.0-or-later"
 {recipe_extra}"#
         ),
     );
@@ -230,6 +231,106 @@ unpack_to = "."
 }
 
 #[test]
+fn recipe_without_license_hint_errors() {
+    // Recipes are required to declare a license up front. A
+    // recipe.toml without `[recipe].license_hint` (or with an
+    // empty string) must fail to load -- unlicensed stubs cannot
+    // pretend to be valid recipes.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    let dir = root.join("recipes/m4");
+    write(
+        &dir.join("recipe.toml"),
+        r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+"#,
+    );
+    write(
+        &dir.join("sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA_A}"
+unpack_to = "."
+"#
+        ),
+    );
+    match load(root) {
+        Err(Error::Parse { path, .. }) => {
+            assert!(
+                path.ends_with("recipes/m4/recipe.toml"),
+                "path = {path}"
+            );
+        }
+        other => panic!("expected Parse (missing field) on recipe.toml, got {other:?}"),
+    }
+}
+
+#[test]
+fn recipe_with_empty_license_hint_errors() {
+    // Empty string is treated as missing -- forces the operator
+    // to declare a real SPDX expression.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "x"
+seed = "stub"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    let dir = root.join("recipes/m4");
+    write(
+        &dir.join("recipe.toml"),
+        r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+license_hint = ""
+"#,
+    );
+    write(
+        &dir.join("sources.toml"),
+        &format!(
+            r#"[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA_A}"
+unpack_to = "."
+"#
+        ),
+    );
+    match load(root) {
+        Err(Error::LicenseHintMissing { name, path }) => {
+            assert_eq!(name, "m4");
+            assert!(
+                path.ends_with("recipes/m4/recipe.toml"),
+                "path = {path}"
+            );
+        }
+        other => panic!("expected LicenseHintMissing, got {other:?}"),
+    }
+}
+
+#[test]
 fn sha256_pin_mismatch_errors() {
     let td = TempDir::new().unwrap();
     let root = td.path();
@@ -406,6 +507,7 @@ path = "recipes/m4b"
 name = "m4a"
 version = "1.4.21"
 release = 1
+license_hint = "GPL-3.0-or-later"
 "#,
     );
     write(

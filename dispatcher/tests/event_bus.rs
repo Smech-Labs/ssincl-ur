@@ -49,6 +49,7 @@ path = "recipes/make"
 name = "{name}"
 version = "{version}"
 release = 1
+license_hint = "GPL-3.0-or-later"
 
 [build_deps]
 needed = [{needed}]

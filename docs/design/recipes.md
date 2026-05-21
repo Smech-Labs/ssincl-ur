@@ -54,8 +54,12 @@ release = 1
 # Optional: short human description. Not used by the build system.
 description = "GNU hello, the world's most overengineered greeter"
 
-# Optional: SPDX license hint for autobuilder-license to use when
-# its discovery finds nothing in the source tree.
+# Required: SPDX license expression. The recipe must declare
+# something up front -- an unlicensed stub is rejected by
+# autobuilder-deps' loader. autobuilder-license still scans the
+# source tree on every build and may emit a refinement proposal
+# (e.g. spotting an LGPL bundle inside a BSD-declared recipe);
+# the hint is the operator-authoritative starting point.
 license_hint = "GPL-3.0-or-later"
 
 [build_deps]
@@ -107,7 +111,8 @@ reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 - `release` is an integer that increments when the recipe changes
   without an upstream version bump (the same convention as RPM's
   Release tag).
-- `description` and `license_hint` are advisory.
+- `description` is advisory; `license_hint` is required (the
+  loader rejects a recipe with the field missing or empty).
 
 ### `[build_deps]` semantics
 

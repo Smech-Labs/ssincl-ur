@@ -29,6 +29,9 @@ pub enum Error {
     #[error("recipe.toml missing at {path}")]
     RecipeTomlMissing { path: String },
 
+    #[error("recipe {name}: license_hint is required (empty or absent in {path})")]
+    LicenseHintMissing { name: String, path: String },
+
     #[error("recipe {name}: registry has `require_pins = true` but the `{field}` pin is absent")]
     PinRequired { name: String, field: &'static str },
 

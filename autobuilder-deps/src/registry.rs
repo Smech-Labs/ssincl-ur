@@ -55,8 +55,14 @@ pub struct RecipeHeader {
     pub release: u64,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub license_hint: Option<String>,
+    /// SPDX license expression. Required: a recipe whose
+    /// `recipe.toml` omits this field (or sets it to an empty
+    /// string) is rejected by [`read_recipe_toml`] /
+    /// [`load`]. autobuilder-license still scans the source tree
+    /// on every build and may emit a refinement proposal, but the
+    /// recipe must declare *something* up front so unlicensed
+    /// stubs cannot enter the canonical tree.
+    pub license_hint: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -214,10 +220,17 @@ pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error> {
             }
         }
     })?;
-    toml::from_str(&text).map_err(|source| Error::Parse {
+    let parsed: RecipeToml = toml::from_str(&text).map_err(|source| Error::Parse {
         path: p.display().to_string(),
         source,
-    })
+    })?;
+    if parsed.recipe.license_hint.trim().is_empty() {
+        return Err(Error::LicenseHintMissing {
+            name: parsed.recipe.name.clone(),
+            path: p.display().to_string(),
+        });
+    }
+    Ok(parsed)
 }
 
 /// Load a registry from disk. Reads `registry.toml`, then for each

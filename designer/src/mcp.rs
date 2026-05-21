@@ -587,13 +587,14 @@ fn tools_list_result() -> Value {
             {
                 "name": "seed_attach_upstream",
                 "description":
-                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Designer-mcp must be started with a data dir.",
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Designer-mcp must be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "target_id":    { "type": "string" },
                         "upstream_url": { "type": "string" },
                         "decided_by":   { "type": "string" },
+                        "license_hint": { "type": "string" },
                         "sha256":       { "type": "string" },
                         "verify":       { "type": "string" },
                         "pubkey":       { "type": "string" },
@@ -601,7 +602,7 @@ fn tools_list_result() -> Value {
                         "version":      { "type": "string" },
                         "description":  { "type": "string" }
                     },
-                    "required": ["target_id", "upstream_url", "decided_by"],
+                    "required": ["target_id", "upstream_url", "decided_by", "license_hint"],
                     "additionalProperties": false
                 }
             },
@@ -1706,6 +1707,15 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let target_id_str = arg_string(args, "target_id")?;
     let upstream_url = arg_string(args, "upstream_url")?;
     let decided_by = arg_string(args, "decided_by")?;
+    let license_hint = arg_string(args, "license_hint")?;
+    if license_hint.trim().is_empty() {
+        return Err(
+            "license_hint is required (SPDX expression); \
+             the scaffolder refuses to write a recipe with no \
+             license_hint and won't accept an 'UNKNOWN' placeholder"
+                .to_string(),
+        );
+    }
     let sha256 = opt_arg_string(args, "sha256");
     let verify_str = opt_arg_string(args, "verify").unwrap_or_else(|| "auto".into());
     let sig_url_arg = opt_arg_string(args, "sig_url");
@@ -1771,6 +1781,7 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
             verify,
             version: version.as_deref(),
             description: &description,
+            license_hint: &license_hint,
         },
     )
     .map_err(|e| format!("fetch+write: {e}"))?;
@@ -3700,6 +3711,7 @@ host_only = []
             "target_id":    target_id.as_str(),
             "upstream_url": tarball_url,
             "decided_by":   "auke",
+            "license_hint": "GPL-3.0-or-later",
             "verify":       "none",
         }));
         let body = payload(&v);
@@ -3727,6 +3739,44 @@ host_only = []
     }
 
     #[test]
+    fn seed_attach_upstream_refuses_when_license_hint_missing() {
+        // license_hint is a required arg; the tool must refuse
+        // when it is absent or whitespace-only. The scaffolder
+        // would refuse too, but failing at the MCP boundary is
+        // both faster and produces a clearer error than the
+        // generic "fetch+write" wrapper message.
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path());
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let (target_id, _block_id) = seed_target_blocked_on_upstream(&j, "tar");
+
+        let ctx = ctx_with_data_dirs(&j, dirs);
+        // Case 1: license_hint omitted entirely.
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        let msg = tool_text(&v);
+        assert!(msg.contains("license_hint"), "{msg}");
+
+        // Case 2: license_hint set to whitespace.
+        let v = call_with_ctx(&ctx, "seed_attach_upstream", json!({
+            "target_id":    target_id.as_str(),
+            "upstream_url": "file:///does/not/matter",
+            "decided_by":   "auke",
+            "license_hint": "   ",
+            "verify":       "none",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        let msg = tool_text(&v);
+        assert!(msg.contains("license_hint"), "{msg}");
+    }
+
+    #[test]
     fn seed_attach_upstream_refuses_when_target_already_has_recipe_path() {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
@@ -3749,6 +3799,7 @@ host_only = []
             "target_id":    t.as_str(),
             "upstream_url": tarball_url,
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "none",
         }));
         assert_eq!(v["result"]["isError"], true);
@@ -3770,6 +3821,7 @@ host_only = []
             "target_id":    t.as_str(),
             "upstream_url": tarball_url,
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "none",
         }));
         assert_eq!(v["result"]["isError"], true);
@@ -3784,6 +3836,7 @@ host_only = []
             "target_id":    t.as_str(),
             "upstream_url": "file:///does/not/matter",
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "none",
         }));
         assert_eq!(v["result"]["isError"], true);
@@ -3802,6 +3855,7 @@ host_only = []
             "target_id":    t.as_str(),
             "upstream_url": "file:///does/not/matter",
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "yolo",
         }));
         assert_eq!(v["result"]["isError"], true);
@@ -3819,6 +3873,7 @@ host_only = []
             "target_id":    "01NOPE00000000000000000000",
             "upstream_url": "file:///does/not/matter",
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "none",
         }));
         assert_eq!(v["result"]["isError"], true);
@@ -3841,6 +3896,7 @@ host_only = []
             "target_id":    t.as_str(),
             "upstream_url": "file:///does/not/matter",
             "decided_by":   "auke",
+            "license_hint": "MIT",
             "verify":       "gpg",
             // no `pubkey` -- this is the refusal we're asserting.
         }));
@@ -3917,6 +3973,7 @@ host_only = []
             "target_id":    target_id.as_str(),
             "upstream_url": format!("file://{}", src.display()),
             "decided_by":   "auke",
+            "license_hint": "GPL-3.0-or-later",
             "verify":       "gpg",
             "pubkey":       armored_pub,
         }));
