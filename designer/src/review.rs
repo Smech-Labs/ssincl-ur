@@ -691,9 +691,26 @@ pub fn apply_action(
                     .attempt
                     .as_ref()
                     .and_then(|a| recipe_version_release(&a.recipe_path));
-                let (title, content) = match state.scratch_stage_repo_root.as_deref() {
+                // Resolution order:
+                //   1. per-job scratch dir
+                //      (<scratch_stage_repo_root>/../scratch/<job_id>),
+                //      because pending proposals' artifacts live only there
+                //      until promotion copies them to the stage repo.
+                //   2. the stage repo itself, for already-promoted targets.
+                // job_id = basename(attempt.log_path) without the `.log`
+                // extension, matching the dispatcher's per-job layout.
+                let stage_root = state.scratch_stage_repo_root.as_deref();
+                let per_job_root = stage_root.and_then(|stage| {
+                    let log_path = pv.attempt.as_ref().and_then(|a| a.log_path.as_deref())?;
+                    let job_id = std::path::Path::new(log_path).file_stem()?.to_str()?;
+                    Some(stage.parent()?.join("scratch").join(job_id))
+                });
+                let lookup_root: Option<PathBuf> = per_job_root
+                    .filter(|p| p.join("pkgs").join(&target_name).is_dir())
+                    .or_else(|| stage_root.map(|p| p.to_path_buf()));
+                let (title, content) = match lookup_root {
                     Some(root) => crate::contents::build_contents_view_filtered(
-                        root,
+                        &root,
                         &target_name,
                         filter.as_ref().map(|(v, r)| (v.as_str(), *r)),
                     ),
@@ -2376,6 +2393,82 @@ mod tests {
                     content.contains("no scratch_stage_repo_root configured"),
                     "got: {content}"
                 );
+            }
+            other => panic!("expected Contents view, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn contents_view_prefers_per_job_scratch_over_stage_repo() {
+        // A pending proposal's artifacts only live in the per-job
+        // scratch dir (<scratch_root>/<job_id>/pkgs/...) until
+        // promotion copies them into the stage repo. The contents
+        // overlay must look there first; otherwise pending tar /
+        // patch / etc. show "no pkg-meta found" instead of the
+        // build's actual output.
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let j = open();
+        let c = j
+            .insert_closure(&NewClosure {
+                name: "stage1".into(),
+                spec_path: "/tmp/stage1.toml".into(),
+            })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: "hello".into(),
+                upstream: "https://example.com/hello.tar.gz".into(),
+                topo_rank: 0,
+                recipe_path: Some("/tmp/hello".into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "/tmp/hello".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let job_id = "01KAB000000000000000000000";
+        let log_path = format!("/tmp/logs/{job_id}.log");
+        j.attempt_finish(
+            &a,
+            crate::model::AttemptVerdict::Pass,
+            None,
+            Some(&log_path),
+        )
+        .unwrap();
+        j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "clean pass".into(),
+        })
+        .unwrap();
+
+        // Lay out the dispatcher's sibling repo dirs:
+        //   <root>/repo/stage-dev/      <- stage repo (empty)
+        //   <root>/repo/scratch/<job>/  <- per-job artifacts (populated)
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_root = tmp.path().join("repo/stage-dev");
+        std::fs::create_dir_all(&stage_root).unwrap();
+        let per_job_meta = tmp
+            .path()
+            .join("repo/scratch")
+            .join(job_id)
+            .join("pkgs/hello/main/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&per_job_meta).unwrap();
+        std::fs::write(per_job_meta.join("pkg-meta"), MINIMAL_HELLO_META).unwrap();
+
+        let mut state = AppState::load_with(&j, None, None, Some(stage_root)).unwrap();
+        apply_action(&mut state, Action::BeginContentsView, &j).unwrap();
+        match &state.view {
+            View::Contents { content, .. } => {
+                assert!(content.contains("/usr/bin/hello"), "{content}");
+                assert!(content.contains("1 subpackage"), "{content}");
             }
             other => panic!("expected Contents view, got {other:?}"),
         }
