@@ -303,3 +303,137 @@ fn repo_index_for_surfaces_bad_root_bytes() {
 
 #[allow(dead_code)]
 fn touch_unused_path_helper(_p: &Path) {}
+
+#[test]
+fn search_finds_manifest_in_signed_http_repo_via_binary() {
+    use std::process::Command;
+    use support::pkg_bin;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let signer = fresh_signer();
+    let item = build_item("libsearchme", "/usr/share/libsearchme/marker", b"x");
+    Repo::open(&repo_root)
+        .unwrap()
+        .publish_layer(std::slice::from_ref(&item), Some(&signer))
+        .unwrap();
+    let root_path = repo_root.join("metadata/1.root.json");
+    let server = StaticServer::new(repo_root.clone());
+
+    let out = Command::new(pkg_bin())
+        .args([
+            "--repo-url",
+            &server.base_url,
+            "--tuf-root",
+            root_path.to_str().unwrap(),
+            "search",
+            "searchme",
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libsearchme/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("1.0.0"));
+}
+
+#[test]
+fn info_by_name_looks_up_signed_http_repo_via_binary() {
+    use std::process::Command;
+    use support::pkg_bin;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let signer = fresh_signer();
+    let item = build_item("libinfome", "/usr/share/libinfome/marker", b"x");
+    Repo::open(&repo_root)
+        .unwrap()
+        .publish_layer(std::slice::from_ref(&item), Some(&signer))
+        .unwrap();
+    let root_path = repo_root.join("metadata/1.root.json");
+    let server = StaticServer::new(repo_root.clone());
+
+    let out = Command::new(pkg_bin())
+        .args([
+            "--repo-url",
+            &server.base_url,
+            "--tuf-root",
+            root_path.to_str().unwrap(),
+            "info",
+            "libinfome",
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libinfome/main 1.0.0"), "stdout: {}", stdout);
+}
+
+#[test]
+fn info_path_mode_still_works_against_local_file() {
+    // Confirm the existing path-based info call site is preserved
+    // by the new dual-mode positional. No --repo-url; just a path
+    // arg that names an existing file on disk.
+    use std::process::Command;
+    use support::pkg_bin;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let item = build_item("libpathmode", "/usr/share/libpathmode/marker", b"x");
+    let manifest_path = tmp.path().join("manifest.toml");
+    std::fs::write(&manifest_path, &item.manifest_bytes).unwrap();
+
+    let out = Command::new(pkg_bin())
+        .args(["info", manifest_path.to_str().unwrap()])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libpathmode/main"), "stdout: {}", stdout);
+}
+
+#[test]
+fn info_by_unknown_name_without_repo_errors_clearly() {
+    use std::process::Command;
+    use support::pkg_bin;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    let repo_dir = tmp.path().join("empty-repo");
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let out = Command::new(pkg_bin())
+        .args([
+            "--state-root",
+            state_root.to_str().unwrap(),
+            "--repo",
+            repo_dir.to_str().unwrap(),
+            "info",
+            "ghost",
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(!out.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no package ghost"),
+        "stderr: {}",
+        stderr
+    );
+}

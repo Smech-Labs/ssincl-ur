@@ -1,9 +1,68 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 75
+progress_pct = 78
 last_updated = "2026-05-21"
 notes = """
+2026-05-21 (still): search + info routed through
+repo_index_for; query stays on installed-state path.
+
+search now uses repo_index_for (was repo::load). Operators
+running `pkg search foo --repo-url ... --tuf-root ...` hit the
+same TUF-verified discovery path the install command uses.
+
+info gains a dual-mode positional `<target>`:
+  - if `<target>` names an existing file on disk, parse it as
+    a pkg-meta directly (preserves the existing path-based
+    test coverage and the operator habit of pointing info at
+    a local file).
+  - otherwise treat `<target>` as `name` or `name/subpkg` and
+    look up the highest-version candidate via repo_index_for.
+    Works against --repo, --repo-url + --tuf-root, or the
+    legacy local-FS default.
+
+InfoArgs.manifest renamed to InfoArgs.target; help text
+rewritten to describe the dual mode. Existing tests using
+`pkg info <path>` continue to pass.
+
+query is intentionally NOT routed: it scans installed state
+via pkg_state, not the repo. There is no repo lookup to route.
+Sign / verify-sig take explicit manifest paths and bundle
+create/install operate on explicit bundle paths; same shape,
+no routing needed.
+
+4 new integration tests in tests/remote_install_loop.rs (now
+9 total, was 5):
+  - search_finds_manifest_in_signed_http_repo_via_binary:
+    spawns the actual `pkg search` binary with --repo-url +
+    --tuf-root, expects the published manifest in output.
+  - info_by_name_looks_up_signed_http_repo_via_binary:
+    `pkg info libinfome --repo-url ... --tuf-root ...` finds
+    the verified target.
+  - info_path_mode_still_works_against_local_file: pre-existing
+    behaviour preserved.
+  - info_by_unknown_name_without_repo_errors_clearly: stderr
+    surfaces \"no package <name>\" when nothing matches and the
+    arg also isn't a valid path.
+
+Trycmd help snapshots regenerated for the new info help text.
+Test totals: 51 (was 47).
+
+What's now possible:
+  pkg search foo --repo-url https://repo.example.com \\
+                 --tuf-root /etc/urlinux/1.root.json
+  pkg info libfoo --repo-url ... --tuf-root ...
+  pkg info ./manifest.toml             # still works
+  pkg info libfoo                       # uses default --repo
+
+What still needs follow-up (carried forward):
+  - --tuf-root caching across invocations.
+  - Freshness / expiry enforcement (pkg_tuf::check_not_expired).
+  - Rollback resistance (pkg_tuf::check_no_rollback +
+    per-state-root checkpoint).
+
+---
+
 2026-05-21 (yet later): --tuf-root wires remote manifest
 discovery; pkg install over a signed HTTP repo now works end-
 to-end.
@@ -19,12 +78,7 @@ New surface:
       neither               -> repo::load(&ctx.repo_dir) (the
                                existing local-FS path).
 
-install command rewired to use repo_index_for; the rest of
-the dispatch table still uses repo::load directly because none
-of those subcommands need TUF discovery yet (search/query/info
-operate against local files; sign/verify-sig take explicit
-paths). When those grow remote-discovery needs they slot in
-the same way.
+install command rewired to use repo_index_for.
 
 End-to-end remote install loop test (tests/remote_install_loop.rs):
   - real signed canonical repo laid down by
@@ -38,38 +92,7 @@ End-to-end remote install loop test (tests/remote_install_loop.rs):
     --tuf-root without --repo-url, missing root file, bad root
     bytes
 
-5 new integration tests (was 4 in http_install_loop.rs). Total
-pkg-cli tests: 47 (was 42).
-
 Trycmd help snapshots regenerated for --tuf-root.
-
-What's now possible end-to-end:
-  pkg install foo --repo-url https://repo.example.com \\
-                  --tuf-root /etc/urlinux/1.root.json
-  # 1. TufClient fetches + verifies metadata/timestamp.json,
-  #    metadata/snapshot.json, metadata/targets.json against
-  #    the root.
-  # 2. For each pkgs/<...>/pkg-meta target, fetches + verifies
-  #    via VerifyingReader (sha256 from targets.json).
-  # 3. pkg_format::parse builds Manifests; RepoIndex assembled.
-  # 4. HttpStore fetches data blobs from <url>/data/<sha-shard>
-  #    streaming through the same verifier.
-  # 5. pkg-install plans + applies.
-
-What still needs a follow-up:
-  - --tuf-root caching. Today each invocation refetches the
-    full metadata chain. For interactive use this is fine
-    (single-digit MiB at most); for tight loops a local cache
-    of the verified Targets would help.
-  - Freshness / expiry policy. pkg_tuf::check_not_expired is
-    available; pkg-cli doesn't enforce it. A real consumer
-    should refuse stale targets.
-  - Rollback resistance. pkg_tuf::check_no_rollback needs a
-    persistent snapshot of previously-trusted state (per-
-    state-root checkpoint).
-  - Other subcommands (search/query/info) routing through
-    repo_index_for if the operator passes --repo-url +
-    --tuf-root.
 
 ---
 
@@ -79,49 +102,16 @@ pkg-cli now wires pkg-fetch-blob's HttpStore in behind the new
 global --repo-url <url> flag. When set, blobs come from
 <url>/data/<sha[:2]>/<sha[2:4]>/<sha> over HTTP via the same
 sha256-streaming-verifier pkg-fetch-blob exposes for direct
-callers. Manifests still load from --repo on local FS;
-remote-manifest indexing lands when TUF integration arrives.
+callers.
 
 Surface:
   - Global: --repo-url <url> (optional). Mutually compatible
     with --payload-dir; when both are set, --repo-url wins.
   - common::payload_store_for(ctx) -> Box<dyn PayloadStore>
-    centralises the FilesystemStore vs HttpStore selection so
-    every subcommand that needs blobs hits the same code path.
-    install command rewired to use it.
-  - common is `pub mod` (via the lib.rs surface added in the
-    earlier slice); integration tests build a Ctx directly and
-    drive payload_store_for + pkg_install::Engine::open_with
-    against a tmp rootfs, the same shape the canonical-layout
-    test already uses.
-
-Tests added in tests/http_install_loop.rs (4 total):
-  - install_loop_against_http_repo_lands_file_on_rootfs:
-    tiny_http serves a canonical /data/aa/bb/cc blob; manifest
-    lives on local FS; the full publish-fetch-install loop runs
-    end-to-end and the file lands at rootfs/usr/bin/hello with
-    the expected mode + contents.
-  - http_store_streams_directly_from_server_each_open: confirms
-    no implicit caching -- two opens hit the server.
-  - payload_store_for_falls_back_to_filesystem_when_no_repo_url:
-    the no-flag path still works with the canonical local
-    layout.
-  - invalid_repo_url_surfaces_as_invalid_arg: bad scheme
-    rejected as Error::InvalidArg.
-
-Trycmd help snapshots regenerated for the new flag (18 .toml
-fixtures under tests/cmd/).
-
-Total tests: 42 (was 38).
-
-What's still NOT in pkg-cli's HTTP path:
-  - Remote manifest indexing. --repo still has to point at a
-    local FS root for manifests; the HTTP-backed equivalent
-    needs TUF targets.json walking + signed-snapshot
-    consumption. Slot for the next slice.
-  - Mirror selection / failover. One --repo-url at a time.
-  - HTTP retries. pkg-fetch-blob's STATUS already notes this
-    gap; the operator can front with a CDN that retries.
+    centralises the FilesystemStore vs HttpStore selection.
+  - common is `pub mod` via src/lib.rs; integration tests build
+    a Ctx directly and drive payload_store_for +
+    pkg_install::Engine::open_with against a tmp rootfs.
 
 ---
 
@@ -129,11 +119,7 @@ What's still NOT in pkg-cli's HTTP path:
 publish -> fetch -> install loop on pkg-cli's side.
 
 Two seams now accept the canonical repo layout from
-`docs/design/repo.md` -- the same shape dispatcher's
-`FilesystemPublisher` writes:
-  <root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta
-  <root>/data/<sha[:2]>/<sha[2:4]>/<sha>
-
+`docs/design/repo.md`:
   - common::repo::load() walks <repo>/pkgs/**/pkg-meta when
     present, in addition to the existing flat *.toml /
     *.pkg-meta scan.
@@ -142,23 +128,10 @@ Two seams now accept the canonical repo layout from
     the legacy <dir>/<sha>.pkg-data flat layout.
   - --payload-dir defaults to --repo when unset, so a single
     canonical root works without paired flags.
-  - src/lib.rs exposes the binary's internals for integration
-    tests; main.rs imports cli/cmd/output from pkg_cli.
 
 Subsequent commits routed FilesystemStore::canonical_path
 through repo_layout::data_path so layout changes land in one
 place.
-
-Blockers cleared:
-  - pkg-install MVP (100%, 2026-05-21).
-
-Out of scope from earlier entries (still standing):
-  - --force to override gc blockers.
-  - single-envelope JSON for apply (today emits plan + tx-
-    result back to back).
-  - structured success payload for `bundle` / `compose`.
-  - --rootfs flag on the binary. End-to-end apply tests still
-    go through the library surface (Engine::open_with).
 
 ---
 

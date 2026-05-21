@@ -1,9 +1,9 @@
 use crate::cli::SearchArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::repo;
+use crate::common::repo_index_for;
 
 pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
-    let idx = repo::load(&ctx.repo_dir)?;
+    let idx = repo_index_for(ctx)?;
     let q = args.query.to_ascii_lowercase();
     let mut hits: Vec<(String, String, String)> = idx
         .manifests()

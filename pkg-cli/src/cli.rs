@@ -141,8 +141,14 @@ pub struct VerifyArgs {
 
 #[derive(Args, Debug)]
 pub struct InfoArgs {
-    #[arg(required = true, help = "Path to a pkg-meta TOML file")]
-    pub manifest: PathBuf,
+    #[arg(
+        required = true,
+        help = "Either a path to a pkg-meta TOML file (if the arg names an \
+                existing file) or a package name -- optionally `name/subpkg` \
+                -- to look up in the configured repo (local --repo, or a \
+                signed remote via --repo-url + --tuf-root)."
+    )]
+    pub target: String,
 }
 
 #[derive(Args, Debug)]

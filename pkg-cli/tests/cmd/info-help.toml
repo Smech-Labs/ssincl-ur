@@ -4,10 +4,10 @@ status.code = 0
 stdout = """
 Print details of a manifest file
 
-Usage: pkg info [OPTIONS] <MANIFEST>
+Usage: pkg info [OPTIONS] <TARGET>
 
 Arguments:
-  <MANIFEST>  Path to a pkg-meta TOML file
+  <TARGET>  Either a path to a pkg-meta TOML file (if the arg names an existing file) or a package name -- optionally `name/subpkg` -- to look up in the configured repo (local --repo, or a signed remote via --repo-url + --tuf-root).
 
 Options:
       --json                       Emit JSON output instead of human text
