@@ -15,9 +15,13 @@
 
 mod error;
 mod spdx_tag;
+mod store_match;
 
 pub use error::Error;
 pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
+pub use store_match::{
+    HIGH_CONFIDENCE, LOW_CONFIDENCE, StoreMatchOutcome, TemplateStore, match_store,
+};
 
 /// Crate version, exposed so external smoke tests can prove the
 /// crate is linked rather than mocked.

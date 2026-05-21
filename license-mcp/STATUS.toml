@@ -1,10 +1,54 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
-progress_pct = 15
+progress_pct = 25
 last_updated = "2026-05-21"
 notes = """
-2026-05-21 (latest): tier 1 -- SPDX-License-Identifier tag
+2026-05-21 (latest): tier 2 -- askalono template matching --
+landed alongside the corresponding tier-3 plumbing.
+
+`TemplateStore` wraps `askalono::Store` so the askalono dep stays
+internal -- callers see only license-mcp's own types. `new()` /
+`add(spdx, text)` / `len()` / `is_empty()` cover the construction
+surface; the inner Store is private.
+
+`match_store(bytes, store) -> StoreMatchOutcome` is the shared
+matcher for both tier 2 (whole-license-text against the builtin
+SPDX templates) and tier 3 (header snippet against license-mcp's
+curated corpus). The store is the variable, the matcher is
+shared.
+
+`StoreMatchOutcome` is a three-way enum (None / LowConfidence /
+Found) with score exposed -- the aggregator and the agent both
+benefit from seeing the score, even though autobuilder-license
+historically discarded it.
+
+Confidence thresholds mirror autobuilder-license verbatim
+(HIGH_CONFIDENCE = 0.9, LOW_CONFIDENCE = 0.5) so the two
+crates' verdicts on the same file stay consistent. Re-exported
+as public constants for callers that want to interpret raw
+scores.
+
+The builtin SPDX corpus is NOT shipped inside license-mcp at
+this scaffold phase -- callers construct a TemplateStore and
+feed it templates. Once the workspace-join lands,
+license-mcp depends on autobuilder-license and gets its corpus
+from there (single source of truth). Tests for tier 2 inline
+the real MIT SPDX template as a const &str, validate match
+behavior against an in-the-wild MIT instance, and assert
+unrelated prose does not produce a false positive.
+
+13 unit tests cover: empty-store + any input -> None, len/empty
+behavior, last-write-wins on duplicate add, real-world MIT
+matches at high confidence, self-match scores near 1.0,
+unrelated prose does not false-positive, short / empty /
+whitespace-only inputs return None, non-UTF-8 input returns
+None (no lossy decode), multi-template store picks the
+correct winner, PartialEq on the outcome enum distinguishes
+score, three repeated runs produce identical outcomes
+(determinism invariant).
+
+2026-05-21 (previous): tier 1 -- SPDX-License-Identifier tag
 short-circuit -- landed.
 
 `detect_spdx_tag(bytes) -> SpdxTagOutcome` scans the whole file
@@ -59,10 +103,10 @@ populate license_hint without an operator having to hand-type
 SPDX expressions for every recipe.
 
 Next slices (in spec order):
-  2. askalono integration for the builtin SPDX store (tier 2).
-  3. Journal schema + custom store (tier 3): patterns,
-     lifecycle verbs, the in-memory askalono Store built from
-     journal rows.
+  3. Journal schema + corpus tables (patterns, lifecycle verbs,
+     scan history). Tier 3's custom store will then materialize
+     by reading the patterns table into a TemplateStore at
+     server startup.
   4. MCP JSON-RPC dispatch (mirrors designer-mcp's stdio loop).
   5. resolve_unknown round-trip (tier 4): agent picks SPDX,
      server inserts pattern as candidate, next scan matches.
@@ -75,7 +119,9 @@ Workspace-join sequencing per the root CLAUDE.md: the
 temporary [workspace] block here is dropped, and the crate's
 directory is added to the root Cargo.toml `members` array, in
 a single isolated commit. That commit must not bundle any
-other change.
+other change. The autobuilder-license dep joins at that point
+too, replacing the inline MIT_TEMPLATE in tier-2 tests with a
+call into autobuilder-license::builtin_store.
 """
 
 [blockers]
