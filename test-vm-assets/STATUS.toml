@@ -1,8 +1,8 @@
-phase = "implementation"
+phase = "implementing"
 api_stable = false
 spec = "test-vm/BASE_IMAGE_FIXTURE_BRIEF.md"
 progress_pct = 70
-last_updated = "2026-05-11"
+last_updated = "2026-05-21"
 notes = """
 fedora-x86_64-qcow2 builds and runs:
 - minimal Fedora 43 + systemd + openssh + systemd-networkd, BIOS-bootable
@@ -15,7 +15,7 @@ fedora-x86_64-qcow2 builds and runs:
   public key is baked into `/root/.ssh/authorized_keys`
 - TCG and the 60 s TCG sshd-ready budget are not yet measured
 
-What's NOT done yet (drives `phase = "implementation"`, not `mvp`):
+What's NOT done yet (drives `phase = "implementing"`, not `mvp`):
 - Reproducibility: two back-to-back builds produce qcow2s of identical
   size but differing sha256s. Diff regions traced to (a) vfat ESP file
   timestamps and (b) btrfs subvolume / fs UUIDs and per-tree-block
