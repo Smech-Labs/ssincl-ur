@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use autobuilder_api::{BuildMode, RecipeName, RegistryName, Role};
+use autobuilder_api::Role;
 use dispatcher::{
-    Daemon, DemoWorkerArgs, Error, RebuildArgs, RebuildWorldArgs, load_config, rebuild,
-    rebuild_world, retract_package_nvra, run_demo_worker, signer_from_seed_hex,
+    Daemon, DemoWorkerArgs, Error, load_config, retract_package_nvra,
+    run_demo_worker, signer_from_seed_hex,
 };
 
 fn main() -> ExitCode {
@@ -23,17 +23,15 @@ fn main() -> ExitCode {
         "worker" => worker(&args),
         "token-mint" => token_mint(&args),
         "stage-repo" => stage_repo(&args),
-        "rebuild" => rebuild_cmd(&args),
-        "rebuild-world" => rebuild_world_cmd(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|rebuild|rebuild-world|version>"
+                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|rebuild|rebuild-world|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
             );
             return ExitCode::from(2);
         }
@@ -343,103 +341,6 @@ fn preview_retract(
         removed_target_keys: keys,
         removed_files: files,
     })
-}
-
-/// `rebuild <pkg>` subcommand body.
-///
-/// Args (all required except `--mode`):
-///   --socket <path>   dispatcher Unix socket (else $DISPATCH_SOCKET)
-///   --token <T>       PASETO operator token (else --token-file / $DISPATCH_TOKEN)
-///   --token-file <p>  read token from file
-///   --registry <name> which registry the recipe lives in
-///   --recipe <name>   recipe name (e.g. `libxcrypt`)
-///   --mode <m>        bootstrap | release  (default: release)
-fn rebuild_cmd(args: &[String]) -> Result<(), Error> {
-    let socket_path = resolve_socket_path(args)?;
-    let token = resolve_token(args)?;
-    let registry = parse_flag(args, "--registry").ok_or_else(|| Error::ConfigInvalid {
-        message: "rebuild requires --registry <name>".into(),
-    })?;
-    let recipe = parse_flag(args, "--recipe").ok_or_else(|| Error::ConfigInvalid {
-        message: "rebuild requires --recipe <name>".into(),
-    })?;
-    let mode = resolve_mode(args)?;
-
-    rebuild(RebuildArgs {
-        socket_path,
-        token,
-        registry: RegistryName::from(registry.as_str()),
-        recipe: RecipeName::from(recipe.as_str()),
-        mode,
-    })
-}
-
-/// `rebuild-world` subcommand body.
-///
-/// Args:
-///   --socket <path>   dispatcher Unix socket (else $DISPATCH_SOCKET)
-///   --token <T>       PASETO operator token (else --token-file / $DISPATCH_TOKEN)
-///   --token-file <p>  read token from file
-///   --registry <name> which registry to rebuild
-///   --mode <m>        bootstrap | release  (default: release)
-fn rebuild_world_cmd(args: &[String]) -> Result<(), Error> {
-    let socket_path = resolve_socket_path(args)?;
-    let token = resolve_token(args)?;
-    let registry = parse_flag(args, "--registry").ok_or_else(|| Error::ConfigInvalid {
-        message: "rebuild-world requires --registry <name>".into(),
-    })?;
-    let mode = resolve_mode(args)?;
-
-    rebuild_world(RebuildWorldArgs {
-        socket_path,
-        token,
-        registry: RegistryName::from(registry.as_str()),
-        mode,
-    })
-}
-
-fn resolve_socket_path(args: &[String]) -> Result<PathBuf, Error> {
-    if let Some(s) = parse_flag(args, "--socket") {
-        return Ok(PathBuf::from(s));
-    }
-    if let Ok(s) = std::env::var("DISPATCH_SOCKET") {
-        if !s.is_empty() {
-            return Ok(PathBuf::from(s));
-        }
-    }
-    Err(Error::ConfigInvalid {
-        message: "--socket <path> required (or set DISPATCH_SOCKET)".into(),
-    })
-}
-
-fn resolve_token(args: &[String]) -> Result<String, Error> {
-    if let Some(t) = parse_flag(args, "--token") {
-        return Ok(t);
-    }
-    if let Some(p) = parse_flag(args, "--token-file") {
-        let raw = std::fs::read_to_string(&p).map_err(|e| Error::ConfigInvalid {
-            message: format!("--token-file {p}: {e}"),
-        })?;
-        return Ok(raw.trim().to_string());
-    }
-    if let Ok(t) = std::env::var("DISPATCH_TOKEN") {
-        if !t.is_empty() {
-            return Ok(t);
-        }
-    }
-    Err(Error::ConfigInvalid {
-        message: "operator token required: pass --token, --token-file, or set DISPATCH_TOKEN".into(),
-    })
-}
-
-fn resolve_mode(args: &[String]) -> Result<BuildMode, Error> {
-    match parse_flag(args, "--mode").as_deref() {
-        None | Some("release") => Ok(BuildMode::Release),
-        Some("bootstrap") => Ok(BuildMode::Bootstrap),
-        Some(other) => Err(Error::ConfigInvalid {
-            message: format!("--mode: unknown value '{other}' (bootstrap | release)"),
-        }),
-    }
 }
 
 /// Parse a `--flag <value>` or `--flag=<value>` argument from a

@@ -33,9 +33,9 @@ the new candidate, then either accepts (manual replacement) or
 discards (delete the candidate). This matches the human-gated
 promotion model used for first-time designer runs.
 
-### `dispatch rebuild <pkg>`
+### `dispatch-cli rebuild --registry REG --recipe PKG`
 
-Submits `<pkg>` to the dispatcher build queue, bypassing the
+Submits `PKG` to the dispatcher build queue, bypassing the
 "already built at current N-V-R" cache check. The recipe is not
 modified; the rebuild picks up whatever the autobuilder's current
 probes and policies produce.
@@ -49,7 +49,7 @@ and [`design/abi-rebuild.md`](abi-rebuild.md)). No `--deps` flag is
 needed or wanted -- the operator who has to remember to ask is the
 operator who forgets.
 
-### `dispatch rebuild-world`
+### `dispatch-cli rebuild-world --registry REG`
 
 Rebuild every recipe in the registry. Topologically ordered along the
 existing dependency graph; failure of a single recipe blocks its
@@ -64,11 +64,13 @@ failures. Smarter scheduling is a later iteration on top of that.
 ## Binary layout
 
 - `designer redo` is a subcommand on the existing `designer` binary.
-- `dispatch` is a new small CLI binary that lives inside the
-  `dispatcher` crate (additional `[[bin]]` target, no new crate).
-  Subcommands: `rebuild`, `rebuild-world`. Talks to the running
-  dispatcher via its existing HTTP API; does not embed dispatcher
-  logic.
+- `dispatch-cli rebuild` and `dispatch-cli rebuild-world` are
+  subcommands on the existing `dispatch-cli` binary (the thin HTTP
+  client over the dispatcher's UDS API; do **not** add CLI
+  subcommands to the `dispatch` daemon binary). Wire shape and
+  server-side handling are identical to the matching `dispatch-cli
+  submit --registry NAME [--recipe NAME]` invocations; the distinct
+  verbs exist so the operator-visible grammar matches the workflow.
 
 ## Anti-patterns
 
