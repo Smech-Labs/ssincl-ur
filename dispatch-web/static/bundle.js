@@ -1348,6 +1348,7 @@
     );
     root.appendChild(titleSlot);
     const metaSlot = h("div", { class: "job-meta" });
+    const outputsSlot = h("div", { class: "outputs-pane" });
     const eventsSlot = h("div", { class: "events-pane" }, h("h2", null, "events"));
     const eventsList = h("ul", { class: "events" });
     eventsSlot.appendChild(eventsList);
@@ -1355,6 +1356,7 @@
     const logBox = h("pre", { class: "log" });
     logSlot.appendChild(logBox);
     root.appendChild(metaSlot);
+    root.appendChild(outputsSlot);
     root.appendChild(eventsSlot);
     root.appendChild(logSlot);
 
@@ -1394,6 +1396,8 @@
       titleSlot.appendChild(document.createTextNode(" / job "));
       titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
       metaSlot.appendChild(renderJobMeta(job, recipeMap, run));
+      const outputs = renderJobOutputs(job);
+      if (outputs) outputsSlot.appendChild(outputs);
     } catch (e) {
       metaSlot.appendChild(renderError(e));
       return root;
@@ -1467,6 +1471,63 @@
   }
   function metaRow(k, v) {
     return h("tr", null, h("th", null, k), h("td", null, v));
+  }
+
+  // Render the per-subpackage outputs table for a finished job.
+  // Returns null when the job has no artifacts (still pending,
+  // failed before publish, or a dry run); callers should leave the
+  // pane empty in that case rather than rendering an empty heading.
+  // Rows are one ArtifactRef each, grouped by subpkg in stable
+  // input order, with the subpkg cell collapsed on repeats so a
+  // multi-arch subpackage reads as one block.
+  function renderJobOutputs(j) {
+    if (!j || !Array.isArray(j.artifacts) || j.artifacts.length === 0) {
+      return null;
+    }
+    const sorted = j.artifacts.slice().sort((a, b) => {
+      if (a.subpkg !== b.subpkg) return a.subpkg < b.subpkg ? -1 : 1;
+      return (a.arch || "") < (b.arch || "") ? -1 : 1;
+    });
+    const rows = [];
+    let lastSub = null;
+    for (const a of sorted) {
+      const showSub = a.subpkg !== lastSub;
+      lastSub = a.subpkg;
+      rows.push(
+        h(
+          "tr",
+          null,
+          h("td", { class: "subpkg" }, showSub ? a.subpkg : ""),
+          h("td", null, a.arch || "--"),
+          h(
+            "td",
+            { class: "sha", title: a.sha256 || "" },
+            (a.sha256 || "--").slice(0, 12),
+          ),
+        ),
+      );
+    }
+    return h(
+      "div",
+      null,
+      h("h2", null, `outputs (${j.artifacts.length})`),
+      h(
+        "table",
+        { class: "packages" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "subpackage"),
+            h("th", null, "arch"),
+            h("th", null, "sha256"),
+          ),
+        ),
+        h("tbody", null, rows),
+      ),
+    );
   }
 
   function renderEvent(ev) {
