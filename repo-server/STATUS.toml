@@ -1,9 +1,67 @@
-phase = "design"
+phase = "scaffolded"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+progress_pct = 25
+last_updated = "2026-05-21"
+notes = """
+First slice landed. Release-side read-only operations per the
+migration path in docs/components/repo-server.md step 4
+\"release-side prep\":
+
+  Repo::open(root)        -> Result<Repo, Error>
+  Repo::validate()        -> Result<ValidateReport, Error>
+  Repo::gc(min_age)       -> Result<GcStats, Error>
+
+Repo::validate walks pkgs/**/pkg-meta + data/**/<sha>, parses
+every manifest, builds the referenced-sha set, and reports:
+  - manifests count
+  - referenced_blobs (distinct shas)
+  - blobs_on_disk
+  - missing_blobs (manifest references a sha not on disk)
+  - orphan_blobs (data/ blob no manifest references)
+
+Manifest parse errors are hard (caller must fix or remove
+before treating the tree as shippable). Missing pkgs/ or data/
+subtrees are tolerated as \"no manifests yet\" / \"no blobs
+yet\".
+
+Repo::gc takes a min_age: Duration retention window:
+  - referenced blobs are never touched, regardless of age
+  - orphan blobs older than now - min_age are removed
+  - orphan blobs younger than the window count in kept_recent
+  - idempotent: a second pass on the same tree is a no-op
+  - skips non-canonical entries under data/ (a stray marker
+    or lockfile a maintenance tool left behind stays put)
+
+Tests: 12 integration tests in tests/validate_and_gc.rs.
+  validate:
+    - clean repo
+    - missing data blob
+    - orphan blob
+    - dedup across two manifests referencing same sha
+    - manifest parse error surfaces
+    - missing pkgs/ + data/ subdirs tolerated
+    - open rejects missing root
+  gc:
+    - referenced blob kept (1-year mtime)
+    - orphan older than min_age swept
+    - orphan within min_age kept
+    - idempotent on re-run
+    - non-canonical data/ entries skipped
+
+What stays out of scope for this slice:
+  - Repo::publish_layer + Repo::retract_package. Lives in
+    dispatcher's FilesystemPublisher today; migration is the
+    next slice per docs/components/repo-server.md \"step 2\".
+  - Repo::promote_from. Cross-trust-root copy + re-sign;
+    needs the publish path to land first.
+  - TUF metadata roll-forward. Same constraint -- comes
+    across with publish_layer.
+  - Repo::ensure_root_json. Tied to publish + TUF.
+
+Carries a temporary [workspace] block in Cargo.toml; the
+workspace-join commit lands separately.
+"""
 
 [blockers]
 internal = []
