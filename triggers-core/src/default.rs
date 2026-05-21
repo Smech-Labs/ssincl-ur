@@ -28,7 +28,13 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
         ),
         rule(
             "depmod",
-            &["/usr/lib/modules/*"],
+            // `**` -- a depmod-triggering install lands files at
+            // /usr/lib/modules/<kver>/kernel/<subsystem>/<name>.ko
+            // (depth >= 2). Single `*` (which does not cross `/`)
+            // matches only the version-dir layer and missed every
+            // real module install -- depmod silently never ran on
+            // module updates.
+            &["/usr/lib/modules/**"],
             "/usr/sbin/depmod",
             &["-a"],
             &["/usr/lib/modules"],

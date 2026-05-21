@@ -211,8 +211,12 @@ the full entry below.
 
 21. **compose-fhs: hardcoded /proc poisons buildroot output.** Composition
     output carries unrelated host-process needs-restart noise.
-22. **triggers-core: depmod watch glob is too shallow.** One trigger rule
-    silently fails to fire for any kernel-module install.
+22. ~~**triggers-core: depmod watch glob is too shallow.**~~ Fixed:
+    `/usr/lib/modules/*` -> `/usr/lib/modules/**` in `default.rs`.
+    Single `*` doesn't cross `/`, so the old pattern only matched
+    the version-dir layer and never the actual module files at
+    depth >= 2. Regression test:
+    `triggers-core/tests/affected.rs::kernel_module_install_selects_depmod`.
 23. **catalog: duplicate tuf_root_path with mismatched sha silently
     collapses.** Misconfigured catalog validates cleanly.
 24. **pkg-install: fetch_for silently drops missing-repo-manifest entries.**
@@ -272,17 +276,16 @@ landing one targeted PR per seam.
 
 ## Bugs
 
-### triggers-core: depmod watch glob is too shallow
+### ~~triggers-core: depmod watch glob is too shallow~~ (FIXED)
 
-- **File:** `triggers-core/src/default.rs`
-- **Rule:** `depmod`, watch pattern `/usr/lib/modules/*`
-- **Issue:** Single `*` does not cross `/` (see `triggers-core/src/glob.rs`).
-  Kernel module files live at `/usr/lib/modules/<kver>/kernel/...`, depth >= 2
-  below `/usr/lib/modules/`. A module install or update therefore does not match
-  this watch pattern and `depmod -a` does not fire.
-- **Fix:** change to `/usr/lib/modules/**`, matching the convention used by
-  every other deep-tree rule in the file.
-- **Severity:** bug -- silently breaks the kernel-module trigger path.
+Resolved by changing the depmod rule's watch from
+`/usr/lib/modules/*` to `/usr/lib/modules/**` in
+`triggers-core/src/default.rs`. Single `*` doesn't cross `/`
+(per the matcher in `glob.rs`); the old pattern only matched
+the version-dir layer at depth 1 and never the actual module
+files at depth >= 2. depmod -a silently never ran on real
+module installs. Regression test:
+`triggers-core/tests/affected.rs::kernel_module_install_selects_depmod`.
 
 ### dispatcher: job timestamps (started_at / finished_at / duration_s) are never written
 

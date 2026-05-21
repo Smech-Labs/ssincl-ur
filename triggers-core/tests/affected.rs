@@ -97,6 +97,29 @@ fn rule_with_multiple_watches_fires_if_any_matches() {
 }
 
 #[test]
+fn kernel_module_install_selects_depmod() {
+    // Regression: pre-fix the depmod rule's watch was
+    // `/usr/lib/modules/*`. Single `*` doesn't cross `/` (see
+    // glob.rs), so the rule only matched paths exactly one segment
+    // deep -- the version-dir layer -- and never the actual module
+    // files at `/usr/lib/modules/<kver>/kernel/<subsys>/<name>.ko`.
+    // depmod was silently never fired on any real module update.
+    // Post-fix the pattern is `/usr/lib/modules/**` so the depth-2+
+    // payload that an actual module install ships matches.
+    let rules = default_ruleset();
+    let changed = vec![
+        PathBuf::from("/usr/lib/modules/6.10.5-300.x86_64/kernel/net/ipv4/foo.ko"),
+        PathBuf::from("/usr/lib/modules/6.10.5-300.x86_64/kernel/drivers/usb/bar.ko.zst"),
+    ];
+    let v = affected_rules(&rules, &changed);
+    let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
+    assert!(
+        names.contains(&"depmod"),
+        "depmod rule must fire on real module-tree paths, got {names:?}"
+    );
+}
+
+#[test]
 fn selinux_module_change_selects_semodule_with_extension_match() {
     let rules = default_ruleset();
     let changed = vec![PathBuf::from("/usr/share/selinux/packages/foo.pp")];

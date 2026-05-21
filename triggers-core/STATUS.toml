@@ -2,8 +2,46 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-05-10"
-notes = "MVP gates met: cargo llvm-cov reports 100% line/region/function coverage on all four source files (default.rs, glob.rs, affected.rs, rule.rs); cargo mutants -p triggers-core: 28 viable mutants caught, 0 missed, 3 unviable (Default impls absent on TriggerRule). New rule.rs integration test covers PathPattern::as_str round-trip, the non-UTF-8 path branch (Unix OsStr with invalid bytes), and TriggerRule::matches_path disjunction over watches. Acceptance criteria from docs/components/triggers-core.md: default ruleset matches the 14-entry table [done]; affected_rules maps changed paths to triggers in input order with per-rule deduplication [done]; coverage >=95% [done, at 100%]. Deferred to a later milestone (out of scope for the data crate): TUF-signed loading of external rulesets, syscall allowlist on SandboxSpec, per-matched-dir command variant if the runner cannot bookkeep matched directories itself."
+last_updated = "2026-05-21"
+notes = """
+2026-05-21 (latest): depmod watch glob fixed.
+
+The default ruleset shipped depmod with `/usr/lib/modules/*` as
+its only watch pattern. Single `*` in this matcher does not cross
+`/` (see glob.rs), so the pattern only matched paths at depth 1 --
+the version-dir layer (e.g. `/usr/lib/modules/6.10.5-300.x86_64`).
+Actual module files live at depth >= 2
+(e.g. `/usr/lib/modules/<kver>/kernel/<subsys>/<name>.ko`). Result:
+depmod -a silently never fired on any real module install, leaving
+the modules.dep / modules.alias caches stale until something else
+prompted an explicit run.
+
+Fix: change to `/usr/lib/modules/**` -- matches the same convention
+the file uses for every other deep-tree rule (gtk-update-icon-cache,
+update-desktop-database, glib-compile-schemas, ...).
+
+Regression test
+affected::kernel_module_install_selects_depmod feeds
+realistic module-tree paths through affected_rules and asserts the
+depmod rule fires.
+
+2026-05-10 (previous): MVP gates met: cargo llvm-cov reports 100%
+line/region/function coverage on all four source files
+(default.rs, glob.rs, affected.rs, rule.rs); cargo mutants
+-p triggers-core: 28 viable mutants caught, 0 missed, 3 unviable
+(Default impls absent on TriggerRule). New rule.rs integration
+test covers PathPattern::as_str round-trip, the non-UTF-8 path
+branch (Unix OsStr with invalid bytes), and
+TriggerRule::matches_path disjunction over watches. Acceptance
+criteria from docs/components/triggers-core.md: default ruleset
+matches the 14-entry table [done]; affected_rules maps changed
+paths to triggers in input order with per-rule deduplication
+[done]; coverage >=95% [done, at 100%]. Deferred to a later
+milestone (out of scope for the data crate): TUF-signed loading
+of external rulesets, syscall allowlist on SandboxSpec, per-
+matched-dir command variant if the runner cannot bookkeep matched
+directories itself.
+"""
 
 [blockers]
 internal = []
