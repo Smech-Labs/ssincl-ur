@@ -350,6 +350,33 @@ backend by forking compose-core; add a Materializer impl.
 
 ---
 
+## Federation
+
+### `derivatives-first-class`. Derivatives consume signed bytes verbatim; they don't rebuild the world.
+
+**Why:** an architecture that forces every downstream to rebuild
+and re-sign everything is one that doesn't actually get
+downstreams. TUF targets delegation, the repo on-disk shape, and
+the catalog's `[[upstream_repo]]` primitive are designed so a
+derivative reuses upstream's signed bytes, overrides what it
+wants, and runs build-farm capacity proportional to what it
+actually owns. Per-package provenance remains visible to the end
+user via the original signing key, not laundered through the
+derivative's key.
+
+**Applies to:** TUF metadata (must support delegation, not just
+flat targets); catalog schema (`[[upstream_repo]]`,
+`delegate_into`, `delegate_prefixes`, `priority` remain first-
+class entries); recipe and image registries (federated shape and
+`repo_snapshot` pinning must accommodate unified views across
+multiple upstreams); the on-disk release-repo layout (delegated
+targets files live alongside the derivative's own). When
+extending any of these, the test is: *could a derivative still
+consume this without re-signing every byte?* See
+[`federation.md`](federation.md) for the v1 design.
+
+---
+
 ## Anti-patterns
 
 - **Carrying a distro-specific patch with no rationale.**
@@ -375,3 +402,7 @@ backend by forking compose-core; add a Materializer impl.
   See [`kernel-config-per-stream`](#kernel-config-per-stream).
 - **Out-of-tree kernel modules (DKMS, proprietary blobs).**
   See [`kernel-in-tree-modules-only`](#kernel-in-tree-modules-only).
+- **Re-signing upstream bytes into a derivative repo instead of
+  delegating.**
+  See [`derivatives-first-class`](#derivatives-first-class),
+  [`federation.md`](federation.md).
