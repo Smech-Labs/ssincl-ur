@@ -62,6 +62,28 @@ pub struct AssembleSummary {
 /// already-installed packages in place -- caller should treat the
 /// partial sysroot as untrusted.
 pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
+    let (summary, pending) = assemble_deferred_dir_chmod(req)?;
+    apply_dir_chmod_pass(&pending, req.sysroot)?;
+    Ok(summary)
+}
+
+/// Like [`assemble`], but does NOT apply the manifest-declared
+/// directory modes at the end. The pending `(PathBuf, u32)` list
+/// is returned to the caller for application later via
+/// [`apply_dir_chmod_pass`].
+///
+/// Intended for callers (notably `dispatcher::worker_pipeline`'s
+/// two-pass sysroot assembly) that invoke `assemble_deferred_*`
+/// multiple times into the same sysroot, then apply all
+/// accumulated chmods in one final pass. Without this, pass-N's
+/// chmod locks down restrictive dirs that pass-(N+1) would
+/// otherwise need to write into -- the canonical case is
+/// stage0's `filesystem` rpm declaring `/usr/include` at 0555
+/// followed by stage-dev's `libxcrypt-devel` extracting
+/// `/usr/include/crypt.h`.
+pub fn assemble_deferred_dir_chmod(
+    req: &AssembleRequest<'_>,
+) -> Result<(AssembleSummary, Vec<(PathBuf, u32)>), Error> {
     if req.stage_repos.is_empty() {
         return Err(Error::StageRepoEmpty {
             root: req.sysroot.to_path_buf(),
@@ -80,15 +102,10 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
     fs::create_dir_all(req.sysroot)?;
 
     let mut summary = AssembleSummary::default();
-    // Accumulate (dir, mode) pairs from every package's extraction
-    // and apply them in one pass at the end. Per-package eager
-    // chmod would lock down dirs that a subsequent package needs
-    // to write into -- the canonical case is the Fedora
-    // `filesystem` rpm with `/usr/bin` at 0555 followed by `make`
-    // installing `/usr/bin/make` into that dir. See
-    // `pkg_payload::apply_pending_dir_chmods` and pkg-payload's
-    // STATUS notes for the within-package chmod-deferral that
-    // this sysroot-level deferral generalizes.
+    // Accumulate (dir, mode) pairs from every package's extraction.
+    // Caller decides when to apply -- assemble() applies inline,
+    // assemble_deferred_dir_chmod returns the list for callers that
+    // batch many extractions before chmod-ing in one final pass.
     let mut pending_chmods: Vec<(PathBuf, u32)> = Vec::new();
     for spec in req.install {
         let (name, subpkg) = match spec.split_once('/') {
@@ -113,16 +130,27 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
             file_count: manifest.files.len(),
         });
     }
-    pkg_payload::apply_pending_dir_chmods(&pending_chmods).map_err(|e| Error::Extract {
+    Ok((summary, pending_chmods))
+}
+
+/// Apply a list of `(dir, mode)` pairs accumulated across one or
+/// more [`assemble_deferred_dir_chmod`] calls. Wraps
+/// `pkg_payload::apply_pending_dir_chmods` so callers don't need
+/// to depend on pkg-payload directly; uses `sysroot` to enrich
+/// the typed error if a chmod fails.
+pub fn apply_dir_chmod_pass(
+    pending: &[(PathBuf, u32)],
+    sysroot: &Path,
+) -> Result<(), Error> {
+    pkg_payload::apply_pending_dir_chmods(pending).map_err(|e| Error::Extract {
         name: "<deferred chmod pass>".into(),
         subpkg: "main".into(),
         version: String::new(),
         release: 0,
         arch: String::new(),
-        sysroot: req.sysroot.to_path_buf(),
+        sysroot: sysroot.to_path_buf(),
         source: e,
-    })?;
-    Ok(summary)
+    })
 }
 
 /// Try each stage repo in priority order; return the first that

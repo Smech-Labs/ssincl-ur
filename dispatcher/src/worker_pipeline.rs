@@ -670,16 +670,28 @@ fn assemble_sysroot_if_needed(
     // The first pass's deferred chmods get applied at its end;
     // the second pass needs only chmod operations on dirs (no
     // writes inside restrictive parents), so the order is safe.
+    // Accumulate pending chmods ACROSS both passes; apply once at
+    // the end. Within-pass deferral isn't enough -- pass 1's
+    // restrictive chmods (filesystem-3.18 declares `/usr/include`
+    // 0555, `/root` 0550, etc.) would lock down dirs that pass 2
+    // needs to write into (libxcrypt-devel writes `/usr/include/
+    // crypt.h`). The two-pass accumulator extends the deferral
+    // model the same way pkg-sysroot extends pkg-payload's.
+    let mut all_pending: Vec<(PathBuf, u32)> = Vec::new();
+
     let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
     let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
-    let summary0 = pkg_sysroot::assemble(&pkg_sysroot::AssembleRequest {
-        stage_repos: &chain_stage0,
-        install: &stage0_install,
-        sysroot: &sysroot_dir,
-    })
+    let (summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
+        &pkg_sysroot::AssembleRequest {
+            stage_repos: &chain_stage0,
+            install: &stage0_install,
+            sysroot: &sysroot_dir,
+        },
+    )
     .map_err(|e| Error::Publish {
         message: format!("sysroot assembly (stage0 pass) failed: {e}"),
     })?;
+    all_pending.extend(pending0);
     let mut total_pkgs = summary0.installed.len();
     let mut total_bytes = summary0.bytes_extracted;
 
@@ -694,18 +706,27 @@ fn assemble_sysroot_if_needed(
         if !dev_install.is_empty() {
             let chain_dev: Vec<&Path> =
                 vec![dev.root.as_path(), stage0.root.as_path()];
-            let summary1 = pkg_sysroot::assemble(&pkg_sysroot::AssembleRequest {
-                stage_repos: &chain_dev,
-                install: &dev_install,
-                sysroot: &sysroot_dir,
-            })
+            let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
+                &pkg_sysroot::AssembleRequest {
+                    stage_repos: &chain_dev,
+                    install: &dev_install,
+                    sysroot: &sysroot_dir,
+                },
+            )
             .map_err(|e| Error::Publish {
                 message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
             })?;
+            all_pending.extend(pending1);
             total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
         }
     }
+
+    pkg_sysroot::apply_dir_chmod_pass(&all_pending, &sysroot_dir).map_err(|e| {
+        Error::Publish {
+            message: format!("sysroot final chmod pass failed: {e}"),
+        }
+    })?;
 
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {}",

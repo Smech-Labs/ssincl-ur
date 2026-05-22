@@ -32,5 +32,8 @@
 mod assemble;
 mod error;
 
-pub use assemble::{AssembleRequest, AssembleSummary, InstalledPackage, assemble};
+pub use assemble::{
+    AssembleRequest, AssembleSummary, InstalledPackage, apply_dir_chmod_pass, assemble,
+    assemble_deferred_dir_chmod,
+};
 pub use error::Error;
