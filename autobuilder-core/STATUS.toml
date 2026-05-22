@@ -2,8 +2,40 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-21"
+last_updated = "2026-05-22"
 notes = """
+2026-05-22: xz unpack fails on 5.8+ tarballs (SHA-256 stream check
+not implemented).
+
+Surfaced from a designer-mcp lane log scan. xz/5.8.3 attempt
+01KS8MEG704PMSWQ7Q1ZRR3Q9Q failed at the unpack stage with:
+
+    autobuilder-core: unpack <cache>/ff/f1/fff1...bfb6:
+        decompression failed: xz error: Unsupported SHA-256
+        checksum (not yet implemented)
+
+The xz container format allows the per-block integrity check to
+be CRC32, CRC64, or SHA-256. xz-utils 5.8 flipped the default to
+SHA-256 for newly-compressed streams. Our unpack path
+(autobuilder-core/src/unpack.rs) uses a Rust xz crate that only
+supports CRC32/CRC64, so xz-5.8.x's own released source tarball
+cannot be unpacked by us. This is a hard blocker for the xz seed
+itself and for any other upstream that ships its tarball with the
+SHA-256 check (xz-5.8+ tooling defaults). Older xz tarballs
+(<= 5.6.x) and tarballs built with `xz --check=crc64` still work.
+
+Investigation paths:
+  - Switch to a Rust xz binding that supports SHA-256
+    (liblzma-rs, or a newer xz2 release that exposes it).
+  - Patch the in-use crate to add SHA-256 support upstream.
+  - As a stopgap, recompress the cached blob with `--check=crc64`
+    after fetch, before unpack. Recipe-level only; not a fix.
+
+Not blocking the autobuilder loop today (xz the package is
+out-of-band; other seeds unpack fine), but blocks any xz 5.8+
+recipe and will silently block other 5.8+-compressed upstream
+tarballs as they appear in the corpus.
+
 2026-05-21: libdir introspection from the sysroot.
 
 `BuildEnv` gains a `libdir: String` field. The pipeline computes
