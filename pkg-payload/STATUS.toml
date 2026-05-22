@@ -4,6 +4,44 @@ spec = "docs/components/pkg-payload.md"
 progress_pct = 92
 last_updated = "2026-05-22"
 notes = """
+2026-05-22: defer directory chmod to a post-pass.
+
+`extract_directory` no longer calls `set_permissions` during the
+tar iteration. The declared mode is applied in a deferred pass
+(`apply_directory_modes`) that runs after `guard.commit_all`.
+Two ordering rules:
+
+1. Deepest-first. Iterates manifest directory entries sorted by
+   reverse path-depth so a restrictive parent doesn't block a
+   later chmod of one of its own children.
+2. Skip "/" -- the dest is the caller's responsibility, never
+   pkg-payload's. This matters for pkg-sysroot, which extracts
+   many packages into one sysroot; chmodding the sysroot to
+   0555 from package #1's "/" entry would break package #2's
+   extraction.
+
+Caught by attempting to extract Fedora's filesystem-3.18 (which
+declares `/root` at mode 0550, `/afs` and `/boot` at 0555, and
+several other restrictive dirs) into a sysroot for an
+os-release build. Pre-fix, the eager `set_permissions` made
+`/root` 0550 immediately, and any later tar entry trying to
+write inside any 0500/0550 dir failed with Permission denied.
+Post-fix, all dirs stay permissive (default umask) during the
+write pass and get their declared modes once the tree has
+settled.
+
+Three new tests in tests/round_trip.rs:
+  - restrictive_dir_mode_does_not_block_child_writes: 0500
+    parent + child file; child writes successfully, parent
+    ends at 0500.
+  - nested_restrictive_dirs_chmod_in_reverse_depth_order:
+    three nested 0500 dirs all chmod correctly.
+  - root_directory_entry_does_not_chmod_the_dest: dest mode
+    is untouched after extraction.
+
+Total tests after change: 9 in tests/round_trip.rs (was 6);
+workspace 2743 (was 2740).
+
 2026-05-22: accept "/" as a valid manifest path.
 
 Pre-fix, `manifest_to_relative` rejected `"/"` (`len() < 2`) and

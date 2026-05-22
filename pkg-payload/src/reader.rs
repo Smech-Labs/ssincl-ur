@@ -187,6 +187,15 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
     }
 
     guard.commit_all()?;
+
+    // Apply deferred directory modes now that every file has
+    // landed at its final path. extract_directory uses default
+    // umask during the tar iteration; the manifest-declared mode
+    // is the source of truth and lands here.
+    if let Some(dest) = dest {
+        apply_directory_modes(manifest, dest)?;
+    }
+
     Ok(())
 }
 
@@ -497,8 +506,54 @@ fn extract_directory(
     }
     if let Some(dest) = dest {
         let final_path = build_dest_path(dest, &d.path)?;
+        // Create with default umask; the declared mode is applied
+        // in a deferred post-pass (`apply_directory_modes` after
+        // `guard.commit_all`). Applying restrictive modes here
+        // would break any later tar entry that needs to write
+        // inside this dir -- a real hazard for packages like
+        // Fedora's `filesystem` rpm with `/root` at 0550, `/afs`
+        // / `/boot` at 0555, etc. The two-pass approach keeps
+        // dirs permissive until the whole extraction has settled.
         std::fs::create_dir_all(&final_path)?;
-        std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(d.mode))?;
+    }
+    Ok(())
+}
+
+/// Walk the manifest's Directory entries and apply their declared
+/// modes via `set_permissions`. Runs after the tar iteration AND
+/// after `guard.commit_all`, when no more writes into the dest tree
+/// are pending. Two ordering rules matter:
+///
+/// 1. Deepest-first. A restrictive parent (`/var 0500`) would block
+///    a later chmod inside it (`/var/spool/mail`) if we did parents
+///    first; chmodding leaves first means parents stay permissive
+///    until their last child has settled.
+/// 2. Skip the dest itself (manifest "/" -> empty rel). The dest
+///    mode is the caller's responsibility, not pkg-payload's --
+///    pkg-sysroot extracts many packages into one sysroot and we
+///    must not lock down the sysroot from package #1 before #2
+///    extracts. If a downstream consumer (compose-fhs) wants the
+///    manifest's root mode applied at materialization time, it
+///    reads the FileEntry and does the chmod itself.
+fn apply_directory_modes(manifest: &Manifest, dest: &Path) -> Result<(), Error> {
+    let mut dirs: Vec<(usize, PathBuf, u32)> = Vec::new();
+    for fe in &manifest.files {
+        if let FileEntry::Directory(d) = fe {
+            let rel = crate::path::manifest_to_relative(&d.path)?;
+            if rel.is_empty() {
+                continue;
+            }
+            let depth = rel.split('/').count();
+            dirs.push((depth, dest.join(rel), d.mode));
+        }
+    }
+    // Sort by descending depth so deepest dirs get chmod'd first.
+    // The mode application itself only needs read+execute on the
+    // chain of parents, which stays permissive until this pass
+    // works its way up.
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_depth, path, mode) in dirs {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
     }
     Ok(())
 }

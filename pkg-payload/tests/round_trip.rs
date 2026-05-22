@@ -179,3 +179,96 @@ fn write_payload_is_deterministic() {
     assert_eq!(sha256_hex(&a), sha256_hex(&b));
     assert_eq!(a, b);
 }
+
+#[test]
+fn restrictive_dir_mode_does_not_block_child_writes() {
+    // Regression for the Fedora `filesystem` rpm shape:
+    // `/root` is mode 0550 (no owner-write) yet ships with no
+    // children. Before the chmod-deferral fix, extract_directory
+    // applied the restrictive mode eagerly, which would block
+    // any later tar entry that needed to write inside the dir.
+    // This test is the explicit pattern: declare a 0500 parent
+    // AND a child file underneath, assert both materialize and
+    // the parent ends up at the declared mode.
+    let content = b"inside-restrictive";
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/var/lockdown/secret", content)]);
+    let mut manifest = make_manifest(vec![
+        directory("/var", 0o755),
+        directory("/var/lockdown", 0o500),
+        regular("/var/lockdown/secret", 0o400, content),
+    ]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .expect("write into restrictive parent should succeed via two-pass chmod");
+    assert_eq!(
+        std::fs::read(dest.path().join("var/lockdown/secret")).unwrap(),
+        content
+    );
+    let m = std::fs::metadata(dest.path().join("var/lockdown")).unwrap();
+    assert_eq!(
+        m.permissions().mode() & 0o7777,
+        0o500,
+        "restrictive parent should end at declared mode 0500"
+    );
+}
+
+#[test]
+fn nested_restrictive_dirs_chmod_in_reverse_depth_order() {
+    // Three restrictive dirs at increasing depth; the deepest
+    // must chmod first so its parent stays permissive while its
+    // own chmod runs. If we did parents-first, /a/b chmod 0500
+    // would prevent /a/b/c from being chmod'd at all.
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/a/b/c/leaf", b"x")]);
+    let mut manifest = make_manifest(vec![
+        directory("/a", 0o500),
+        directory("/a/b", 0o500),
+        directory("/a/b/c", 0o500),
+        regular("/a/b/c/leaf", 0o400, b"x"),
+    ]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest).extract_to(dest.path()).unwrap();
+    for sub in ["a", "a/b", "a/b/c"] {
+        let m = std::fs::metadata(dest.path().join(sub)).unwrap();
+        assert_eq!(
+            m.permissions().mode() & 0o7777,
+            0o500,
+            "{sub} should be chmod'd to 0500"
+        );
+    }
+}
+
+#[test]
+fn root_directory_entry_does_not_chmod_the_dest() {
+    // The dest is the caller's responsibility; pkg-payload must
+    // not chmod it from underneath. This matters most for
+    // pkg-sysroot, which extracts many packages into one sysroot:
+    // if package #1's `/` entry chmod'd the sysroot to 0555,
+    // package #2's extraction would fail.
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[]);
+    let mut manifest = make_manifest(vec![directory("/", 0o555)]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    // Note the pre-extract mode -- whatever tempdir picked.
+    let mode_before = std::fs::metadata(dest.path()).unwrap().permissions().mode() & 0o7777;
+    open(&buf[..], &manifest).extract_to(dest.path()).unwrap();
+    let mode_after = std::fs::metadata(dest.path()).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(
+        mode_before, mode_after,
+        "dest mode must not be touched by extraction (was {mode_before:o}, now {mode_after:o})"
+    );
+}
