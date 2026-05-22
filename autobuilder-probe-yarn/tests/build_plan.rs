@@ -77,7 +77,7 @@ fn build_phase_runs_yarn_install_frozen_offline() {
 }
 
 #[test]
-fn install_phase_runs_npm_install_global_prefix_usr() {
+fn install_phase_runs_npm_install_global_prefix_staging() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[1] {
         Phase::Install(c) => c,
@@ -85,7 +85,7 @@ fn install_phase_runs_npm_install_global_prefix_usr() {
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/npm"));
     assert!(cmd.args.iter().any(|a| a == "-g"));
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--prefix=/staging/usr"));
     assert!(cmd.args.iter().any(|a| a == "--offline"));
     assert_eq!(cmd.args.last().map(|s| s.as_str()), Some("."));
 }
