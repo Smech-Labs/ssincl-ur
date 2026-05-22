@@ -266,6 +266,7 @@ impl Probe for RecordingProbe {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            bind_mounts: Vec::new(),
         }
     }
 }
@@ -395,6 +396,7 @@ impl Probe for OwnsProbe {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            bind_mounts: Vec::new(),
         }
     }
 }
@@ -520,6 +522,7 @@ impl Probe for InstallingProbe {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            bind_mounts: Vec::new(),
         }
     }
 }
@@ -933,6 +936,7 @@ impl Probe for NoopProbe {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            bind_mounts: Vec::new(),
         }
     }
 }

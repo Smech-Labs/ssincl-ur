@@ -107,6 +107,7 @@ impl Probe for MakeProbe {
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
+            bind_mounts: Vec::new(),
         }
     }
 }

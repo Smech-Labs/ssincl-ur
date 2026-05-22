@@ -10,6 +10,7 @@ fn minimal_plan() -> BuildPlan {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
+        bind_mounts: Vec::new(),
     }
 }
 

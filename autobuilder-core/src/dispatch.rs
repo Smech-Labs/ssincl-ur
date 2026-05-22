@@ -109,6 +109,7 @@ mod tests {
                 env: Vec::new(),
                 net: NetMode::None,
                 sysroot: None,
+                bind_mounts: Vec::new(),
             }
         }
     }

@@ -28,4 +28,4 @@ pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};
 pub use run::run;
 
-pub use pkg_sandbox::{Command, NetMode};
+pub use pkg_sandbox::{BindMount, Command, NetMode};
