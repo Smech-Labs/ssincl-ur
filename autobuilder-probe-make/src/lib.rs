@@ -80,10 +80,13 @@ impl Probe for MakeProbe {
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         // No configure phase. Build phase invokes make; install
-        // phase invokes make install. DESTDIR is supplied by the
-        // pkg-build install-phase canonical env layer.
+        // phase invokes make install. DESTDIR must be passed on the
+        // command line: Makefiles that contain `DESTDIR =` shadow the
+        // env value pkg-build's install-phase env layer provides.
         let make = Command::new("/usr/bin/make").args(env.probe_args.iter().cloned());
-        let make_install = Command::new("/usr/bin/make").arg("install");
+        let make_install = Command::new("/usr/bin/make")
+            .arg(format!("DESTDIR={}", env.staging.display()))
+            .arg("install");
 
         // SOURCE_DATE_EPOCH is the one repro-relevant env variable
         // that plain make recipes care about (gzipped man pages,

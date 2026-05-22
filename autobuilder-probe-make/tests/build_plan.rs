@@ -115,7 +115,10 @@ fn install_phase_invokes_make_install() {
     match &p.phases[1] {
         Phase::Install(cmd) => {
             assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
-            assert_eq!(cmd.args, vec!["install".to_string()]);
+            assert_eq!(
+                cmd.args,
+                vec!["DESTDIR=/staging".to_string(), "install".to_string()]
+            );
         }
         other => panic!("expected Install, got {other:?}"),
     }
