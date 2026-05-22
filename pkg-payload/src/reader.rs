@@ -94,6 +94,15 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
         by_path.insert(fe.path(), fe);
     }
     let mut seen: HashSet<String> = HashSet::with_capacity(manifest.files.len());
+    // The root-directory entry ("/" -> rel == "") is implicit in
+    // the destination tree; the writer skips it, so pre-mark it as
+    // seen to keep strict tar/manifest correspondence happy. See
+    // path.rs::manifest_to_relative for the rationale.
+    for fe in &manifest.files {
+        if fe.path() == "/" {
+            seen.insert(String::new());
+        }
+    }
     // Tmp paths of regular files already processed in this run.
     // Used as hardlink-source lookups when a later tar Link entry
     // points to one of them. Keyed by manifest path (with leading

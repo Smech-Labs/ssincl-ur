@@ -124,6 +124,88 @@ fn extraction_rejects_traversal_via_synthetic_tar() {
 }
 
 #[test]
+fn root_directory_entry_round_trips() {
+    // Some upstream RPMs (Fedora's `filesystem`) declare ownership
+    // of `/` so other packages can rely on it existing with a
+    // specific mode. The writer skips it (the dest root materializes
+    // `/` implicitly) and the reader pre-marks it as seen so the
+    // strict tar/manifest correspondence check passes. Without
+    // this, extracting filesystem-3.18 errors with
+    // "manifest path "/" is not absolute or is empty".
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[]);
+    let mut manifest = make_manifest(vec![common::directory("/", 0o555)]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .expect("root entry should extract as a no-op");
+    // Dest root still exists (it always did) -- and no spurious
+    // files appeared.
+    assert!(dest.path().is_dir());
+    let dir_count = std::fs::read_dir(dest.path()).unwrap().count();
+    assert_eq!(dir_count, 0, "no entries should have been written");
+}
+
+#[test]
+fn root_directory_alongside_other_entries_round_trips() {
+    // Realistic shape: a manifest with `/` plus normal entries.
+    // The root entry is implicit; the others extract normally.
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("usr/bin/hello", b"hello\n")]);
+    let mut manifest = make_manifest(vec![
+        common::directory("/", 0o555),
+        common::directory("/usr", 0o755),
+        common::directory("/usr/bin", 0o755),
+        regular("/usr/bin/hello", 0o755, b"hello\n"),
+    ]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest).extract_to(dest.path()).unwrap();
+    assert!(dest.path().join("usr/bin/hello").is_file());
+    assert_eq!(
+        std::fs::read(dest.path().join("usr/bin/hello")).unwrap(),
+        b"hello\n"
+    );
+}
+
+#[test]
+fn root_path_for_regular_or_symlink_rejected() {
+    // Only Directory entries can have path "/". A regular file or
+    // symlink at "/" would mean clobbering the dest root, which is
+    // nonsensical -- the writer refuses it loudly.
+    let staging = tempdir().unwrap();
+    let manifest = make_manifest(vec![FileEntry::Regular(RegularFile {
+        path: "/".into(),
+        mode: 0o644,
+        sha256: sha256_hex(b""),
+        size: 0,
+        uid: 0,
+        gid: 0,
+    })]);
+    let mut buf: Vec<u8> = Vec::new();
+    let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidManifestPath(_)),
+        "expected InvalidManifestPath for regular at /, got {err:?}"
+    );
+
+    let manifest = make_manifest(vec![common::symlink("/", "anything")]);
+    let mut buf: Vec<u8> = Vec::new();
+    let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidManifestPath(_)),
+        "expected InvalidManifestPath for symlink at /, got {err:?}"
+    );
+}
+
+#[test]
 fn extraction_does_not_follow_symlinks() {
     let outside = tempdir().unwrap();
     std::fs::write(outside.path().join("victim"), b"untouched").unwrap();

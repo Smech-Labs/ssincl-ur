@@ -3,8 +3,19 @@ use std::path::{Component, Path, PathBuf};
 use crate::Error;
 
 pub fn manifest_to_relative(manifest_path: &str) -> Result<&str, Error> {
-    if !manifest_path.starts_with('/') || manifest_path.len() < 2 {
+    if !manifest_path.starts_with('/') {
         return Err(Error::InvalidManifestPath(manifest_path.to_string()));
+    }
+    // "/" is the canonical root-directory entry. Some upstream RPMs
+    // (notably Fedora's `filesystem`) declare ownership of `/` so
+    // that other packages can rely on it existing with a specific
+    // mode. The relative form is empty -- the destination root IS
+    // the materialization of `/`, so no tar entry is written or
+    // read for it. Writers must skip empty-rel entries; readers
+    // must pre-mark them as seen to keep strict tar/manifest
+    // correspondence intact.
+    if manifest_path == "/" {
+        return Ok("");
     }
     let rel = &manifest_path[1..];
 

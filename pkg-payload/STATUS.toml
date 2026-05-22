@@ -2,8 +2,50 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-05-20"
+last_updated = "2026-05-22"
 notes = """
+2026-05-22: accept "/" as a valid manifest path.
+
+Pre-fix, `manifest_to_relative` rejected `"/"` (`len() < 2`) and
+the Component::RootDir arm. That blocked extraction of any
+upstream RPM declaring root-directory ownership -- notably
+Fedora's `filesystem-3.18`, which the bootstrap-assets pipeline
+seeds into stage0 with `[[files]] path = "/" type = "directory"
+mode = "0555"`. The sysroot-assembly step of the dispatcher
+errored out as soon as it tried to expand filesystem into a
+build sandbox.
+
+Fix:
+  - `path::manifest_to_relative("/") -> Ok("")`. The empty
+    relative form means "the destination root materializes
+    this entry implicitly."
+  - Writer skips entries with `rel == ""` (root is implicit
+    in DESTDIR; no tar entry needed). Regular or Symlink at
+    "/" is still rejected with InvalidManifestPath -- only
+    Directory makes sense.
+  - Reader pre-marks "" in the `seen` set for any "/" manifest
+    entry so the strict tar/manifest correspondence check
+    doesn't fail with MissingTarEntry.
+
+Three new tests in tests/path_safety.rs:
+  - root_directory_entry_round_trips: write+read a manifest
+    that has only "/", assert no files materialize in dest.
+  - root_directory_alongside_other_entries_round_trips:
+    realistic shape -- "/" plus a couple of subdirs and a
+    regular file; extracts correctly.
+  - root_path_for_regular_or_symlink_rejected: pin the
+    nonsense case so a future refactor doesn't accidentally
+    accept it.
+
+Total tests after change: 9 in tests/path_safety.rs (was 6);
+workspace 2740 (was 2737).
+
+End-to-end consequence: the registry-mode dispatch of
+`os-release` (which transitively depends on `filesystem` via
+the closure-enforcement rule) can now extract stage0's
+filesystem-3.18 into its build sysroot. Pre-fix, scratch
+dispatch was the only path that produced real artifacts.
+
 2026-05-20 (latest): unified stale-tmp policy across extract_X paths.
 
 Pre-fix, the three extract paths had three different policies

@@ -14,6 +14,19 @@ pub fn write_payload<W: Write>(staging: &Path, manifest: &Manifest, out: W) -> R
 
     for fe in &manifest.files {
         let rel = manifest_to_relative(fe.path())?;
+        // Skip the root-directory entry ("/" -> rel == ""): the
+        // destination root materializes it implicitly. We don't
+        // emit a tar entry for it; the reader pre-marks it as
+        // seen so strict tar/manifest correspondence still holds.
+        // Only Directory entries can have rel == "" -- a Regular
+        // or Symlink at "/" would mean clobbering the dest root,
+        // which is nonsensical.
+        if rel.is_empty() {
+            match fe {
+                FileEntry::Directory(_) => continue,
+                _ => return Err(Error::InvalidManifestPath(fe.path().to_string())),
+            }
+        }
         match fe {
             FileEntry::Regular(r) => write_regular(&mut builder, staging, rel, r)?,
             FileEntry::Symlink(s) => write_symlink(&mut builder, rel, s)?,
