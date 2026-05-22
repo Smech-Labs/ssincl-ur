@@ -205,7 +205,10 @@ fn install_phase_runs_make_install() {
         _ => unreachable!(),
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
-    assert_eq!(cmd.args, vec!["install".to_string()]);
+    assert_eq!(
+        cmd.args,
+        vec!["DESTDIR=/staging".to_string(), "install".to_string()]
+    );
 }
 
 #[test]

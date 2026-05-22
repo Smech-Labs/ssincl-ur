@@ -60,7 +60,9 @@ impl Probe for AutotoolsProbe {
             .args(env.probe_args.iter().cloned());
 
         let make = Command::new("/usr/bin/make");
-        let make_install = Command::new("/usr/bin/make").arg("install");
+        let make_install = Command::new("/usr/bin/make")
+            .arg(format!("DESTDIR={}", env.staging.display()))
+            .arg("install");
 
         let plan_env = compose_repro_env(source_tree, env);
 
