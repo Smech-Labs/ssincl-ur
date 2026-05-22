@@ -42,6 +42,7 @@ impl Probe for Pep517Probe {
             .arg("install")
             .arg(".")
             .arg("--prefix=/usr")
+            .arg(format!("--root={}", env.staging.display()))
             .arg("--no-deps")
             .arg("--no-build-isolation")
             .arg("--no-index")

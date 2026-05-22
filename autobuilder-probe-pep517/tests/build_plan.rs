@@ -69,6 +69,7 @@ fn install_phase_invokes_pip_no_build_isolation_no_index_no_deps() {
     assert_eq!(cmd.args[0], "install");
     assert_eq!(cmd.args[1], ".");
     assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--root=/staging"));
     assert!(cmd.args.iter().any(|a| a == "--no-deps"));
     assert!(cmd.args.iter().any(|a| a == "--no-build-isolation"));
     assert!(cmd.args.iter().any(|a| a == "--no-index"));
