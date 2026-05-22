@@ -2,8 +2,40 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-21"
+last_updated = "2026-05-22"
 notes = """
+2026-05-22: verdict classifier appears to miss configure-phase errors.
+
+Surfaced from designer-mcp lane while authoring classification rules
+for missing autoconf headers (gmp.h / mpfr.h / mpc.h). gcc attempt
+01KS8QX2PATZQ1B446GFFX9RD5 has a log containing the literal lines
+
+    checking for the correct version of gmp.h... no
+    configure: error: Building GCC requires GMP 4.2+, MPFR 3.1.0+ and MPC 0.8.0+.
+
+then exits 1 -- a textbook configure-phase failure. But the attempt
+row's `verdict` came back as `fail_compile`, not `fail_configure`. Two
+sibling gcc/libgcc attempts (01KS8KNQ42RQ9J9XCCGWSPCB2N,
+01KS8KC0Z23AK0N69JN2CF8ZVM) show the same shape.
+
+Impact on consumers: designer-mcp classification rules that filter on
+`verdict = "fail_configure"` will never fire on these real failures.
+The three new rules just landed (suggest-{gmp,mpfr,mpc}-on-missing-header-v2)
+work around this by dropping the verdict filter and matching on the
+log pattern alone, which is fine for highly-specific autoconf-output
+literals but is not a general workaround -- any future rule that wants
+verdict-based gating cannot trust it today.
+
+Likely root cause: the phase-classifier looks at exit context (which
+make/build sub-step exited) rather than at the `=== phase: NAME ===`
+banner that was running when the failure was emitted, or doesn't
+recognise `configure: error:` as a configure-phase marker even when
+the configure phase is the one running.
+
+No code change here -- noting for the pkg-build agent to investigate
+when next in this crate. Not blocking the autobuilder loop today
+(designer-mcp rules sidestep the bug).
+
 2026-05-21: staging walk translates outside uid/gid back to
 namespace-inside values.
 
