@@ -4,6 +4,35 @@ spec = "docs/components/pkg-payload.md"
 progress_pct = 92
 last_updated = "2026-05-22"
 notes = """
+2026-05-22: expose deferred-dir-chmod path for multi-package
+extractions.
+
+The per-package chmod-deferral that landed earlier today
+broke for multi-package extractions into a shared sysroot:
+package N's chmod-restrictive locks down dirs that package
+N+1 needs to write into. Concrete blocker: Fedora's
+filesystem-3.18 declares /usr/bin at 0555; the next package
+(make-4.4.1) installs /usr/bin/make and fails with EACCES.
+
+API change:
+  - `extract_to(dest)` still applies dir modes (single-extract
+    callers see no change).
+  - New `extract_to_deferred_dir_chmod(dest) -> Vec<(PathBuf, u32)>`
+    returns the pending chmods unapplied. Callers accumulate
+    across many extractions and apply at the end via the new
+    public `apply_pending_dir_chmods(&[(PathBuf, u32)])`.
+  - Internal: `process` now returns the pending list instead
+    of applying it; `extract_to` chains to apply on the
+    returned Vec.
+
+pkg-sysroot::assemble already updated in the same commit
+cluster to use the deferred path + accumulate-and-apply
+pattern.
+
+api_stable = false: this is the first publicly-exported method
+beyond extract_to / verify_only / write_payload, so additive.
+Existing call sites unchanged.
+
 2026-05-22: defer directory chmod to a post-pass.
 
 `extract_directory` no longer calls `set_permissions` during the

@@ -2,8 +2,26 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 25
-last_updated = "2026-05-17"
+last_updated = "2026-05-22"
 notes = """
+2026-05-22: defer directory chmod across all extractions in
+the assemble loop.
+
+`assemble` now uses pkg-payload's new
+`extract_to_deferred_dir_chmod` per package, accumulates the
+pending `(PathBuf, u32)` pairs across every package, and
+calls `pkg_payload::apply_pending_dir_chmods` in one final
+pass at the end. Per-package eager chmod (the prior behavior)
+locked down dirs that subsequent packages needed to write
+into; the canonical case is Fedora's filesystem-3.18
+declaring `/usr/bin` at 0555 followed by `make-4.4.1`
+installing `/usr/bin/make` into that dir -- EACCES on the
+write.
+
+The per-package extract now returns `Vec<(PathBuf, u32)>`; the
+loop's `pending_chmods.extend(...)` builds the cross-package
+list. The single final pass sorts deepest-first and applies.
+
 2026-05-17: scaffold landed.
 
 A small library that turns a stage repo + a list of package names

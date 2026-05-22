@@ -26,6 +26,30 @@ impl<'m, R: Read> PayloadReader<'m, R> {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
         std::fs::create_dir_all(dest)?;
+        let pending = process(reader, self.manifest, Some(dest))?;
+        apply_directory_modes(&pending)
+    }
+
+    /// Like [`extract_to`] but does NOT apply the manifest-declared
+    /// directory modes; the deferred chmod list is returned to the
+    /// caller for application later.
+    ///
+    /// Intended for callers that extract multiple packages into one
+    /// shared destination (notably `pkg-sysroot::assemble`): if
+    /// each per-package extract chmod'd dirs eagerly, a later
+    /// package's writes into a sibling-restricted dir would fail
+    /// (Permission denied). The caller accumulates pending chmods
+    /// across every extraction and applies them in one pass at
+    /// the end via [`apply_pending_dir_chmods`], in reverse
+    /// path-depth order.
+    pub fn extract_to_deferred_dir_chmod(
+        &mut self,
+        dest: &Path,
+    ) -> Result<Vec<(PathBuf, u32)>, Error> {
+        let reader = self.reader.take().ok_or_else(|| {
+            Error::Io(std::io::Error::other("PayloadReader already consumed"))
+        })?;
+        std::fs::create_dir_all(dest)?;
         process(reader, self.manifest, Some(dest))
     }
 
@@ -33,8 +57,28 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
-        process(reader, self.manifest, None)
+        process(reader, self.manifest, None)?;
+        Ok(())
     }
+}
+
+/// Apply a pile of pending directory chmods in reverse path-depth
+/// order. Intended for [`PayloadReader::extract_to_deferred_dir_chmod`]
+/// callers; the per-package extract path uses this internally too.
+pub fn apply_pending_dir_chmods(dirs: &[(PathBuf, u32)]) -> Result<(), Error> {
+    let mut indices: Vec<usize> = (0..dirs.len()).collect();
+    indices.sort_by(|&a, &b| {
+        dirs[b].0.components().count().cmp(&dirs[a].0.components().count())
+    });
+    for i in indices {
+        let (path, mode) = &dirs[i];
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode))?;
+    }
+    Ok(())
+}
+
+fn apply_directory_modes(pending: &[(PathBuf, u32)]) -> Result<(), Error> {
+    apply_pending_dir_chmods(pending)
 }
 
 struct StagedRename {
@@ -71,7 +115,11 @@ impl Drop for CleanupGuard {
     }
 }
 
-fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Result<(), Error> {
+fn process<R: Read>(
+    reader: R,
+    manifest: &Manifest,
+    dest: Option<&Path>,
+) -> Result<Vec<(PathBuf, u32)>, Error> {
     // Validate every manifest path upfront before opening the
     // decoder. Pre-fix, a manifest entry with a Component::CurDir
     // (e.g. `/foo/./bar`) would survive the by_path build because
@@ -188,15 +236,41 @@ fn process<R: Read>(reader: R, manifest: &Manifest, dest: Option<&Path>) -> Resu
 
     guard.commit_all()?;
 
-    // Apply deferred directory modes now that every file has
-    // landed at its final path. extract_directory uses default
-    // umask during the tar iteration; the manifest-declared mode
-    // is the source of truth and lands here.
-    if let Some(dest) = dest {
-        apply_directory_modes(manifest, dest)?;
-    }
+    // Collect (don't apply) the manifest's directory modes. The
+    // caller decides when to apply -- extract_to applies right
+    // away to preserve single-extract semantics;
+    // extract_to_deferred_dir_chmod returns the list for callers
+    // that batch many extractions before doing one final chmod
+    // pass (pkg-sysroot::assemble).
+    let pending = if let Some(dest) = dest {
+        collect_directory_modes(manifest, dest)?
+    } else {
+        Vec::new()
+    };
 
-    Ok(())
+    Ok(pending)
+}
+
+/// Walk the manifest's Directory entries and produce a list of
+/// `(path, mode)` pairs to be chmod'd later. Skips the "/" entry
+/// (the dest itself is the caller's responsibility, never
+/// pkg-payload's). See [`apply_pending_dir_chmods`] for the
+/// ordering rationale.
+fn collect_directory_modes(
+    manifest: &Manifest,
+    dest: &Path,
+) -> Result<Vec<(PathBuf, u32)>, Error> {
+    let mut dirs: Vec<(PathBuf, u32)> = Vec::new();
+    for fe in &manifest.files {
+        if let FileEntry::Directory(d) = fe {
+            let rel = crate::path::manifest_to_relative(&d.path)?;
+            if rel.is_empty() {
+                continue;
+            }
+            dirs.push((dest.join(rel), d.mode));
+        }
+    }
+    Ok(dirs)
 }
 
 fn process_entry<R: Read>(
@@ -535,28 +609,11 @@ fn extract_directory(
 ///    extracts. If a downstream consumer (compose-fhs) wants the
 ///    manifest's root mode applied at materialization time, it
 ///    reads the FileEntry and does the chmod itself.
-fn apply_directory_modes(manifest: &Manifest, dest: &Path) -> Result<(), Error> {
-    let mut dirs: Vec<(usize, PathBuf, u32)> = Vec::new();
-    for fe in &manifest.files {
-        if let FileEntry::Directory(d) = fe {
-            let rel = crate::path::manifest_to_relative(&d.path)?;
-            if rel.is_empty() {
-                continue;
-            }
-            let depth = rel.split('/').count();
-            dirs.push((depth, dest.join(rel), d.mode));
-        }
-    }
-    // Sort by descending depth so deepest dirs get chmod'd first.
-    // The mode application itself only needs read+execute on the
-    // chain of parents, which stays permissive until this pass
-    // works its way up.
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_depth, path, mode) in dirs {
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
+///
+/// (See `collect_directory_modes` for the walk that builds the
+/// pending list; see `apply_pending_dir_chmods` for the public
+/// applier that callers like pkg-sysroot use to apply all
+/// pending chmods across many extractions in one final pass.)
 
 /// Map an `AlreadyExists` io::Error from the staging step to the
 /// typed `StalePayloadTmp` variant. Every extract_X path stages

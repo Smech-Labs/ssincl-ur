@@ -66,6 +66,16 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
     fs::create_dir_all(req.sysroot)?;
 
     let mut summary = AssembleSummary::default();
+    // Accumulate (dir, mode) pairs from every package's extraction
+    // and apply them in one pass at the end. Per-package eager
+    // chmod would lock down dirs that a subsequent package needs
+    // to write into -- the canonical case is the Fedora
+    // `filesystem` rpm with `/usr/bin` at 0555 followed by `make`
+    // installing `/usr/bin/make` into that dir. See
+    // `pkg_payload::apply_pending_dir_chmods` and pkg-payload's
+    // STATUS notes for the within-package chmod-deferral that
+    // this sysroot-level deferral generalizes.
+    let mut pending_chmods: Vec<(PathBuf, u32)> = Vec::new();
     for spec in req.install {
         let (name, subpkg) = match spec.split_once('/') {
             Some((n, s)) => (n.to_string(), s.to_string()),
@@ -74,7 +84,8 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
         let manifest_path = find_manifest(&pkgs_dir, &name, &subpkg)?;
         let manifest = load_manifest(&manifest_path)?;
         let payload_path = payload_path(req.stage_repo, &manifest.payload.sha256);
-        extract(&manifest, &payload_path, req.sysroot)?;
+        let pending = extract(&manifest, &payload_path, req.sysroot)?;
+        pending_chmods.extend(pending);
         summary.bytes_extracted += manifest.payload.size;
         summary.installed.push(InstalledPackage {
             name: manifest.package.name.clone(),
@@ -85,6 +96,15 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
             file_count: manifest.files.len(),
         });
     }
+    pkg_payload::apply_pending_dir_chmods(&pending_chmods).map_err(|e| Error::Extract {
+        name: "<deferred chmod pass>".into(),
+        subpkg: "main".into(),
+        version: String::new(),
+        release: 0,
+        arch: String::new(),
+        sysroot: req.sysroot.to_path_buf(),
+        source: e,
+    })?;
     Ok(summary)
 }
 
@@ -172,7 +192,11 @@ pub(crate) fn payload_path(stage_repo: &Path, sha256: &str) -> PathBuf {
         .join(sha256)
 }
 
-fn extract(manifest: &Manifest, payload: &Path, sysroot: &Path) -> Result<(), Error> {
+fn extract(
+    manifest: &Manifest,
+    payload: &Path,
+    sysroot: &Path,
+) -> Result<Vec<(PathBuf, u32)>, Error> {
     if !payload.is_file() {
         return Err(Error::PayloadMissing {
             path: payload.to_path_buf(),
@@ -183,7 +207,7 @@ fn extract(manifest: &Manifest, payload: &Path, sysroot: &Path) -> Result<(), Er
         source: e,
     })?;
     pkg_payload::open(f, manifest)
-        .extract_to(sysroot)
+        .extract_to_deferred_dir_chmod(sysroot)
         .map_err(|e| Error::Extract {
             name: manifest.package.name.clone(),
             subpkg: manifest.package.subpkg.clone(),
