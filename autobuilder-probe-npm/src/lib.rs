@@ -54,7 +54,7 @@ impl Probe for NpmProbe {
         let install = Command::new("/usr/bin/npm")
             .arg("install")
             .arg("-g")
-            .arg("--prefix=/usr")
+            .arg(format!("--prefix={}/usr", env.staging.display()))
             .arg("--offline")
             .arg("--no-audit")
             .arg("--no-fund")

@@ -80,7 +80,7 @@ fn build_phase_runs_npm_ci_offline_no_scripts() {
 }
 
 #[test]
-fn install_phase_runs_npm_install_global_prefix_usr() {
+fn install_phase_runs_npm_install_global_prefix_staging() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[1] {
         Phase::Install(c) => c,
@@ -89,7 +89,7 @@ fn install_phase_runs_npm_install_global_prefix_usr() {
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/npm"));
     assert_eq!(cmd.args[0], "install");
     assert!(cmd.args.iter().any(|a| a == "-g"));
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--prefix=/staging/usr"));
     assert!(cmd.args.iter().any(|a| a == "--offline"));
     assert!(cmd.args.iter().any(|a| a == "--ignore-scripts"));
     assert_eq!(cmd.args.last().map(|s| s.as_str()), Some("."));
