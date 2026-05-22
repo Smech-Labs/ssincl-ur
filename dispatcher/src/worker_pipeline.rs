@@ -648,38 +648,69 @@ fn assemble_sysroot_if_needed(
         message: format!("mkdir {}: {e}", sysroot_dir.display()),
     })?;
 
-    // Build the install list:
-    //   1. Every package in stage0 (full buildroot).
-    //   2. Every subpackage of every recipe in this recipe's
-    //      transitive `[build_deps].needed` closure, resolved from
-    //      stage-dev. These shadow stage0 entries via the
-    //      stage_repos chain order [stage-dev, stage0].
-    let mut install: Vec<String> = enumerate_stage_repo_pkgs(&stage0.root)?;
+    // Two-call assembly so each install set uses the right chain.
+    //
+    //   Pass 1: enumerate all of stage0, install with chain
+    //   `[stage0]`. Crucially this does NOT also try stage-dev,
+    //   so a dev-rebuilt package with the same name as a stage0
+    //   package is *not* considered here. Without this, the
+    //   sysroot would silently flip to the dev-built version for
+    //   any name that happens to exist in both repos -- which
+    //   becomes a recipe-test crater the moment dev's build of
+    //   that name has a manifest bug (e.g., the autobuilder-
+    //   license non-absolute path bug that bit m4 here).
+    //
+    //   Pass 2: for each cross-recipe dep declared in the
+    //   recipe's `[build_deps].needed`, install every subpackage
+    //   of that name, with chain `[stage-dev, stage0]`. Cross-
+    //   recipe deps DO want the dev-build shadow -- that's the
+    //   whole point of having `filesystem 0.1.0` win over the
+    //   Fedora seed's `filesystem 3.18`.
+    //
+    // The first pass's deferred chmods get applied at its end;
+    // the second pass needs only chmod operations on dirs (no
+    // writes inside restrictive parents), so the order is safe.
+    let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
+    let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
+    let summary0 = pkg_sysroot::assemble(&pkg_sysroot::AssembleRequest {
+        stage_repos: &chain_stage0,
+        install: &stage0_install,
+        sysroot: &sysroot_dir,
+    })
+    .map_err(|e| Error::Publish {
+        message: format!("sysroot assembly (stage0 pass) failed: {e}"),
+    })?;
+    let mut total_pkgs = summary0.installed.len();
+    let mut total_bytes = summary0.bytes_extracted;
+
     if let Some(dev) = stage_dev {
         let cross_deps = collect_registry_closure(recipe);
+        let mut dev_install: Vec<String> = Vec::new();
         for name in &cross_deps {
             for subpkg in subpackages_of(&dev.root, name)? {
-                install.push(format!("{name}/{subpkg}"));
+                dev_install.push(format!("{name}/{subpkg}"));
             }
+        }
+        if !dev_install.is_empty() {
+            let chain_dev: Vec<&Path> =
+                vec![dev.root.as_path(), stage0.root.as_path()];
+            let summary1 = pkg_sysroot::assemble(&pkg_sysroot::AssembleRequest {
+                stage_repos: &chain_dev,
+                install: &dev_install,
+                sysroot: &sysroot_dir,
+            })
+            .map_err(|e| Error::Publish {
+                message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
+            })?;
+            total_pkgs += summary1.installed.len();
+            total_bytes += summary1.bytes_extracted;
         }
     }
 
-    let chain: Vec<&Path> = match stage_dev {
-        Some(dev) => vec![dev.root.as_path(), stage0.root.as_path()],
-        None => vec![stage0.root.as_path()],
-    };
-    let req = pkg_sysroot::AssembleRequest {
-        stage_repos: &chain,
-        install: &install,
-        sysroot: &sysroot_dir,
-    };
-    let summary = pkg_sysroot::assemble(&req).map_err(|e| Error::Publish {
-        message: format!("sysroot assembly failed: {e}"),
-    })?;
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {}",
-        summary.installed.len(),
-        summary.bytes_extracted,
+        total_pkgs,
+        total_bytes,
         sysroot_dir.display()
     );
     Ok(Some(sysroot_dir))
