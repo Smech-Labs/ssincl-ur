@@ -31,6 +31,7 @@ seeds = [
     "glibc-devel",
     "binutils",
     "make",
+    "gawk",
     "autoconf",
     "automake",
     "libtool",

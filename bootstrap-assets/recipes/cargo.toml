@@ -2,9 +2,9 @@
 # Edit bootstrap.toml + rerun the script; do not hand-edit.
 
 upstream_name      = "cargo"
-upstream_version   = "1.95.0-1.fc43"
-upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/c/cargo-1.95.0-1.fc43.x86_64.rpm"
-upstream_sha256    = "485157233541003ff6f2d9292d031dd59758c9c11e830b7bddc0ebb976780922"
+upstream_version   = "1.95.0-5.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/c/cargo-1.95.0-5.fc43.x86_64.rpm"
+upstream_sha256    = "c77e1155f18001ebbd7b25a1a5a1c044d02e2466182143063b47f054952b0615"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
 urlinux_name       = "cargo"

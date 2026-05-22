@@ -2,9 +2,9 @@
 # Edit bootstrap.toml + rerun the script; do not hand-edit.
 
 upstream_name      = "rust"
-upstream_version   = "1.95.0-1.fc43"
-upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/r/rust-1.95.0-1.fc43.x86_64.rpm"
-upstream_sha256    = "909b89c4944f06d537e0ee4581a65b4336ad8d0b6c7d37d0b96ff4d18c4322d9"
+upstream_version   = "1.95.0-5.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/r/rust-1.95.0-5.fc43.x86_64.rpm"
+upstream_sha256    = "ee903d9e749c580543f0cad926ad6e822c8dd48a90c2188f6d0a578795b55ce7"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
 urlinux_name       = "rust"

@@ -65,8 +65,8 @@ recipe       = "recipes/ca-certificates.toml"
 generated_by = "scripts/build.sh"
 
 [cargo]
-sha256       = "b3610e31a6efa66911e70290ee964f94b8e729277059eec50c03535f9ae72ac4"
-size_bytes   = 8024521
+sha256       = "9057d7efba4bca73c5c48cc87d9448c6fb4d808033cdcbe6acf9bc2ff8a6f37a"
+size_bytes   = 8026916
 recipe       = "recipes/cargo.toml"
 generated_by = "scripts/build.sh"
 
@@ -161,8 +161,8 @@ recipe       = "recipes/emacs-filesystem.toml"
 generated_by = "scripts/build.sh"
 
 [expat]
-sha256       = "46820618142e9c216628fddd2eff755c4b74e6bdfebac23c5329cbf479a9041c"
-size_bytes   = 111319
+sha256       = "e30df6d173252cd82cd4ac3ee9efcb3c9719cd42c79d263dbcf1c9767f400429"
+size_bytes   = 115105
 recipe       = "recipes/expat.toml"
 generated_by = "scripts/build.sh"
 
@@ -212,6 +212,12 @@ generated_by = "scripts/build.sh"
 sha256       = "882c1cd949c99ed2ca709d5898aa1c9aad57022c82d5a291506fbac5995ee99b"
 size_bytes   = 285122
 recipe       = "recipes/flex.toml"
+generated_by = "scripts/build.sh"
+
+[gawk]
+sha256       = "04819efd0909257764698e52bb858cb3b22a398d8cc9847a65043392f198fb33"
+size_bytes   = 1140321
+recipe       = "recipes/gawk.toml"
 generated_by = "scripts/build.sh"
 
 [gcc-c++]
@@ -431,8 +437,8 @@ recipe       = "recipes/libgcc.toml"
 generated_by = "scripts/build.sh"
 
 [libgit2]
-sha256       = "204d2a5e93c8577f9c7dd5a538eae4b77b8cbe70a5418cf2fdbf06afe4eb16b7"
-size_bytes   = 582235
+sha256       = "a20fc405831fad1e0e919ebd97c42052a8ba0cce63c6cd8fdd1a5119ac53f35d"
+size_bytes   = 582836
 recipe       = "recipes/libgit2.toml"
 generated_by = "scripts/build.sh"
 
@@ -1157,14 +1163,14 @@ recipe       = "recipes/rhash.toml"
 generated_by = "scripts/build.sh"
 
 [rust-std-static]
-sha256       = "413fcd3bb186c53bd98e15f804b6cc7bd58fa0e1f6a8bee77eb044fe10399944"
-size_bytes   = 39815578
+sha256       = "269a958f828b8aebf9473818258ceb3dcc9d1f600e1f49a2f9eda02b5ac36981"
+size_bytes   = 39795986
 recipe       = "recipes/rust-std-static.toml"
 generated_by = "scripts/build.sh"
 
 [rust]
-sha256       = "d2664e09e4fd28c45eae067e8d98eedf786341c6f42b12607bfc2e854d6fb827"
-size_bytes   = 30824028
+sha256       = "3a4603cd3d379cb5a46ea876e1d4fab474ec84130db0b656561163ba4f6c5094"
+size_bytes   = 30822578
 recipe       = "recipes/rust.toml"
 generated_by = "scripts/build.sh"
 
@@ -1205,8 +1211,8 @@ recipe       = "recipes/tzdata.toml"
 generated_by = "scripts/build.sh"
 
 [vim-filesystem]
-sha256       = "7f9e3e561287265eab3b57a2ff2374dea46486e144e5579dbb67c13d02ba1c5f"
-size_bytes   = 476
+sha256       = "ac35ffd89b85d09b968c7a882af7fc0c5dbf068c3a77d038c41fe05de91f56dc"
+size_bytes   = 475
 recipe       = "recipes/vim-filesystem.toml"
 generated_by = "scripts/build.sh"
 
