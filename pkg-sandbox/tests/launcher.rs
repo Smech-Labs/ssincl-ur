@@ -9,8 +9,8 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, SyscallProfile,
-    UidMap, spawn_command,
+    BindMount, Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec,
+    SyscallProfile, UidMap, spawn_command,
 };
 
 fn root_uidmap() -> UidMap {
@@ -475,6 +475,65 @@ fn large_stdout_does_not_deadlock_against_pipe_buffer() {
     assert!(o.success(), "shell pipeline failed: {o:?}");
     assert_eq!(o.stdout.len(), 300_000);
     assert!(o.stderr.is_empty());
+}
+
+#[test]
+fn bind_mount_surfaces_host_dir_at_in_namespace_path() {
+    // The autobuilder's reproducibility-critical move: bind-mount a
+    // per-job host directory onto a canonical in-namespace path
+    // (`/build` in production) so embedded build paths become
+    // host-invariant. Verify the kernel actually puts the host
+    // dir's contents at the target by writing a marker file on the
+    // host side and reading it back inside the sandbox.
+    skip_unless_userns!();
+
+    // Use an existing always-present host mountpoint (/mnt) so we
+    // don't need root to mkdir the target. The bind-mount masks
+    // /mnt's normal contents for the duration of the child.
+    let host = tempfile::tempdir().unwrap();
+    std::fs::write(host.path().join("marker"), b"hello-from-host").unwrap();
+
+    let mut spec = launchable("/mnt");
+    spec.fs_allow.push(FsRule::new("/mnt", FsAccess::RO));
+    spec.bind_mounts = vec![BindMount::new(host.path(), "/mnt")];
+
+    let cmd = Command::new("/usr/bin/cat").arg("/mnt/marker");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "cat failed: stderr={:?}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.stdout, b"hello-from-host");
+}
+
+#[test]
+fn bind_mount_does_not_leak_to_host_namespace() {
+    // The mount happens in the child's namespace only. After the
+    // child exits, the host's view of the target must be unchanged.
+    // Read the host-side `/mnt` (or its enclosing mount) before and
+    // after the spawn and verify it wasn't perturbed.
+    skip_unless_userns!();
+
+    let host = tempfile::tempdir().unwrap();
+    std::fs::write(host.path().join("marker"), b"x").unwrap();
+
+    let mut spec = launchable("/mnt");
+    spec.fs_allow.push(FsRule::new("/mnt", FsAccess::RO));
+    spec.bind_mounts = vec![BindMount::new(host.path(), "/mnt")];
+
+    let before: Vec<_> = std::fs::read_dir("/mnt")
+        .map(|it| it.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+        .unwrap_or_default();
+
+    let cmd = Command::new("/bin/true");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.success());
+
+    let after: Vec<_> = std::fs::read_dir("/mnt")
+        .map(|it| it.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+        .unwrap_or_default();
+
+    assert_eq!(
+        before, after,
+        "child's bind-mount on /mnt leaked into the host mount namespace"
+    );
 }
 
 #[test]

@@ -16,6 +16,15 @@ pub enum Error {
     #[error("conflicting fs_allow access modes for {0:?}")]
     ConflictingFsAccess(PathBuf),
 
+    #[error("duplicate bind_mount target: {0:?}")]
+    DuplicateBindMountTarget(PathBuf),
+
+    #[error("bind_mount target {target:?} would shadow sysroot bind {sysroot_target:?}")]
+    BindMountShadowsSysroot {
+        target: PathBuf,
+        sysroot_target: PathBuf,
+    },
+
     #[error("env var name must be non-empty and free of '=' and NUL: {0:?}")]
     InvalidEnvName(String),
 

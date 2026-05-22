@@ -172,6 +172,11 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
+        // bind_mounts populated by the next refactor step (host
+        // work_root -> in-namespace /build, so embedded build paths
+        // become host-invariant). Empty here keeps the legacy
+        // host-path behavior for callers that haven't migrated.
+        bind_mounts: Vec::new(),
     })
 }
 
