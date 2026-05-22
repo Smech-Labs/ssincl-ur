@@ -183,6 +183,7 @@ fn run_end_to_end_with_no_probes_yields_empty_build_result() {
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -225,7 +226,7 @@ sha256 = "{sha}"
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> =
         vec![Box::new(NoopProbe), Box::new(NoopProbe)];
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeDuplicateName { name }) => assert_eq!(name, "noop"),
@@ -294,6 +295,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -357,6 +359,7 @@ unused-probe = ["--should-not-reach-anyone"]
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -369,6 +372,94 @@ unused-probe = ["--should-not-reach-anyone"]
     // by that name is registered, so its args are silently dropped.
     // (Verified by the explicit per-probe asserts above -- a[0].4
     // and b[0].4 contain only their own args.)
+}
+
+#[test]
+fn bind_mount_root_rewrites_probe_paths_to_in_namespace_view() {
+    // Pin the core mechanism: when bind_mount_root is set, probes
+    // see the in-namespace path (constant across hosts) rather
+    // than the host work_root (varies per run). Without this,
+    // every CFLAGS-recording package would re-trip the gmp.h /
+    // libtool .la repro failures the gate already hit -- a probe
+    // that bakes `source_tree.display()` into a flag (autotools'
+    // -ffile-prefix-map) ends up with byte-identical output
+    // across runs only when source_tree is host-invariant.
+    //
+    // The host -> in-namespace BindMount threading into the
+    // SandboxSpec is covered by pkg-build and pkg-sandbox tests;
+    // here we lock in that the pipeline composes the right paths
+    // for the probe to see.
+    // Use a tempdir as the in-namespace target so the test
+    // doesn't depend on /build existing on the host (the
+    // production deployment owns that mkdir). The mechanism the
+    // test pins -- "probe sees the bind_mount_root path" -- is
+    // independent of the literal value.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let ns_root = tmp.path().join("ns-build");
+    fs::create_dir_all(&ns_root).unwrap();
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let plans_seen = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(RecordingProbe {
+        name: "autotools",
+        plans_seen: plans_seen.clone(),
+    })];
+
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        bind_mount_root: Some(ns_root.clone()),
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    let seen = plans_seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    // Probe was handed the in-namespace path, not the host work_root.
+    assert_eq!(
+        seen[0].0, ns_root,
+        "source_tree should be bind_mount_root, not the host work_root"
+    );
+    assert_eq!(
+        seen[0].1,
+        ns_root.join("staging").join("autotools"),
+        "env.staging should be bind_mount_root/staging/<probe>, not under the host work_root"
+    );
+}
+
+#[test]
+fn bind_mount_root_none_keeps_legacy_host_paths() {
+    // Regression: with bind_mount_root = None the pre-feature
+    // behaviour is preserved -- probes see the host work_root
+    // directly and env.staging lives under it. The dispatcher
+    // falls back to this when /build is missing on the worker;
+    // local builds stay reproducible within a host.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let plans_seen = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(RecordingProbe {
+        name: "autotools",
+        plans_seen: plans_seen.clone(),
+    })];
+
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        bind_mount_root: None,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    let seen = plans_seen.lock().unwrap();
+    assert_eq!(seen[0].0, work_root, "source_tree should pass through as the host path");
+    assert_eq!(seen[0].1, work_root.join("staging").join("autotools"));
 }
 
 /// Probe that claims a fixed set of `owned_files()` patterns,
@@ -451,7 +542,7 @@ fn run_accepts_disjoint_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
 
@@ -472,7 +563,7 @@ fn run_rejects_overlapping_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeOverlap {
             probe_a,
@@ -554,6 +645,7 @@ fn run_reaches_classify_after_install() {
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -589,6 +681,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -614,6 +707,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
         cache_root,
         sysroot: None,
         identity_hint: None,
+        bind_mount_root: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -669,7 +763,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -706,7 +800,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -745,7 +839,7 @@ sha256 = "{sha}"
     // No overrides.toml -- no [package].name available.
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::MissingPackageMetadata { field }) => {
@@ -784,7 +878,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let result = run(&tree, &probes, &config, None).expect("URL fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -821,7 +915,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let result = run(&tree, &probes, &config, None).expect("tree-basename fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -865,7 +959,7 @@ version = "1.2.3"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "picked");
@@ -892,7 +986,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, bind_mount_root: None};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::FetchHttp { url, .. }) => {

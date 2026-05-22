@@ -469,6 +469,15 @@ fn run_real_pipeline(
 
     let sysroot = assemble_sysroot_if_needed(&job_work, recipe, stage_repos)?;
 
+    // Bind-mount target the autobuilder surfaces work_root at, so
+    // any string the build embeds (CFLAGS argument text, libtool
+    // .la, pkg-config .pc, getcwd captures, DWARF __FILE__) is
+    // host-invariant. When the host has the directory we use it;
+    // otherwise we warn once and fall back to the legacy host-path
+    // layout, which is still correct on a single host but trips the
+    // repro gate across hosts.
+    let bind_mount_root = ensure_bind_mount_root(autobuilder_core::BIND_NS_ROOT);
+
     let first_work = job_work.join("build-1");
     std::fs::create_dir_all(&first_work).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", first_work.display()),
@@ -492,6 +501,7 @@ fn run_real_pipeline(
             cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
+            bind_mount_root: bind_mount_root.clone(),
         },
         Some(&privkey),
     )?;
@@ -526,6 +536,7 @@ fn run_real_pipeline(
             cache_root,
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
+            bind_mount_root: bind_mount_root.clone(),
         },
         Some(&privkey),
     )?;
@@ -900,6 +911,41 @@ pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
         // build-system-specific probes is the right mental model.
         Box::new(autobuilder_probe_make::probe()),
     ]
+}
+
+/// Check that the canonical in-namespace mountpoint exists on the
+/// host so the sandbox's `mount(MS_BIND, work_root, /build)` can
+/// actually attach to something. The userns child has no write
+/// access to `/`, so the launcher cannot create the mountpoint
+/// itself; deployment-level setup (a one-shot `sudo mkdir
+/// /build`) owns that. When the directory is missing we log a
+/// loud warning once and fall back to the legacy host-path
+/// layout, which is reproducible within a single host but
+/// trips the gate across hosts.
+fn ensure_bind_mount_root(path: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(path);
+    match std::fs::metadata(&p) {
+        Ok(m) if m.is_dir() => Some(p),
+        Ok(_) => {
+            eprintln!(
+                "worker: {} exists but is not a directory; \
+                 falling back to host-path layout. Reproducibility \
+                 across hosts will fail. Fix: rm/replace with a \
+                 directory.",
+                path
+            );
+            None
+        }
+        Err(_) => {
+            eprintln!(
+                "worker: {} is missing; falling back to host-path \
+                 layout. Reproducibility across hosts will fail. \
+                 Fix: run `sudo mkdir {}` once on every worker host.",
+                path, path
+            );
+            None
+        }
+    }
 }
 
 fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
