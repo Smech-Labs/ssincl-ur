@@ -72,7 +72,7 @@ fn build_phase_invokes_cargo_build_locked_frozen_release() {
 }
 
 #[test]
-fn install_phase_invokes_cargo_install_root_usr() {
+fn install_phase_invokes_cargo_install_root_staging() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[1] {
         Phase::Install(c) => c,
@@ -80,7 +80,7 @@ fn install_phase_invokes_cargo_install_root_usr() {
     };
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/cargo"));
     assert_eq!(cmd.args[0], "install");
-    assert!(cmd.args.iter().any(|a| a == "--root=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--root=/staging/usr"));
     assert!(cmd.args.iter().any(|a| a == "--no-track"));
 }
 

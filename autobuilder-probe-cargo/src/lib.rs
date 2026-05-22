@@ -58,7 +58,7 @@ impl Probe for CargoProbe {
             .arg("install")
             .arg("--path")
             .arg(".")
-            .arg("--root=/usr")
+            .arg(format!("--root={}/usr", env.staging.display()))
             .arg("--locked")
             .arg("--frozen")
             .arg("--no-track");
