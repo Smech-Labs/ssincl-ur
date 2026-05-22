@@ -4,6 +4,50 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-05-22"
 notes = """
+2026-05-22: bash recipe install leaked to host /usr/bin/bash.
+
+Surfaced from a designer-mcp lane log scan. bash attempt
+01KS8J7RVCRDZS68WVDXK37C60 failed in the install phase with:
+
+    /usr/bin/install -c -m 0755 bash /usr/bin/bash
+    install: cannot remove '/usr/bin/bash': Permission denied
+    make: *** [Makefile:917: install] Error 1
+
+The install command's destination is the host's literal
+/usr/bin/bash, not the recipe's staging tree. fs_allow_for_phase
+mounts /usr read-only (per the 2026-05-12 entry below), so the
+host kernel denied the write before landlock had a chance --
+which is the correct outcome but masks the upstream bug. The
+real problem is that this attempt's install phase did not route
+the install through staging.
+
+Hypotheses to investigate in order of likelihood:
+  - DESTDIR was not passed into bash's `make install` for this
+    recipe. pkg-build's Install-phase DESTDIR overlay exists
+    (per the per-phase trace note below) -- but if the recipe
+    invokes a custom install command rather than the canonical
+    `make install`, the DESTDIR plumbing may not reach it.
+    Worth inspecting the recipe's [install] block and the
+    trace-line output for this attempt.
+  - bash's Makefile rule for `/usr/bin/bash` ignores DESTDIR.
+    Unlikely (bash is GNU autoconf and Makefile.in uses
+    `$(DESTDIR)$(bindir)/bash`), but possible if the recipe
+    runs a non-standard install target.
+  - The install phase ran outside the sandbox entirely. Very
+    unlikely given the explicit Permission denied (which only
+    fires when the syscall reaches the host fs), but worth
+    ruling out by checking the attempt's pkg-sandbox invocation.
+
+Sibling install-phase attempts on the same dev clone (tar
+01KS32T8PS9MJ9H644H62MR79A, patch 01KS32RHS2F9GQ1J421Q94Y5MA,
+libxcrypt 01KS1V6EEZ51PQTJCMJ0BQVWN8) successfully wrote into
+their respective staging trees, so the gap is bash-specific
+or recipe-specific, not a workspace-wide regression.
+
+Not blocking other recipes today, but the next attempt at bash
+will fail the same way until the DESTDIR routing for this
+attempt path is fixed.
+
 2026-05-22: verdict classifier appears to miss configure-phase errors.
 
 Surfaced from designer-mcp lane while authoring classification rules
