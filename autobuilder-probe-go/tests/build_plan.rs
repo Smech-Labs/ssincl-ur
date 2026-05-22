@@ -39,9 +39,12 @@ fn plan_net_is_none() {
 }
 
 #[test]
-fn plan_env_pins_gobin_to_usr_bin() {
+fn plan_env_pins_gobin_to_staging_usr_bin() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
-    assert!(p.env.iter().any(|(k, v)| k == "GOBIN" && v == "/usr/bin"));
+    assert!(p
+        .env
+        .iter()
+        .any(|(k, v)| k == "GOBIN" && v == "/staging/usr/bin"));
 }
 
 #[test]

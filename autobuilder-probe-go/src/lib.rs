@@ -47,7 +47,10 @@ impl Probe for GoProbe {
             "SOURCE_DATE_EPOCH".to_string(),
             env.source_date_epoch.to_string(),
         ));
-        plan_env.push(("GOBIN".to_string(), "/usr/bin".to_string()));
+        plan_env.push((
+            "GOBIN".to_string(),
+            format!("{}/usr/bin", env.staging.display()),
+        ));
         plan_env.push(("GOFLAGS".to_string(), "-mod=vendor".to_string()));
         plan_env.push(("GO111MODULE".to_string(), "on".to_string()));
         plan_env.push(("CGO_ENABLED".to_string(), "0".to_string()));
