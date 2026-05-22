@@ -80,6 +80,7 @@ fn install_phase_runs_setup_py_install_with_fhs_prefix() {
     assert_eq!(cmd.args[0], "setup.py");
     assert_eq!(cmd.args[1], "install");
     assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    assert!(cmd.args.iter().any(|a| a == "--root=/staging"));
     assert!(cmd.args.iter().any(|a| a == "--single-version-externally-managed"));
 }
 

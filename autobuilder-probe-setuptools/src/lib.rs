@@ -48,7 +48,7 @@ impl Probe for SetuptoolsProbe {
             .arg("setup.py")
             .arg("install")
             .arg("--prefix=/usr")
-            .arg("--root=/")
+            .arg(format!("--root={}", env.staging.display()))
             .arg("--single-version-externally-managed");
 
         let mut plan_env: Vec<(String, String)> = Vec::new();
