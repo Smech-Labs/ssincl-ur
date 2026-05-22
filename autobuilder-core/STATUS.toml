@@ -4,6 +4,63 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-22"
 notes = """
+2026-05-22: probe-disable override mechanism landed.
+
+`OverridesToml` gains a `disabled_probes: BTreeSet<String>` field,
+parsed from a new `[probes]` table in overrides.toml:
+
+    [probes]
+    disabled = ["autotools"]
+
+The pipeline filter sits between `detect_applying` and the
+`check_owned_files_overlap` hard error -- so a recipe whose tree
+trips two applying probes (e.g. ships both `configure` and
+`meson.build`, both claiming `/usr/**`) resolves by naming the
+loser, and the pipeline proceeds with the survivor instead of
+erroring.
+
+Semantics:
+  - Disabling a probe that's not in the applying set is silent.
+    Recipes are allowed to name probes defensively without
+    coupling to the exact set the runner ships.
+  - Disabling every applying probe leaves the pipeline with
+    nothing to build. Downstream surfaces an empty result; no
+    typed error here -- recipe authors who reach this state
+    have asked for it.
+  - BTreeSet dedupes; listing the same probe twice is harmless.
+  - Empty probe name in the list is rejected (Error::
+    OverridesProbesDisabledNameEmpty).
+
+New public surface: `filter_disabled(applying, disabled)` in
+dispatch.rs, exported from lib.rs alongside `detect_applying`.
+The function is pure and the pipeline calls it as a one-liner;
+keeping it pub means dispatcher-side tests can exercise the same
+filter independently.
+
+Drove this: a pkgconf 2.5.1 stage1 build attempt failed with the
+`ProbeOverlap` hard error -- pkgconf ships both autotools
+(`configure`) and meson (`meson.build`), and both probes claim
+`/usr/**`. Operator decision is to keep meson and drop
+autotools; the recipe lands the one-line `[probes] disabled =
+["autotools"]` in its overrides.toml and proceeds. Recorded
+ahead of the recipe because the recipe lives under data/, which
+is not tracked in this repo per the data/.gitignore convention.
+
+Tests: 5 new in overrides.rs (parser round-trip, dedup, empty-
+name rejection, missing-section default, unknown-key rejection),
+5 new in dispatch.rs (drop-named, empty-disabled pass-through,
+unknown-name silent, all-disabled empty, order preserved).
+`cargo test -p autobuilder-core --lib` 140 green, 0 ignored.
+
+Doc: docs/components/autobuilder-core.md "Key invariants"
+section gains the `[probes]` example. The line that already
+read "overlap = error, override resolves" is no longer aspirational.
+
+Cross-lane context: this change is in autobuilder-core, not in
+the lane I'm normally in this session. Maintainer authorised
+the cross-lane jump in-conversation; documenting here so the
+audit trail isn't only in chat.
+
 2026-05-22: xz unpack fails on 5.8+ tarballs (SHA-256 stream check
 not implemented).
 

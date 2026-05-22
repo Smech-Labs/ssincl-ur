@@ -78,6 +78,17 @@ crates.
 
 - Sources fetched once, hash-verified before unpack.
 - All probes run; their owned-file sets must not overlap (overlap = error, override resolves).
+  When an upstream ships two build systems whose probes both `applies()` and claim the same staged paths, the recipe resolves with `overrides.toml`:
+
+  ```toml
+  [probes]
+  disabled = ["autotools"]   # keep meson, drop autotools
+  ```
+
+  Names matching no probe in the applying set are silently ignored (defensive
+  recipes can mention probes that don't apply to the current tree). Disabling
+  every applying probe leaves the pipeline with nothing to build; downstream
+  surfaces that as an empty result rather than a typed error.
 - Classify pass divides staging output into subpackages by path-glob rules.
 - License discovery via askalono produces aggregate + per-file SPDX.
 - Output manifests are deterministic given the same inputs (reproducibility).

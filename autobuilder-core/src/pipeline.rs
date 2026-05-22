@@ -19,7 +19,7 @@ use std::path::Path;
 use crate::overrides::PackageOverrides;
 use crate::result::Warning;
 
-use crate::dispatch::{ProbePlan, detect_applying};
+use crate::dispatch::{ProbePlan, detect_applying, filter_disabled};
 use crate::error::Error;
 use crate::fetch::fetch_all;
 use crate::probe::{BuildEnv, Probe};
@@ -158,6 +158,7 @@ pub fn run(
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
 
     let applying = detect_applying(probes, &config.work_root)?;
+    let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
 
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 

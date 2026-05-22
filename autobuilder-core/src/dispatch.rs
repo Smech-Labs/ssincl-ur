@@ -39,6 +39,28 @@ pub fn detect_applying<'a>(
         .collect())
 }
 
+/// Drop probes whose `name()` matches an entry in `disabled`.
+///
+/// Order of survivors matches the input. A name in `disabled` that
+/// matches no probe in `applying` is silently ignored -- overrides may
+/// legitimately list probes that don't apply to this source tree, and
+/// erroring on every such mention would couple recipes to the exact
+/// probe set the runner happens to ship.
+///
+/// Disabling every applying probe leaves the pipeline with nothing to
+/// build; downstream stages surface that as an empty result rather than
+/// a typed error. Recipe authors who reach this state have asked for
+/// it; the caller can decide how loud to be about it.
+pub fn filter_disabled<'a>(
+    applying: Vec<&'a dyn Probe>,
+    disabled: &BTreeSet<String>,
+) -> Vec<&'a dyn Probe> {
+    applying
+        .into_iter()
+        .filter(|p| !disabled.contains(p.name()))
+        .collect()
+}
+
 /// Collect build plans from a set of applying probes.
 ///
 /// Order matches the input slice. Output is deterministic given
@@ -193,5 +215,67 @@ mod tests {
     fn build_plans_on_empty_applying_returns_empty() {
         let plans = build_plans(&[], Path::new("/src"), &env());
         assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn filter_disabled_drops_named_probes() {
+        let probes: Vec<Box<dyn Probe>> = vec![
+            boxed("autotools", true),
+            boxed("meson", true),
+            boxed("cmake", true),
+        ];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let disabled: BTreeSet<String> = ["autotools".to_string()].into_iter().collect();
+        let kept = filter_disabled(applying, &disabled);
+        let names: Vec<&str> = kept.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["meson", "cmake"]);
+    }
+
+    #[test]
+    fn filter_disabled_empty_set_passes_through() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true), boxed("b", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let disabled: BTreeSet<String> = BTreeSet::new();
+        let kept = filter_disabled(applying, &disabled);
+        let names: Vec<&str> = kept.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn filter_disabled_unknown_name_silently_ignored() {
+        // Disabling a probe that isn't even in the applying set is not
+        // an error -- the recipe author may have written defensively
+        // against a probe that doesn't apply to this tree.
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let disabled: BTreeSet<String> = ["nonexistent".to_string()].into_iter().collect();
+        let kept = filter_disabled(applying, &disabled);
+        let names: Vec<&str> = kept.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["autotools"]);
+    }
+
+    #[test]
+    fn filter_disabled_disabling_all_returns_empty() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", true), boxed("b", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let disabled: BTreeSet<String> =
+            ["a".to_string(), "b".to_string()].into_iter().collect();
+        let kept = filter_disabled(applying, &disabled);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn filter_disabled_preserves_order() {
+        let probes: Vec<Box<dyn Probe>> = vec![
+            boxed("first", true),
+            boxed("skipme", true),
+            boxed("second", true),
+            boxed("third", true),
+        ];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let disabled: BTreeSet<String> = ["skipme".to_string()].into_iter().collect();
+        let kept = filter_disabled(applying, &disabled);
+        let names: Vec<&str> = kept.iter().map(|p| p.name()).collect();
+        assert_eq!(names, vec!["first", "second", "third"]);
     }
 }

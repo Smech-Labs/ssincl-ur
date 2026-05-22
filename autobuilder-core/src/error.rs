@@ -62,6 +62,9 @@ pub enum Error {
     #[error("overrides.toml: [probe_args].{probe:?} contains an empty argument string")]
     OverridesProbeArgsArgEmpty { probe: String },
 
+    #[error("overrides.toml: [probes].disabled entry must be a non-empty probe name")]
+    OverridesProbesDisabledNameEmpty,
+
     #[error("overrides.toml: [build_deps] entry is empty")]
     OverridesBuildDepsNameEmpty,
 

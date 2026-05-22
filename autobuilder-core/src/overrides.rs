@@ -27,6 +27,15 @@ pub struct OverridesToml {
     /// override may legitimately target a probe that simply doesn't
     /// apply to this source tree).
     pub probe_args: BTreeMap<String, Vec<String>>,
+    /// Probe names the operator wants the pipeline to skip even when
+    /// the probe's `applies()` predicate returns true on this source
+    /// tree. Resolves the documented "overlap = error, override
+    /// resolves" mechanism: when two probes both claim ownership of
+    /// the same staged path, naming the loser here lets the pipeline
+    /// proceed with the survivor. Names matching no applying probe
+    /// are silently ignored (recipes may legitimately mention probes
+    /// that don't apply to this tree).
+    pub disabled_probes: BTreeSet<String>,
     pub classify: ClassifyOverrides,
     /// `[build_deps]` table -- urlinux package names the runner
     /// installs in the sandbox rootfs before this recipe's probes
@@ -86,11 +95,20 @@ struct RawOverridesToml {
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    probes: RawProbes,
+    #[serde(default)]
     classify: RawClassify,
     #[serde(default)]
     build_deps: RawBuildDeps,
     #[serde(default)]
     stage: RawStage,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawProbes {
+    #[serde(default)]
+    disabled: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -240,6 +258,14 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         probe_args.insert(probe, args);
     }
 
+    let mut disabled_probes: BTreeSet<String> = BTreeSet::new();
+    for name in raw.probes.disabled {
+        if name.is_empty() {
+            return Err(Error::OverridesProbesDisabledNameEmpty);
+        }
+        disabled_probes.insert(name);
+    }
+
     for n in raw.build_deps.needed.iter().chain(raw.build_deps.host_only.iter()) {
         if n.is_empty() {
             return Err(Error::OverridesBuildDepsNameEmpty);
@@ -265,6 +291,7 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         extra_conflicts: raw.deps.extra_conflicts,
         extra_env,
         probe_args,
+        disabled_probes,
         classify: ClassifyOverrides { prepend },
         build_deps: BuildDepsOverrides {
             needed: raw.build_deps.needed,
@@ -658,6 +685,58 @@ min = ""
             parse_overrides_str(text),
             Err(Error::OverridesStageValueEmpty)
         ));
+    }
+
+    #[test]
+    fn probes_disabled_section_parses() {
+        let text = r#"
+[probes]
+disabled = ["autotools", "cmake"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.disabled_probes.len(), 2);
+        assert!(o.disabled_probes.contains("autotools"));
+        assert!(o.disabled_probes.contains("cmake"));
+    }
+
+    #[test]
+    fn probes_disabled_dedupes() {
+        // BTreeSet collapses duplicates; an operator who lists the
+        // same probe twice gets it disabled once, not an error.
+        let text = r#"
+[probes]
+disabled = ["meson", "meson"]
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert_eq!(o.disabled_probes.len(), 1);
+        assert!(o.disabled_probes.contains("meson"));
+    }
+
+    #[test]
+    fn probes_disabled_empty_name_rejected() {
+        let text = r#"
+[probes]
+disabled = ["meson", ""]
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesProbesDisabledNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn probes_disabled_missing_defaults_empty() {
+        let o = parse_overrides_str("").unwrap();
+        assert!(o.disabled_probes.is_empty());
+    }
+
+    #[test]
+    fn probes_unknown_key_rejected() {
+        let text = r#"
+[probes]
+preferred = ["meson"]
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
     }
 
     #[test]

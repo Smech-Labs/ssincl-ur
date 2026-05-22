@@ -27,7 +27,7 @@ mod sources;
 mod tree;
 mod unpack;
 
-pub use dispatch::{ProbePlan, build_plans, detect_applying};
+pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::{
