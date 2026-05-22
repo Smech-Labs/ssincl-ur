@@ -13,12 +13,20 @@ use crate::Error;
 /// manifests at `<root>/pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta`.
 #[derive(Debug)]
 pub struct AssembleRequest<'a> {
-    pub stage_repo: &'a Path,
+    /// Stage repos to search, in priority order. Each install name
+    /// is looked up in `stage_repos[0]` first; if not found, fall
+    /// through to the next. This lets a caller compose a sysroot
+    /// from multiple repos -- the canonical case is `[stage-dev,
+    /// stage0]`: the dev registry's own builds (e.g., `filesystem
+    /// 0.1.0`) win over the bootstrap-assets seed (`filesystem
+    /// 3.18` from Fedora), while every other tool (`make`, `gcc`,
+    /// `coreutils`, ...) falls through to stage0.
+    pub stage_repos: &'a [&'a Path],
     /// Packages to install. Each entry is `"name"` (which picks the
     /// `main` subpackage) or `"name/subpkg"` for an explicit
     /// subpackage. Version selection is "the one and only matching
-    /// manifest in the stage repo"; multi-version stage repos will
-    /// surface as `MultipleVersions` when that grows.
+    /// manifest in the chosen stage repo"; multi-version stage repos
+    /// will surface as `MultipleVersions` when that grows.
     pub install: &'a [String],
     /// Target directory for the assembled sysroot. Created if
     /// absent; pre-existing files are preserved (the user is
@@ -54,14 +62,20 @@ pub struct AssembleSummary {
 /// already-installed packages in place -- caller should treat the
 /// partial sysroot as untrusted.
 pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
-    if !req.stage_repo.is_dir() {
-        return Err(Error::NotADirectory(req.stage_repo.to_path_buf()));
-    }
-    let pkgs_dir = req.stage_repo.join("pkgs");
-    if !pkgs_dir.is_dir() {
+    if req.stage_repos.is_empty() {
         return Err(Error::StageRepoEmpty {
-            root: req.stage_repo.to_path_buf(),
+            root: req.sysroot.to_path_buf(),
         });
+    }
+    for repo in req.stage_repos {
+        if !repo.is_dir() {
+            return Err(Error::NotADirectory((*repo).to_path_buf()));
+        }
+        if !repo.join("pkgs").is_dir() {
+            return Err(Error::StageRepoEmpty {
+                root: (*repo).to_path_buf(),
+            });
+        }
     }
     fs::create_dir_all(req.sysroot)?;
 
@@ -81,9 +95,12 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
             Some((n, s)) => (n.to_string(), s.to_string()),
             None => (spec.clone(), "main".to_string()),
         };
-        let manifest_path = find_manifest(&pkgs_dir, &name, &subpkg)?;
+        // Walk the priority chain: first repo that has this
+        // (name, subpkg) wins. stage-dev typically comes first so
+        // urlinux-built packages shadow the bootstrap seed.
+        let (resolved_repo, manifest_path) = resolve_manifest(req.stage_repos, &name, &subpkg)?;
         let manifest = load_manifest(&manifest_path)?;
-        let payload_path = payload_path(req.stage_repo, &manifest.payload.sha256);
+        let payload_path = payload_path(resolved_repo, &manifest.payload.sha256);
         let pending = extract(&manifest, &payload_path, req.sysroot)?;
         pending_chmods.extend(pending);
         summary.bytes_extracted += manifest.payload.size;
@@ -106,6 +123,32 @@ pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error> {
         source: e,
     })?;
     Ok(summary)
+}
+
+/// Try each stage repo in priority order; return the first that
+/// has a manifest for (name, subpkg) along with the repo path so
+/// the payload lookup can use the matching `data/` blob store.
+fn resolve_manifest<'a>(
+    stage_repos: &'a [&'a Path],
+    name: &str,
+    subpkg: &str,
+) -> Result<(&'a Path, PathBuf), Error> {
+    let mut last_err: Option<Error> = None;
+    for repo in stage_repos {
+        let pkgs_dir = repo.join("pkgs");
+        match find_manifest(&pkgs_dir, name, subpkg) {
+            Ok(p) => return Ok((repo, p)),
+            Err(e @ Error::PackageNotFound { .. }) => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or(Error::PackageNotFound {
+        name: name.into(),
+        subpkg: subpkg.into(),
+        root: PathBuf::from("<none>"),
+    }))
 }
 
 /// Resolve `pkgs/<n>/<subpkg>/.../pkg-meta` from a stage repo.
@@ -269,8 +312,9 @@ mod tests {
         fs::write(&f, "").unwrap();
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];
+        let f_ref: &Path = &f;
         let req = AssembleRequest {
-            stage_repo: &f,
+            stage_repos: &[f_ref],
             install: &install,
             sysroot: &sysroot,
         };
@@ -284,7 +328,7 @@ mod tests {
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];
         let req = AssembleRequest {
-            stage_repo: tmp.path(),
+            stage_repos: &[tmp.path()],
             install: &install,
             sysroot: &sysroot,
         };

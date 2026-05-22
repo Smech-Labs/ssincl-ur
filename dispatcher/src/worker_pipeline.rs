@@ -628,32 +628,53 @@ fn assemble_sysroot_if_needed(
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
 ) -> Result<Option<PathBuf>, Error> {
-    if recipe.build_deps_needed.is_empty() {
-        return Ok(None);
-    }
-    let Some(parent) = stage_repos.iter().find(|s| s.name == "stage0") else {
+    // stage0 is the buildroot: every stage1 build's sysroot starts
+    // as the full seed (all bootstrap-assets contents). This matches
+    // Fedora mock's @buildsys-build idiom and eliminates the
+    // recipe-side need to spell out transitive bootstrap-tooling
+    // (glibc, libgcc, libselinux, ...). Recipe.toml's
+    // `[build_deps].needed` only enumerates cross-recipe deps from
+    // the dev registry (e.g., `filesystem`), which get layered on
+    // top of the seed and shadow stage0 entries of the same name.
+    //
+    // Skip the assembly only when no stage0 is configured.
+    let Some(stage0) = stage_repos.iter().find(|s| s.name == "stage0") else {
         return Ok(None);
     };
+    let stage_dev = stage_repos.iter().find(|s| s.name == "stage-dev");
 
     let sysroot_dir = job_work.join("sysroot");
     std::fs::create_dir_all(&sysroot_dir).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", sysroot_dir.display()),
     })?;
-    let install: Vec<String> = recipe
-        .build_deps_needed
-        .iter()
-        .map(|n| n.as_str().to_string())
-        .collect();
+
+    // Build the install list:
+    //   1. Every package in stage0 (full buildroot).
+    //   2. Every subpackage of every recipe in this recipe's
+    //      transitive `[build_deps].needed` closure, resolved from
+    //      stage-dev. These shadow stage0 entries via the
+    //      stage_repos chain order [stage-dev, stage0].
+    let mut install: Vec<String> = enumerate_stage_repo_pkgs(&stage0.root)?;
+    if let Some(dev) = stage_dev {
+        let cross_deps = collect_registry_closure(recipe);
+        for name in &cross_deps {
+            for subpkg in subpackages_of(&dev.root, name)? {
+                install.push(format!("{name}/{subpkg}"));
+            }
+        }
+    }
+
+    let chain: Vec<&Path> = match stage_dev {
+        Some(dev) => vec![dev.root.as_path(), stage0.root.as_path()],
+        None => vec![stage0.root.as_path()],
+    };
     let req = pkg_sysroot::AssembleRequest {
-        stage_repo: &parent.root,
+        stage_repos: &chain,
         install: &install,
         sysroot: &sysroot_dir,
     };
     let summary = pkg_sysroot::assemble(&req).map_err(|e| Error::Publish {
-        message: format!(
-            "sysroot assembly from stage repo '{}' failed: {e}",
-            parent.name
-        ),
+        message: format!("sysroot assembly failed: {e}"),
     })?;
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {}",
@@ -662,6 +683,75 @@ fn assemble_sysroot_if_needed(
         sysroot_dir.display()
     );
     Ok(Some(sysroot_dir))
+}
+
+/// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
+/// directory. Used to build the "install everything in stage0"
+/// part of the sysroot.
+fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    let pkgs_dir = stage_repo.join("pkgs");
+    let entries = std::fs::read_dir(&pkgs_dir).map_err(|e| Error::Publish {
+        message: format!("read {}: {e}", pkgs_dir.display()),
+    })?;
+    for name_entry in entries {
+        let name_entry = name_entry.map_err(|e| Error::Publish {
+            message: format!("read {}: {e}", pkgs_dir.display()),
+        })?;
+        if !name_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = name_entry.file_name().to_string_lossy().into_owned();
+        for sub in subpackages_of(stage_repo, &name)? {
+            out.push(format!("{name}/{sub}"));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// List every subpackage directory under `<stage_repo>/pkgs/<name>/`.
+/// Returns an empty Vec if the name dir is absent (the caller may
+/// be probing for cross-recipe deps that haven't been built yet,
+/// which is a closure-walk artifact, not an error).
+fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
+    let dir = stage_repo.join("pkgs").join(name);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|e| Error::Publish {
+        message: format!("read {}: {e}", dir.display()),
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Publish {
+            message: format!("read {}: {e}", dir.display()),
+        })?;
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            out.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Collect the transitive closure of `recipe.build_deps_needed`
+/// through the in-process RecipeRef. For our single-recipe
+/// scratch / single-recipe registry path, this is just the
+/// recipe's own declared needed list -- we don't have the rest of
+/// the registry's recipes in scope here to walk further. Callers
+/// that load the full registry can pass a smarter closure later;
+/// for now, recipes' first-level needed is enough for the os-
+/// release / filesystem class of cross-recipe relationships.
+fn collect_registry_closure(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
+    let mut out: Vec<String> = recipe
+        .build_deps_needed
+        .iter()
+        .map(|n| n.as_str().to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// - Warning lists are not compared. Warnings are advisory.

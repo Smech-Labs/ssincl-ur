@@ -39,7 +39,7 @@ fn assemble_with_nonexistent_stage_repo_errors_cleanly() {
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = vec!["bash".into()];
     let req = AssembleRequest {
-        stage_repo: &absent,
+        stage_repos: &[&absent as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
     };
@@ -56,7 +56,7 @@ fn assemble_with_no_packages_creates_empty_sysroot() {
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = Vec::new();
     let req = AssembleRequest {
-        stage_repo: &stage,
+        stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
     };
@@ -78,7 +78,7 @@ fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = vec!["m4/lang".into()];
     let req = AssembleRequest {
-        stage_repo: &stage,
+        stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
     };

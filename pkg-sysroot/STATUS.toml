@@ -4,6 +4,32 @@ spec = "docs/components/pkg-sysroot.md"
 progress_pct = 25
 last_updated = "2026-05-22"
 notes = """
+2026-05-22: AssembleRequest accepts a chain of stage repos.
+
+`stage_repo: &Path` -> `stage_repos: &[&Path]`. Each install
+name is looked up in the first repo that has it; later repos
+are fallback. Canonical use: `[stage-dev, stage0]` so the dev
+registry's own builds (e.g., filesystem 0.1.0) shadow the
+bootstrap seed's matching entries (filesystem 3.18 from
+Fedora), while every other tool (`make`, `gcc`, `coreutils`)
+falls through to stage0.
+
+New internal helper `resolve_manifest` walks the chain in
+order, returning the first matching `(repo, manifest_path)`
+pair so the payload lookup uses the right `data/` blob store.
+PackageNotFound from earlier repos is fall-through; other
+errors propagate.
+
+This is the API change that lets the dispatcher implement
+"stage0 = buildroot": every stage1 build's sysroot starts as
+the full seed, and recipe-declared cross-recipe deps from
+stage-dev layer on top of that. See dispatcher STATUS for the
+worker-side rewiring.
+
+API change is breaking for the AssembleRequest literal -- in-
+tree consumers (tests + the dispatcher's worker_pipeline.rs)
+updated in the same commit cluster. No other callers.
+
 2026-05-22: defer directory chmod across all extractions in
 the assemble loop.
 

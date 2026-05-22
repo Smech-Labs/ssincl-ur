@@ -2,8 +2,53 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-21"
+last_updated = "2026-05-22"
 notes = """
+2026-05-22: stage0 = buildroot for every stage1 build.
+
+`assemble_sysroot_if_needed` no longer walks just the recipe's
+declared deps. The new model:
+
+  1. Every package in stage0 is unconditionally installed into
+     the build sysroot (the "buildroot", per Fedora mock's
+     @buildsys-build idiom).
+  2. The recipe's `[build_deps].needed` enumerates only
+     cross-recipe deps from the dev registry (e.g., the
+     `filesystem` recipe). These are resolved from stage-dev
+     and installed on top, shadowing matching stage0 entries.
+
+This eliminates the entire transitive-deps yak-shave: pre-fix,
+a recipe wanting to use `make` had to declare not just `make`
+but also `glibc`, `libgcc`, `libselinux`, `coreutils`, and so
+on -- because stage0's bootstrap-assets imports stripped the
+RPM Requires tags, so the resolver couldn't pull runtime
+transitives automatically. Post-fix, stage0 contents are
+implicit and recipe `needed` lists shrink to single-digit
+length (just the dev-registry cross-recipe deps).
+
+New internal helpers:
+  - enumerate_stage_repo_pkgs(stage_repo) -> Vec<String>
+      lists every `name/subpkg` pair under pkgs/.
+  - subpackages_of(stage_repo, name) -> Vec<String>
+      lists subpackage dirs under one package name.
+  - collect_registry_closure(recipe) -> Vec<String>
+      cross-recipe closure (today: just first-level needed;
+      full transitive walk wants the registry in scope, which
+      this code path doesn't load yet).
+
+The chain `[stage_dev, stage0]` is passed to pkg-sysroot via
+its new AssembleRequest::stage_repos field; pkg-sysroot
+resolves each install name in order.
+
+End-to-end consequence: a recipe like os-release can declare
+`needed = ["filesystem"]` and the build still finds make,
+install, glibc, ld.so, libselinux, ... in the sysroot
+automatically. The architectural fix that closes the entire
+"missing transitive dep" class of failure.
+
+Stage0 install size: ~206 packages, ~254 MB on Fedora 43
+seed. Comparable to mock's @buildsys-build chroot.
+
 2026-05-21: make probe wired into default_probes; demo-synth
 fallback removed.
 
