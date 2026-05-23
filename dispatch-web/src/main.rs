@@ -221,8 +221,10 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         None => resolved.stage_repo_metadata_dir,
     };
     let metadata_arc = stage_metadata_dir.map(Arc::new);
+    let repo_root_arc = resolved.repo_root.clone().map(Arc::new);
     let local_packages = LocalPackages {
         metadata_dir: metadata_arc.clone(),
+        repo_root: repo_root_arc.clone(),
     };
     let local_trust = LocalTrust {
         metadata_dir: metadata_arc,
@@ -259,11 +261,11 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     // Multi-repo enumeration: <data-dir>/repo/ as the parent.
     // /local/repos walks each child carrying metadata/targets.json.
     // Independent of the single-repo --stage-repo override above:
-    // override pins one repo for the legacy /local/packages and
-    // /local/trust endpoints, repo_root drives the new multi-repo
-    // listing.
+    // override pins one repo for the legacy /local/trust endpoint
+    // and the contents drill-down, repo_root drives the new
+    // multi-repo listing and the multi-repo /local/packages flow.
     let local_repos = LocalRepos {
-        repo_root: resolved.repo_root.map(Arc::new),
+        repo_root: repo_root_arc,
     };
     match local_repos.repo_root.as_deref() {
         Some(p) => {

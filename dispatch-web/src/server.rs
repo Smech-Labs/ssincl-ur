@@ -2,7 +2,7 @@
 //! `/api/v1/*` (including SSE endpoints) to the dispatcher's UDS.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -20,7 +20,9 @@ use crate::designer::{
     load_view as load_designer_view,
 };
 use crate::error::Error;
-use crate::packages::{LocalPackages, load_view as load_packages_view};
+use crate::packages::{
+    LocalPackages, RepoSpec, load_view as load_packages_view, name_from_metadata_dir,
+};
 use crate::proxy::{self, ProxyTarget};
 use crate::recipe_nvr::load_nvr as load_recipe_nvr;
 use crate::repos::{
@@ -290,40 +292,143 @@ async fn serve_local_designer_target(
     }
 }
 
-async fn serve_local_packages(State(lp): State<LocalPackages>) -> Response {
+#[derive(Debug, Deserialize)]
+struct PackagesQuery {
+    /// Narrow the multi-repo aggregate to this single repo by name
+    /// (matches the directory under `<data-dir>/repo/`). Ignored in
+    /// the legacy `--stage-repo` override flow, which already pins
+    /// to a single repo.
+    repo: Option<String>,
+}
+
+async fn serve_local_packages(
+    State(lp): State<LocalPackages>,
+    Query(q): Query<PackagesQuery>,
+) -> Response {
+    // Decision order:
+    //   1. multi-repo enumeration when repo_root is set
+    //      (with optional ?repo= filter),
+    //   2. legacy single-repo override (--stage-repo),
+    //   3. 404 if neither is wired.
+    if let Some(repo_root) = lp.repo_root.as_deref() {
+        let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
+            Ok(dirs) if dirs.is_empty() => {
+                return json_ok(&crate::packages::PackagesView {
+                    repos_included: vec![],
+                    packages: vec![],
+                    totals: Default::default(),
+                    skipped_targets: 0,
+                });
+            }
+            Ok(dirs) => dirs,
+            Err(reason) if reason.starts_with("not found:") => {
+                return json_error(StatusCode::NOT_FOUND, "packages", &reason);
+            }
+            Err(reason) => {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason);
+            }
+        };
+        let specs: Vec<RepoSpec> = metadata_dirs
+            .iter()
+            .map(|(name, dir)| RepoSpec {
+                name: name.as_str(),
+                metadata_dir: dir.as_path(),
+            })
+            .collect();
+        return match load_packages_view(&specs) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
+        };
+    }
     let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local packages not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/<name>/metadata/ (has any stage repo been populated?)",
         );
     };
-    match load_packages_view(metadata_dir) {
+    let repo_name = name_from_metadata_dir(metadata_dir);
+    match load_packages_view(&[RepoSpec {
+        name: &repo_name,
+        metadata_dir,
+    }]) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
     }
 }
 
+/// Map `lp.repo_root` + optional `?repo=` filter to one or more
+/// (repo_name, metadata_dir) pairs. Filter to a missing repo gets a
+/// `not found:` error so the handler can 404 it.
+fn enumerate_repo_metadata_dirs(
+    repo_root: &Path,
+    filter: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let summary = crate::repos::load_view(repo_root)
+        .map_err(|e| format!("read repo root {}: {e}", repo_root.display()))?;
+    let mut out: Vec<(String, PathBuf)> = summary
+        .repos
+        .into_iter()
+        .map(|r| (r.name, PathBuf::from(r.metadata_dir)))
+        .collect();
+    if let Some(want) = filter {
+        let before = out.len();
+        out.retain(|(n, _)| n == want);
+        if out.is_empty() {
+            return Err(format!(
+                "not found: no repo '{want}' among {before} enumerated under {}",
+                repo_root.display()
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+struct ContentsQuery {
+    /// Pick which repo to read the pkg-meta from. Falls back to the
+    /// legacy `metadata_dir` override when absent.
+    repo: Option<String>,
+}
+
 async fn serve_local_package_contents(
     State(lp): State<LocalPackages>,
     axum::extract::Path((name, version, release)): axum::extract::Path<(String, String, String)>,
+    Query(q): Query<ContentsQuery>,
 ) -> Response {
-    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
-        return json_error_static(
-            StatusCode::NOT_FOUND,
-            "local packages not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
-        );
-    };
-    // pkg-meta files live alongside `metadata/` under the stage
-    // root: <stage>/pkgs/<name>/... The contents renderer takes the
-    // stage_root, so peel one segment off the configured metadata_dir.
-    let Some(stage_root) = metadata_dir.parent() else {
-        return json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "package-contents",
-            &format!("metadata dir {} has no parent", metadata_dir.display()),
-        );
+    // Resolve the stage_root that holds `<stage>/pkgs/<name>/...`.
+    // Priority: explicit ?repo=<name> (multi-repo aware) > legacy
+    // single-repo metadata_dir.parent().
+    let stage_root_owned: PathBuf;
+    let stage_root: &Path = match (q.repo.as_deref(), lp.repo_root.as_deref(), lp.metadata_dir.as_deref()) {
+        (Some(repo_name), Some(repo_root), _) => {
+            if !is_safe_repo_name(repo_name) {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "package-contents",
+                    &format!("not found: invalid repo name '{repo_name}'"),
+                );
+            }
+            stage_root_owned = repo_root.join(repo_name);
+            stage_root_owned.as_path()
+        }
+        (None, _, Some(metadata_dir)) => {
+            let Some(p) = metadata_dir.parent() else {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "package-contents",
+                    &format!("metadata dir {} has no parent", metadata_dir.display()),
+                );
+            };
+            p
+        }
+        _ => {
+            return json_error_static(
+                StatusCode::NOT_FOUND,
+                "local packages not configured",
+                "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
+            );
+        }
     };
     let Ok(release_n) = release.parse::<u32>() else {
         return json_error(
@@ -343,6 +448,17 @@ async fn serve_local_package_contents(
         body,
     )
         .into_response()
+}
+
+/// Mirror of repos::is_valid_repo_name. Server-side guard for the
+/// `?repo=` query param: refuse traversal, hidden, and empty names.
+fn is_safe_repo_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
 }
 
 async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
