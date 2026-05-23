@@ -167,16 +167,21 @@ impl DispatcherClient {
 
     /// Poll `get_job` every `interval` until the job reaches a
     /// terminal state (Succeeded / Failed / Skipped / Cancelled).
-    /// Returns the final Job. Times out per `total_budget`.
+    /// Returns the final Job.
     ///
-    /// Designer's loop is the primary caller. Tests can stub out the
-    /// dispatcher by using a fake [`DispatcherClient`] + a stub UDS
-    /// server (see this module's tests).
+    /// `total_budget` is `None` in production -- the dispatcher
+    /// owns the build-side timeout (pkg-build's `PHASE_TIMEOUT`
+    /// plus the dispatcher's job state machine together kill any
+    /// runaway phase), so designer just waits for terminal state
+    /// to be reported. A redundant designer-side cap was the
+    /// previous shape and it surfaced as false "waited too long"
+    /// blocks on legitimately slow recipes (gcc serial build).
+    /// Tests pass `Some(short)` to keep iteration fast.
     pub fn wait_for_job_done(
         &self,
         job_id: &JobId,
         interval: Duration,
-        total_budget: Duration,
+        total_budget: Option<Duration>,
     ) -> Result<Job, Error> {
         let started = Instant::now();
         loop {
@@ -184,7 +189,9 @@ impl DispatcherClient {
             if is_terminal(job.state) {
                 return Ok(job);
             }
-            if started.elapsed() >= total_budget {
+            if let Some(budget) = total_budget
+                && started.elapsed() >= budget
+            {
                 return Err(Error::DispatcherWaitTimeout {
                     job_id: job_id.as_str().to_string(),
                     state: format!("{:?}", job.state),
@@ -469,7 +476,7 @@ mod tests {
             .wait_for_job_done(
                 &JobId::from("01KJB000000000000000000000"),
                 Duration::from_millis(10),
-                Duration::from_secs(5),
+                Some(Duration::from_secs(5)),
             )
             .unwrap();
         assert_eq!(job.state, JobState::Succeeded);
@@ -488,7 +495,7 @@ mod tests {
             .wait_for_job_done(
                 &JobId::from("X"),
                 Duration::from_millis(20),
-                Duration::from_millis(80),
+                Some(Duration::from_millis(80)),
             )
             .unwrap_err();
         assert!(matches!(err, Error::DispatcherWaitTimeout { .. }), "got {err:?}");

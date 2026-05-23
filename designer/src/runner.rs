@@ -111,19 +111,27 @@ pub struct RunSummary {
     pub rules_applied: u32,
 }
 
-/// Polling cadence + per-build wait budget. Driven from `Config`
-/// but overridable in tests.
+/// Polling cadence + optional per-build wait budget. Driven
+/// from `Config` but overridable in tests.
+///
+/// `per_build_budget` is None in production: the dispatcher owns
+/// the build-side timeout (pkg-build's `PHASE_TIMEOUT` plus the
+/// dispatcher's job state machine), and designer just waits for
+/// the dispatcher to report a terminal state. A redundant
+/// designer-side cap was the previous shape and it surfaced as
+/// false "waited too long" blocks on legitimately slow recipes
+/// (gcc serial build). Tests set a short Some(d) for fast loops.
 #[derive(Debug, Clone)]
 pub struct LoopParams {
     pub poll_interval: Duration,
-    pub per_build_budget: Duration,
+    pub per_build_budget: Option<Duration>,
 }
 
 impl Default for LoopParams {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_secs(2),
-            per_build_budget: Duration::from_secs(60 * 30),
+            per_build_budget: None,
         }
     }
 }
@@ -1430,7 +1438,7 @@ mod tests {
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
-                per_build_budget: Duration::from_secs(5),
+                per_build_budget: Some(Duration::from_secs(5)),
             },
         }
     }
@@ -1687,7 +1695,7 @@ recipe_path = "/abs/b"
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
-                per_build_budget: Duration::from_secs(5),
+                per_build_budget: Some(Duration::from_secs(5)),
             },
         };
         let summary = runner.run_until_idle().unwrap();
