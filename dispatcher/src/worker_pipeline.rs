@@ -170,10 +170,21 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         )?;
         if !published.is_empty() {
             eprintln!(
-                "worker: real pipeline published {} artefacts to {}",
+                "worker: real pipeline published {} artefact(s) to {}:",
                 published.len(),
                 publish_target.as_str(),
             );
+            for a in &published {
+                eprintln!(
+                    "worker:   published {}/{} {}-{}.{} (sha256 {})",
+                    a.name,
+                    a.subpkg,
+                    a.version,
+                    a.release,
+                    a.arch,
+                    &a.sha256[..16],
+                );
+            }
             store.update_job_artifacts(&job_id, &published)?;
             return Ok(());
         }
@@ -518,6 +529,24 @@ fn run_real_pipeline(
         return Ok(Vec::new());
     }
 
+    eprintln!(
+        "worker: first build produced {} subpackage(s):",
+        first.manifests.len()
+    );
+    for (manifest, (_payload_path, payload_bytes)) in
+        first.manifests.iter().zip(first.payloads.iter())
+    {
+        eprintln!(
+            "worker:   {}/{} {}-{}.{} ({} payload bytes)",
+            manifest.package.name,
+            manifest.package.subpkg,
+            manifest.package.version,
+            manifest.package.release,
+            manifest.package.arch,
+            payload_bytes.len(),
+        );
+    }
+
     // Reproducibility gate: re-run the pipeline in a fresh
     // work_root and require byte-for-byte equality of canonical
     // manifests + payload bytes. cache_root is shared (content-
@@ -530,6 +559,7 @@ fn run_real_pipeline(
         message: format!("mkdir {}: {e}", second_target.display()),
     })?;
     point_build_symlink(&build_link, &second_target)?;
+    eprintln!("worker: starting reproducibility re-build");
     let second = autobuilder_core::run(
         &recipe.tree,
         &probes,
@@ -542,6 +572,10 @@ fn run_real_pipeline(
         Some(&privkey),
     )?;
     assert_reproducible(&first, &second)?;
+    eprintln!(
+        "worker: reproducibility gate passed ({} manifest(s))",
+        first.manifests.len()
+    );
     let result = first;
 
     let mut items = Vec::with_capacity(result.manifests.len());
