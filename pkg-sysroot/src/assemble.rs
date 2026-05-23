@@ -1,5 +1,8 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use pkg_format::Manifest;
 
@@ -101,36 +104,104 @@ pub fn assemble_deferred_dir_chmod(
     }
     fs::create_dir_all(req.sysroot)?;
 
+    // Fan extraction out across N threads -- the per-package work
+    // is tar.zst decompression plus many small-file writes, which
+    // are independently CPU-bound; running serially (the previous
+    // shape here) put 90+ s of wall-clock on a single core for a
+    // 200-package stage0 seed. Packages are expected to own
+    // disjoint file paths within one install set, so concurrent
+    // writes don't collide; common parent dirs get repeated
+    // create_dir_all calls, which is fine (EEXIST is treated as
+    // success). `pending_chmods` is order-independent (see
+    // apply_dir_chmod_pass).
+    //
+    // First error wins; remaining workers drain their current
+    // package and exit. We don't try to cancel an in-flight
+    // extract -- partial-sysroot semantics already match the
+    // sequential behaviour documented above.
+    let workers = worker_count();
+    let next_idx = AtomicUsize::new(0);
+    let results: Mutex<Vec<(InstalledPackage, u64, Vec<(PathBuf, u32)>)>> =
+        Mutex::new(Vec::with_capacity(req.install.len()));
+    let first_err: Mutex<Option<Error>> = Mutex::new(None);
+
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if first_err.lock().unwrap().is_some() {
+                    return;
+                }
+                let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                if i >= req.install.len() {
+                    return;
+                }
+                let spec = &req.install[i];
+                match extract_one(spec, req.stage_repos, req.sysroot) {
+                    Ok(r) => results.lock().unwrap().push(r),
+                    Err(e) => {
+                        let mut slot = first_err.lock().unwrap();
+                        if slot.is_none() {
+                            *slot = Some(e);
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+
     let mut summary = AssembleSummary::default();
-    // Accumulate (dir, mode) pairs from every package's extraction.
-    // Caller decides when to apply -- assemble() applies inline,
-    // assemble_deferred_dir_chmod returns the list for callers that
-    // batch many extractions before chmod-ing in one final pass.
     let mut pending_chmods: Vec<(PathBuf, u32)> = Vec::new();
-    for spec in req.install {
-        let (name, subpkg) = match spec.split_once('/') {
-            Some((n, s)) => (n.to_string(), s.to_string()),
-            None => (spec.clone(), "main".to_string()),
-        };
-        // Walk the priority chain: first repo that has this
-        // (name, subpkg) wins. stage-dev typically comes first so
-        // urlinux-built packages shadow the bootstrap seed.
-        let (resolved_repo, manifest_path) = resolve_manifest(req.stage_repos, &name, &subpkg)?;
-        let manifest = load_manifest(&manifest_path)?;
-        let payload_path = payload_path(resolved_repo, &manifest.payload.sha256);
-        let pending = extract(&manifest, &payload_path, req.sysroot)?;
+    for (pkg, size, pending) in results.into_inner().unwrap() {
+        summary.bytes_extracted += size;
+        summary.installed.push(pkg);
         pending_chmods.extend(pending);
-        summary.bytes_extracted += manifest.payload.size;
-        summary.installed.push(InstalledPackage {
-            name: manifest.package.name.clone(),
-            subpkg: manifest.package.subpkg.clone(),
-            version: manifest.package.version.clone(),
-            release: manifest.package.release,
-            arch: manifest.package.arch.clone(),
-            file_count: manifest.files.len(),
-        });
     }
     Ok((summary, pending_chmods))
+}
+
+fn extract_one(
+    spec: &str,
+    stage_repos: &[&Path],
+    sysroot: &Path,
+) -> Result<(InstalledPackage, u64, Vec<(PathBuf, u32)>), Error> {
+    let (name, subpkg) = match spec.split_once('/') {
+        Some((n, s)) => (n.to_string(), s.to_string()),
+        None => (spec.to_string(), "main".to_string()),
+    };
+    // Walk the priority chain: first repo that has this
+    // (name, subpkg) wins. stage-dev typically comes first so
+    // urlinux-built packages shadow the bootstrap seed.
+    let (resolved_repo, manifest_path) = resolve_manifest(stage_repos, &name, &subpkg)?;
+    let manifest = load_manifest(&manifest_path)?;
+    let payload = payload_path(resolved_repo, &manifest.payload.sha256);
+    let pending = extract(&manifest, &payload, sysroot)?;
+    let pkg = InstalledPackage {
+        name: manifest.package.name.clone(),
+        subpkg: manifest.package.subpkg.clone(),
+        version: manifest.package.version.clone(),
+        release: manifest.package.release,
+        arch: manifest.package.arch.clone(),
+        file_count: manifest.files.len(),
+    };
+    Ok((pkg, manifest.payload.size, pending))
+}
+
+// Number of extraction worker threads. Default 4 (matches the
+// observed sweet spot for a 200-package stage0 on a desktop box:
+// enough to saturate decompression on multi-core, low enough that
+// concurrent small-file writes don't thrash a single disk). Set
+// URLINUX_SYSROOT_EXTRACT_THREADS to override; values < 1 are
+// treated as 1.
+fn worker_count() -> usize {
+    std::env::var("URLINUX_SYSROOT_EXTRACT_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n.max(1))
+        .unwrap_or(4)
 }
 
 /// Apply a list of `(dir, mode)` pairs accumulated across one or
