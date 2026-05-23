@@ -36,6 +36,14 @@ use crate::model::{ProposalState, TargetState};
 /// compose its flash line so the operator sees each side effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromoteOutcome {
+    /// Name of the promoted target. The caller uses this to fire
+    /// the post-promotion *landing dispatch* (a registry build
+    /// against the canonical registry that publishes the signed
+    /// binary into the stage repo). promote_proposal only
+    /// surfaces the name; the network submit happens at the call
+    /// site (see review.rs) so a transient dispatcher hiccup
+    /// can't undo the promotion.
+    pub promoted_name: String,
     pub dest_dir: PathBuf,
     pub files_copied: usize,
     pub registry_updated: bool,
@@ -132,6 +140,7 @@ pub fn promote_proposal(
     let rebuild_requests = gather_rebuild_requests(journal, &target.name, &proposal.target_id)?;
 
     Ok(PromoteOutcome {
+        promoted_name: target.name.clone(),
         dest_dir,
         files_copied,
         registry_updated,

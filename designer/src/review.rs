@@ -109,15 +109,24 @@ pub fn run_review(
     result
 }
 
-/// Bundle the TUI needs to fire post-promotion rebuilds: a
+/// Bundle the TUI needs to fire post-promotion dispatches: a
 /// configured dispatcher client + the scratch stage repo the
-/// rebuilds land into. Wrapped together because submission
-/// requires both -- having only one is the same as having
-/// neither.
+/// landing/rebuild builds land into + the canonical registry
+/// name the *landing* dispatch targets (the registry build that
+/// publishes the promoted recipe's binary into the stage repo).
+/// Wrapped together because submission requires all three;
+/// missing any one is the same as having none.
+///
+/// `registry` is None when the operator hasn't configured
+/// `canonical_recipes_root` (so designer doesn't know which
+/// registry the promoted recipe belongs to). In that case the
+/// approve flow still copies into the canonical tree but skips
+/// the landing dispatch and reports the skip in the flash line.
 #[derive(Clone)]
 pub struct RebuildDispatcher {
     pub client: DispatcherClient,
     pub stage_repo: String,
+    pub registry: Option<String>,
 }
 
 /// How often the event loop wakes up when there's no input, to
@@ -987,11 +996,64 @@ fn approve_proposal(
             if let Some(d) = dirs {
                 let _ = wake::wake_designer(&d.pid_path);
             }
+            // Two post-promotion dispatches, both best-effort:
+            //   1. Landing: a registry build of the just-promoted
+            //      recipe so its signed binary lands in the stage
+            //      repo. Without this, downstream consumers cannot
+            //      resolve the dep via autobuilder-deps even though
+            //      the recipe is in the canonical tree.
+            //   2. Rebuild: scratch builds of every recipe that
+            //      filed an accepted suggestion naming this dep,
+            //      so suggesters are re-verified against the now-
+            //      canonical version.
+            // A network hiccup on either does not roll back the
+            // promotion; the operator can retry with dispatch-cli.
+            let landing_summary =
+                dispatch_landing(rebuild_dispatcher, &outcome.promoted_name);
             let rebuild_summary =
                 dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
-            flash_for_promote(label, &outcome, &rebuild_summary)
+            flash_for_promote(label, &outcome, &landing_summary, &rebuild_summary)
         }
         Err(e) => format!("promote failed: {e}"),
+    }
+}
+
+/// Outcome of the post-promotion *landing* dispatch -- the
+/// registry build that publishes the just-promoted recipe's
+/// signed binary into the stage repo. The flash line surfaces
+/// either the submitted run id (success) or the error string
+/// (failure) so an operator notices when the binary won't appear
+/// in stage-dev. `Skipped(reason)` covers "no dispatcher
+/// configured" and "no canonical registry known".
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LandingSummary {
+    Submitted { run_id: String },
+    Failed { error: String },
+    Skipped { reason: &'static str },
+}
+
+fn dispatch_landing(
+    dispatcher: Option<&RebuildDispatcher>,
+    promoted_name: &str,
+) -> LandingSummary {
+    let Some(d) = dispatcher else {
+        return LandingSummary::Skipped { reason: "no dispatcher configured" };
+    };
+    let Some(ref registry) = d.registry else {
+        return LandingSummary::Skipped {
+            reason: "canonical registry name not configured",
+        };
+    };
+    match d.client.submit_registry(
+        registry,
+        Some(promoted_name),
+        Some(&d.stage_repo),
+        BuildMode::Release,
+    ) {
+        Ok(run) => LandingSummary::Submitted {
+            run_id: run.id.as_str().to_string(),
+        },
+        Err(e) => LandingSummary::Failed { error: e.to_string() },
     }
 }
 
@@ -1041,11 +1103,27 @@ fn dispatch_rebuilds(
     summary
 }
 
-fn flash_for_promote(label: &str, outcome: &PromoteOutcome, rebuilds: &RebuildSummary) -> String {
+fn flash_for_promote(
+    label: &str,
+    outcome: &PromoteOutcome,
+    landing: &LandingSummary,
+    rebuilds: &RebuildSummary,
+) -> String {
     let mut bits = vec![format!("approved + promoted {label}")];
     bits.push(format!("{} files -> {}", outcome.files_copied, outcome.dest_dir.display()));
     if outcome.registry_updated {
         bits.push("registry.toml updated".into());
+    }
+    match landing {
+        LandingSummary::Submitted { run_id } => {
+            bits.push(format!("landing build dispatched (run {run_id})"));
+        }
+        LandingSummary::Failed { error } => {
+            bits.push(format!("landing build FAILED to dispatch: {error}"));
+        }
+        LandingSummary::Skipped { reason } => {
+            bits.push(format!("landing build skipped: {reason}"));
+        }
     }
     if !rebuilds.submitted.is_empty() {
         let names: Vec<String> = rebuilds
@@ -2855,8 +2933,75 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert_eq!(s.skipped_no_dispatcher, 2);
     }
 
+    #[test]
+    fn dispatch_landing_without_dispatcher_skips_with_reason() {
+        match dispatch_landing(None, "mpfr") {
+            LandingSummary::Skipped { reason } => {
+                assert!(reason.contains("no dispatcher"), "got: {reason}");
+            }
+            other => panic!("expected Skipped, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn flash_for_promote_reports_landing_submitted_run_id() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![],
+            skipped_no_dispatcher: 0,
+        };
+        let landing = LandingSummary::Submitted {
+            run_id: "01ABCDEF".into(),
+        };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
+        assert!(
+            line.contains("landing build dispatched (run 01ABCDEF)"),
+            "got: {line}"
+        );
+    }
+
+    #[test]
+    fn flash_for_promote_reports_landing_submission_failure() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![],
+            skipped_no_dispatcher: 0,
+        };
+        let landing = LandingSummary::Failed {
+            error: "socket connect refused".into(),
+        };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
+        assert!(
+            line.contains("landing build FAILED to dispatch: socket connect refused"),
+            "got: {line}"
+        );
+    }
+
+    #[test]
+    fn flash_for_promote_reports_landing_skipped_reason() {
+        let outcome = promote_outcome_fixture(vec![]);
+        let summary = RebuildSummary {
+            submitted: vec![],
+            failed: vec![],
+            skipped_no_dispatcher: 0,
+        };
+        let landing = LandingSummary::Skipped {
+            reason: "canonical registry name not configured",
+        };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
+        assert!(
+            line.contains(
+                "landing build skipped: canonical registry name not configured"
+            ),
+            "got: {line}"
+        );
+    }
+
     fn promote_outcome_fixture(rebuilds: Vec<RebuildRequest>) -> PromoteOutcome {
         PromoteOutcome {
+            promoted_name: "readline".into(),
             dest_dir: PathBuf::from("/abs/recipes/readline"),
             files_copied: 3,
             registry_updated: true,
@@ -2874,11 +3019,14 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             failed: vec![],
             skipped_no_dispatcher: 0,
         };
-        let line = flash_for_promote("readline", &outcome, &summary);
+        let landing = LandingSummary::Submitted { run_id: "01LAND".into() };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
         assert!(line.contains("approved + promoted readline"));
         assert!(line.contains("rebuilds dispatched: bash (01RUN)"), "got: {line}");
         assert!(!line.contains("rebuilds failed"));
-        assert!(!line.contains("skipped"));
+        // No rebuild was skipped. (Landing is its own line, asserted in
+        // the dedicated landing tests.)
+        assert!(!line.contains("rebuild(s) skipped"), "got: {line}");
     }
 
     #[test]
@@ -2889,7 +3037,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             failed: vec![("bash".into(), "connection refused".into())],
             skipped_no_dispatcher: 0,
         };
-        let line = flash_for_promote("readline", &outcome, &summary);
+        let landing = LandingSummary::Skipped { reason: "test" };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
         assert!(line.contains("rebuilds failed: bash [connection refused]"), "got: {line}");
     }
 
@@ -2901,7 +3050,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             failed: vec![],
             skipped_no_dispatcher: 2,
         };
-        let line = flash_for_promote("readline", &outcome, &summary);
+        let landing = LandingSummary::Skipped { reason: "test" };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
         assert!(
             line.contains("2 rebuild(s) skipped (no dispatcher configured)"),
             "got: {line}"
@@ -2916,7 +3066,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             failed: vec![],
             skipped_no_dispatcher: 0,
         };
-        let line = flash_for_promote("readline", &outcome, &summary);
+        let landing = LandingSummary::Skipped { reason: "test" };
+        let line = flash_for_promote("readline", &outcome, &landing, &summary);
         assert!(!line.contains("rebuild"), "got: {line}");
     }
 }

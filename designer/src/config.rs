@@ -67,6 +67,21 @@ pub struct Config {
     /// Reject / withdraw work either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_recipes_root: Option<String>,
+
+    /// Registry name the post-promotion *landing dispatch* targets.
+    /// After a proposal is approved, designer asks the dispatcher
+    /// for a registry build (not a scratch build) of the promoted
+    /// recipe so its signed binary lands in the stage repo and any
+    /// downstream consumer can find it via `autobuilder-deps`.
+    ///
+    /// When unset, defaults to the basename of
+    /// `canonical_recipes_root` -- so the typical layout
+    /// `data/recipes/dev` resolves to the dispatcher's `dev`
+    /// registry without an explicit config bump.
+    /// When `canonical_recipes_root` is also unset, the field
+    /// stays None and the landing dispatch is skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_registry_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -167,6 +182,25 @@ impl RuleRetirement {
 }
 
 impl Config {
+    /// The registry name post-promotion landing dispatches target.
+    /// Returns the explicit `canonical_registry_name` when set;
+    /// otherwise falls back to the basename of
+    /// `canonical_recipes_root` (e.g. `data/recipes/dev` -> `dev`).
+    /// Returns `None` when neither is available, in which case
+    /// the landing dispatch is skipped at the call site.
+    pub fn effective_canonical_registry_name(&self) -> Option<String> {
+        if let Some(ref explicit) = self.canonical_registry_name {
+            if !explicit.is_empty() {
+                return Some(explicit.clone());
+            }
+        }
+        let root = self.canonical_recipes_root.as_deref()?;
+        std::path::Path::new(root)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+    }
+
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.
     pub fn default_for_init() -> Self {
@@ -175,6 +209,7 @@ impl Config {
             scratch_stage_repo: "stage-dev".to_string(),
             scratch_stage_repo_root: None,
             canonical_recipes_root: None,
+            canonical_registry_name: None,
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },
@@ -443,6 +478,42 @@ mod tests {
         let s = cfg.to_toml();
         let back: Config = toml::from_str(&s).unwrap();
         assert_eq!(back.rule_retirement, cfg.rule_retirement);
+    }
+
+    #[test]
+    fn effective_registry_uses_explicit_value_when_set() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
+        cfg.canonical_registry_name = Some("staging".into());
+        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("staging"));
+    }
+
+    #[test]
+    fn effective_registry_falls_back_to_recipes_root_basename() {
+        // Typical layout: data/recipes/dev -> "dev". Lets operators
+        // skip the explicit canonical_registry_name knob for the
+        // common case.
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
+        cfg.canonical_registry_name = None;
+        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn effective_registry_returns_none_when_neither_configured() {
+        let cfg = Config::default_for_init();
+        // default_for_init leaves both fields None.
+        assert!(cfg.effective_canonical_registry_name().is_none());
+    }
+
+    #[test]
+    fn effective_registry_treats_empty_explicit_as_unset() {
+        // An explicit empty string is a config typo; fall back to
+        // the basename rather than dispatching against "".
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
+        cfg.canonical_registry_name = Some(String::new());
+        assert_eq!(cfg.effective_canonical_registry_name().as_deref(), Some("dev"));
     }
 
     #[test]

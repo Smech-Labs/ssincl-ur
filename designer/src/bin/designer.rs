@@ -1014,6 +1014,11 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             Ok(client) => Some(RebuildDispatcher {
                 client,
                 stage_repo: c.scratch_stage_repo.clone(),
+                // Resolved here (not at the call site) so a config
+                // with canonical_recipes_root but no explicit
+                // canonical_registry_name still gets a working
+                // landing dispatch via the basename fallback.
+                registry: c.effective_canonical_registry_name(),
             }),
             Err(e) => {
                 eprintln!(

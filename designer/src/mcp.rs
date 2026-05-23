@@ -1210,6 +1210,15 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
             let outcome =
                 crate::promote::promote_proposal(ctx.journal, root, &id, &decided_by, note.as_deref())
                     .map_err(|e| format!("promote: {e}"))?;
+            // Note: the TUI's approve flow also fires a *landing*
+            // dispatch (registry build that lands the promoted
+            // recipe's binary in the stage repo) and rebuilds every
+            // accepted-suggester via `submit_scratch`. The MCP path
+            // here reports `rebuild_requests` and the promoted name
+            // but does not dispatch -- callers of `proposal_decide`
+            // that approve via MCP must invoke the dispatcher
+            // separately (or use the TUI). Wiring an MCP-side
+            // dispatcher client is parallel work to this fix.
             let woken = match &ctx.pid_path {
                 Some(p) => wake::wake_designer(p.as_path()),
                 None => false,
@@ -1228,6 +1237,7 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
                 "decision_note": after.decision_note,
                 "designer_woken": woken,
                 "promoted": {
+                    "name": outcome.promoted_name,
                     "dest_dir": outcome.dest_dir.display().to_string(),
                     "files_copied": outcome.files_copied,
                     "registry_updated": outcome.registry_updated,
