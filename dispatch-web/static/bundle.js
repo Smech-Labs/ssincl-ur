@@ -3966,18 +3966,6 @@
   async function viewRuns() {
     const root = h("section");
     root.appendChild(h("h1", null, "Runs"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Cross-repo timeline of stage-repo publish runs ",
-        "(",
-        h("code", null, "<repo>/runs/<run-id>/"),
-        "). Scratch attempts live under ",
-        h("a", { href: "#/scratch" }, "scratch"),
-        ".",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
