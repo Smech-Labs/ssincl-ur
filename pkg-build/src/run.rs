@@ -1,7 +1,11 @@
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pkg_sandbox::{Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
+use pkg_sandbox::{
+    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command_streaming,
+};
 
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
 use crate::error::Error;
@@ -41,9 +45,8 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         let cmd = match phase {
             Phase::Configure(c) | Phase::Build(c) | Phase::Check(c) | Phase::Install(c) => c,
             Phase::Lua(script) => {
-                log.extend_from_slice(
-                    format!("=== phase: lua ({}) ===\n", script.name).as_bytes(),
-                );
+                let banner = format!("=== phase: lua ({}) ===\n", script.name);
+                tee_to_stderr(&mut log, banner.as_bytes());
                 run_lua_phase(script)?;
                 continue;
             }
@@ -70,15 +73,29 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             plan.sysroot.clone(),
             plan.work_dir.clone(),
         )?;
-        log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
+        let banner = format!("=== phase: {} ===\n", phase.name());
+        tee_to_stderr(&mut log, banner.as_bytes());
+        let trace_start = log.len();
         write_phase_trace(&mut log, &spec.env, cmd);
-        let out = spawn_command(spec, cmd.clone()).map_err(Error::SandboxLaunch)?;
-        log.extend_from_slice(&out.stdout);
-        log.extend_from_slice(&out.stderr);
-        if !out.status.success() {
+        let _ = io::stderr().write_all(&log[trace_start..]);
+
+        let stdout_capture = Arc::new(Mutex::new(Vec::new()));
+        let stderr_capture = Arc::new(Mutex::new(Vec::new()));
+        let status = spawn_command_streaming(
+            spec,
+            cmd.clone(),
+            TeeSink(Arc::clone(&stdout_capture)),
+            TeeSink(Arc::clone(&stderr_capture)),
+        )
+        .map_err(Error::SandboxLaunch)?;
+        let stdout = unwrap_capture(stdout_capture);
+        let stderr = unwrap_capture(stderr_capture);
+        log.extend_from_slice(&stdout);
+        log.extend_from_slice(&stderr);
+        if !status.success() {
             return Err(Error::PhaseFailed {
                 phase: phase.name(),
-                status: out.status,
+                status,
                 log,
             });
         }
@@ -103,6 +120,53 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
         log,
         env_hash: env_h,
     })
+}
+
+/// Drainer sink: forwards each chunk to the worker's stderr (so dispatch-web's
+/// live log tail sees bytes as the child emits them) while also accumulating
+/// into a shared buffer that callers move into the in-memory log Vec after
+/// the phase exits.
+struct TeeSink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for TeeSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Live forward first so the worker log file grows as the child runs.
+        // Errors writing to stderr are absorbed -- a broken stderr should not
+        // poison the capture path.
+        let _ = io::stderr().write_all(buf);
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("pkg-build capture buffer poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = io::stderr().flush();
+        Ok(())
+    }
+}
+
+/// Take ownership of the bytes accumulated by a drainer thread. Called after
+/// `spawn_command_streaming` returns, by which point both drainer threads
+/// have joined and dropped their `Arc` clones.
+fn unwrap_capture(arc: Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    match Arc::try_unwrap(arc) {
+        Ok(m) => m.into_inner().unwrap_or_default(),
+        // Drainers already joined, so the only way another holder could exist
+        // is if some other code cloned the Arc. We don't do that today; if
+        // that ever changes, fall back to a clone of the locked contents.
+        Err(arc) => arc.lock().map(|g| g.clone()).unwrap_or_default(),
+    }
+}
+
+/// Append `bytes` to `log` AND write them live to the parent's stderr so the
+/// worker subprocess captures them into its log file as they happen. Used for
+/// phase banners that pkg-build itself emits (the in-sandbox child can't emit
+/// them).
+fn tee_to_stderr(log: &mut Vec<u8>, bytes: &[u8]) {
+    let _ = io::stderr().write_all(bytes);
+    log.extend_from_slice(bytes);
 }
 
 /// Append a `set -x` style trace block for one phase to `log`:
