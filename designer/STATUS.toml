@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-21"
+last_updated = "2026-05-23"
 notes = """
+2026-05-23: candidate dirs always absolute.
+
+`DataDirs::at` accepts a relative root (the binaries take
+<data-dir> from the CLI verbatim, and operators routinely pass
+`data/designer/`). After the dispatcher daemon began enforcing
+absolute `recipe_path` at job dispatch time, any rule-mutated
+target inherited that relativity and refused to dispatch. The
+three candidate-dir construction sites in `recipe_gen.rs`
+(write_stub, add_build_dep, redo_from_recipe) now go through a
+small `make_candidate_dir` helper that runs `std::path::absolute`
+on the constructed path. Idempotent on already-absolute paths
+(operator-seeded recipes via `seed_attach_upstream` were
+unaffected because that path canonicalises separately).
+
+Existing rule-mutated targets already in the journal still carry
+relative paths; an operator re-fires the mutation rule on the
+same target (or one-shot UPDATEs the row) to recover. The fix
+prevents the bug from recurring on new mutations.
+
+Tests: 2 new in `recipe_gen::tests` -- absolute output from a
+relative DataDirs, idempotence on an absolute DataDirs. Designer
+test count: 405.
+
+Cross-lane brief that scoped this change: see
+`cross-lane-designer-relative-recipe-path.md` at the workspace
+root. Dispatcher-side absolute-path enforcement is correct and
+was deliberately left untouched.
+
 2026-05-21: `designer redo` subcommand lands.
 
 Operator workflow: re-run designer over an existing curated

@@ -224,10 +224,7 @@ pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, E
                 .to_string(),
         });
     }
-    let candidate_dir = dirs
-        .candidates
-        .join(recipe.name)
-        .join(Ulid::new().to_string());
+    let candidate_dir = make_candidate_dir(dirs, recipe.name)?;
     std::fs::create_dir_all(candidate_dir.join("patches"))?;
 
     let recipe_toml = format!(
@@ -388,10 +385,7 @@ pub fn add_build_dep(
     })?;
     mutate_build_deps(&mut doc, dep)?;
 
-    let candidate_dir = dirs
-        .candidates
-        .join(name)
-        .join(Ulid::new().to_string());
+    let candidate_dir = make_candidate_dir(dirs, name)?;
     // Mirror the source recipe dir verbatim first, then overwrite
     // recipe.toml with the mutated version. Cloning everything is
     // safer than enumerating known files -- the autobuilder grows
@@ -457,7 +451,7 @@ pub fn redo_from_recipe(
         reason: format!("parse {}: {e}", src_recipe_path.display()),
     })?;
 
-    let candidate_dir = dirs.candidates.join(name).join(Ulid::new().to_string());
+    let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
 
     let patches_dir = candidate_dir.join("patches");
@@ -535,6 +529,22 @@ fn mutate_build_deps(doc: &mut toml::Value, dep: &str) -> Result<(), Error> {
     names.dedup();
     *arr = names.into_iter().map(toml::Value::String).collect();
     Ok(())
+}
+
+/// Build a fresh candidate dir path: `<dirs.candidates>/<name>/<ulid>`,
+/// canonicalised to an absolute path.
+///
+/// The dispatcher's job-config validator rejects non-absolute
+/// `recipe_path` values at dispatch time. `DataDirs::at` accepts a
+/// relative root (e.g. `data/designer/`), so without this step the
+/// candidate dir would inherit that relativity and any rule-mutated
+/// target would refuse to dispatch. `std::path::absolute` only
+/// touches the path string (prepends CWD if needed); it does not
+/// require the path to exist, which matters because the candidate
+/// dir is created later by the caller.
+fn make_candidate_dir(dirs: &DataDirs, name: &str) -> Result<PathBuf, Error> {
+    let candidate_dir = dirs.candidates.join(name).join(Ulid::new().to_string());
+    Ok(std::path::absolute(&candidate_dir)?)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -941,6 +951,36 @@ needed = "not an array"
         );
         // Validation failed before clone: no candidate dir on disk.
         assert!(!dirs.candidates.join("m4").exists());
+    }
+
+    /// Dispatcher rejects non-absolute `recipe_path` values at job
+    /// dispatch time. `DataDirs::at` accepts a relative root (the
+    /// `designer` / `designer-mcp` binaries take `<data-dir>` from
+    /// the CLI verbatim, and operators routinely pass
+    /// `data/designer/`). `make_candidate_dir` canonicalises so a
+    /// rule-mutated target can dispatch. We exercise the helper
+    /// directly because changing cwd inside a test is unsafe with
+    /// cargo's parallel test runner.
+    #[test]
+    fn make_candidate_dir_returns_absolute_for_relative_data_dirs() {
+        let dirs = DataDirs::at("designer-rel");
+        assert!(
+            dirs.candidates.is_relative(),
+            "test premise: DataDirs root is relative"
+        );
+        let dir = make_candidate_dir(&dirs, "m4").expect("absolute path");
+        assert!(dir.is_absolute(), "candidate dir must be absolute: {dir:?}");
+        assert!(dir.parent().unwrap().ends_with("designer-rel/candidates/m4"));
+    }
+
+    #[test]
+    fn make_candidate_dir_is_idempotent_on_absolute_data_dirs() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        assert!(dirs.candidates.is_absolute());
+        let dir = make_candidate_dir(&dirs, "m4").unwrap();
+        assert!(dir.is_absolute());
+        assert!(dir.starts_with(&dirs.candidates.join("m4")));
     }
 
     #[test]
