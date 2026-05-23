@@ -84,7 +84,7 @@ one binary:
   Only the key/value `table.meta` sidebars (recipe / package /
   trust / catalog detail pages) allow normal text wrapping --
   they are not lists.
-- **Local reads under `/local/`.** Four non-proxied endpoints serve
+- **Local reads under `/local/`.** Non-proxied endpoints that serve
   out of dispatch-web's own data tree rather than the dispatcher.
   `GET /local/catalog` validates the on-disk catalog under
   `<data-dir>/catalog/` using the `catalog` crate and projects
@@ -93,10 +93,19 @@ one binary:
   `<data-dir>/designer/journal.sqlite`; overridable via
   `--designer-dir`) read-only and projects a snapshot of
   closures + proposals + suggestions + rules + blocks + recent
-  attempts. `GET /local/packages` reads the stage repo's TUF
-  `targets.json` under `<data-dir>/repo/stage-dev/metadata/`
-  (overridable via `--stage-repo`) and projects a grouped
-  package -> subpackage -> versions wire shape. The SPA
+  attempts. `GET /local/repos` enumerates every immediate child
+  of `<data-dir>/repo/` carrying `metadata/targets.json` and
+  projects per-repo TUF version/expires + package counts;
+  `GET /local/repos/{name}` returns one repo's detail plus a
+  `recent_runs` walk of `<stage_root>/runs/<run-id>/`;
+  `GET /local/runs` flattens runs across every repo into a
+  cross-repo timeline. `GET /local/packages` reads each stage
+  repo's TUF `targets.json` under `<data-dir>/repo/<name>/`
+  (overridable via `--stage-repo` for a single-repo pin) and
+  projects a grouped package -> subpackage -> versions wire
+  shape; every VersionView carries a `repo` tag and the
+  top-level `repos_included` lists the sources. The endpoint
+  accepts `?repo=<name>` to narrow to one repo. The SPA
   flattens that tree into one row per (name, version,
   release) -- the unit of package identity in RPM-shaped
   repos -- and the detail URL is keyed the same way:
@@ -110,7 +119,7 @@ one binary:
   validates the catalog signature chain, and a standalone TUF
   verify pass belongs in a future hardening surface; the local
   views are operator-facing introspection, not the source of
-  trust. All four return 404 with a JSON reason when the
+  trust. Each returns 404 with a JSON reason when the
   underlying files are missing or dispatch-web ran without a
   data-dir. The designer view is deliberately read-only: it
   shows *what designer has proposed*, and decisions still flow

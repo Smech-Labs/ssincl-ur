@@ -3,8 +3,80 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-21"
+last_updated = "2026-05-23"
 notes = """
+2026-05-23: multi-repo entry points -- /local/repos + per-repo
+detail + /local/runs + multi-repo /local/packages.
+
+Closes the "no top-level repo entry point" gap: pre-change, the
+SPA pinned to a single hardcoded stage-dev metadata dir and had
+no surface for "what repos exist" or "what runs published". With
+the catalog now supporting [[recipe_registry]] consumes (multi-
+registry overlay landed earlier today in 1b9b468), the dashboard
+needs to enumerate every stage repo, not pick one.
+
+Landed in six commits:
+
+(1) f1086c3: new src/repos.rs + GET /local/repos. Walks
+    <data-dir>/repo/, treats each immediate child carrying
+    metadata/targets.json as a stage repo, projects
+    {name, metadata_dir, tuf_version, tuf_expires, packages,
+    subpackages, versions}. scratch/ is filtered out; dirs
+    without targets.json (e.g. stage0) land in `skipped`.
+    7 unit + 2 smoke tests.
+
+(2) 4cd4aca: GET /local/repos/{name} detail. Same summary
+    fields + stage_root + recent_runs walking
+    <stage_root>/runs/<run-id>/ (manifest_present /
+    manifest_sig_present / mtime_ms anchor, newest-first
+    with run_id descending tiebreak). Traversal-safe repo
+    name validation. 5 unit tests.
+
+(3) cafa78e: GET /local/runs cross-repo timeline. Flattens
+    runs/<run-id>/ from every repo under <data-dir>/repo/
+    (skipping scratch). 4 unit tests.
+
+(4) 526c972: /local/packages refactored multi-repo.
+    PackagesView grows repos_included: Vec<RepoInclusionView>;
+    every VersionView gains a repo tag. The top-level single-
+    repo fields (metadata_dir / tuf_version / tuf_expires) are
+    gone -- they were nonsensical once multiple repos contribute,
+    and the SPA stopped rendering them in the 2026-05-19 metrics-
+    block drop. Handler decision order: repo_root + ?repo filter,
+    fall back to --stage-repo override, else 404. Contents
+    endpoint grows ?repo=<name>. 9 unit tests rewritten.
+
+(5) c9cc417: SPA viewRepos / viewRepoDetail / viewRuns +
+    repoHref + renderRunsTable. Nav grows "repos" and "runs"
+    between "packages" and "scratch". Bundle smoke marker
+    list extended; the "twelve views" comment dropped (had
+    already drifted to 13 after designer-target).
+
+(6) 66ac175: SPA viewPackages reads ?repo= from the route
+    query, renders a <select> filter chip over repos_included,
+    and adds a repo column to the packages table.
+    flattenBuilds gains a `repos` set per (n, v, r) so shadow
+    rows (same n-v-r in multiple repos) collapse into one row
+    with a comma-separated repo cell linkifying each entry.
+
+Test totals: 78 dispatch-web lib (was 67, +11 repos / packages
+rewrites), 24 smoke (was 22, +2 for /local/repos paths and the
+bundle marker grew). Proxy tests intermittently flake under
+parallel execution; pass under --test-threads=1 (pre-existing).
+
+Verified live via systemd unit (192.168.1.200:8081):
+  /local/repos -> stage-dev (8 pkgs / 89 versions), stage0 skipped
+  /local/repos/stage-dev -> full detail + empty recent_runs
+  /local/runs -> empty timeline (no runs/ dirs yet)
+  /local/packages -> repos_included=[stage-dev], every row tagged
+  /local/packages?repo=ghost -> 404 with typed error
+
+Carve-out: the SPA's contents drill-down (/local/packages/.../
+contents) now accepts ?repo=; the existing #/packages route
+doesn't yet thread it through. Single-repo dev trees never hit
+that gap, but a multi-repo deployment would. Tracked for a
+follow-up slice once a second stage repo lands.
+
 2026-05-21: designer target detail page + clickable target_id
 cells across the SPA. Closes the FIXME enhancement that called
 out the missing target-detail route.
