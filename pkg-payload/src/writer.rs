@@ -68,11 +68,14 @@ fn write_regular<W: Write>(
         });
     }
     let mut header = Header::new_gnu();
-    header.set_path(rel)?;
     header.set_entry_type(EntryType::Regular);
     fill_common(&mut header, r.mode, r.size);
-    header.set_cksum();
-    builder.append(&header, &mut f)?;
+    // append_data sets the path (emitting a GNU long-name entry when
+    // it exceeds the 100-byte tar name field) and the checksum, then
+    // streams the data. set_path on a GNU header does NOT do this --
+    // it errors at >100 bytes -- which gcc's deep pb_ds header tree
+    // (paths >100 bytes, no single component oversized) trips.
+    builder.append_data(&mut header, rel, &mut f)?;
     Ok(())
 }
 
@@ -82,12 +85,12 @@ fn write_symlink<W: Write>(
     s: &pkg_format::SymlinkEntry,
 ) -> Result<(), Error> {
     let mut header = Header::new_gnu();
-    header.set_path(rel)?;
-    header.set_link_name(&s.target)?;
     header.set_entry_type(EntryType::Symlink);
     fill_common(&mut header, 0o777, 0);
-    header.set_cksum();
-    builder.append(&header, std::io::empty())?;
+    // append_link sets both the path and the link target, emitting
+    // GNU long-name / long-link entries for either when they exceed
+    // the 100-byte fields. Mirrors write_regular's reasoning.
+    builder.append_link(&mut header, rel, Path::new(&s.target))?;
     Ok(())
 }
 
@@ -97,10 +100,10 @@ fn write_directory<W: Write>(
     d: &pkg_format::DirectoryEntry,
 ) -> Result<(), Error> {
     let mut header = Header::new_gnu();
-    header.set_path(rel)?;
     header.set_entry_type(EntryType::Directory);
     fill_common(&mut header, d.mode, 0);
-    header.set_cksum();
-    builder.append(&header, std::io::empty())?;
+    // append_data handles long directory paths the same way; see
+    // write_regular.
+    builder.append_data(&mut header, rel, std::io::empty())?;
     Ok(())
 }

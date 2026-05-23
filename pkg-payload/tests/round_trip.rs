@@ -162,6 +162,51 @@ fn stale_tmp_blocks_symlink_extract_with_typed_error() {
 }
 
 #[test]
+fn round_trip_long_paths_exceeding_ustar_name_field() {
+    // Regression: gcc's libstdc++ ships headers like
+    // /usr/include/c++/15.2.0/ext/pb_ds/detail/cc_hash_table_map_/
+    // constructor_destructor_no_store_hash_fn_imps.hpp -- 106 bytes,
+    // over tar's 100-byte name field, though no single component is
+    // oversized. The writer used Header::new_gnu() + set_path(),
+    // which errors at >100 bytes instead of emitting a GNU long-name
+    // entry. Switching to append_data/append_link fixed it; this
+    // test pins the round trip for regular, directory, and a symlink
+    // whose target is itself long.
+    let deep_dir =
+        "/usr/include/c++/15.2.0/ext/pb_ds/detail/cc_hash_table_map_";
+    let deep_file = format!(
+        "{deep_dir}/constructor_destructor_no_store_hash_fn_imps.hpp"
+    );
+    assert!(deep_file.trim_start_matches('/').len() > 100, "fixture must exceed the 100-byte name field");
+    let long_target =
+        "../../../../../../../usr/include/c++/15.2.0/ext/pb_ds/detail/cc_hash_table_map_/constructor_destructor_no_store_hash_fn_imps.hpp";
+    assert!(long_target.len() > 100, "link target must exceed the 100-byte field");
+    let content = b"#pragma once\n";
+    let files = vec![
+        directory(deep_dir, 0o755),
+        regular(&deep_file, 0o644, content),
+        symlink("/usr/include/c++/15.2.0/ext/pb_ds/detail/alias.hpp", long_target),
+    ];
+    let (manifest, buf, _staging) = build_payload(
+        files,
+        &[(deep_file.as_str(), content)],
+    );
+
+    open(&buf[..], &manifest).verify_only().unwrap();
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest).extract_to(dest.path()).unwrap();
+    assert_eq!(
+        std::fs::read(dest.path().join(deep_file.trim_start_matches('/'))).unwrap(),
+        content
+    );
+    let link = dest
+        .path()
+        .join("usr/include/c++/15.2.0/ext/pb_ds/detail/alias.hpp");
+    assert_eq!(std::fs::read_link(&link).unwrap().to_str().unwrap(), long_target);
+}
+
+#[test]
 fn write_payload_is_deterministic() {
     let content = b"determinism";
     let staging1 = tempdir().unwrap();
