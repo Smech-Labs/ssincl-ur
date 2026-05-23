@@ -321,6 +321,27 @@ impl Journal {
         Ok(rows)
     }
 
+    /// All targets with a given `name` in a given `state`, across
+    /// every closure. Used by `reconcile_registry_with_targets`
+    /// to find Proposed rows that the canonical tree has already
+    /// promoted. Returns an empty Vec when no rows match.
+    pub fn list_targets_by_name_in_state(
+        &self,
+        name: &str,
+        state: TargetState,
+    ) -> Result<Vec<Target>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                    blocked_on, recipe_path, created_at, updated_at \
+             FROM targets WHERE name = ?1 AND state = ?2 \
+             ORDER BY closure_id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![name, state.as_str()], row_to_target)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Find the lowest-topo-rank pending target in this closure.
     /// The design loop picks the next leaf to attempt here.
     pub fn next_pending_target(&self, closure_id: &ClosureId) -> Result<Option<Target>, Error> {
