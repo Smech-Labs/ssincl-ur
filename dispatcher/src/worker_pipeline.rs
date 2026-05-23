@@ -732,12 +732,7 @@ fn assemble_sysroot_if_needed(
                     "worker: sysroot cache entry unusable (key {}); rebuilding",
                     &cache_key[..16]
                 );
-                std::fs::remove_dir_all(&cache_dir).map_err(|e| Error::Publish {
-                    message: format!(
-                        "remove unusable cache {}: {e}",
-                        cache_dir.display()
-                    ),
-                })?;
+                userns_remove_dir_all(&cache_dir)?;
             }
         }
     }
@@ -756,7 +751,7 @@ fn assemble_sysroot_if_needed(
     // we then reflink-clone the (now-present) cache_dir into
     // job_work/sysroot, which is metadata-only on btrfs.
     let tmp_dir = cache_root.join(format!(".tmp.{job_id}"));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = userns_remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", tmp_dir.display()),
     })?;
@@ -776,7 +771,7 @@ fn assemble_sysroot_if_needed(
     match std::fs::rename(&tmp_dir, &cache_dir) {
         Ok(()) => {}
         Err(_) if cache_dir.is_dir() => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let _ = userns_remove_dir_all(&tmp_dir);
         }
         Err(e) => {
             return Err(Error::Publish {
@@ -1073,13 +1068,47 @@ fn visit_pkgs_tree(
 // Hardlinks were considered and rejected: a build that writes to
 // sysroot files (a `make install` without DESTDIR, an unsandboxed
 // misstep) would corrupt the cache for every future job.
+// Recursive delete that survives the restrictive modes
+// pkg-payload extracts (mode 0550 on `/root`, 0555 on
+// `/usr/include`, 0000 on `/etc/shadow`, etc.). std::fs's
+// remove_dir_all can't unlink children of dirs the host user
+// can't write to even though it owns them; running `rm -rf`
+// under `unshare --user --map-root-user` gives CAP_DAC_OVERRIDE
+// inside the namespace so the unlinks proceed. Returns Ok(()) if
+// the path doesn't exist.
+fn userns_remove_dir_all(path: &Path) -> Result<(), Error> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let status = std::process::Command::new("unshare")
+        .arg("--user")
+        .arg("--map-root-user")
+        .arg("rm")
+        .arg("-rf")
+        .arg(path)
+        .status()
+        .map_err(|e| Error::Publish {
+            message: format!("spawn unshare rm: {e}"),
+        })?;
+    if !status.success() {
+        return Err(Error::Publish {
+            message: format!(
+                "unshare --user --map-root-user rm -rf {} exited {}",
+                path.display(),
+                status
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn reflink_clone_dir(src: &Path, dst: &Path) -> Result<(), Error> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
             message: format!("mkdir {}: {e}", parent.display()),
         })?;
     }
-    let _ = std::fs::remove_dir_all(dst);
+    let _ = userns_remove_dir_all(dst);
     let status = std::process::Command::new("unshare")
         .arg("--user")
         .arg("--map-root-user")
