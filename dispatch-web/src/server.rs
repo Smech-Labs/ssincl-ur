@@ -23,7 +23,9 @@ use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
 use crate::recipe_nvr::load_nvr as load_recipe_nvr;
-use crate::repos::{LocalRepos, load_view as load_repos_view};
+use crate::repos::{
+    LocalRepos, load_detail as load_repo_detail, load_view as load_repos_view,
+};
 use crate::scratch::{LocalScratch, load_view as load_scratch_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -220,6 +222,7 @@ fn router(
         .with_state(local_trust);
     let local_rep = Router::new()
         .route("/local/repos", get(serve_local_repos))
+        .route("/local/repos/{name}", get(serve_local_repo_detail))
         .with_state(local_repos);
     let local_rnvr = Router::new()
         .route("/local/recipe-nvr", get(serve_local_recipe_nvr));
@@ -385,6 +388,26 @@ async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
     match load_repos_view(repo_root) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repos", &reason),
+    }
+}
+
+async fn serve_local_repo_detail(
+    State(lr): State<LocalRepos>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let Some(repo_root) = lr.repo_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local repos not configured",
+            "dispatch-web was launched without a data-dir, or <data-dir>/repo/ does not exist (has the dispatcher published any stage repos yet?)",
+        );
+    };
+    match load_repo_detail(repo_root, &name) {
+        Ok(v) => json_ok(&v),
+        Err(reason) if reason.starts_with("not found:") => {
+            json_error(StatusCode::NOT_FOUND, "repo-detail", &reason)
+        }
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repo-detail", &reason),
     }
 }
 

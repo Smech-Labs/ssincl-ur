@@ -47,6 +47,26 @@ pub struct RepoSummaryView {
     pub versions: u64,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RepoDetailView {
+    pub summary: RepoSummaryView,
+    pub stage_root: String,
+    pub recent_runs: Vec<RunSummaryView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RunSummaryView {
+    pub run_id: String,
+    pub repo: String,
+    pub manifest_present: bool,
+    pub manifest_sig_present: bool,
+    /// Epoch milliseconds of the most recent of manifest.toml /
+    /// manifest.sig / the run directory itself. 0 when the directory
+    /// is empty or stat fails -- callers should treat this as
+    /// "unknown timestamp" rather than 1970.
+    pub mtime_ms: u64,
+}
+
 #[derive(Debug, Deserialize)]
 struct TargetsFile {
     signed: TargetsSigned,
@@ -106,6 +126,96 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
         repos,
         skipped,
     })
+}
+
+/// Load a per-repo detail view. Returns `Err("not found:...")`
+/// when `name` is not a valid repo directory under `repo_root`;
+/// callers map that to HTTP 404.
+pub fn load_detail(repo_root: &Path, name: &str) -> Result<RepoDetailView, String> {
+    if !is_valid_repo_name(name) {
+        return Err(format!("not found: invalid repo name '{name}'"));
+    }
+    let stage_root = repo_root.join(name);
+    if !stage_root.is_dir() {
+        return Err(format!("not found: no repo '{name}' under {}", repo_root.display()));
+    }
+    let metadata_dir = stage_root.join("metadata");
+    let targets_path = metadata_dir.join("targets.json");
+    if !targets_path.is_file() {
+        return Err(format!(
+            "not found: '{name}' has no metadata/targets.json (is the stage repo populated?)"
+        ));
+    }
+    let summary = summarise_repo(name, &metadata_dir, &targets_path)?;
+    let recent_runs = load_recent_runs(name, &stage_root);
+    Ok(RepoDetailView {
+        summary,
+        stage_root: stage_root.display().to_string(),
+        recent_runs,
+    })
+}
+
+/// Repo names map 1:1 to filesystem directory names under
+/// `<data-dir>/repo/`. Reject anything that could escape that
+/// scope: traversal, absolute paths, hidden / system-ish names.
+fn is_valid_repo_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
+}
+
+fn load_recent_runs(repo: &str, stage_root: &Path) -> Vec<RunSummaryView> {
+    let runs_dir = stage_root.join("runs");
+    let Ok(entries) = std::fs::read_dir(&runs_dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<RunSummaryView> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(run_id) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let manifest_path = path.join("manifest.toml");
+        let sig_path = path.join("manifest.sig");
+        let manifest_present = manifest_path.is_file();
+        let manifest_sig_present = sig_path.is_file();
+        let mtime_ms = newest_mtime_ms(&[&path, &manifest_path, &sig_path]);
+        out.push(RunSummaryView {
+            run_id,
+            repo: repo.to_string(),
+            manifest_present,
+            manifest_sig_present,
+            mtime_ms,
+        });
+    }
+    // Newest first. mtime_ms is the canonical anchor; ties broken by
+    // run_id descending so ULIDs (monotonic by mint time) stay in a
+    // stable order even when filesystem mtimes round-trip identically.
+    out.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(b.run_id.cmp(&a.run_id)));
+    out
+}
+
+fn newest_mtime_ms(paths: &[&Path]) -> u64 {
+    let mut best: u64 = 0;
+    for p in paths {
+        if let Ok(meta) = std::fs::metadata(p) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    let ms = d.as_millis() as u64;
+                    if ms > best {
+                        best = ms;
+                    }
+                }
+            }
+        }
+    }
+    best
 }
 
 fn summarise_repo(
@@ -268,6 +378,72 @@ mod tests {
         let v = load_view(d.path()).unwrap();
         assert_eq!(v.repos.len(), 1);
         assert!(v.skipped.is_empty());
+    }
+
+    #[test]
+    fn load_detail_returns_summary_for_known_repo() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_M4);
+        let v = load_detail(d.path(), "stage-dev").unwrap();
+        assert_eq!(v.summary.name, "stage-dev");
+        assert_eq!(v.summary.tuf_version, 11);
+        assert_eq!(v.summary.packages, 1);
+        assert_eq!(v.summary.subpackages, 3);
+        assert!(v.recent_runs.is_empty(), "no runs/ dir created");
+    }
+
+    #[test]
+    fn load_detail_rejects_unknown_repo() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_M4);
+        let err = load_detail(d.path(), "stage-ghost").unwrap_err();
+        assert!(err.starts_with("not found:"), "got: {err}");
+    }
+
+    #[test]
+    fn load_detail_rejects_traversal_names() {
+        let d = tempfile::tempdir().unwrap();
+        for bad in ["../etc", "stage/dev", ".", "..", ".hidden", ""] {
+            let err = load_detail(d.path(), bad).unwrap_err();
+            assert!(err.starts_with("not found:"), "name={bad}, got: {err}");
+        }
+    }
+
+    #[test]
+    fn load_detail_rejects_repo_without_metadata() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("stage0").join("pkgs")).unwrap();
+        let err = load_detail(d.path(), "stage0").unwrap_err();
+        assert!(err.starts_with("not found:"), "got: {err}");
+        assert!(err.contains("metadata/targets.json"), "got: {err}");
+    }
+
+    #[test]
+    fn load_detail_lists_recent_runs_newest_first() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let runs = d.path().join("stage-dev").join("runs");
+        for run in ["01HZ000000000000000000000A", "01HZ000000000000000000000B"] {
+            let p = runs.join(run);
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("manifest.toml"), "[run]\nid = \"x\"\n").unwrap();
+        }
+        // give run B a definitively newer mtime
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let later = runs.join("01HZ000000000000000000000C");
+        fs::create_dir_all(&later).unwrap();
+        fs::write(later.join("manifest.toml"), "x").unwrap();
+        fs::write(later.join("manifest.sig"), "x").unwrap();
+
+        let v = load_detail(d.path(), "stage-dev").unwrap();
+        assert_eq!(v.recent_runs.len(), 3);
+        // newest first by mtime, then by run_id descending on ties.
+        assert_eq!(v.recent_runs[0].run_id, "01HZ000000000000000000000C");
+        assert!(v.recent_runs[0].manifest_present);
+        assert!(v.recent_runs[0].manifest_sig_present);
+        for r in &v.recent_runs {
+            assert_eq!(r.repo, "stage-dev");
+        }
     }
 
     #[test]
