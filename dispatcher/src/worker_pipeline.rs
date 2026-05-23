@@ -469,10 +469,21 @@ fn run_real_pipeline(
 
     let sysroot = assemble_sysroot_if_needed(&job_work, recipe, stage_repos)?;
 
-    let first_work = job_work.join("build-1");
-    std::fs::create_dir_all(&first_work).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", first_work.display()),
+    // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
+    // keep the host bind-source path string stable across the
+    // gate's two attempts by routing both through a single
+    // <job>/build symlink that switches between build-1 and
+    // build-2. Inside the sandbox both attempts already pivot
+    // /build; this pins /proc/self/mountinfo's source string to
+    // <job>/build as well, so any tool that captures the bind
+    // source (e.g. via mountinfo) sees the same bytes across
+    // attempts.
+    let first_target = job_work.join("build-1");
+    std::fs::create_dir_all(&first_target).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", first_target.display()),
     })?;
+    let build_link = job_work.join("build");
+    point_build_symlink(&build_link, &first_target)?;
     let identity_hint = Some(autobuilder_core::PackageIdentity {
         name: recipe.name.as_str().to_string(),
         version: recipe.version.clone(),
@@ -488,7 +499,7 @@ fn run_real_pipeline(
         &recipe.tree,
         &probes,
         &autobuilder_core::RunConfig {
-            work_root: first_work,
+            work_root: build_link.clone(),
             cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
@@ -514,15 +525,16 @@ fn run_real_pipeline(
     // but unpack + patches + build replay from scratch. Always-on
     // for symmetry with the v0 synthesise path's gate; a config
     // flag to opt out lands when the doubled cost actually bites.
-    let second_work = job_work.join("build-2");
-    std::fs::create_dir_all(&second_work).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", second_work.display()),
+    let second_target = job_work.join("build-2");
+    std::fs::create_dir_all(&second_target).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", second_target.display()),
     })?;
+    point_build_symlink(&build_link, &second_target)?;
     let second = autobuilder_core::run(
         &recipe.tree,
         &probes,
         &autobuilder_core::RunConfig {
-            work_root: second_work,
+            work_root: build_link.clone(),
             cache_root,
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
@@ -900,6 +912,27 @@ pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
         // build-system-specific probes is the right mental model.
         Box::new(autobuilder_probe_make::probe()),
     ]
+}
+
+/// Atomically (re)point `<job>/build` at `target`. Used to keep
+/// the bind-source path the pkg-sandbox launcher passes to
+/// `mount(2)` the same across the repro gate's two attempts:
+/// both attempts pass `<job>/build`, the kernel resolves through
+/// the symlink to the actual `build-1` / `build-2` inode at
+/// pivot time. Any tool that captures the bind-source path
+/// (e.g. via `/proc/self/mountinfo`) sees identical bytes.
+fn point_build_symlink(link: &Path, target: &Path) -> Result<(), Error> {
+    // Atomic-swap pattern: write a tmp symlink, rename onto the
+    // live link. No window where the link is missing.
+    let tmp = link.with_extension("tmp-link");
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp).map_err(|e| Error::Publish {
+        message: format!("symlink {} -> {}: {e}", tmp.display(), target.display()),
+    })?;
+    std::fs::rename(&tmp, link).map_err(|e| Error::Publish {
+        message: format!("rename {} -> {}: {e}", tmp.display(), link.display()),
+    })?;
+    Ok(())
 }
 
 fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
