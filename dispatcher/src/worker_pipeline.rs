@@ -705,32 +705,41 @@ fn assemble_sysroot_if_needed(
     let cache_dir = cache_root.join(&cache_key);
     let sysroot_dir = job_work.join("sysroot");
 
-    if cache_dir.is_dir() && sysroot_manifest_path(&cache_dir).is_file() {
-        eprintln!(
-            "worker: sysroot cache hit (key {})",
-            &cache_key[..16]
-        );
-        let installed = read_sysroot_manifest(&cache_dir)?;
-        reflink_clone_dir(&cache_dir, &sysroot_dir)?;
-        log_installed_packages(&installed);
-        eprintln!(
-            "worker: sysroot ready via cache clone {} packages -> {} ({} ms)",
-            installed.len(),
-            sysroot_dir.display(),
-            started.elapsed().as_millis()
-        );
-        return Ok(Some(sysroot_dir));
-    }
     if cache_dir.is_dir() {
-        // Legacy cache entry from before the manifest landed. Drop
-        // it so the populate path below rebuilds with a manifest.
-        eprintln!(
-            "worker: sysroot cache entry missing manifest (key {}); rebuilding",
-            &cache_key[..16]
-        );
-        std::fs::remove_dir_all(&cache_dir).map_err(|e| Error::Publish {
-            message: format!("remove legacy cache {}: {e}", cache_dir.display()),
-        })?;
+        // Don't gate the hit on a separate is_file() check: the
+        // earlier two-step guard (is_dir + is_file then read) had a
+        // TOCTOU when a parallel worker was rebuilding the legacy
+        // entry. Try the read directly; on any error treat the
+        // entry as unusable and fall through to repopulate.
+        match read_sysroot_manifest(&cache_dir) {
+            Ok(installed) => {
+                eprintln!(
+                    "worker: sysroot cache hit (key {})",
+                    &cache_key[..16]
+                );
+                reflink_clone_dir(&cache_dir, &sysroot_dir)?;
+                log_installed_packages(&installed);
+                eprintln!(
+                    "worker: sysroot ready via cache clone {} packages -> {} ({} ms)",
+                    installed.len(),
+                    sysroot_dir.display(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(Some(sysroot_dir));
+            }
+            Err(_) => {
+                eprintln!(
+                    "worker: sysroot cache entry unusable (key {}); rebuilding",
+                    &cache_key[..16]
+                );
+                std::fs::remove_dir_all(&cache_dir).map_err(|e| Error::Publish {
+                    message: format!(
+                        "remove unusable cache {}: {e}",
+                        cache_dir.display()
+                    ),
+                })?;
+            }
+        }
     }
 
     eprintln!(
