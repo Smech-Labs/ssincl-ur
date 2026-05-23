@@ -2,11 +2,48 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 35
-last_updated = "2026-05-21"
+last_updated = "2026-05-23"
 notes = """
+2026-05-23: prefix-map flag argument is now host-invariant.
+
+No probe-code change, but the path semantics of every argument
+this probe bakes into `BuildPlan` shifted. `compose_repro_env`
+still emits
+
+    CFLAGS = "-ffile-prefix-map=<source_tree>=. -g -O2"
+
+but the autobuilder-core pipeline now hands the probe an
+*in-namespace* `source_tree` (the canonical
+`autobuilder_core::BIND_NS_ROOT`, i.e. `/build`) when the worker
+host has the mountpoint pre-created. Result: the argument text
+in CFLAGS is byte-identical across hosts and across the gate's
+two runs, which retires the recurring class of repro failures
+where upstream packages bake CFLAGS verbatim into delivered files
+(gmp.h `__GMP_CFLAGS`, libtool `.la`, pkg-config `.pc`, ...).
+
+The bind-mount is composed at autobuilder-core's
+`collect_build_plans` and threaded through pkg-build into
+`SandboxSpec.bind_mounts`. Dispatch falls back to the legacy
+host-path layout (with a loud warning) if `/build` is missing on
+the worker; on that fallback path, single-host reproducibility
+holds but cross-host does not. See the cross-lane brief at the
+repo root for the deployment requirement.
+
+`env.staging` shifted in the same direction: probes now embed
+`DESTDIR=/build/staging/<probe>` rather than
+`DESTDIR=<host_work_root>/staging/<probe>`. No probe-internal
+test needed updating because the autotools probe only consumes
+these as opaque paths.
+
+Adjacent: if a recipe ships a designer-curation patch that
+scrubs the build_dir from a generated header / `.pc` / `.la`,
+that patch is now redundant. Retiring those patches is per-clone
+(under `data/designer/`, not tracked) and is the queue
+operator's call once the gate confirms.
+
 2026-05-21: libdir reads from BuildEnv instead of hardcoding.
 
-`.arg("--libdir=/usr/lib")` -> `.arg(format!("--libdir=/usr/{}",
+`.arg(\"--libdir=/usr/lib\")` -> `.arg(format!(\"--libdir=/usr/{}\",
 env.libdir))`. The pipeline populates `env.libdir` from
 `detect_libdir(sysroot)` (autobuilder-core), so the value
 follows the on-disk shape the `filesystem` recipe declared.
@@ -15,9 +52,9 @@ Test updates:
   - configure_phase_invokes_source_tree_configure_with_fhs_prefixes
     now asserts `--libdir=/usr/lib64` (default env.libdir).
   - New: configure_phase_threads_env_libdir flips the field to
-    "lib" and asserts the configure arg follows.
+    \"lib\" and asserts the configure arg follows.
 
-Test env() helper grows `libdir: "lib64".into()`.
+Test env() helper grows `libdir: \"lib64\".into()`.
 
 See autobuilder-core STATUS for the detection rule + helper.
 
