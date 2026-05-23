@@ -3699,19 +3699,6 @@
   async function viewRepos() {
     const root = h("section");
     root.appendChild(h("h1", null, "Repos"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Stage repos enumerated from ",
-        h("code", null, "<data-dir>/repo/"),
-        ". Each row links to the per-repo dashboard. Scratch lives at ",
-        h("a", { href: "#/scratch" }, "scratch"),
-        "; catalog-declared identities are in ",
-        h("a", { href: "#/catalog" }, "catalog"),
-        ".",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
