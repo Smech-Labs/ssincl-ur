@@ -3525,18 +3525,6 @@
   async function viewScratch() {
     const root = h("section");
     root.appendChild(h("h1", null, "Scratch"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Per-attempt build outputs from designer / scratch dispatches. ",
-        "Each attempt's pkg-meta files live under ",
-        h("code", null, "<scratch_root>/<job-id>/pkgs/..."),
-        " and are unsigned (no TUF metadata). Use the canonical ",
-        h("a", { href: "#/packages" }, "packages"),
-        " view for promoted, registry-backed builds.",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
