@@ -179,6 +179,13 @@ impl StateStore for StubState {
     ) -> Result<bool, Error> {
         Err(Error::NotImplemented)
     }
+    fn set_job_failure_kind(
+        &self,
+        _: &JobId,
+        _: autobuilder_api::JobFailureKind,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
     fn update_job_artifacts(
         &self,
         _: &JobId,

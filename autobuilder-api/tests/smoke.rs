@@ -229,6 +229,7 @@ fn dtos_round_trip() {
         duration_s: Some(1800),
         artifacts: vec![aref.clone()],
             log_path: None,
+            failure_kind: None,
     };
     roundtrip(&job);
 

@@ -367,6 +367,98 @@ fn strip_archive_ext(filename: &str) -> Option<&str> {
 /// Errors when `src_recipe_dir/recipe.toml` is missing or the file
 /// isn't valid TOML. Other recipe shape oddities (unknown keys,
 /// non-array `needed`, etc.) surface as `Error::ConfigInvalid`.
+/// Clone `src_recipe_dir` into a fresh candidate directory and
+/// set `[build] serial = true` in its `overrides.toml`. Used by
+/// the `repro-retry-serial` curated mutation rule: when a build
+/// trips the reproducibility gate (`AttemptVerdict::FailRepro`)
+/// we suspect parallel make race; retrying with serial either
+/// resolves it (parallel was the cause) or fails again (the
+/// race is somewhere else and surfaces as a novel block).
+///
+/// If `overrides.toml` doesn't exist in the source, one is
+/// created with just the `[build]` table. If it does, the
+/// `[build]` table is added or updated in place (other tables
+/// pass through unchanged).
+///
+/// Idempotent: a candidate whose overrides.toml already has
+/// `[build] serial = true` re-emits the same TOML in a fresh
+/// candidate dir.
+pub fn set_overrides_build_serial(
+    dirs: &DataDirs,
+    src_recipe_dir: &Path,
+    name: &str,
+    serial: bool,
+) -> Result<PathBuf, Error> {
+    // recipe.toml is the existence gate -- a candidate without
+    // it isn't a real candidate.
+    if !src_recipe_dir.join("recipe.toml").is_file() {
+        return Err(Error::ConfigInvalid {
+            field: "recipe.toml",
+            reason: format!(
+                "{} has no recipe.toml; refusing to mutate overrides",
+                src_recipe_dir.display()
+            ),
+        });
+    }
+
+    // Clone first; mutate the cloned overrides.toml in place.
+    let candidate_dir = make_candidate_dir(dirs, name)?;
+    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
+    let patches_dir = candidate_dir.join("patches");
+    std::fs::create_dir_all(&patches_dir)?;
+    let series = patches_dir.join("series");
+    if !series.exists() {
+        write_atomic(&series, b"")?;
+    }
+
+    let overrides_path = candidate_dir.join("overrides.toml");
+    let existing = match std::fs::read(&overrides_path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(Error::Io(std::io::Error::new(
+                e.kind(),
+                format!("read {}: {e}", overrides_path.display()),
+            )));
+        }
+    };
+    let mut doc: toml::Value = match existing.as_deref() {
+        Some(bytes) => {
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::ConfigInvalid {
+                field: "overrides.toml",
+                reason: format!("{} is not UTF-8", overrides_path.display()),
+            })?;
+            toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+                field: "overrides.toml",
+                reason: format!("parse {}: {e}", overrides_path.display()),
+            })?
+        }
+        None => toml::Value::Table(toml::value::Table::new()),
+    };
+    let table = doc.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+        field: "overrides.toml",
+        reason: format!("{} root is not a table", overrides_path.display()),
+    })?;
+    let build = table
+        .entry("build".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+        field: "overrides.toml [build]",
+        reason: format!("[build] in {} is not a table", overrides_path.display()),
+    })?;
+    build_tbl.insert("serial".to_string(), toml::Value::Boolean(serial));
+    write_atomic(
+        &overrides_path,
+        toml::to_string_pretty(&doc)
+            .map_err(|e| Error::ConfigInvalid {
+                field: "overrides.toml",
+                reason: format!("serialize: {e}"),
+            })?
+            .as_bytes(),
+    )?;
+    Ok(candidate_dir)
+}
+
 pub fn add_build_dep(
     dirs: &DataDirs,
     src_recipe_dir: &Path,

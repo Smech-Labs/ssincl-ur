@@ -59,9 +59,23 @@ impl Probe for AutotoolsProbe {
             .arg(format!("--host={}-pc-linux-gnu", env.arch))
             .args(env.probe_args.iter().cloned());
 
-        let make = Command::new("/usr/bin/make");
+        // Parallel by default: `-j4` is conservative enough to
+        // not OOM on commodity hardware for the largest stage1
+        // recipes (gcc, glibc) while still cutting wall-clock by
+        // 5-8x relative to serial. The reproducibility gate
+        // catches races; designer's `repro-retry-serial`
+        // mutation rule then sets `env.serial = true` and
+        // retries. Operators can pin serial up front via
+        // `overrides.toml [build] serial = true`.
+        let parallel_args: Vec<String> = if env.serial {
+            Vec::new()
+        } else {
+            vec!["-j4".to_string()]
+        };
+        let make = Command::new("/usr/bin/make").args(parallel_args.iter().cloned());
         let make_install = Command::new("/usr/bin/make")
             .arg(format!("DESTDIR={}", env.staging.display()))
+            .args(parallel_args)
             .arg("install");
 
         let plan_env = compose_repro_env(source_tree, env);

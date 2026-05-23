@@ -20,7 +20,9 @@ use crate::id::RuleId;
 use crate::journal::Journal;
 use crate::model::RuleKind;
 use crate::rows::NewKnowledgeRule;
-use crate::runner::{parse_emit_suggestion, parse_rule_mutation_build_deps};
+use crate::runner::{
+    parse_emit_suggestion, parse_rule_mutation_build_deps, parse_rule_mutation_set_serial,
+};
 
 /// Bundled corpus text. Shipped in the binary so a fresh
 /// installation doesn't need to chase a file on disk.
@@ -99,12 +101,26 @@ pub fn seed_classification_corpus(
                 })?;
             }
             RuleKind::Mutation => {
-                parse_rule_mutation_build_deps(&entry.mutation).map_err(|e| {
-                    Error::ConfigInvalid {
+                // Accept either recognized mutation body shape:
+                //   {add_build_deps: [...]}            (or the
+                //     legacy {set: {build_deps: [...]}} variant)
+                //   {set_overrides_build_serial: bool}
+                // Reject if neither parser recognizes the body so
+                // a typo surfaces at load time rather than as a
+                // silent no-op when the rule fires.
+                let deps_ok = parse_rule_mutation_build_deps(&entry.mutation).is_ok();
+                let serial_ok = parse_rule_mutation_set_serial(&entry.mutation).is_ok();
+                if !deps_ok && !serial_ok {
+                    return Err(Error::ConfigInvalid {
                         field: "classification-corpus.toml [rule].mutation",
-                        reason: format!("{}: {e}", entry.slug),
-                    }
-                })?;
+                        reason: format!(
+                            "{}: unrecognized mutation body shape; expected \
+                             {{add_build_deps: [...]}} or \
+                             {{set_overrides_build_serial: bool}}",
+                            entry.slug
+                        ),
+                    });
+                }
             }
         }
         let id = journal.insert_rule(&NewKnowledgeRule {
@@ -129,16 +145,22 @@ mod tests {
     fn bundled_corpus_loads_into_empty_journal() {
         let j = Journal::open_in_memory().unwrap();
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        // Seven worked-example rules from the design doc, plus the
+        // Seven worked-example rules from the design doc, the
         // libNAME-not-found catch added after the mpc / mpfr
-        // surfacing.
-        assert_eq!(outcome.inserted.len(), 7);
+        // surfacing, and `repro-retry-serial` (kind=mutation).
+        assert_eq!(outcome.inserted.len(), 8);
         assert!(outcome.skipped.is_empty());
-        // All landed as candidate + classification kind.
+        // All landed as candidate state. Most are Classification;
+        // `repro-retry-serial` is the lone Mutation.
         for (slug, id) in &outcome.inserted {
             let r = j.get_rule(id).unwrap().unwrap();
             assert_eq!(&r.slug, slug);
-            assert_eq!(r.kind, RuleKind::Classification);
+            let expected = if slug == "repro-retry-serial" {
+                RuleKind::Mutation
+            } else {
+                RuleKind::Classification
+            };
+            assert_eq!(r.kind, expected, "slug={slug}");
             assert_eq!(r.state, crate::model::RuleState::Candidate);
         }
     }
@@ -147,10 +169,10 @@ mod tests {
     fn seed_is_idempotent() {
         let j = Journal::open_in_memory().unwrap();
         let first = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(first.inserted.len(), 7);
+        assert_eq!(first.inserted.len(), 8);
         let second = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
         assert!(second.inserted.is_empty());
-        assert_eq!(second.skipped.len(), 7);
+        assert_eq!(second.skipped.len(), 8);
     }
 
     #[test]
@@ -168,7 +190,7 @@ mod tests {
         })
         .unwrap();
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(outcome.inserted.len(), 6);
+        assert_eq!(outcome.inserted.len(), 7);
         assert_eq!(outcome.skipped, vec!["link-error-lreadline".to_string()]);
     }
 

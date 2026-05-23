@@ -168,7 +168,17 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &publisher,
             &publish_target,
             &job.run_id,
-        )?;
+        )
+        .map_err(|e| {
+            // Classify before propagating so the executor's
+            // transition to JobState::Failed lands on a row
+            // that already carries the failure_kind. Designer
+            // reads this to distinguish FailRepro from
+            // FailCompile.
+            let kind = classify_pipeline_error(&e);
+            let _ = store.set_job_failure_kind(&job_id, kind);
+            e
+        })?;
         if !published.is_empty() {
             eprintln!(
                 "worker: real pipeline published {} artefact(s) to {}:",
@@ -960,6 +970,22 @@ pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
         // build-system-specific probes is the right mental model.
         Box::new(autobuilder_probe_make::probe()),
     ]
+}
+
+/// Classify a worker-pipeline error into a `JobFailureKind` so
+/// the dispatcher's job row carries the reason alongside
+/// `JobState::Failed`. Designer's `job_to_verdict` reads
+/// `failure_kind` to distinguish `FailRepro` (the gate caught a
+/// non-deterministic build) from `FailCompile` (a phase
+/// returned nonzero). Anything else flattens to `Other` --
+/// downstream cares only about the broad bucket.
+fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
+    use autobuilder_api::JobFailureKind;
+    match e {
+        Error::ReproGate { .. } => JobFailureKind::Repro,
+        Error::Core(autobuilder_core::Error::BuildFailed { .. }) => JobFailureKind::Compile,
+        _ => JobFailureKind::Other,
+    }
 }
 
 /// Atomically (re)point `<job>/build` at `target`. Used to keep

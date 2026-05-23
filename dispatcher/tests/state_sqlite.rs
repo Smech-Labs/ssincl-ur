@@ -56,6 +56,7 @@ fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState)
         duration_s: None,
         artifacts: Vec::new(),
             log_path: None,
+            failure_kind: None,
     }
 }
 

@@ -48,6 +48,23 @@ pub struct OverridesToml {
     /// Stage strings are stored verbatim; semantic decoding is
     /// `autobuilder-deps`' job (it owns the `Stage` enum).
     pub stage: StageOverrides,
+    /// `[build]` table -- knobs that gate how probes invoke the
+    /// underlying build system.
+    pub build: BuildOverrides,
+}
+
+/// `[build]` shape. Today: a single `serial` switch that forces
+/// probes to omit `-jN` and run sequentially. Default false:
+/// probes pick a parallelism appropriate for the recipe's tier
+/// (autotools currently `-j4`).
+///
+/// Designer flips this to true on a `FailRepro` verdict and
+/// retries; if the retry still fails to reproduce, parallel
+/// make wasn't the cause and the failure surfaces for operator
+/// review.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildOverrides {
+    pub serial: bool,
 }
 
 /// `[build_deps]` shape. Two lists of urlinux package names: `needed`
@@ -102,6 +119,15 @@ struct RawOverridesToml {
     build_deps: RawBuildDeps,
     #[serde(default)]
     stage: RawStage,
+    #[serde(default)]
+    build: RawBuild,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawBuild {
+    #[serde(default)]
+    serial: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -300,6 +326,9 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         stage: StageOverrides {
             min: raw.stage.min,
             max: raw.stage.max,
+        },
+        build: BuildOverrides {
+            serial: raw.build.serial,
         },
     })
 }

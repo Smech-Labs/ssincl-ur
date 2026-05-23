@@ -531,7 +531,7 @@ impl Runner {
             self.params.poll_interval,
             self.params.per_build_budget,
         )?;
-        let verdict = job_state_to_verdict(final_job.state);
+        let verdict = job_to_verdict(&final_job);
         let excerpt = if verdict == AttemptVerdict::Pass {
             None
         } else {
@@ -753,20 +753,33 @@ impl Runner {
         let Some(src_recipe_path) = target.recipe_path.as_deref() else {
             return Ok(None);
         };
-        let Ok(deps) = parse_rule_mutation_build_deps(&rule.mutation) else {
-            return Ok(None);
-        };
-        if deps.is_empty() {
-            return Ok(None);
-        }
-        // Apply each dep through add_build_dep (idempotent +
-        // dedup); each call produces a fresh candidate dir so we
-        // chain through the last one only at the end.
+        // Dispatch on the recognized mutation body shape. Today:
+        //   - {add_build_deps: [...]} -> add_build_dep loop
+        //   - {set: {build_deps: [...]}} -> same (legacy shape)
+        //   - {set_overrides_build_serial: true|false}
+        //       -> set_overrides_build_serial (the repro-retry
+        //          path)
+        // Unknown shapes return Ok(None) so the next attempt
+        // surfaces as a novel_failure rather than a silent miss.
         let mut current = std::path::PathBuf::from(src_recipe_path);
-        for dep in &deps {
-            current = crate::recipe_gen::add_build_dep(
-                &self.dirs, &current, &target.name, dep,
+        if let Ok(deps) = parse_rule_mutation_build_deps(&rule.mutation) {
+            if deps.is_empty() {
+                return Ok(None);
+            }
+            for dep in &deps {
+                current = crate::recipe_gen::add_build_dep(
+                    &self.dirs, &current, &target.name, dep,
+                )?;
+            }
+        } else if let Ok(serial) = parse_rule_mutation_set_serial(&rule.mutation) {
+            current = crate::recipe_gen::set_overrides_build_serial(
+                &self.dirs,
+                &current,
+                &target.name,
+                serial,
             )?;
+        } else {
+            return Ok(None);
         }
         let new_path_str = current.display().to_string();
         let now = crate::journal::now_rfc3339_public();
@@ -841,7 +854,7 @@ impl Runner {
             if !crate::dispatcher::is_terminal(job.state) {
                 continue;
             }
-            let verdict = job_state_to_verdict(job.state);
+            let verdict = job_to_verdict(&job);
             let excerpt = if verdict == AttemptVerdict::Pass {
                 None
             } else {
@@ -1218,6 +1231,26 @@ pub(crate) fn parse_rule_mutation_build_deps(
     Ok(out)
 }
 
+/// Parse a `set_overrides_build_serial` mutation body. Accepts
+/// `{"set_overrides_build_serial": true|false}` and returns the
+/// bool. Used by the `repro-retry-serial` curated mutation rule
+/// so the apply path can stamp `[build] serial = <bool>` into a
+/// fresh candidate's overrides.toml.
+pub(crate) fn parse_rule_mutation_set_serial(
+    mutation_json: &str,
+) -> Result<bool, Error> {
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    v.get("set_overrides_build_serial")
+        .and_then(|x| x.as_bool())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "rule.mutation",
+            reason: "expected {set_overrides_build_serial: true|false}".into(),
+        })
+}
+
 /// Freestanding auto-retire: callable with just a journal +
 /// policy, so operator-driven entrypoints (the `designer
 /// retire-rules` CLI) can run the pass without standing up a
@@ -1255,15 +1288,39 @@ pub fn retire_underperforming_rules_against(
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
-/// Coarse mapping today; the autobuilder-classify-driven verdict
-/// arrives once the classifier integration lands.
+/// Map a finished `Job` into the designer's `AttemptVerdict`,
+/// consulting `failure_kind` so `JobState::Failed` resolves to
+/// the right bucket:
+///
+///   - `JobFailureKind::Repro`   -> `AttemptVerdict::FailRepro`
+///     (the reproducibility gate caught build-1 != build-2;
+///     designer's `repro-retry-serial` curated mutation then
+///     forces `[build] serial = true` and retries)
+///   - anything else             -> `AttemptVerdict::FailCompile`
+///     (covers compile, sandbox, and any unclassified error)
+pub fn job_to_verdict(job: &autobuilder_api::Job) -> AttemptVerdict {
+    use autobuilder_api::JobFailureKind;
+    match (job.state, job.failure_kind) {
+        (JobState::Succeeded, _) => AttemptVerdict::Pass,
+        (JobState::Failed, Some(JobFailureKind::Repro)) => AttemptVerdict::FailRepro,
+        (JobState::Failed, _) => AttemptVerdict::FailCompile,
+        (JobState::Skipped, _) => AttemptVerdict::FailClassify,
+        (JobState::Cancelled, _) => AttemptVerdict::Error,
+        // shouldn't happen -- caller awaits terminal state.
+        (JobState::Pending | JobState::Running, _) => AttemptVerdict::Error,
+    }
+}
+
+/// Legacy state-only variant kept for tests that don't have a
+/// full `Job` handy. Prefer `job_to_verdict` in production paths
+/// so `FailRepro` reaches designer.
 pub fn job_state_to_verdict(state: JobState) -> AttemptVerdict {
     match state {
         JobState::Succeeded => AttemptVerdict::Pass,
         JobState::Failed => AttemptVerdict::FailCompile,
         JobState::Skipped => AttemptVerdict::FailClassify,
         JobState::Cancelled => AttemptVerdict::Error,
-        JobState::Pending | JobState::Running => AttemptVerdict::Error, // shouldn't happen
+        JobState::Pending | JobState::Running => AttemptVerdict::Error,
     }
 }
 
@@ -2815,6 +2872,57 @@ recipe_path = "{}"
             params: LoopParams::default(),
         };
         assert_eq!(runner.poll_replay_verdicts().unwrap(), 0);
+    }
+
+    #[test]
+    fn job_to_verdict_routes_repro_failures_to_fail_repro() {
+        use autobuilder_api::{Job, JobFailureKind, RecipeName, RunId};
+        let mk = |state: JobState, kind: Option<JobFailureKind>| Job {
+            id: autobuilder_api::JobId::from("01J"),
+            run_id: RunId::from("01R"),
+            recipe: RecipeName::from("foo"),
+            layer: 0,
+            state,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: kind,
+        };
+        // Pass: failure_kind ignored.
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Succeeded, None)),
+            AttemptVerdict::Pass
+        );
+        // Failed + Repro -> FailRepro. This is the load-bearing
+        // arm for the repro-retry-serial mutation rule.
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Failed, Some(JobFailureKind::Repro))),
+            AttemptVerdict::FailRepro
+        );
+        // Failed + anything else -> FailCompile.
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Failed, Some(JobFailureKind::Compile))),
+            AttemptVerdict::FailCompile
+        );
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Failed, Some(JobFailureKind::Sandbox))),
+            AttemptVerdict::FailCompile
+        );
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Failed, None)),
+            AttemptVerdict::FailCompile
+        );
+        // Skipped / Cancelled keep their existing mappings.
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Skipped, None)),
+            AttemptVerdict::FailClassify
+        );
+        assert_eq!(
+            job_to_verdict(&mk(JobState::Cancelled, None)),
+            AttemptVerdict::Error
+        );
     }
 
     #[test]

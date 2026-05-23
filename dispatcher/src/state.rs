@@ -1,6 +1,6 @@
 use autobuilder_api::{
-    ArtifactRef, Job, JobEvent, JobId, JobState, RegistryName, Run, RunId, RunSummary,
-    StageRepoName,
+    ArtifactRef, Job, JobEvent, JobFailureKind, JobId, JobState, RegistryName, Run, RunId,
+    RunSummary, StageRepoName,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,19 @@ pub trait StateStore: Send + Sync {
     /// returns `Ok(false)`; a successful transition returns
     /// `Ok(true)`. Unknown job ids return [`Error::JobNotFound`].
     fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error>;
+    /// Record the sub-classification of a failed job. Called by
+    /// the worker subprocess right before exit so the executor's
+    /// transition to `JobState::Failed` is followed by a row
+    /// that carries the `failure_kind`. Idempotent: re-calling
+    /// with a different kind overwrites; calling on a non-failed
+    /// job or unknown id is a no-op rather than an error so the
+    /// worker doesn't have to coordinate with the executor's
+    /// terminal-state guard.
+    fn set_job_failure_kind(
+        &self,
+        id: &JobId,
+        kind: JobFailureKind,
+    ) -> Result<(), Error>;
     /// Replace the job's persisted artifacts list. Called by the
     /// worker once a publish completes so consumers of `get_job` /
     /// `list_jobs` (notably dispatch-web) can see the n-v-r the

@@ -152,6 +152,21 @@ mutation = '''
 '''
 
 [[rules]]
+slug = "repro-retry-serial"
+description = "Reproducibility gate failed (build-1 != build-2). The most common cause is parallel make racing; retry with [build] serial = true. A second FailRepro means the non-determinism isn't parallel-make's fault and surfaces for operator review."
+kind = "mutation"
+condition = '''
+{
+  "verdict": "fail_repro"
+}
+'''
+mutation = '''
+{
+  "set_overrides_build_serial": true
+}
+'''
+
+[[rules]]
 slug = "configure-libname-not-found"
 description = "configure surfaces lib<NAME> not found / missing / required -- the AC_CHECK_LIB shape and most custom variants. Strips the 'lib' prefix and proposes <NAME> as the package."
 kind = "classification"

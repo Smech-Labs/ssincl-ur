@@ -207,6 +207,16 @@ pub fn run(
         outputs.len()
     );
 
+    // Did the install phase actually install anything? Run this
+    // before `inject_license_install` adds /usr/share/pkg-licenses/
+    // entries -- otherwise a degenerate recipe whose make-install
+    // is a no-op produces a "package" consisting solely of
+    // auto-installed license boilerplate, and the failure goes
+    // unnoticed. Surfaces as EmptyInstall -> JobFailureKind::Compile
+    // so designer's runner files it as a novel_failure block the
+    // recipe author can iterate on.
+    check_install_nonempty(&outputs)?;
+
     log_patch_stage(&tree.patches, PatchStage::PostBuild, "post-build");
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
@@ -850,6 +860,7 @@ fn collect_build_plans(
                     .cloned()
                     .unwrap_or_default(),
                 libdir: libdir.clone(),
+                serial: tree.overrides.build.serial,
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),

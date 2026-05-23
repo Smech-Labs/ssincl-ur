@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, RecipeName, RegistryName, Run, RunId,
-    RunSummary, StageRepoName, Trigger,
+    ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobId, JobState, RecipeName,
+    RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -105,6 +105,11 @@ const MIGRATIONS: &[&str] = &[
     // recipe_path column; populated for scratch dispatches, NULL for
     // registry dispatches.
     "ALTER TABLE runs ADD COLUMN recipe_path TEXT;",
+    // v3: job failure sub-classification. Populated when a job
+    // transitions to Failed; NULL on every other state and on
+    // pre-v3 rows. Designer reads this to pick the right
+    // AttemptVerdict (`FailRepro` vs `FailCompile`).
+    "ALTER TABLE jobs ADD COLUMN failure_kind TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -292,10 +297,15 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let finished_at: Option<String> = row.get("finished_at")?;
     let duration_s: Option<u64> = row.get("duration_s")?;
     let artifacts_json: String = row.get("artifacts")?;
+    let failure_kind_str: Option<String> = row.get("failure_kind")?;
 
     Ok((|| -> Result<Job, Error> {
         let state = parse_job_state(&state_str)?;
         let artifacts: Vec<ArtifactRef> = serde_json::from_str(&artifacts_json)?;
+        let failure_kind = match failure_kind_str.as_deref() {
+            Some(s) => Some(parse_failure_kind(s)?),
+            None => None,
+        };
         Ok(Job {
             id: JobId(id),
             run_id: RunId(run_id),
@@ -309,8 +319,30 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             // Populated by the API handler from <state_dir>; the
             // store layer doesn't know its own state_dir.
             log_path: None,
+            failure_kind,
         })
     })())
+}
+
+fn failure_kind_str(k: JobFailureKind) -> &'static str {
+    match k {
+        JobFailureKind::Compile => "compile",
+        JobFailureKind::Repro => "repro",
+        JobFailureKind::Sandbox => "sandbox",
+        JobFailureKind::Other => "other",
+    }
+}
+
+fn parse_failure_kind(s: &str) -> Result<JobFailureKind, Error> {
+    match s {
+        "compile" => Ok(JobFailureKind::Compile),
+        "repro" => Ok(JobFailureKind::Repro),
+        "sandbox" => Ok(JobFailureKind::Sandbox),
+        "other" => Ok(JobFailureKind::Other),
+        other => Err(Error::State {
+            message: format!("invalid failure_kind in db: {other}"),
+        }),
+    }
 }
 
 fn row_to_audit(row: &Row<'_>) -> rusqlite::Result<AuditEntry> {
@@ -442,6 +474,25 @@ impl StateStore for SqliteStateStore {
             Some(_) => Ok(false),
             None => Err(Error::JobNotFound(id.as_str().to_string())),
         }
+    }
+
+    fn set_job_failure_kind(
+        &self,
+        id: &JobId,
+        kind: JobFailureKind,
+    ) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        // Idempotent: writes regardless of state. The worker
+        // subprocess sets this right before exiting; if the
+        // executor hasn't yet flipped the row to Failed, the
+        // value lands now and the subsequent state transition
+        // doesn't clear it. A non-existent job id is silently
+        // a no-op (worker / executor races during cleanup).
+        let _ = conn.execute(
+            "UPDATE jobs SET failure_kind = ?1 WHERE id = ?2",
+            params![failure_kind_str(kind), id.as_str()],
+        )?;
+        Ok(())
     }
 
     fn update_job_artifacts(

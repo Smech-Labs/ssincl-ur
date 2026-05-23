@@ -16,6 +16,7 @@ fn env() -> BuildEnv {
         sysroot: None,
         probe_args: Vec::new(),
         libdir: "lib64".into(),
+        serial: false,
     }
 }
 
@@ -207,8 +208,50 @@ fn install_phase_runs_make_install() {
     assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
     assert_eq!(
         cmd.args,
-        vec!["DESTDIR=/staging".to_string(), "install".to_string()]
+        vec![
+            "DESTDIR=/staging".to_string(),
+            "-j4".to_string(),
+            "install".to_string(),
+        ]
     );
+}
+
+#[test]
+fn build_phase_uses_minus_j4_by_default() {
+    // Parallel-by-default: cuts gcc / glibc wall-clock by 5-8x.
+    // Reproducibility gate catches races; designer's
+    // `repro-retry-serial` mutation rule then forces serial on
+    // a per-recipe basis.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
+    assert_eq!(cmd.args, vec!["-j4".to_string()]);
+}
+
+#[test]
+fn build_and_install_phases_omit_minus_j_when_env_serial_is_true() {
+    // The repro-retry-serial path: designer flips env.serial
+    // and the probe collapses to plain `make` + `make install`.
+    let mut e = env();
+    e.serial = true;
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let build = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(
+        build.args.is_empty(),
+        "serial build must omit -j; got {:?}",
+        build.args
+    );
+    let install = match &p.phases[2] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(install.args, vec!["DESTDIR=/staging".to_string(), "install".to_string()]);
 }
 
 #[test]

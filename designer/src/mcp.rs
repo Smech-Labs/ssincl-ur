@@ -1577,8 +1577,18 @@ fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
                 .map_err(|e| format!("classification mutation body: {e}"))?;
         }
         crate::model::RuleKind::Mutation => {
-            crate::runner::parse_rule_mutation_build_deps(&mutation)
-                .map_err(|e| format!("mutation body: {e}"))?;
+            // Accept either recognized mutation body shape:
+            //   {add_build_deps: [...]} / {set: {build_deps: [...]}}
+            //   {set_overrides_build_serial: bool}
+            let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
+            let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
+            if !deps_ok && !serial_ok {
+                return Err(
+                    "mutation body: unrecognized shape; expected \
+                     {add_build_deps: [...]} or {set_overrides_build_serial: bool}"
+                        .to_string(),
+                );
+            }
         }
     }
     let id = ctx

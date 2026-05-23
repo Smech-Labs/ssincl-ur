@@ -15,6 +15,7 @@ fn env() -> BuildEnv {
         sysroot: None,
         probe_args: Vec::new(),
         libdir: "lib64".into(),
+        serial: false,
     }
 }
 

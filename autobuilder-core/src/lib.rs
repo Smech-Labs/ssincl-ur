@@ -31,8 +31,8 @@ pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::{
-    BuildDepsOverrides, OverridesToml, PackageOverrides, StageOverrides, parse_overrides,
-    parse_overrides_str,
+    BuildDepsOverrides, BuildOverrides, OverridesToml, PackageOverrides, StageOverrides,
+    parse_overrides, parse_overrides_str,
 };
 pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};

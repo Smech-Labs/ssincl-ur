@@ -36,7 +36,8 @@ pub use paths::{
     registry_recipes, registry_refresh, stage_repo_index, stage_repo_runs,
 };
 pub use types::{
-    ArtifactRef, BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeDetail, RecipeName,
+    ArtifactRef, BuildMode, Job, JobFailureKind, JobId, JobState, JobSubmitRequest, RecipeDetail,
+    RecipeName,
     RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
     StageRepoIndex, StageRepoName, Trigger,
 };

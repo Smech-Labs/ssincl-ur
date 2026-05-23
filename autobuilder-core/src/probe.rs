@@ -74,6 +74,15 @@ pub struct BuildEnv {
     /// convention) when no sysroot is present. Test fixtures that
     /// don't care can use `"lib64"`.
     pub libdir: String,
+
+    /// When true, probes invoke the underlying build system
+    /// serially (no `-jN`). Off by default: probes pick a
+    /// parallelism level appropriate for the tier (autotools
+    /// defaults to `-j4`). Designer flips this to true on a
+    /// `FailRepro` verdict via the `repro-retry-serial`
+    /// curated mutation rule and retries; if the retry still
+    /// races, parallel make wasn't the cause.
+    pub serial: bool,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

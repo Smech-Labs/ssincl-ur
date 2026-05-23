@@ -130,6 +130,7 @@ impl LocalScheduler {
                     duration_s: None,
                     artifacts: Vec::new(),
                     log_path: None,
+                    failure_kind: None,
                 };
                 self.state.create_job(&job)?;
             }
@@ -206,6 +207,7 @@ impl LocalScheduler {
             duration_s: None,
             artifacts: Vec::new(),
             log_path: None,
+            failure_kind: None,
         };
         self.state.create_job(&job)?;
 
@@ -300,6 +302,7 @@ impl LocalScheduler {
             duration_s: None,
             artifacts: Vec::new(),
             log_path: None,
+            failure_kind: None,
         };
         self.state.create_job(&job)?;
 

@@ -128,6 +128,25 @@ pub enum JobState {
     Cancelled,
 }
 
+/// Sub-classification of a failed `Job`. Populated by the
+/// dispatcher when it transitions a job into `JobState::Failed`;
+/// `None` for non-failed jobs. Designer reads this to pick the
+/// right `AttemptVerdict` (so a reproducibility-gate trip
+/// distinguishes from a compile failure).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobFailureKind {
+    /// Configure / build / install phase exited nonzero.
+    Compile,
+    /// `assert_reproducible` returned Err -- the gate detected
+    /// build-1 != build-2.
+    Repro,
+    /// pkg-sandbox launch or setup error.
+    Sandbox,
+    /// Catch-all for any other dispatcher / worker error.
+    Other,
+}
+
 /// Dispatch mode for an orchestrator run.
 ///
 /// - `Bootstrap`: per-recipe failures do not halt the layer; report at end.
@@ -188,6 +207,13 @@ pub struct Job {
     /// path yet -- not expected on jobs that have ever run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_path: Option<String>,
+    /// Sub-classification of `state = Failed`. None on
+    /// non-failed jobs (and on Failed jobs the dispatcher never
+    /// got a chance to classify, e.g. a crash before mark_failed).
+    /// Designer's verdict mapping uses this to distinguish
+    /// `FailRepro` from `FailCompile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<JobFailureKind>,
 }
 
 /// Aggregate counts for a run.
