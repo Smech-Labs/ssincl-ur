@@ -303,12 +303,16 @@ fn run_collects_build_plans_with_per_probe_staging() {
     let b = plans_b.lock().unwrap();
     assert_eq!(a.len(), 1, "autotools build_plan called exactly once");
     assert_eq!(b.len(), 1, "cmake build_plan called exactly once");
-    // source_tree is work_root for both probes.
-    assert_eq!(a[0].0, work_root);
-    assert_eq!(b[0].0, work_root);
-    // staging is per-probe under work_root/staging/<name>.
-    assert_eq!(a[0].1, work_root.join("staging").join("autotools"));
-    assert_eq!(b[0].1, work_root.join("staging").join("cmake"));
+    // The probe sees the in-sandbox view: source_tree is the
+    // canonical /build and env.staging is /build/staging/<probe>.
+    // The actual host work_root is recorded on the plan's
+    // `work_dir` field (asserted on the plan; the recording
+    // probe captures only the env it saw).
+    let _ = &work_root; // silence unused if assertions move
+    assert_eq!(a[0].0, PathBuf::from(autobuilder_core::BUILD_NS_ROOT));
+    assert_eq!(b[0].0, PathBuf::from(autobuilder_core::BUILD_NS_ROOT));
+    assert_eq!(a[0].1, PathBuf::from("/build/staging/autotools"));
+    assert_eq!(b[0].1, PathBuf::from("/build/staging/cmake"));
     // Placeholder source_date_epoch + arch flow through verbatim.
     assert_eq!(a[0].2, 0);
     assert_eq!(a[0].3, "x86_64");

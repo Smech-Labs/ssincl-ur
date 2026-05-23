@@ -29,6 +29,17 @@ use crate::unpack::unpack;
 
 pub use pkg_sign::PrivateKey;
 
+/// Canonical in-sandbox path the autobuilder pipeline asks
+/// `pkg-sandbox` to surface the per-job host work directory at.
+/// Constant by convention: every host the fleet builds on agrees
+/// on this value, so any string a build embeds in a delivered
+/// file (CFLAGS `-ffile-prefix-map` argument text, libtool `.la`
+/// paths, pkg-config `.pc` paths, `getcwd()` captures, DWARF
+/// `__FILE__` macros) ends up host-invariant. Zero host setup:
+/// pkg-sandbox creates a tmpfs root inside the userns child and
+/// pivots into it.
+pub const BUILD_NS_ROOT: &str = "/build";
+
 /// Pipeline-level paths the caller supplies.
 ///
 /// `work_root` is where sources are unpacked, patches are applied,
@@ -829,7 +840,14 @@ fn collect_build_plans(
     work_root: &PathBuf,
     sysroot: Option<&Path>,
 ) -> Vec<ProbePlan> {
-    let staging_root = work_root.join("staging");
+    // pkg-sandbox surfaces `work_root` (host) at `/build` inside
+    // the sandbox via pivot_root. Every probe-visible path is
+    // therefore composed in the in-sandbox view -- source_tree
+    // is `/build`, env.staging is `/build/staging/<probe>` --
+    // so any flag text or DESTDIR the probe bakes into build
+    // commands is byte-identical across hosts.
+    let source_tree_in_sandbox = PathBuf::from(BUILD_NS_ROOT);
+    let staging_root_in_sandbox = source_tree_in_sandbox.join("staging");
     // Detect once per pipeline run: the sysroot is the same for
     // every probe, and the layout (which dir is real, which is a
     // symlink) doesn't change between probes.
@@ -841,7 +859,7 @@ fn collect_build_plans(
                 extra_env: tree.overrides.extra_env.clone(),
                 source_date_epoch: 0,
                 arch: "x86_64".to_string(),
-                staging: staging_root.join(p.name()),
+                staging: staging_root_in_sandbox.join(p.name()),
                 sysroot: sysroot.map(Path::to_path_buf),
                 probe_args: tree
                     .overrides
@@ -851,9 +869,14 @@ fn collect_build_plans(
                     .unwrap_or_default(),
                 libdir: libdir.clone(),
             };
+            // Probes default to `work_dir: None`; the pipeline
+            // owns the mapping (work_root host -> /build in-ns),
+            // not the probe.
+            let mut plan = p.build_plan(&source_tree_in_sandbox, &env);
+            plan.work_dir = Some(work_root.clone());
             ProbePlan {
                 probe: p.name().to_string(),
-                plan: p.build_plan(work_root, &env),
+                plan,
             }
         })
         .collect()
