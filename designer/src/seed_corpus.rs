@@ -129,8 +129,10 @@ mod tests {
     fn bundled_corpus_loads_into_empty_journal() {
         let j = Journal::open_in_memory().unwrap();
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        // Six worked-example rules from the design doc.
-        assert_eq!(outcome.inserted.len(), 6);
+        // Seven worked-example rules from the design doc, plus the
+        // libNAME-not-found catch added after the mpc / mpfr
+        // surfacing.
+        assert_eq!(outcome.inserted.len(), 7);
         assert!(outcome.skipped.is_empty());
         // All landed as candidate + classification kind.
         for (slug, id) in &outcome.inserted {
@@ -145,10 +147,10 @@ mod tests {
     fn seed_is_idempotent() {
         let j = Journal::open_in_memory().unwrap();
         let first = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(first.inserted.len(), 6);
+        assert_eq!(first.inserted.len(), 7);
         let second = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
         assert!(second.inserted.is_empty());
-        assert_eq!(second.skipped.len(), 6);
+        assert_eq!(second.skipped.len(), 7);
     }
 
     #[test]
@@ -166,7 +168,7 @@ mod tests {
         })
         .unwrap();
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(outcome.inserted.len(), 5);
+        assert_eq!(outcome.inserted.len(), 6);
         assert_eq!(outcome.skipped, vec!["link-error-lreadline".to_string()]);
     }
 
@@ -246,6 +248,17 @@ mutation = '{"emit_suggestion":{"name_template":"x"}}'
                 "configure-ac-prog-yacc-missing",
                 AttemptVerdict::FailConfigure,
                 "checking for yacc... no",
+            ),
+            (
+                // Surfaced by the mpc 1.4.1 build whose
+                // AC_CHECK_LIB-style probe emitted this exact line.
+                // Without this rule, every libNAME-not-found
+                // failure surfaced as a novel_failure with no
+                // auto-suggestion -- operator had to hand-edit
+                // build_deps every time.
+                "configure-libname-not-found",
+                AttemptVerdict::FailConfigure,
+                "configure: error: libmpfr not found or uses a different ABI",
             ),
         ];
         for (slug, verdict, log) in pairs {

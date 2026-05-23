@@ -150,3 +150,25 @@ mutation = '''
   }
 }
 '''
+
+[[rules]]
+slug = "configure-libname-not-found"
+description = "configure surfaces lib<NAME> not found / missing / required -- the AC_CHECK_LIB shape and most custom variants. Strips the 'lib' prefix and proposes <NAME> as the package."
+kind = "classification"
+condition = '''
+{
+  "verdict": "fail_configure",
+  "log_scope": "configure",
+  "match_kind": "regex",
+  "pattern": "lib(?P<lib>[a-zA-Z0-9_+\\-.]+) (?:not found|missing|not installed|is required)"
+}
+'''
+mutation = '''
+{
+  "emit_suggestion": {
+    "name_template": "${lib}",
+    "confidence": "medium",
+    "detail": "configure: lib${lib} not found; suggests the ${lib} package (rename if the library and package names differ)"
+  }
+}
+'''
