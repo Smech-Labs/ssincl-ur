@@ -63,6 +63,13 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone());
+    // Thread the canonical root into Context so the
+    // proposal_decide approve path can run the full promote
+    // ceremony. Absent root -> approve via MCP refuses with a
+    // clear error, matching the TUI.
+    if let Some(root) = canonical_root {
+        ctx = ctx.with_canonical_root(root);
+    }
     // Optional dispatcher: present iff config.toml + token are
     // readable and the socket is bindable. Failure here is logged
     // to stderr and attempt_replay surfaces a clean tool error;

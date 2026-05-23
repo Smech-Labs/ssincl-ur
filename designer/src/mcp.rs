@@ -60,6 +60,13 @@ pub struct Context<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
     pub dispatcher: Option<DispatcherCtx>,
+    /// Root of the canonical recipe registry the `proposal_decide`
+    /// MCP tool promotes winning candidates into when the
+    /// operator approves. Mirrors `Config::canonical_recipes_root`.
+    /// Absent: `proposal_decide` with `decision = "approve"`
+    /// refuses, matching the TUI's behaviour after the bare-
+    /// fallback was removed.
+    pub canonical_recipes_root: Option<PathBuf>,
 }
 
 impl<'a> Context<'a> {
@@ -70,6 +77,7 @@ impl<'a> Context<'a> {
             pid_path: None,
             data_dirs: None,
             dispatcher: None,
+            canonical_recipes_root: None,
         }
     }
 
@@ -81,7 +89,17 @@ impl<'a> Context<'a> {
             pid_path: Some(pid_path.into()),
             data_dirs: None,
             dispatcher: None,
+            canonical_recipes_root: None,
         }
+    }
+
+    /// Attach a canonical recipe registry root so `proposal_decide`
+    /// can run the full promote ceremony on approve. Without this,
+    /// approve-via-MCP refuses (the same contract the TUI now
+    /// enforces).
+    pub fn with_canonical_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.canonical_recipes_root = Some(root.into());
+        self
     }
 
     /// Attach a DataDirs handle so tools that materialize files
@@ -313,7 +331,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "proposal_decide",
                 "description":
-                    "Decide a pending proposal. `decision` is one of 'approve', 'reject', 'withdraw'. On 'reject' the parent target returns to building so designer's loop tries another mutation. After writing the decision, designer is best-effort woken via SIGUSR1.",
+                    "Decide a pending proposal. `decision` is one of 'approve', 'reject', 'withdraw'. `approve` runs the full promote ceremony (canonical-tree copy + registry append + journal decide + target advance to promoted) and refuses when `canonical_recipes_root` is unconfigured on the server -- a bare Approved write without the rest desyncs the journal. `reject` returns the parent target to building so designer's loop tries another mutation. After writing the decision, designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1174,34 +1192,78 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let decision = arg_string(args, "decision")?;
     let decided_by = arg_string(args, "decided_by")?;
     let note = opt_arg_string(args, "note");
-    let state = match decision.as_str() {
-        "approve" => ProposalState::Approved,
-        "reject" => ProposalState::Rejected,
-        "withdraw" => ProposalState::Withdrawn,
-        other => {
-            return Err(format!(
-                "decision must be one of 'approve' / 'reject' / 'withdraw'; got {other:?}"
-            ));
-        }
-    };
     let id = ProposalId::from(id_str.as_str());
-    let after = ctx
-        .journal
-        .decide_proposal(&id, state, &decided_by, note.as_deref())
-        .map_err(|e| format!("{e}"))?;
-    let woken = match &ctx.pid_path {
-        Some(p) => wake::wake_designer(p.as_path()),
-        None => false,
-    };
-    Ok(json!({
-        "id": after.id,
-        "state": after.state.as_str(),
-        "target_id": after.target_id,
-        "decided_at": after.decided_at,
-        "decided_by": after.decided_by,
-        "decision_note": after.decision_note,
-        "designer_woken": woken,
-    }))
+    match decision.as_str() {
+        "approve" => {
+            // Mirror the TUI's approve contract (review.rs): the
+            // only safe approve is the full promote ceremony --
+            // canonical-tree copy + registry append + journal
+            // decide + target advance. A bare
+            // `decide_proposal(Approved)` without the rest is
+            // exactly the drift this fix eliminates, so refuse it.
+            let root = ctx.canonical_recipes_root.as_deref().ok_or_else(|| {
+                "approve refused: canonical_recipes_root not configured on this MCP server; \
+                 either set it in data/designer/config.toml and restart, or use \
+                 decision='reject' / 'withdraw' which don't write to the canonical tree"
+                    .to_string()
+            })?;
+            let outcome =
+                crate::promote::promote_proposal(ctx.journal, root, &id, &decided_by, note.as_deref())
+                    .map_err(|e| format!("promote: {e}"))?;
+            let woken = match &ctx.pid_path {
+                Some(p) => wake::wake_designer(p.as_path()),
+                None => false,
+            };
+            let after = ctx
+                .journal
+                .get_proposal(&id)
+                .map_err(|e| format!("sqlite: {e}"))?
+                .ok_or_else(|| "proposal disappeared after promote".to_string())?;
+            Ok(json!({
+                "id": after.id,
+                "state": after.state.as_str(),
+                "target_id": after.target_id,
+                "decided_at": after.decided_at,
+                "decided_by": after.decided_by,
+                "decision_note": after.decision_note,
+                "designer_woken": woken,
+                "promoted": {
+                    "dest_dir": outcome.dest_dir.display().to_string(),
+                    "files_copied": outcome.files_copied,
+                    "registry_updated": outcome.registry_updated,
+                    "target_promoted": outcome.target_promoted,
+                    "rebuild_requests": outcome.rebuild_requests.len(),
+                },
+            }))
+        }
+        "reject" | "withdraw" => {
+            let state = if decision == "reject" {
+                ProposalState::Rejected
+            } else {
+                ProposalState::Withdrawn
+            };
+            let after = ctx
+                .journal
+                .decide_proposal(&id, state, &decided_by, note.as_deref())
+                .map_err(|e| format!("{e}"))?;
+            let woken = match &ctx.pid_path {
+                Some(p) => wake::wake_designer(p.as_path()),
+                None => false,
+            };
+            Ok(json!({
+                "id": after.id,
+                "state": after.state.as_str(),
+                "target_id": after.target_id,
+                "decided_at": after.decided_at,
+                "decided_by": after.decided_by,
+                "decision_note": after.decision_note,
+                "designer_woken": woken,
+            }))
+        }
+        other => Err(format!(
+            "decision must be one of 'approve' / 'reject' / 'withdraw'; got {other:?}"
+        )),
+    }
 }
 
 fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -2580,6 +2642,79 @@ mod tests {
 
     // ---- proposal_decide ----
 
+    /// Set up a journal + filesystem suitable for the approve
+    /// path: a candidate recipe dir with the minimum file set
+    /// `promote_proposal` requires (`recipe.toml`, `sources.toml`,
+    /// `patches/series`), a canonical root with `registry.toml`,
+    /// and a proposal pointing at the candidate. Returns the
+    /// tempdir (keepalive), the canonical root, the proposal id,
+    /// and the target id.
+    fn seed_approve_setup(
+        j: &Journal,
+        name: &str,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        crate::id::ProposalId,
+        TargetId,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        // Candidate recipe dir.
+        let cand = tmp.path().join("candidate").join(name);
+        std::fs::create_dir_all(&cand).unwrap();
+        std::fs::write(
+            cand.join("recipe.toml"),
+            format!("[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\n"),
+        )
+        .unwrap();
+        std::fs::write(cand.join("sources.toml"), "sources = []\n").unwrap();
+        std::fs::create_dir_all(cand.join("patches")).unwrap();
+        std::fs::write(cand.join("patches/series"), "patches = []\n").unwrap();
+        // Canonical root.
+        let canon = tmp.path().join("canonical");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            "[registry]\nname = \"test\"\n",
+        )
+        .unwrap();
+        // Journal rows.
+        let c = seed_closure(j, "stage1");
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c.clone(),
+                name: name.into(),
+                upstream: format!("https://example.com/{name}.tar.gz"),
+                topo_rank: 0,
+                recipe_path: Some(cand.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: cand.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None)
+            .unwrap();
+        let p = j
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: "1 attempt".into(),
+            })
+            .unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        (tmp, canon, p, t)
+    }
+
+    /// Reject/withdraw tests don't need a canonical tree; the
+    /// pre-fix seed_proposal sufficed for those. Kept as the
+    /// lightweight setup for the non-approve paths.
     fn seed_proposal(j: &Journal) -> (crate::id::ProposalId, TargetId) {
         let c = seed_closure(j, "stage1");
         let t = seed_target(j, &c, "m4");
@@ -2597,29 +2732,58 @@ mod tests {
             winning_attempt_id: a,
             rationale: "1 attempt".into(),
         }).unwrap();
-        // Mirror the runner's post-proposal target transition.
         j.advance_target_state(&t, TargetState::Proposed).unwrap();
         (p, t)
     }
 
     #[test]
-    fn proposal_decide_approve_records_decision() {
+    fn proposal_decide_approve_runs_full_promote() {
+        let j = fresh();
+        let (_keepalive, canon, p, t) = seed_approve_setup(&j, "m4");
+        let ctx = Context::read_only(&j).with_canonical_root(&canon);
+        let v = call_with_ctx(
+            &ctx,
+            "proposal_decide",
+            json!({
+                "id": p.as_str(),
+                "decision": "approve",
+                "decided_by": "auke",
+                "note": "LGTM",
+            }),
+        );
+        let body = payload(&v);
+        assert_eq!(body["state"], "approved");
+        assert_eq!(body["decided_by"], "auke");
+        assert_eq!(body["decision_note"], "LGTM");
+        assert_eq!(body["promoted"]["target_promoted"], true);
+        assert_eq!(body["promoted"]["registry_updated"], true);
+        // Target now Promoted, not stuck at Proposed.
+        let target = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Promoted);
+        // Filesystem side effects landed.
+        assert!(canon.join("recipes/m4/recipe.toml").is_file());
+        let reg = std::fs::read_to_string(canon.join("registry.toml")).unwrap();
+        assert!(reg.contains("path = \"recipes/m4\""));
+    }
+
+    #[test]
+    fn proposal_decide_approve_without_canonical_root_refuses() {
+        // The bare-fallback bug this fix targets: approve must
+        // refuse without canonical_recipes_root rather than half-
+        // updating the journal.
         let j = fresh();
         let (p, t) = seed_proposal(&j);
         let v = call(&j, "proposal_decide", json!({
             "id": p.as_str(),
             "decision": "approve",
             "decided_by": "auke",
-            "note": "LGTM",
         }));
-        let body = payload(&v);
-        assert_eq!(body["state"], "approved");
-        assert_eq!(body["decided_by"], "auke");
-        assert_eq!(body["decision_note"], "LGTM");
-        // No pidfile in this context -> woken=false (durable write
-        // happened, signal optimization was a no-op).
-        assert_eq!(body["designer_woken"], false);
-        // Target stays Proposed after Approve.
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("canonical_recipes_root not configured"));
+        // Nothing touched: proposal stays Pending, target stays Proposed.
+        let prop = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(prop.state, ProposalState::Pending);
+        assert!(prop.decided_at.is_none());
         let target = j.get_target(&t).unwrap().unwrap();
         assert_eq!(target.state, TargetState::Proposed);
     }
@@ -2658,17 +2822,27 @@ mod tests {
     #[test]
     fn proposal_decide_already_decided_is_tool_error() {
         let j = fresh();
-        let (p, _) = seed_proposal(&j);
-        let _ = call(&j, "proposal_decide", json!({
-            "id": p.as_str(),
-            "decision": "approve",
-            "decided_by": "auke",
-        }));
-        let v = call(&j, "proposal_decide", json!({
-            "id": p.as_str(),
-            "decision": "withdraw",
-            "decided_by": "auke",
-        }));
+        let (_keepalive, canon, p, _) = seed_approve_setup(&j, "m4");
+        let ctx = Context::read_only(&j).with_canonical_root(&canon);
+        let _ = call_with_ctx(
+            &ctx,
+            "proposal_decide",
+            json!({
+                "id": p.as_str(),
+                "decision": "approve",
+                "decided_by": "auke",
+            }),
+        );
+        // Second decision on the already-decided proposal must fail.
+        let v = call_with_ctx(
+            &ctx,
+            "proposal_decide",
+            json!({
+                "id": p.as_str(),
+                "decision": "withdraw",
+                "decided_by": "auke",
+            }),
+        );
         assert_eq!(v["result"]["isError"], true);
     }
 
@@ -2679,13 +2853,13 @@ mod tests {
         // and assert designer_woken=true.
         let _lock = wake::test_flag_lock();
         wake::install_sigusr1_handler().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let pid_path = tmp.path().join("designer.pid");
+        let j = fresh();
+        let (_keepalive, canon, p, _) = seed_approve_setup(&j, "m4");
+        let pid_tmp = tempfile::tempdir().unwrap();
+        let pid_path = pid_tmp.path().join("designer.pid");
         wake::write_pidfile(&pid_path).unwrap();
 
-        let j = fresh();
-        let (p, _) = seed_proposal(&j);
-        let ctx = Context::with_pidfile(&j, &pid_path);
+        let ctx = Context::with_pidfile(&j, &pid_path).with_canonical_root(&canon);
         let v = call_with_ctx(&ctx, "proposal_decide", json!({
             "id": p.as_str(),
             "decision": "approve",
