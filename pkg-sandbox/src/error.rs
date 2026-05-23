@@ -68,4 +68,7 @@ pub enum Error {
 
     #[error("seccomp target architecture is not supported: {0}")]
     SeccompUnsupportedArch(&'static str),
+
+    #[error("could not allocate a tmpdir to host the pivot_root scratch: {0}")]
+    PivotScratch(std::io::Error),
 }

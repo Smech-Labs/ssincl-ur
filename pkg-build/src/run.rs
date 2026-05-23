@@ -172,6 +172,10 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
+        // work_dir wiring (pivot_root into a tmpfs root with /build)
+        // lands in the next step; pkg-build keeps using host paths
+        // until it does.
+        work_dir: None,
     })
 }
 

@@ -181,9 +181,41 @@ where
         None => Vec::new(),
     };
 
+    // When work_dir is set, the child pivot_roots into a tmpfs
+    // root we build inside its namespace. The scratch tempdir
+    // lives on the host's /tmp and stays alive until this fn
+    // returns; the child's tmpfs mount over it keeps the inode
+    // pinned while the build runs.
+    let (pivot, _scratch_keepalive) = match &spec.work_dir {
+        Some(wd) => {
+            let (p, td) = build_pivot_root_spec(wd, spec.sysroot.as_deref())?;
+            (Some(p), Some(td))
+        }
+        None => (None, None),
+    };
+
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
-    std_cmd.current_dir(&spec.working_dir);
+    // When pivot is set, the working_dir is interpreted in the
+    // post-pivot view (`/build` etc.) which doesn't yet exist on
+    // the host. Defer chdir into pre_exec where it runs after the
+    // pivot is in place; otherwise apply it the legacy way (the
+    // kernel's chdir happens after pre_exec in any case, but
+    // setting it via Command lets stdlib check the path string).
+    let working_dir_for_pivot: Option<Vec<u8>> = if pivot.is_some() {
+        Some({
+            let mut v = spec
+                .working_dir
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec();
+            v.push(0);
+            v
+        })
+    } else {
+        std_cmd.current_dir(&spec.working_dir);
+        None
+    };
     std_cmd.env_clear();
     for (k, v) in &spec.env {
         std_cmd.env(k, v);
@@ -219,13 +251,20 @@ where
         });
         // pre_exec captures child-side pipe ends.
         unsafe {
+            let wd_after_pivot = working_dir_for_pivot.clone();
             std_cmd.pre_exec(move || {
                 multi_range_setup_namespaces(
                     pid_wr_for_child,
                     proceed_rd_for_child,
                     net_mode,
                     &mounts,
+                    pivot.as_ref(),
                 )?;
+                if let Some(ref wd) = wd_after_pivot {
+                    if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 landlock_apply::apply(&fs_allow)?;
                 seccomp_apply::apply(&seccomp_bpf)?;
                 Ok(())
@@ -234,8 +273,20 @@ where
         Some(helper)
     } else {
         unsafe {
+            let wd_after_pivot = working_dir_for_pivot.clone();
             std_cmd.pre_exec(move || {
-                setup_namespaces(&uid_map_bytes, &gid_map_bytes, net_mode, &mounts)?;
+                setup_namespaces(
+                    &uid_map_bytes,
+                    &gid_map_bytes,
+                    net_mode,
+                    &mounts,
+                    pivot.as_ref(),
+                )?;
+                if let Some(ref wd) = wd_after_pivot {
+                    if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 landlock_apply::apply(&fs_allow)?;
                 seccomp_apply::apply(&seccomp_bpf)?;
                 Ok(())
@@ -389,6 +440,239 @@ struct MountSpec {
     target: Vec<u8>,
 }
 
+/// Pre-built bytes for the pivot_root layout the child constructs.
+/// All paths are NUL-terminated so the async-signal-safe `pre_exec`
+/// context can hand them to `mount(2)` / `mkdir(2)` / pivot_root(2)
+/// directly without any in-child allocation.
+///
+/// Parent ownership of the scratch directory lifetime is held by a
+/// separate `tempfile::TempDir` handle kept in the launcher; the
+/// pre_exec child rmounts a tmpfs onto the scratch path and then
+/// pivots into it, so the host-side scratch dir is just an inode
+/// anchor and gets cleaned up when the parent's `TempDir` drops.
+struct PivotRootSpec {
+    scratch: Vec<u8>,
+    usr_target: Vec<u8>,
+    etc_target: Vec<u8>,
+    dev_target: Vec<u8>,
+    proc_target: Vec<u8>,
+    tmp_target: Vec<u8>,
+    build_target: Vec<u8>,
+    oldroot_target: Vec<u8>,
+    usr_source: Vec<u8>,
+    etc_source: Vec<u8>,
+    work_dir_source: Vec<u8>,
+    /// Usrmerge-style top-level symlinks created inside the
+    /// tmpfs root: `(linkpath, target)`. Each entry creates
+    /// `linkpath -> target`, with `linkpath` rooted under the
+    /// scratch dir and `target` a relative path under `usr/`.
+    ///
+    /// Symlinks (rather than bind mounts) are required so that
+    /// the kernel resolves e.g. `/lib64/ld-linux-x86-64.so.2`
+    /// through the symlink to `/usr/lib64/...` -- which lands
+    /// under landlock's `/usr` PathBeneath rule. A bind-mount
+    /// of `/lib64` would create a separate mount tree that
+    /// landlock would not associate with the `/usr` rule, and
+    /// every binary load would EACCES.
+    usrmerge_links: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+fn nul_path(p: &Path) -> Vec<u8> {
+    let mut v = p.as_os_str().as_encoded_bytes().to_vec();
+    v.push(0);
+    v
+}
+
+/// Build a `PivotRootSpec` plus the host scratch tempdir whose
+/// lifetime the launcher keeps until after the child exits. The
+/// scratch dir is `mkdtemp`'d under the host's `/tmp`, so no host-
+/// side setup is required beyond what `tempfile::TempDir` already
+/// expects.
+fn build_pivot_root_spec(
+    work_dir: &Path,
+    sysroot: Option<&Path>,
+) -> Result<(PivotRootSpec, tempfile::TempDir), Error> {
+    let scratch_td = tempfile::Builder::new()
+        .prefix(".urlinux-sandbox-")
+        .tempdir()
+        .map_err(Error::PivotScratch)?;
+    let scratch_path = scratch_td.path();
+    let nul_join = |name: &str| -> Vec<u8> { nul_path(&scratch_path.join(name)) };
+
+    let (usr_source, etc_source) = match sysroot {
+        Some(sr) => (nul_path(&sr.join("usr")), nul_path(&sr.join("etc"))),
+        None => (b"/usr\0".to_vec(), b"/etc\0".to_vec()),
+    };
+
+    // Symlinks `/<sub>` -> `usr/<sub>` so the kernel resolves
+    // dynamic-linker references through them into /usr's
+    // landlock-allowed tree. We skip subs that don't exist on
+    // host -- on rare non-usrmerged hosts we'd need a different
+    // strategy.
+    let mut usrmerge_links: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for sub in ["bin", "sbin", "lib", "lib64"] {
+        let src = std::path::Path::new("/").join(sub);
+        if std::fs::symlink_metadata(&src).is_ok() {
+            let target = format!("usr/{sub}");
+            let mut target_bytes = target.into_bytes();
+            target_bytes.push(0);
+            usrmerge_links.push((nul_join(sub), target_bytes));
+        }
+    }
+
+    let spec = PivotRootSpec {
+        scratch: nul_path(scratch_path),
+        usr_target: nul_join("usr"),
+        etc_target: nul_join("etc"),
+        dev_target: nul_join("dev"),
+        proc_target: nul_join("proc"),
+        tmp_target: nul_join("tmp"),
+        build_target: nul_join("build"),
+        oldroot_target: nul_join("oldroot"),
+        usr_source,
+        etc_source,
+        work_dir_source: nul_path(work_dir),
+        usrmerge_links,
+    };
+    Ok((spec, scratch_td))
+}
+
+/// Inside the pre_exec child, build the tmpfs-backed new root and
+/// pivot into it. Caller must already have unshared NEWNS and made
+/// `/` private. Async-signal-safe: only libc syscalls + reads from
+/// pre-allocated buffers.
+unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
+    unsafe {
+        let null_ptr = std::ptr::null::<libc::c_char>();
+        let tmpfs_fs = b"tmpfs\0".as_ptr() as *const libc::c_char;
+        let dev_source = b"/dev\0".as_ptr() as *const libc::c_char;
+        let proc_source = b"/proc\0".as_ptr() as *const libc::c_char;
+        let slash = b"/\0".as_ptr() as *const libc::c_char;
+        let oldroot_after_pivot = b"/oldroot\0".as_ptr() as *const libc::c_char;
+
+        let do_mount = |source: *const libc::c_char,
+                        target: *const libc::c_char,
+                        fstype: *const libc::c_char,
+                        flags: libc::c_ulong|
+         -> std::io::Result<()> {
+            if libc::mount(source, target, fstype, flags, std::ptr::null()) != 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+
+
+        // 1. tmpfs as the future new root, mounted on top of the
+        //    host scratch dir. From this point on everything we do
+        //    inside it stays inside the namespace.
+        do_mount(tmpfs_fs, spec.scratch.as_ptr() as *const _, tmpfs_fs, 0)?;
+
+        // 2. mkdir the layout inside the tmpfs.
+        for target in [
+            &spec.usr_target,
+            &spec.etc_target,
+            &spec.dev_target,
+            &spec.proc_target,
+            &spec.tmp_target,
+            &spec.build_target,
+            &spec.oldroot_target,
+        ] {
+            if libc::mkdir(target.as_ptr() as *const libc::c_char, 0o755) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+
+        // 3. Bind-mount host (or sysroot) /usr, /etc, /dev into
+        //    the new root. /dev comes from the host: pkg-sandbox
+        //    relies on landlock to restrict per-phase /dev access
+        //    rather than carving a custom devtmpfs (which would
+        //    need device nodes the userns child can't create).
+        do_mount(
+            spec.usr_source.as_ptr() as *const _,
+            spec.usr_target.as_ptr() as *const _,
+            null_ptr,
+            libc::MS_BIND | libc::MS_REC,
+        )?;
+        do_mount(
+            spec.etc_source.as_ptr() as *const _,
+            spec.etc_target.as_ptr() as *const _,
+            null_ptr,
+            libc::MS_BIND | libc::MS_REC,
+        )?;
+        do_mount(
+            dev_source,
+            spec.dev_target.as_ptr() as *const _,
+            null_ptr,
+            libc::MS_BIND | libc::MS_REC,
+        )?;
+
+        // 4. /proc bind-mounted from the host (mount("proc", ...)
+        //    requires CAP_SYS_ADMIN over the PID namespace, which
+        //    the userns child does not have unless it also
+        //    unshares CLONE_NEWPID -- a heavier change we avoid
+        //    for now), and a fresh tmpfs at /tmp.
+        do_mount(
+            proc_source,
+            spec.proc_target.as_ptr() as *const _,
+            null_ptr,
+            libc::MS_BIND | libc::MS_REC,
+        )?;
+        do_mount(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0)?;
+
+        // 4b. Usrmerge-style top-level symlinks: /bin -> usr/bin
+        //     etc. Symlinks (not bind-mounts) so the kernel
+        //     resolves /lib64/ld-linux-x86-64.so.2 through to
+        //     /usr/lib64/..., which lands under landlock's /usr
+        //     PathBeneath rule. A bind-mount would create a
+        //     separate mount tree that landlock would not see as
+        //     part of /usr, and every dynamic exec would EACCES.
+        for (linkpath, target) in &spec.usrmerge_links {
+            if libc::symlink(
+                target.as_ptr() as *const libc::c_char,
+                linkpath.as_ptr() as *const libc::c_char,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+
+        // 5. Bind the caller's host work_dir at the canonical
+        //    in-sandbox `/build`. This is the actual point of the
+        //    whole dance: the probe's build commands embed `/build`
+        //    instead of a per-run host path.
+        do_mount(
+            spec.work_dir_source.as_ptr() as *const _,
+            spec.build_target.as_ptr() as *const _,
+            null_ptr,
+            libc::MS_BIND | libc::MS_REC,
+        )?;
+
+        // 6. pivot_root into the new root, detaching the old root
+        //    at `<new_root>/oldroot`.
+        if libc::syscall(
+            libc::SYS_pivot_root,
+            spec.scratch.as_ptr() as *const libc::c_char,
+            spec.oldroot_target.as_ptr() as *const libc::c_char,
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        // 7. Reset cwd to the new root before umounting the old.
+        if libc::chdir(slash) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        // 8. Detach the old root. MNT_DETACH avoids EBUSY while
+        //    inherited file descriptors / cwds still reference it.
+        if libc::umount2(oldroot_after_pivot, libc::MNT_DETACH) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Compose the set of sysroot bind-mounts to apply. Returns empty
 /// when the sysroot path is missing, or when none of the candidate
 /// subdirectories exist (in which case the namespace stays as a
@@ -424,6 +708,7 @@ fn setup_namespaces(
     gid_map: &[u8],
     net: NetMode,
     mounts: &[MountSpec],
+    pivot: Option<&PivotRootSpec>,
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
@@ -448,12 +733,13 @@ fn setup_namespaces(
         {
             return Err(std::io::Error::last_os_error());
         }
-        // Mount namespace. Required for sysroot bind mounts so they
-        // don't leak to the host. We unshare CLONE_NEWNS even when
-        // there are zero mounts because future composers may add
-        // more (e.g. tmpfs at /tmp) and the cost of an empty mount-
-        // namespace is essentially zero.
-        if !mounts.is_empty() {
+        // Mount namespace. Required for sysroot bind mounts or
+        // pivot_root so neither leaks to the host. Pivot subsumes
+        // the legacy sysroot bind layout (it does its own
+        // host->new_root binds); when pivot is set we ignore the
+        // legacy `mounts` list.
+        let needs_mountns = pivot.is_some() || !mounts.is_empty();
+        if needs_mountns {
             if libc::unshare(libc::CLONE_NEWNS) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -471,16 +757,21 @@ fn setup_namespaces(
             {
                 return Err(std::io::Error::last_os_error());
             }
-            for m in mounts {
-                if libc::mount(
-                    m.source.as_ptr() as *const libc::c_char,
-                    m.target.as_ptr() as *const libc::c_char,
-                    null_ptr,
-                    libc::MS_BIND | libc::MS_REC,
-                    std::ptr::null(),
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
+
+            if let Some(spec) = pivot {
+                apply_pivot_root(spec)?;
+            } else {
+                for m in mounts {
+                    if libc::mount(
+                        m.source.as_ptr() as *const libc::c_char,
+                        m.target.as_ptr() as *const libc::c_char,
+                        null_ptr,
+                        libc::MS_BIND | libc::MS_REC,
+                        std::ptr::null(),
+                    ) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
             }
         }
@@ -557,6 +848,7 @@ unsafe fn multi_range_setup_namespaces(
     proceed_rd: i32,
     net: NetMode,
     mounts: &[MountSpec],
+    pivot: Option<&PivotRootSpec>,
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
@@ -600,7 +892,8 @@ unsafe fn multi_range_setup_namespaces(
         {
             return Err(std::io::Error::last_os_error());
         }
-        if !mounts.is_empty() {
+        let needs_mountns = pivot.is_some() || !mounts.is_empty();
+        if needs_mountns {
             if libc::unshare(libc::CLONE_NEWNS) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -616,16 +909,20 @@ unsafe fn multi_range_setup_namespaces(
             {
                 return Err(std::io::Error::last_os_error());
             }
-            for m in mounts {
-                if libc::mount(
-                    m.source.as_ptr() as *const libc::c_char,
-                    m.target.as_ptr() as *const libc::c_char,
-                    null_ptr,
-                    libc::MS_BIND | libc::MS_REC,
-                    std::ptr::null(),
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
+            if let Some(spec) = pivot {
+                apply_pivot_root(spec)?;
+            } else {
+                for m in mounts {
+                    if libc::mount(
+                        m.source.as_ptr() as *const libc::c_char,
+                        m.target.as_ptr() as *const libc::c_char,
+                        null_ptr,
+                        libc::MS_BIND | libc::MS_REC,
+                        std::ptr::null(),
+                    ) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
             }
         }

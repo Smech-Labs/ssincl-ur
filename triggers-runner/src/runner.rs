@@ -198,6 +198,7 @@ impl Runner {
             env: Vec::new(),
             timeout: rule.timeout,
             sysroot: None,
+            work_dir: None,
         }
     }
 

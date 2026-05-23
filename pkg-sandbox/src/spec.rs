@@ -50,6 +50,38 @@ pub struct SandboxSpec {
     /// this; stage1+ builds against an assembled sysroot use the
     /// Some variant.
     pub sysroot: Option<PathBuf>,
+
+    /// Optional host directory to surface at the in-sandbox path
+    /// `/build` via `pivot_root` into a fresh tmpfs root.
+    ///
+    /// When `Some(host_dir)`, the launcher (inside the unprivileged
+    /// userns where we have CAP_SYS_ADMIN):
+    ///
+    ///   1. tmpfs-mounts a scratch directory as the future root,
+    ///   2. mkdir's `/usr` `/etc` `/proc` `/dev` `/tmp` `/build`
+    ///      `/oldroot` inside it,
+    ///   3. bind-mounts host `/usr` `/etc` `/dev` onto the
+    ///      corresponding new-root targets (or the sysroot
+    ///      equivalents when `sysroot` is also `Some`),
+    ///   4. mounts a fresh `proc` at `/proc` and a fresh tmpfs at
+    ///      `/tmp`,
+    ///   5. bind-mounts `host_dir` onto the new-root `/build`,
+    ///   6. `pivot_root`s into the new root and detaches the
+    ///      former root from `/oldroot`.
+    ///
+    /// The child then sees a minimal filesystem where the build
+    /// happens at a fixed `/build` path -- byte-identical across
+    /// hosts and across the repro gate's two attempts -- which
+    /// retires the class of recipe-level patches that scrub
+    /// embedded build paths. No host-side setup required: the
+    /// scratch mountpoint is created by the parent before fork
+    /// and lives in `/tmp`; the userns child has CAP_SYS_ADMIN
+    /// only inside its own namespace, so the host filesystem is
+    /// not modified beyond the parent's `mkdtemp`.
+    ///
+    /// `None` is the legacy behaviour: no pivot, the host root is
+    /// visible (subject to `sysroot` and landlock).
+    pub work_dir: Option<PathBuf>,
 }
 
 impl SandboxSpec {
@@ -67,11 +99,15 @@ impl SandboxSpec {
             env: Vec::new(),
             timeout: Duration::from_secs(60),
             sysroot: None,
+            work_dir: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), Error> {
         validate_path("working_dir", &self.working_dir)?;
+        if let Some(ref p) = self.work_dir {
+            validate_path("work_dir", p)?;
+        }
         if let Some(ref p) = self.sysroot {
             validate_path("sysroot", p)?;
         }

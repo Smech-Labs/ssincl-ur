@@ -354,6 +354,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-make"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-maven"
 version = "0.0.0"
 dependencies = [
@@ -1292,6 +1302,7 @@ dependencies = [
  "autobuilder-probe-cmake",
  "autobuilder-probe-go",
  "autobuilder-probe-gradle",
+ "autobuilder-probe-make",
  "autobuilder-probe-maven",
  "autobuilder-probe-meson",
  "autobuilder-probe-npm",

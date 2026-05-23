@@ -478,6 +478,77 @@ fn large_stdout_does_not_deadlock_against_pipe_buffer() {
 }
 
 #[test]
+fn work_dir_pivot_surfaces_host_dir_at_in_namespace_slash_build() {
+    // The reproducibility-critical move: the child pivots into a
+    // tmpfs root and the caller's host work directory shows up at
+    // a constant in-sandbox path (`/build`) regardless of where it
+    // lives on the host. Verify the kernel actually wires this up
+    // by writing a marker on the host side and reading it back via
+    // `/build/<marker>` from inside the sandbox.
+    skip_unless_userns!();
+
+    let host_work = tempfile::tempdir().unwrap();
+    std::fs::write(host_work.path().join("marker"), b"hello-from-build").unwrap();
+
+    // Use /build as the post-pivot cwd. fs_allow uses post-pivot
+    // paths because landlock resolves through the kernel's view,
+    // and after pivot_root the relevant inodes live under the new
+    // root's tree.
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+
+    let cmd = Command::new("/usr/bin/cat").arg("/build/marker");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "cat /build/marker failed: stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(o.stdout, b"hello-from-build");
+}
+
+#[test]
+fn work_dir_pivot_does_not_leak_to_host_namespace() {
+    // The pivot happens entirely inside the child's mount
+    // namespace. The host's view must be unchanged after the
+    // sandbox exits: no /build leaking onto the host, and the
+    // host scratch directory the launcher allocated for the
+    // tempdir gets cleaned up.
+    skip_unless_userns!();
+
+    let host_work = tempfile::tempdir().unwrap();
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+
+    assert!(
+        !std::path::Path::new("/build").exists(),
+        "/build must not exist on the host before the sandbox runs"
+    );
+
+    let o = spawn_command(spec, Command::new("/bin/true")).unwrap();
+    assert!(o.success());
+
+    assert!(
+        !std::path::Path::new("/build").exists(),
+        "/build must not exist on the host after the sandbox exits"
+    );
+}
+
+#[test]
 fn timed_out_child_still_yields_pre_kill_output() {
     // A child that emits a banner and then sleeps past the timeout: we
     // SIGKILL it, but the bytes it already wrote to its stdout pipe are

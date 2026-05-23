@@ -282,6 +282,7 @@ fn well_formed_full_spec_validates() {
         ],
         timeout: Duration::from_secs(120),
         sysroot: None,
+        work_dir: None,
     };
     spec.validate().unwrap();
 }
