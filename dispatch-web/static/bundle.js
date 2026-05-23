@@ -3828,48 +3828,8 @@
     return root;
   }
 
-  function renderRepoDetail(d, pkgRes) {
+  function renderRepoDetail(_d, pkgRes) {
     const wrap = h("div", { class: "repo-detail" });
-    const s = d.summary;
-    wrap.appendChild(
-      h(
-        "dl",
-        { class: "meta" },
-        h("dt", null, "stage root"),
-        h("dd", null, h("code", null, d.stage_root)),
-        h("dt", null, "metadata dir"),
-        h("dd", null, h("code", null, s.metadata_dir)),
-        h("dt", null, "tuf version"),
-        h("dd", null, String(s.tuf_version)),
-        h("dt", null, "tuf expires"),
-        h("dd", null, s.tuf_expires),
-        h("dt", null, "packages"),
-        h(
-          "dd",
-          null,
-          `${s.packages} package(s), ${s.subpackages} subpackage(s), ${s.versions} version(s)`,
-        ),
-      ),
-    );
-
-    // Recent runs section
-    wrap.appendChild(
-      h("h2", null, `recent runs (${d.recent_runs.length})`),
-    );
-    if (!d.recent_runs.length) {
-      wrap.appendChild(
-        h(
-          "p",
-          { class: "empty" },
-          "(no runs/ directory yet -- the dispatcher hasn't published one for this repo)",
-        ),
-      );
-    } else {
-      wrap.appendChild(renderRunsTable(d.recent_runs, { showRepo: false }));
-    }
-
-    // Inline package list (uses /local/packages?repo=<name>).
-    wrap.appendChild(h("h2", null, "packages in this repo"));
     if (!pkgRes.ok) {
       wrap.appendChild(
         h(
@@ -3878,9 +3838,9 @@
           `packages read failed: ${pkgRes.reason}`,
         ),
       );
-    } else {
-      wrap.appendChild(renderPackagesList(pkgRes.data));
+      return wrap;
     }
+    wrap.appendChild(renderPackagesList(pkgRes.data));
     return wrap;
   }
 
