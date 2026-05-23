@@ -1,0 +1,292 @@
+//! Local-repos read endpoint.
+//!
+//! `GET /local/repos` -- enumerates every stage / release repo
+//! present on the dispatcher host (one immediate child directory
+//! under `<data-dir>/repo/` per repo, each carrying a TUF
+//! `metadata/targets.json`) and projects a summary list. Scratch
+//! lives one tier below at `<data-dir>/repo/scratch/` but is not
+//! a TUF-signed repo -- it has its own `/local/scratch` endpoint
+//! and is filtered out here.
+//!
+//! This is the entry point the SPA's `#/repos` view fans out from.
+//! Pre-multi-repo, `/local/packages` and `/local/trust` were each
+//! pinned to a single hardcoded metadata dir; with multiple stage
+//! repos in play the operator needs a top-level "what repos do we
+//! have" listing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+/// Read-side handle threaded into the server. `repo_root` points at
+/// the parent of every per-repo directory (in trivial-startup mode
+/// that is `<data-dir>/repo/`). `None` when dispatch-web was
+/// launched without a data tree.
+#[derive(Clone, Default)]
+pub struct LocalRepos {
+    pub repo_root: Option<Arc<PathBuf>>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ReposView {
+    pub repo_root: String,
+    pub repos: Vec<RepoSummaryView>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RepoSummaryView {
+    pub name: String,
+    pub metadata_dir: String,
+    pub tuf_version: u64,
+    pub tuf_expires: String,
+    pub packages: u64,
+    pub subpackages: u64,
+    pub versions: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct TargetsFile {
+    signed: TargetsSigned,
+}
+
+#[derive(Debug, Deserialize)]
+struct TargetsSigned {
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    expires: String,
+    #[serde(default)]
+    targets: BTreeMap<String, serde_json::Value>,
+}
+
+pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
+    if !repo_root.is_dir() {
+        return Err(format!(
+            "repo root {} does not exist",
+            repo_root.display()
+        ));
+    }
+    let mut repos = Vec::new();
+    let mut skipped = Vec::new();
+    let entries = std::fs::read_dir(repo_root)
+        .map_err(|e| format!("read_dir {}: {e}", repo_root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("dirent under {}: {e}", repo_root.display()))?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        // `scratch/` is structurally a sibling of stage repos under
+        // <data-dir>/repo/ but has no TUF metadata -- it is served by
+        // /local/scratch, not here.
+        if name == "scratch" {
+            continue;
+        }
+        let metadata_dir = path.join("metadata");
+        let targets_path = metadata_dir.join("targets.json");
+        if !targets_path.is_file() {
+            skipped.push(name);
+            continue;
+        }
+        match summarise_repo(&name, &metadata_dir, &targets_path) {
+            Ok(s) => repos.push(s),
+            Err(_) => skipped.push(name),
+        }
+    }
+    repos.sort_by(|a, b| a.name.cmp(&b.name));
+    skipped.sort();
+    Ok(ReposView {
+        repo_root: repo_root.display().to_string(),
+        repos,
+        skipped,
+    })
+}
+
+fn summarise_repo(
+    name: &str,
+    metadata_dir: &Path,
+    targets_path: &Path,
+) -> Result<RepoSummaryView, String> {
+    let raw = std::fs::read(targets_path)
+        .map_err(|e| format!("read {}: {e}", targets_path.display()))?;
+    let parsed: TargetsFile = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse {}: {e}", targets_path.display()))?;
+    let (packages, subpackages, versions) = tally(&parsed.signed.targets);
+    Ok(RepoSummaryView {
+        name: name.to_string(),
+        metadata_dir: metadata_dir.display().to_string(),
+        tuf_version: parsed.signed.version,
+        tuf_expires: parsed.signed.expires,
+        packages,
+        subpackages,
+        versions,
+    })
+}
+
+fn tally(targets: &BTreeMap<String, serde_json::Value>) -> (u64, u64, u64) {
+    use std::collections::BTreeSet;
+    let mut names = BTreeSet::new();
+    let mut name_sub = BTreeSet::new();
+    let mut versions: u64 = 0;
+    for path in targets.keys() {
+        if let Some((name, sub)) = parse_name_sub(path) {
+            names.insert(name.to_string());
+            name_sub.insert(format!("{name}\u{1f}{sub}"));
+            versions += 1;
+        }
+    }
+    (names.len() as u64, name_sub.len() as u64, versions)
+}
+
+fn parse_name_sub(path: &str) -> Option<(&str, String)> {
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.first().copied()? != "pkgs" {
+        return None;
+    }
+    if segs.last().copied()? != "pkg-meta" {
+        return None;
+    }
+    if segs.len() < 7 {
+        return None;
+    }
+    let name = segs[1];
+    let sub_segs = &segs[2..segs.len() - 4];
+    if sub_segs.is_empty() {
+        return None;
+    }
+    Some((name, sub_segs.join("/")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_repo(root: &Path, name: &str, body: &str) {
+        let meta = root.join(name).join("metadata");
+        fs::create_dir_all(&meta).unwrap();
+        fs::write(meta.join("targets.json"), body).unwrap();
+    }
+
+    const TARGETS_HELLO: &str = r#"{
+      "signed": {
+        "_type": "targets",
+        "version": 3,
+        "expires": "2099-01-01T00:00:00Z",
+        "targets": {
+          "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "aa"}},
+          "pkgs/hello/doc/1.0.0/1/noarch/pkg-meta":  {"length": 1, "hashes": {"sha256": "bb"}}
+        }
+      },
+      "signatures": []
+    }"#;
+
+    const TARGETS_M4: &str = r#"{
+      "signed": {
+        "_type": "targets",
+        "version": 11,
+        "expires": "2099-01-01T00:00:00Z",
+        "targets": {
+          "pkgs/m4/main/1.4.19/1/x86_64/pkg-meta":     {"length": 1, "hashes": {"sha256": "cc"}},
+          "pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta":  {"length": 1, "hashes": {"sha256": "dd"}},
+          "pkgs/m4/lang/cs/1.4.19/1/x86_64/pkg-meta":  {"length": 1, "hashes": {"sha256": "ee"}}
+        }
+      },
+      "signatures": []
+    }"#;
+
+    #[test]
+    fn rejects_missing_repo_root() {
+        let err = load_view(Path::new("/nonexistent/repo-root")).unwrap_err();
+        assert!(err.contains("does not exist"), "got: {err}");
+    }
+
+    #[test]
+    fn enumerates_repos_with_metadata() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        write_repo(d.path(), "stage-gnome", TARGETS_M4);
+        let v = load_view(d.path()).unwrap();
+        let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["stage-dev", "stage-gnome"]);
+        let dev = &v.repos[0];
+        assert_eq!(dev.tuf_version, 3);
+        assert_eq!(dev.packages, 1);
+        assert_eq!(dev.subpackages, 2);
+        assert_eq!(dev.versions, 2);
+        let gnm = &v.repos[1];
+        assert_eq!(gnm.tuf_version, 11);
+        assert_eq!(gnm.packages, 1);
+        // m4 contributes three subpackages: main, lang/bg, lang/cs.
+        assert_eq!(gnm.subpackages, 3);
+        assert_eq!(gnm.versions, 3);
+    }
+
+    #[test]
+    fn lists_skipped_when_no_targets_json() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("stage0")).unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_view(d.path()).unwrap();
+        assert_eq!(v.repos.len(), 1);
+        assert_eq!(v.repos[0].name, "stage-dev");
+        assert_eq!(v.skipped, vec!["stage0".to_string()]);
+    }
+
+    #[test]
+    fn skips_scratch_directory() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("scratch")).unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_view(d.path()).unwrap();
+        assert_eq!(v.repos.len(), 1);
+        assert!(v.skipped.is_empty(), "scratch is skipped silently");
+    }
+
+    #[test]
+    fn lists_skipped_on_malformed_targets_json() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-bad", "not json");
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_view(d.path()).unwrap();
+        let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["stage-dev"]);
+        assert_eq!(v.skipped, vec!["stage-bad".to_string()]);
+    }
+
+    #[test]
+    fn ignores_files_at_top_level() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("README.md"), "hi").unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_view(d.path()).unwrap();
+        assert_eq!(v.repos.len(), 1);
+        assert!(v.skipped.is_empty());
+    }
+
+    #[test]
+    fn tally_counts_multi_segment_subpackages() {
+        let mut t = BTreeMap::new();
+        for p in [
+            "pkgs/m4/main/1.4.19/1/x86_64/pkg-meta",
+            "pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta",
+            "pkgs/m4/lang/bg/1.4.19/2/x86_64/pkg-meta",
+            "pkgs/m4/lang/cs/1.4.19/1/x86_64/pkg-meta",
+            "compose/manifest.json",
+        ] {
+            t.insert(p.to_string(), serde_json::Value::Null);
+        }
+        let (p, s, v) = tally(&t);
+        assert_eq!(p, 1);
+        // main + lang/bg + lang/cs = 3 distinct (name, sub) tuples.
+        assert_eq!(s, 3);
+        // four pkg-meta entries (compose/... is skipped).
+        assert_eq!(v, 4);
+    }
+}

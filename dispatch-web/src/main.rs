@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, LocalScratch, LocalTrust,
-    Server, TokenSource, load_config, resolve_data_dir,
+    Config, Error, LocalCatalog, LocalDesigner, LocalPackages, LocalRepos, LocalScratch,
+    LocalTrust, Server, TokenSource, load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -256,10 +256,29 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    // Multi-repo enumeration: <data-dir>/repo/ as the parent.
+    // /local/repos walks each child carrying metadata/targets.json.
+    // Independent of the single-repo --stage-repo override above:
+    // override pins one repo for the legacy /local/packages and
+    // /local/trust endpoints, repo_root drives the new multi-repo
+    // listing.
+    let local_repos = LocalRepos {
+        repo_root: resolved.repo_root.map(Arc::new),
+    };
+    match local_repos.repo_root.as_deref() {
+        Some(p) => {
+            eprintln!("dispatch-web: local repo root {}", p.display());
+        }
+        None => {
+            // Silent: no repo directory under this data tree.
+        }
+    }
+
     let server = Server::with_token(config, resolved.viewer_token)
         .with_local_catalog(local_catalog)
         .with_local_designer(local_designer)
         .with_local_packages(local_packages)
+        .with_local_repos(local_repos)
         .with_local_scratch(local_scratch)
         .with_local_trust(local_trust);
     server.run()?;

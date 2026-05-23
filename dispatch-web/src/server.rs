@@ -23,6 +23,7 @@ use crate::error::Error;
 use crate::packages::{LocalPackages, load_view as load_packages_view};
 use crate::proxy::{self, ProxyTarget};
 use crate::recipe_nvr::load_nvr as load_recipe_nvr;
+use crate::repos::{LocalRepos, load_view as load_repos_view};
 use crate::scratch::{LocalScratch, load_view as load_scratch_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -32,6 +33,7 @@ pub struct Server {
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_trust: LocalTrust,
 }
@@ -48,6 +50,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
         })
@@ -63,6 +66,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
         }
@@ -101,6 +105,15 @@ impl Server {
         self
     }
 
+    /// Attach a local repo root. When `Some`, `GET /local/repos`
+    /// enumerates each immediate child of `<repo_root>` carrying
+    /// a `metadata/targets.json` and returns a summary list. When
+    /// `None`, the endpoint returns 404.
+    pub fn with_local_repos(mut self, lr: LocalRepos) -> Self {
+        self.local_repos = lr;
+        self
+    }
+
     /// Attach a local scratch-publish root. When `Some`,
     /// `GET /local/scratch` walks `<scratch_root>/<job-id>/pkgs/...`
     /// and projects a per-attempt list of published pkg-meta files.
@@ -136,6 +149,7 @@ impl Server {
             self.local_catalog,
             self.local_designer,
             self.local_packages,
+            self.local_repos,
             self.local_scratch,
             self.local_trust,
         );
@@ -174,6 +188,7 @@ fn router(
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_trust: LocalTrust,
 ) -> Router {
@@ -203,6 +218,9 @@ fn router(
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
         .with_state(local_trust);
+    let local_rep = Router::new()
+        .route("/local/repos", get(serve_local_repos))
+        .with_state(local_repos);
     let local_rnvr = Router::new()
         .route("/local/recipe-nvr", get(serve_local_recipe_nvr));
     Router::new()
@@ -213,6 +231,7 @@ fn router(
         .merge(local_cat)
         .merge(local_des)
         .merge(local_pkg)
+        .merge(local_rep)
         .merge(local_scr)
         .merge(local_tst)
         .merge(local_rnvr)
@@ -352,6 +371,20 @@ async fn serve_local_recipe_nvr(Query(q): Query<RecipeNvrQuery>) -> Response {
     match load_recipe_nvr(p) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
+    }
+}
+
+async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
+    let Some(repo_root) = lr.repo_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local repos not configured",
+            "dispatch-web was launched without a data-dir, or <data-dir>/repo/ does not exist (has the dispatcher published any stage repos yet?)",
+        );
+    };
+    match load_repos_view(repo_root) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repos", &reason),
     }
 }
 

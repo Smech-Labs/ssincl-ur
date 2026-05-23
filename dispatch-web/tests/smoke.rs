@@ -448,6 +448,67 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 "#;
 
 #[test]
+fn serve_data_dir_local_repos_404_when_repo_root_absent() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let result = wait_for_status(&listen, "/local/repos", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/repos"), 404);
+}
+
+#[test]
+fn serve_data_dir_local_repos_enumerates_stage_repos() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    for repo in ["stage-dev", "stage-baseos"] {
+        let meta = tmp
+            .path()
+            .join("repo")
+            .join(repo)
+            .join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(
+            meta.join("targets.json"),
+            r#"{"signed":{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{}},"signatures":[]}"#,
+        )
+        .unwrap();
+    }
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/local/repos");
+    let _ = child.kill();
+    let _ = child.wait();
+    let (status, body) = result.expect("/local/repos");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"stage-baseos\""), "body = {body}");
+    assert!(body.contains("\"stage-dev\""), "body = {body}");
+}
+
+#[test]
 fn serve_data_dir_local_trust_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();

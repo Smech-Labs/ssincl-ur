@@ -59,6 +59,14 @@ pub struct ResolvedDataDir {
     /// against this data tree). The `--scratch-root` flag in
     /// main.rs overrides this.
     pub scratch_root: Option<PathBuf>,
+    /// Parent of every per-repo directory:
+    /// `<data-dir>/repo/`. Each immediate child carrying a
+    /// `metadata/targets.json` is a stage / release repo and shows
+    /// up in `/local/repos`. `None` if `<data-dir>/repo/` is
+    /// absent. Independent of the single-repo
+    /// `stage_repo_metadata_dir` pin (which `--stage-repo` can
+    /// override); the multi-repo enumeration runs off `repo_root`.
+    pub repo_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +162,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let repo_root_candidate = data_dir.join("repo");
+    let repo_root = if repo_root_candidate.is_dir() {
+        Some(repo_root_candidate)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -163,6 +178,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         designer_journal_path,
         stage_repo_metadata_dir,
         scratch_root,
+        repo_root,
     })
 }
 
