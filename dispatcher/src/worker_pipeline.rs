@@ -984,6 +984,11 @@ fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
     match e {
         Error::ReproGate { .. } => JobFailureKind::Repro,
         Error::Core(autobuilder_core::Error::BuildFailed { .. }) => JobFailureKind::Compile,
+        // EmptyInstall: the install phase ran clean but produced
+        // nothing -- a recipe authoring bug, not infrastructure.
+        // Bucket as Compile so designer files it as a novel_failure
+        // and treats it the same as a nonzero-exit install phase.
+        Error::Core(autobuilder_core::Error::EmptyInstall { .. }) => JobFailureKind::Compile,
         _ => JobFailureKind::Other,
     }
 }
