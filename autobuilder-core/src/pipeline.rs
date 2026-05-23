@@ -738,53 +738,29 @@ fn execute_build_plans(
             path: staging.clone(),
             source,
         })?;
+        // pkg_build streams each phase's stdout+stderr to the
+        // worker's stderr live (see pkg-build/src/run.rs TeeSink),
+        // so the worker log file already carries every byte by the
+        // time the call returns. Just mark the probe boundary so
+        // operators reading the log can see which probe owned the
+        // phases that just ran.
         let output = pkg_build::run(plan, &staging).map_err(|e| {
-            // pkg_build::Error::PhaseFailed carries the failed
-            // phase's captured stdout/stderr as `Vec<u8>`, but
-            // `to_string()` drops it. Without this dump, the
-            // dispatcher's worker log shows three useless
-            // orchestrator lines and operators have to ssh in
-            // and tail data/state/work/<job>/build-N/*.log by
-            // hand. Surface the last LOG_TAIL_BYTES of the
-            // phase log on stderr -- the dispatcher worker's
-            // log stream catches that and dispatch-web's
-            // `/api/v1/jobs/<id>/log` SSE then carries the
-            // failure context end-to-end. A per-phase artifact
-            // endpoint is the proper long-term fix; this is
-            // the cheap unblock.
-            if let pkg_build::Error::PhaseFailed { phase, status, log } = &e {
-                emit_phase_failure_tail(&probe, phase, status, log);
+            if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
+                eprintln!(
+                    "---- autobuilder-core: probe {probe:?} phase {phase:?} FAILED ({status:?}) ----"
+                );
             }
             Error::BuildFailed {
                 probe: probe.clone(),
                 message: e.to_string(),
             }
         })?;
-        // Same channel for successful runs: dump the full combined
-        // log so the dispatcher worker subprocess captures it into
-        // <state_dir>/logs/<job_id>.log, which designer then stores
-        // as attempt.log_path and the review TUI surfaces with `l`.
-        // Without this dump a successful proposal carries no log
-        // context at all -- operators reviewing the recipe have
-        // nothing to read past the artefact list.
-        emit_phase_success_log(&probe, &output.log);
+        eprintln!("---- autobuilder-core: probe {probe:?} done ----");
         outputs.push((probe, output));
     }
     Ok(outputs)
 }
 
-/// Maximum bytes of phase-log tail to dump on a failed phase.
-/// Picked to comfortably hold the last ~200 lines of autoconf
-/// chatter (autoconf lines run ~80-200 bytes each); larger phase
-/// logs get truncated from the front.
-const LOG_TAIL_BYTES: usize = 32 * 1024;
-
-/// Write a successful probe's captured stdout/stderr to this
-/// process's stderr so the dispatcher worker's log stream catches
-/// it -- making `<state_dir>/logs/<job_id>.log` the canonical
-/// post-mortem artefact for both pass and fail. No truncation:
-/// the worker log file is the source of truth, and the operator's
-/// reviewer TUI handles scrolling.
 /// Emit a one-line banner for a patch stage when at least one patch
 /// in the series targets it. Silent when the stage has no patches,
 /// so quiet recipes stay quiet.
@@ -797,61 +773,6 @@ fn log_patch_stage(
     if n > 0 {
         eprintln!("autobuilder-core: applying {n} {label} patch(es)");
     }
-}
-
-fn emit_phase_success_log(probe: &str, log: &[u8]) {
-    if log.is_empty() {
-        return;
-    }
-    use std::io::Write;
-    let mut stderr = std::io::stderr().lock();
-    let _ = stderr
-        .write_all(format!("---- autobuilder-core: probe {probe:?} log ----\n").as_bytes());
-    let _ = stderr.write_all(log);
-    if !log.ends_with(b"\n") {
-        let _ = stderr.write_all(b"\n");
-    }
-    let _ = stderr.write_all(format!("---- end {probe:?} log ----\n").as_bytes());
-}
-
-/// Write the failing phase's captured stdout/stderr to this
-/// process's stderr so the dispatcher worker's log stream catches
-/// it. Truncates from the front when the log exceeds
-/// [`LOG_TAIL_BYTES`] and adds a clearly-marked banner so the
-/// dump is greppable in dispatch-web's job log view.
-fn emit_phase_failure_tail(
-    probe: &str,
-    phase: &str,
-    status: &impl std::fmt::Debug,
-    log: &[u8],
-) {
-    let (tail, truncated) = if log.len() > LOG_TAIL_BYTES {
-        (&log[log.len() - LOG_TAIL_BYTES..], true)
-    } else {
-        (log, false)
-    };
-    eprintln!(
-        "---- autobuilder-core: probe {probe:?} phase {phase:?} FAILED ({status:?}) ----"
-    );
-    if truncated {
-        eprintln!(
-            "(log truncated; showing last {} bytes of {} total)",
-            tail.len(),
-            log.len()
-        );
-    }
-    // Write as bytes to preserve whatever encoding the build
-    // tools produced. stderr line-buffering on most platforms
-    // makes this safe even for huge dumps.
-    use std::io::Write;
-    let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(tail);
-    if !tail.ends_with(b"\n") {
-        let _ = stderr.write_all(b"\n");
-    }
-    let _ = stderr.write_all(
-        format!("---- end {probe:?} phase {phase:?} log ----\n").as_bytes(),
-    );
 }
 
 /// Fail if two applying probes claim ownership of the same
