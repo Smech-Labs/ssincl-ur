@@ -154,6 +154,7 @@ pub fn run(
     })?;
 
     let fetched = fetch_all(&tree.sources, &config.cache_root)?;
+    eprintln!("autobuilder-core: fetched {} source(s)", fetched.len());
     let mut stripped_prefix: Option<String> = None;
     for (source, archive_path) in &fetched {
         let dest = config.work_root.join(&source.unpack_to);
@@ -165,25 +166,63 @@ pub fn run(
             stripped_prefix = prefix;
         }
     }
+    eprintln!(
+        "autobuilder-core: unpacked {} source(s) into {}",
+        fetched.len(),
+        config.work_root.display()
+    );
 
+    log_patch_stage(&tree.patches, PatchStage::PreProbe, "pre-probe");
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
 
     let applying = detect_applying(probes, &config.work_root)?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
+    if applying.is_empty() {
+        eprintln!("autobuilder-core: no probes apply to source tree");
+    } else {
+        eprintln!(
+            "autobuilder-core: probes applying: {}",
+            applying
+                .iter()
+                .map(|p| p.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 
+    log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
     let plans = collect_build_plans(&applying, tree, &config.work_root, config.sysroot.as_deref());
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
+    eprintln!(
+        "autobuilder-core: executing {} build plan(s)",
+        plans.len()
+    );
     let outputs = execute_build_plans(plans, &config.work_root)?;
+    eprintln!(
+        "autobuilder-core: build complete ({} probe(s) produced output)",
+        outputs.len()
+    );
 
+    log_patch_stage(&tree.patches, PatchStage::PostBuild, "post-build");
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
 
     let mut subpackages = classify_outputs(&outputs, &tree.overrides.classify);
+    eprintln!(
+        "autobuilder-core: classified into {} subpackage(s): {}",
+        subpackages.len(),
+        subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
+    );
 
     let licenses = discover_licenses(&config.work_root)?;
+    eprintln!(
+        "autobuilder-core: license aggregate {} ({} file(s))",
+        licenses.aggregate.as_str(),
+        licenses.per_file.len()
+    );
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
 
@@ -194,6 +233,10 @@ pub fn run(
         stripped_prefix.as_deref(),
         config.identity_hint.as_ref(),
     )?;
+    eprintln!(
+        "autobuilder-core: package identity {}-{}-{}.{}",
+        identity.name, identity.version, identity.release, identity.arch
+    );
 
     // Materialize discovered license files into the main
     // subpackage as actual installable artifacts under
@@ -217,6 +260,10 @@ pub fn run(
         &merged_root,
         &tree.overrides,
     )?;
+    eprintln!(
+        "autobuilder-core: emitted {} manifest(s)",
+        manifests.len()
+    );
 
     let mut warnings = Vec::new();
     if let Some(key) = signing_key {
@@ -738,6 +785,20 @@ const LOG_TAIL_BYTES: usize = 32 * 1024;
 /// post-mortem artefact for both pass and fail. No truncation:
 /// the worker log file is the source of truth, and the operator's
 /// reviewer TUI handles scrolling.
+/// Emit a one-line banner for a patch stage when at least one patch
+/// in the series targets it. Silent when the stage has no patches,
+/// so quiet recipes stay quiet.
+fn log_patch_stage(
+    series: &autobuilder_patch::PatchSeries,
+    stage: PatchStage,
+    label: &str,
+) {
+    let n = series.patches.iter().filter(|p| p.stage == stage).count();
+    if n > 0 {
+        eprintln!("autobuilder-core: applying {n} {label} patch(es)");
+    }
+}
+
 fn emit_phase_success_log(probe: &str, log: &[u8]) {
     if log.is_empty() {
         return;
