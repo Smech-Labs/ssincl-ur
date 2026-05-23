@@ -33,7 +33,14 @@ are inherited from `pkg-tuf`.
 - Mirror network. The release repo gets `rsync` mirrors; the stage repo
   is local-only in v0.
 - Cross-repo composition policy (overlay rules, priority, conflict
-  resolution). Specified by consumers, not by this document.
+  resolution). The *who decides* lives in
+  [`catalog.md`](catalog.md) (the `consumes` field on
+  `[[recipe_registry]]` declares each registry's input stack);
+  the *how it resolves* lives in
+  [`../components/pkg-resolve.md`](../components/pkg-resolve.md)
+  (shadow key, precedence, audit recording). This document only
+  commits to the storage being layout-compatible and to per-path
+  immutability holding within each repo.
 - Promotion automation. Manual promotion only in v0 -- a maintainer
   runs a "promote these N artifacts to the release repo" tool. Automated
   promotion gates land later.

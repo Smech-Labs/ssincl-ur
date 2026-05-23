@@ -21,6 +21,7 @@ pub struct Resolver { /* indexes a repo or a state */ }
 pub fn from_repo(repo: &RepoIndex) -> Resolver;
 pub fn from_state(state: &State) -> Resolver;
 pub fn from_both(repo: &RepoIndex, state: &State) -> Resolver;
+pub fn from_overlay(stack: &[RepoIndex]) -> Resolver;  // build-input stack
 
 impl Resolver {
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError>;
@@ -84,6 +85,62 @@ resolver treats those instances independently:
 
 Closures are deterministic. `install`, `remove`, and `upgrade` are
 sorted by `Selected` (id then version).
+
+## Cross-repo overlay (build inputs)
+
+The install path resolves against a single repo (the release repo
+the host is configured to consume) plus local state. The **build**
+path is different: a recipe registry can declare a `consumes`
+stack on top of its own outputs (see
+[`../design/catalog.md`](../design/catalog.md)), and the resolver
+sees the union of those repos as its input universe.
+
+`from_overlay(stack)` takes that ordered slice of `RepoIndex`
+values. The caller -- `autobuilder-core` driven by the catalog --
+arranges the stack so that index 0 is the publishing registry's
+own stage repo and subsequent entries are the registries it
+consumes, in declared order.
+
+**Precedence and shadow key.** When the same logical package
+appears in more than one entry of the stack, the lowest-index
+entry wins. The shadow key is `<name>/<sub>` -- *not*
+`<name>/<sub>/<ver>/<rel>`. If `stack[0]` publishes any version
+of `foo/main`, every `foo/main` in `stack[1..]` is invisible to
+the resolver, regardless of version. This is the mechanism by
+which a downstream registry overrides a recipe inherited from
+upstream (e.g. `gnome` shipping an older `glibc-compat` than
+`baseos`).
+
+Sibling resolver runs are isolated: two registries that both
+consume the same upstream do not see each other's outputs. Each
+build run sees only its own `from_overlay(stack)` projection.
+
+**Audit recording.** Every shadow hit -- every time a candidate
+in `stack[i]` is hidden by a candidate at a lower index -- is
+recorded in the build manifest (`<stage-root>/runs/<run-id>/
+manifest.toml`) as a structured row, e.g.
+
+```toml
+[[shadowed]]
+key             = "foo/main"
+chosen_repo     = "stage-gnome"
+chosen_version  = "1.2"
+chosen_release  = "1"
+hidden_repo     = "stage-baseos"
+hidden_version  = "2.0"
+hidden_release  = "3"
+```
+
+Shadows are emitted at resolve time, not at parse time, so a
+shadow that never participates in a resolution does not appear.
+The schema for `manifest.toml` is owned by the publish path in
+[`../design/stage-repo.md`](../design/stage-repo.md); this
+document only commits to *what* the resolver writes.
+
+The overlay is build-input only. It does not change the
+install-time view: clients reading from a release repo still see
+exactly one logical package universe per repo, and the release
+repo itself never overlays.
 
 ## Key invariants
 
