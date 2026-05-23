@@ -3544,54 +3544,13 @@
 
   function renderScratchList(d) {
     const wrap = h("div", { class: "scratch-detail" });
-    wrap.appendChild(
-      h(
-        "p",
-        { class: "meta" },
-        `root ${d.scratch_root} -- ${d.totals.attempts} attempt(s), `,
-        `${d.totals.pkg_metas} pkg-meta file(s)`,
-        d.skipped_files
-          ? ` (${d.skipped_files} unrecognised file(s) skipped)`
-          : "",
-      ),
-    );
     if (!d.attempts.length) {
       wrap.appendChild(
         h("p", { class: "empty" }, "(no scratch attempts published)"),
       );
       return wrap;
     }
-    for (const attempt of d.attempts) {
-      wrap.appendChild(renderScratchAttempt(attempt));
-    }
-    return wrap;
-  }
-
-  function renderScratchAttempt(attempt) {
-    const block = h("div", { class: "scratch-attempt" });
-    const jobLink = attempt.job_id
-      ? h(
-          "a",
-          { class: "id-job", href: `#/jobs/${encodeURIComponent(attempt.job_id)}` },
-          attempt.job_id,
-        )
-      : "(no job id)";
-    block.appendChild(
-      h(
-        "h2",
-        null,
-        "attempt ",
-        jobLink,
-        ` -- ${attempt.packages.length} pkg-meta`,
-      ),
-    );
-    if (!attempt.packages.length) {
-      block.appendChild(
-        h("p", { class: "empty" }, "(no pkg-meta files emitted by this attempt)"),
-      );
-      return block;
-    }
-    block.appendChild(
+    wrap.appendChild(
       h(
         "table",
         { class: "scratch" },
@@ -3601,31 +3560,55 @@
           h(
             "tr",
             null,
-            h("th", null, "name"),
-            h("th", null, "subpkg"),
+            h("th", null, "job id"),
             h("th", null, "n-v-r"),
-            h("th", null, "arch"),
-            h("th", null, "size"),
           ),
         ),
         h(
           "tbody",
           null,
-          attempt.packages.map((p) =>
+          d.attempts.map((a) =>
             h(
               "tr",
               null,
-              h("td", null, p.name),
-              h("td", null, p.subpkg),
-              h("td", null, `${p.version}-${p.release}`),
-              h("td", null, p.arch),
-              h("td", null, String(p.size)),
+              h(
+                "td",
+                null,
+                a.job_id
+                  ? h(
+                      "a",
+                      {
+                        class: "id-job",
+                        href: `#/jobs/${encodeURIComponent(a.job_id)}`,
+                      },
+                      a.job_id,
+                    )
+                  : "(no job id)",
+              ),
+              h("td", null, scratchNvrLabel(a)),
             ),
           ),
         ),
       ),
     );
-    return block;
+    return wrap;
+  }
+
+  // Collapse an attempt's packages into one n-v-r label. All
+  // subpackages of one source build share (name, version, release),
+  // so the first package is representative. If the attempt is
+  // empty or somehow carries multiple distinct n-v-rs, surface
+  // that honestly rather than picking one silently.
+  function scratchNvrLabel(attempt) {
+    const pkgs = attempt.packages || [];
+    if (!pkgs.length) return "(no pkg-meta)";
+    const seen = new Set();
+    for (const p of pkgs) {
+      seen.add(`${p.name}-${p.version}-${p.release}`);
+    }
+    const arr = [...seen].sort();
+    if (arr.length === 1) return arr[0];
+    return `${arr[0]} (+${arr.length - 1} more)`;
   }
 
   // -- View: repos (multi-stage-repo summary) ------------------------
