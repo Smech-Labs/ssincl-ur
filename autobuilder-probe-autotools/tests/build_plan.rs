@@ -125,6 +125,23 @@ fn build_plan_user_cflags_are_appended_to_probe_default() {
 }
 
 #[test]
+fn build_plan_user_cxxflags_are_appended_to_probe_default() {
+    let mut e = env();
+    e.extra_env
+        .push(("CXXFLAGS".to_string(), "-Werror -std=c++20".to_string()));
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cxxflags = p
+        .env
+        .iter()
+        .find(|(k, _)| k == "CXXFLAGS")
+        .expect("CXXFLAGS must be set");
+    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -Werror -std=c++20");
+    // User CXXFLAGS is composed, not passed through as a duplicate.
+    let n = p.env.iter().filter(|(k, _)| k == "CXXFLAGS").count();
+    assert_eq!(n, 1, "CXXFLAGS appears once, composed");
+}
+
+#[test]
 fn build_plan_user_ldflags_are_appended_to_probe_default() {
     let mut e = env();
     e.extra_env

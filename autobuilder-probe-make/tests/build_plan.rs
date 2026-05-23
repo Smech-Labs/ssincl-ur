@@ -20,6 +20,11 @@ fn env() -> BuildEnv {
 }
 
 #[test]
+fn probe_name_is_make() {
+    assert_eq!(probe().name(), "make");
+}
+
+#[test]
 fn applies_when_only_makefile_at_root() {
     let td = TempDir::new().unwrap();
     std::fs::write(td.path().join("Makefile"), "install:\n\t@echo ok\n").unwrap();

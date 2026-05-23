@@ -27,10 +27,7 @@ fn has_package_block(manifest: &Path) -> bool {
     let Ok(text) = fs::read_to_string(manifest) else {
         return false;
     };
-    text.lines().any(|l| {
-        let l = l.trim_start();
-        l == "[package]" || l.starts_with("[package]")
-    })
+    text.lines().any(|l| l.trim_start().starts_with("[package]"))
 }
 
 impl Probe for CargoProbe {
