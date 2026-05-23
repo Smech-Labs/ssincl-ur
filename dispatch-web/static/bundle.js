@@ -2850,8 +2850,9 @@
 
   // -- View: packages (local stage-repo read) ------------------------
 
-  async function fetchPackages() {
-    const r = await fetch("/local/packages", {
+  async function fetchPackages(repo) {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const r = await fetch(`/local/packages${qs}`, {
       headers: { Accept: "application/json" },
     });
     if (r.status === 404) {
@@ -2869,13 +2870,20 @@
     return { ok: true, data: await r.json() };
   }
 
-  async function viewPackages() {
+  async function viewPackages(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Packages"));
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const res = await fetchPackages();
+    const requestedRepo = (query && query.get("repo")) || "";
+    // Always fetch repo_included from the unscoped endpoint so the
+    // filter dropdown can offer every available repo, not just the
+    // currently-selected one. Cheap: same handler, just no filter.
+    const [res, allRes] = await Promise.all([
+      fetchPackages(requestedRepo || null),
+      requestedRepo ? fetchPackages(null) : Promise.resolve(null),
+    ]);
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no local packages: ${res.reason}`));
@@ -2885,17 +2893,63 @@
       slot.appendChild(h("div", { class: "err" }, `packages read failed: ${res.reason}`));
       return root;
     }
-    slot.appendChild(renderPackagesList(res.data));
+    // Pick the broadest set of repos to populate the filter
+    // dropdown. When `?repo=` is set, prefer the unscoped fetch's
+    // repos_included; otherwise fall back to the current response.
+    const filterOptions =
+      (allRes && allRes.ok ? allRes.data.repos_included : null) ||
+      res.data.repos_included ||
+      [];
+    slot.appendChild(renderPackagesList(res.data, {
+      activeRepo: requestedRepo,
+      filterOptions,
+    }));
     return root;
   }
 
-  function renderPackagesList(d) {
+  function renderPackagesList(d, opts) {
+    const activeRepo = (opts && opts.activeRepo) || "";
+    const filterOptions = (opts && opts.filterOptions) || d.repos_included || [];
     const wrap = h("div", { class: "packages-detail" });
+
+    // Filter chip: dropdown over every known repo. Changing it
+    // rewrites the URL hash; the router picks up the new ?repo=
+    // and re-renders.
+    if (filterOptions.length) {
+      const select = h(
+        "select",
+        {
+          onchange: (ev) => {
+            const v = ev.target.value;
+            window.location.hash = v ? `#/packages?repo=${encodeURIComponent(v)}` : "#/packages";
+          },
+        },
+        h("option", { value: "" }, `all repos (${filterOptions.length})`),
+        ...filterOptions.map((r) =>
+          h(
+            "option",
+            { value: r.name, selected: r.name === activeRepo ? "selected" : null },
+            r.name,
+          ),
+        ),
+      );
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "filter" },
+          "repo: ",
+          select,
+          activeRepo ? " (filtered)" : null,
+        ),
+      );
+    }
 
     // Flatten the server's name -> subpackage -> versions tree
     // into one row per (name, version, release). That's the
     // package identity: the source package is n-v-r; subpackages
-    // and arches are children of it.
+    // and arches are children of it. The repo dimension is
+    // collapsed into a set per row so cross-repo shadows (same
+    // n-v-r in two repos) surface as e.g. "stage-dev, stage-gnome".
     const builds = flattenBuilds(d.packages);
     wrap.appendChild(h("h2", null, `packages (${builds.length})`));
     if (!builds.length) {
@@ -2914,6 +2968,7 @@
             "tr",
             null,
             h("th", null, "n-v-r"),
+            h("th", null, "repo"),
             h("th", null, "subpackages"),
             h("th", null, "arches"),
           ),
@@ -2933,6 +2988,14 @@
                   { class: "id-package", href: nvrHref(b.name, b.version, b.release) },
                   `${b.name}-${b.version}-${b.release}`,
                 ),
+              ),
+              h(
+                "td",
+                { class: "repo" },
+                b.repos.map((r, i) => [
+                  i ? ", " : null,
+                  h("a", { class: "id-repo", href: repoHref(r) }, r),
+                ]),
               ),
               h("td", { class: "subs", title: b.subpackages.join(", ") }, b.subpackages.join(", ")),
               h("td", null, b.arches.join(", ")),
@@ -2961,11 +3024,13 @@
               release: v.release,
               subpackages: new Set(),
               arches: new Set(),
+              repos: new Set(),
             };
             byKey.set(key, b);
           }
           b.subpackages.add(sub.name);
           if (v.arch) b.arches.add(v.arch);
+          if (v.repo) b.repos.add(v.repo);
         }
       }
     }
@@ -2976,6 +3041,7 @@
         release: b.release,
         subpackages: [...b.subpackages].sort(),
         arches: [...b.arches].sort(),
+        repos: [...b.repos].sort(),
       }))
       .sort((a, b) =>
         a.name.localeCompare(b.name) ||
@@ -3994,7 +4060,7 @@
         }
       } else if (parts[0] === "packages") {
         if (parts.length === 1) {
-          view = await viewPackages();
+          view = await viewPackages(query);
         } else if (parts.length === 4) {
           view = await viewPackageDetail(
             decodeURIComponent(parts[1]),
