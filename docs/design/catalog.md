@@ -68,6 +68,7 @@ git_url       = "https://example.com/urlinux-bootstrap.git"
 ref           = "refs/heads/main"
 shape         = "local"                    # local | federated
 publishes_to  = "bootstrap-stage1"
+consumes      = []                         # root: no upstream registries
 stage_max     = "stage2"
 
 [[image_registry]]
@@ -148,13 +149,34 @@ One entry per recipe registry the orchestrator walks.
   [`recipes.md`](recipes.md).
 - `publishes_to` -- the `[[stage_repo]].name` this registry's outputs
   are written to. Must resolve.
+- `consumes` -- ordered list of stage- or release-repo references
+  read by this registry's resolver as additional build-input
+  sources. Bare name (`"stage-baseos"`) follows that repo's live
+  target list at resolve time; snapshot-pinned form
+  (`"stage-baseos@2026-05-23"`) freezes it. Optional; defaults to
+  `[]` (a root registry with no upstream).
+
+  Resolver precedence, highest first: this registry's own outputs,
+  then `consumes[0]`, `consumes[1]`, ... in declared order. Shadow
+  key is `<name>/<sub>`: if this registry publishes any version of
+  `foo`, every consumed `foo` is invisible to its resolver. That
+  is how a downstream registry overrides an upstream recipe --
+  e.g. `gnome` shipping an older `glibc-compat` than `baseos`.
+  Sibling consumers are isolated: if `gnome` and `kde` both
+  consume `stage-baseos`, neither sees the other.
+
+  Every shadow hit is recorded in the build manifest --
+  e.g. `stage-gnome:foo@1.2 shadowed stage-baseos:foo@2.0`.
+  Resolver mechanics live in [`pkg-resolve.md`](../components/pkg-resolve.md);
+  the catalog only declares the stack.
 - `stage_max` -- bootstrap stage ceiling for this registry. Defaults
   to `"native"`.
 
 Two `[[recipe_registry]]` entries publishing to the same stage repo
 is a hard error (would race on `pkg-meta` overwrites; the
 content-immutability rule in stage-repo.md would catch it, but better
-to refuse before starting).
+to refuse before starting). The write side stays one-to-one even
+though `consumes` makes the read side a graph.
 
 ### `[[image_registry]]`
 
@@ -226,8 +248,11 @@ orchestrator runs all of these at load before any other work:
 - Every `name` is unique within its kind (no two stage repos named
   the same, etc.).
 - Every `publishes_to` resolves to a declared `[[stage_repo]].name`.
-- Every `consumes` resolves to a declared
-  `[[stage_repo]]` or `[[release_repo]]` at a valid snapshot.
+- Every `consumes` resolves to a declared `[[stage_repo]]` or
+  `[[release_repo]]`; if a snapshot identifier is present, it
+  must be valid per images.md. Cross-catalog `consumes` is not
+  supported -- declare the upstream repo locally instead.
+- The `[[recipe_registry]] consumes` graph is acyclic.
 - Every `tuf_root_path` exists under `trust/` and its sha256 matches
   `tuf_root_sha256`.
 - Every `arches` value is in the orchestrator's supported set
@@ -312,6 +337,14 @@ content; the repos are the storage for build outputs and image
 inputs. Each layer is independent and replaceable without disturbing
 the others, because the catalog is the only thing that knows them
 all by name.
+
+A `[[recipe_registry]]` can also *read* from one or more
+`[[stage_repo]]` / `[[release_repo]]` entries via `consumes`,
+turning the recipe-registry layer into a directed acyclic graph
+over the repo layer. The write side (`publishes_to`) is still
+one-to-one; only the read side is graph-shaped. Cross-registry
+overlay semantics (precedence, shadow key, audit recording) are
+described in the `[[recipe_registry]]` field reference above.
 
 ## Anti-patterns
 
