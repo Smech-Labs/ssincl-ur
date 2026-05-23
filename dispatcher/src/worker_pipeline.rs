@@ -479,7 +479,7 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
-    let sysroot = assemble_sysroot_if_needed(state_dir, job_id, &job_work, recipe, stage_repos)?;
+    let sysroot = assemble_sysroot_if_needed(&job_work, recipe, stage_repos)?;
 
     // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
     // keep the host bind-source path string stable across the
@@ -677,8 +677,6 @@ fn publish_outcome_to_count(
 /// `stage_min`, pick the stage repo for the previous stage,
 /// etc.) lands when stage2+ does.
 fn assemble_sysroot_if_needed(
-    state_dir: &Path,
-    job_id: &str,
     job_work: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
@@ -699,154 +697,67 @@ fn assemble_sysroot_if_needed(
     let stage_dev = stage_repos.iter().find(|s| s.name == "stage-dev");
 
     let started = Instant::now();
-    let cross_deps = collect_registry_closure(recipe);
-    let cache_key = sysroot_cache_key(stage0, stage_dev, &cross_deps)?;
-    let cache_root = state_dir.join("sysroot-cache");
-    let cache_dir = cache_root.join(&cache_key);
+    eprintln!(
+        "worker: assembling sysroot from stage0 ({})",
+        stage0.root.display()
+    );
+
     let sysroot_dir = job_work.join("sysroot");
-
-    if cache_dir.is_dir() {
-        // Don't gate the hit on a separate is_file() check: the
-        // earlier two-step guard (is_dir + is_file then read) had a
-        // TOCTOU when a parallel worker was rebuilding the legacy
-        // entry. Try the read directly; on any error treat the
-        // entry as unusable and fall through to repopulate.
-        match read_sysroot_manifest(&cache_dir) {
-            Ok(installed) => {
-                eprintln!(
-                    "worker: sysroot cache hit (key {})",
-                    &cache_key[..16]
-                );
-                reflink_clone_dir(&cache_dir, &sysroot_dir)?;
-                log_installed_packages(&installed);
-                eprintln!(
-                    "worker: sysroot ready via cache clone {} packages -> {} ({} ms)",
-                    installed.len(),
-                    sysroot_dir.display(),
-                    started.elapsed().as_millis()
-                );
-                return Ok(Some(sysroot_dir));
-            }
-            Err(_) => {
-                eprintln!(
-                    "worker: sysroot cache entry unusable (key {}); rebuilding",
-                    &cache_key[..16]
-                );
-                userns_remove_dir_all(&cache_dir)?;
-            }
-        }
-    }
-
-    eprintln!(
-        "worker: sysroot cache miss (key {}); populating from stage0",
-        &cache_key[..16]
-    );
-    std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", cache_root.display()),
+    std::fs::create_dir_all(&sysroot_dir).map_err(|e| Error::Publish {
+        message: format!("mkdir {}: {e}", sysroot_dir.display()),
     })?;
 
-    // Build into a job-private tmp dir, then atomic-rename onto the
-    // canonical cache_dir. If another worker won the race, our
-    // rename fails (ENOTEMPTY) and we discard the tmp. Either way
-    // we then reflink-clone the (now-present) cache_dir into
-    // job_work/sysroot, which is metadata-only on btrfs.
-    let tmp_dir = cache_root.join(format!(".tmp.{job_id}"));
-    let _ = userns_remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| Error::Publish {
-        message: format!("mkdir {}: {e}", tmp_dir.display()),
-    })?;
-
-    let (mut installed, total_bytes) =
-        populate_sysroot(&tmp_dir, stage0, stage_dev, &cross_deps)?;
-    installed.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
-            .then_with(|| a.subpkg.cmp(&b.subpkg))
-            .then_with(|| a.version.cmp(&b.version))
-            .then_with(|| a.release.cmp(&b.release))
-            .then_with(|| a.arch.cmp(&b.arch))
-    });
-    write_sysroot_manifest(&tmp_dir, &installed)?;
-
-    match std::fs::rename(&tmp_dir, &cache_dir) {
-        Ok(()) => {}
-        Err(_) if cache_dir.is_dir() => {
-            let _ = userns_remove_dir_all(&tmp_dir);
-        }
-        Err(e) => {
-            return Err(Error::Publish {
-                message: format!(
-                    "rename {} -> {}: {e}",
-                    tmp_dir.display(),
-                    cache_dir.display()
-                ),
-            });
-        }
-    }
-
-    reflink_clone_dir(&cache_dir, &sysroot_dir)?;
-    log_installed_packages(&installed);
-    eprintln!(
-        "worker: sysroot populated cache + cloned {} packages, {} bytes (key {}) -> {} ({} ms)",
-        installed.len(),
-        total_bytes,
-        &cache_key[..16],
-        sysroot_dir.display(),
-        started.elapsed().as_millis()
-    );
-    Ok(Some(sysroot_dir))
-}
-
-// Two-call assembly so each install set uses the right chain.
-//
-//   Pass 1: enumerate all of stage0, install with chain
-//   `[stage0]`. Crucially this does NOT also try stage-dev,
-//   so a dev-rebuilt package with the same name as a stage0
-//   package is *not* considered here. Without this, the
-//   sysroot would silently flip to the dev-built version for
-//   any name that happens to exist in both repos -- which
-//   becomes a recipe-test crater the moment dev's build of
-//   that name has a manifest bug.
-//
-//   Pass 2: for each cross-recipe dep declared in the recipe's
-//   `[build_deps].needed`, install every subpackage of that
-//   name with chain `[stage-dev, stage0]`. Cross-recipe deps DO
-//   want the dev-build shadow -- that's the whole point of
-//   having `filesystem 0.1.0` win over the seed's `filesystem
-//   3.18`.
-//
-// Accumulate pending chmods ACROSS both passes; apply once at the
-// end. Within-pass deferral isn't enough -- pass 1's restrictive
-// chmods (filesystem-3.18 declares `/usr/include` 0555, `/root`
-// 0550, etc.) would lock down dirs that pass 2 needs to write
-// into (libxcrypt-devel writes `/usr/include/crypt.h`).
-fn populate_sysroot(
-    sysroot_dir: &Path,
-    stage0: &StageRepoConfig,
-    stage_dev: Option<&StageRepoConfig>,
-    cross_deps: &[String],
-) -> Result<(Vec<pkg_sysroot::InstalledPackage>, u64), Error> {
+    // Two-call assembly so each install set uses the right chain.
+    //
+    //   Pass 1: enumerate all of stage0, install with chain
+    //   `[stage0]`. Crucially this does NOT also try stage-dev,
+    //   so a dev-rebuilt package with the same name as a stage0
+    //   package is *not* considered here. Without this, the
+    //   sysroot would silently flip to the dev-built version for
+    //   any name that happens to exist in both repos -- which
+    //   becomes a recipe-test crater the moment dev's build of
+    //   that name has a manifest bug (e.g., the autobuilder-
+    //   license non-absolute path bug that bit m4 here).
+    //
+    //   Pass 2: for each cross-recipe dep declared in the
+    //   recipe's `[build_deps].needed`, install every subpackage
+    //   of that name, with chain `[stage-dev, stage0]`. Cross-
+    //   recipe deps DO want the dev-build shadow -- that's the
+    //   whole point of having `filesystem 0.1.0` win over the
+    //   Fedora seed's `filesystem 3.18`.
+    //
+    // The first pass's deferred chmods get applied at its end;
+    // the second pass needs only chmod operations on dirs (no
+    // writes inside restrictive parents), so the order is safe.
+    // Accumulate pending chmods ACROSS both passes; apply once at
+    // the end. Within-pass deferral isn't enough -- pass 1's
+    // restrictive chmods (filesystem-3.18 declares `/usr/include`
+    // 0555, `/root` 0550, etc.) would lock down dirs that pass 2
+    // needs to write into (libxcrypt-devel writes `/usr/include/
+    // crypt.h`). The two-pass accumulator extends the deferral
+    // model the same way pkg-sysroot extends pkg-payload's.
     let mut all_pending: Vec<(PathBuf, u32)> = Vec::new();
 
     let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
     let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
-    let (mut summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
+    let (summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
         &pkg_sysroot::AssembleRequest {
             stage_repos: &chain_stage0,
             install: &stage0_install,
-            sysroot: sysroot_dir,
+            sysroot: &sysroot_dir,
         },
     )
     .map_err(|e| Error::Publish {
         message: format!("sysroot assembly (stage0 pass) failed: {e}"),
     })?;
     all_pending.extend(pending0);
-    let mut installed = std::mem::take(&mut summary0.installed);
+    let mut total_pkgs = summary0.installed.len();
     let mut total_bytes = summary0.bytes_extracted;
 
     if let Some(dev) = stage_dev {
+        let cross_deps = collect_registry_closure(recipe);
         let mut dev_install: Vec<String> = Vec::new();
-        for name in cross_deps {
+        for name in &cross_deps {
             for subpkg in subpackages_of(&dev.root, name)? {
                 dev_install.push(format!("{name}/{subpkg}"));
             }
@@ -854,284 +765,36 @@ fn populate_sysroot(
         if !dev_install.is_empty() {
             let chain_dev: Vec<&Path> =
                 vec![dev.root.as_path(), stage0.root.as_path()];
-            let (mut summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
+            let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &chain_dev,
                     install: &dev_install,
-                    sysroot: sysroot_dir,
+                    sysroot: &sysroot_dir,
                 },
             )
             .map_err(|e| Error::Publish {
                 message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
             })?;
             all_pending.extend(pending1);
-            installed.append(&mut summary1.installed);
+            total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
         }
     }
 
-    pkg_sysroot::apply_dir_chmod_pass(&all_pending, sysroot_dir).map_err(|e| {
+    pkg_sysroot::apply_dir_chmod_pass(&all_pending, &sysroot_dir).map_err(|e| {
         Error::Publish {
             message: format!("sysroot final chmod pass failed: {e}"),
         }
     })?;
 
-    Ok((installed, total_bytes))
-}
-
-// Per-package log lines for the assembled sysroot. Emits one line
-// per (name/subpkg version-release.arch). Drives the operator's
-// "what got into my sysroot?" view; printed on both the cache-miss
-// and the cache-hit path so the answer is the same shape either
-// way.
-fn log_installed_packages(installed: &[pkg_sysroot::InstalledPackage]) {
-    for p in installed {
-        eprintln!(
-            "worker:   sysroot {}/{} {}-{}.{}",
-            p.name, p.subpkg, p.version, p.release, p.arch
-        );
-    }
-}
-
-fn sysroot_manifest_path(root: &Path) -> PathBuf {
-    root.join(".urlinux-sysroot-manifest")
-}
-
-// Persist the install set alongside the cached sysroot tree so a
-// future cache hit can print the same per-package detail without
-// re-walking the stage repos. Format: one line per package,
-// `<name>/<subpkg>/<version>/<release>/<arch>`. The leading dot
-// keeps the file out of pkg-sandbox's /usr and /etc bind mounts,
-// so the build inside the sandbox never sees it.
-fn write_sysroot_manifest(
-    root: &Path,
-    installed: &[pkg_sysroot::InstalledPackage],
-) -> Result<(), Error> {
-    let mut text = String::new();
-    for p in installed {
-        text.push_str(&format!(
-            "{}/{}/{}/{}/{}\n",
-            p.name, p.subpkg, p.version, p.release, p.arch
-        ));
-    }
-    let path = sysroot_manifest_path(root);
-    std::fs::write(&path, text.as_bytes()).map_err(|e| Error::Publish {
-        message: format!("write {}: {e}", path.display()),
-    })?;
-    Ok(())
-}
-
-fn read_sysroot_manifest(
-    root: &Path,
-) -> Result<Vec<pkg_sysroot::InstalledPackage>, Error> {
-    let path = sysroot_manifest_path(root);
-    let text = std::fs::read_to_string(&path).map_err(|e| Error::Publish {
-        message: format!("read {}: {e}", path.display()),
-    })?;
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.splitn(5, '/').collect();
-        if parts.len() != 5 {
-            return Err(Error::Publish {
-                message: format!(
-                    "malformed sysroot manifest line in {}: {line}",
-                    path.display()
-                ),
-            });
-        }
-        let release: u32 = parts[3].parse().map_err(|e| Error::Publish {
-            message: format!(
-                "bad release '{}' in {}: {e}",
-                parts[3],
-                path.display()
-            ),
-        })?;
-        out.push(pkg_sysroot::InstalledPackage {
-            name: parts[0].to_string(),
-            subpkg: parts[1].to_string(),
-            version: parts[2].to_string(),
-            release,
-            arch: parts[4].to_string(),
-            file_count: 0,
-        });
-    }
-    Ok(out)
-}
-
-// Cache key for the assembled sysroot. Path-immutability on stage
-// repos means a name/subpkg/version/release/arch path uniquely
-// identifies its committed pkg-meta content; collecting and
-// sorting those paths yields a deterministic fingerprint of the
-// input set. New stage-dev releases produce new paths and thus a
-// new key, evicting the cached entry the next time something else
-// needs the old shape.
-fn sysroot_cache_key(
-    stage0: &StageRepoConfig,
-    stage_dev: Option<&StageRepoConfig>,
-    cross_deps: &[String],
-) -> Result<String, Error> {
-    let mut h = Sha256::new();
-    let stage0_metas = list_pkg_meta_paths(&stage0.root)?;
-    for m in &stage0_metas {
-        h.update(b"stage0:");
-        h.update(m.as_bytes());
-        h.update(b"\n");
-    }
-    if let Some(dev) = stage_dev {
-        let dev_metas = list_pkg_meta_paths_for_names(&dev.root, cross_deps)?;
-        for m in &dev_metas {
-            h.update(b"stage-dev:");
-            h.update(m.as_bytes());
-            h.update(b"\n");
-        }
-    }
-    Ok(hex::encode(h.finalize()))
-}
-
-fn list_pkg_meta_paths(stage_repo: &Path) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = Vec::new();
-    let pkgs_root = stage_repo.join("pkgs");
-    if !pkgs_root.is_dir() {
-        return Ok(out);
-    }
-    let mut components: Vec<String> = Vec::new();
-    visit_pkgs_tree(&pkgs_root, &mut components, &mut out)?;
-    out.sort();
-    Ok(out)
-}
-
-fn list_pkg_meta_paths_for_names(
-    stage_repo: &Path,
-    names: &[String],
-) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = Vec::new();
-    let pkgs_root = stage_repo.join("pkgs");
-    for name in names {
-        let name_dir = pkgs_root.join(name);
-        if !name_dir.is_dir() {
-            continue;
-        }
-        let mut components: Vec<String> = vec![name.clone()];
-        visit_pkgs_tree(&name_dir, &mut components, &mut out)?;
-    }
-    out.sort();
-    Ok(out)
-}
-
-fn visit_pkgs_tree(
-    dir: &Path,
-    components: &mut Vec<String>,
-    out: &mut Vec<String>,
-) -> Result<(), Error> {
-    if components.len() == 5 {
-        if dir.join("pkg-meta").is_file() {
-            out.push(components.join("/"));
-        }
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(dir).map_err(|e| Error::Publish {
-        message: format!("read {}: {e}", dir.display()),
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|e| Error::Publish {
-            message: format!("read {}: {e}", dir.display()),
-        })?;
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        components.push(name);
-        visit_pkgs_tree(&entry.path(), components, out)?;
-        components.pop();
-    }
-    Ok(())
-}
-
-// Clone src into dst as cheaply as the filesystem allows. Uses
-// `cp --reflink=auto -a`: CoW on btrfs/xfs-reflink/bcachefs
-// (metadata-only, near-instant); plain copy fallback on ext4 and
-// similar (~3 s for a 1.1 GB sysroot on warm cache, vs ~90 s for
-// the tar.zst-extract path it replaces).
-//
-// The cp runs under `unshare --user --map-root-user` so it sees
-// itself as uid 0 inside a user namespace. That gives it
-// CAP_DAC_READ_SEARCH and CAP_DAC_OVERRIDE for inodes the host
-// user owns, so it can read files like `/etc/shadow` and
-// `/etc/gshadow` that pkg-payload extracts with mode 0000 (the
-// host user owns the file but mode 0 denies even the owner).
-// Without the userns, cp logs "Permission denied" on those files
-// and the clone is silently incomplete.
-//
-// Hardlinks were considered and rejected: a build that writes to
-// sysroot files (a `make install` without DESTDIR, an unsandboxed
-// misstep) would corrupt the cache for every future job.
-// Recursive delete that survives the restrictive modes
-// pkg-payload extracts (mode 0550 on `/root`, 0555 on
-// `/usr/include`, 0000 on `/etc/shadow`, etc.). std::fs's
-// remove_dir_all can't unlink children of dirs the host user
-// can't write to even though it owns them; running `rm -rf`
-// under `unshare --user --map-root-user` gives CAP_DAC_OVERRIDE
-// inside the namespace so the unlinks proceed. Returns Ok(()) if
-// the path doesn't exist.
-fn userns_remove_dir_all(path: &Path) -> Result<(), Error> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let status = std::process::Command::new("unshare")
-        .arg("--user")
-        .arg("--map-root-user")
-        .arg("rm")
-        .arg("-rf")
-        .arg(path)
-        .status()
-        .map_err(|e| Error::Publish {
-            message: format!("spawn unshare rm: {e}"),
-        })?;
-    if !status.success() {
-        return Err(Error::Publish {
-            message: format!(
-                "unshare --user --map-root-user rm -rf {} exited {}",
-                path.display(),
-                status
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn reflink_clone_dir(src: &Path, dst: &Path) -> Result<(), Error> {
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
-            message: format!("mkdir {}: {e}", parent.display()),
-        })?;
-    }
-    let _ = userns_remove_dir_all(dst);
-    let status = std::process::Command::new("unshare")
-        .arg("--user")
-        .arg("--map-root-user")
-        .arg("cp")
-        .arg("--reflink=auto")
-        .arg("-a")
-        .arg(src)
-        .arg(dst)
-        .status()
-        .map_err(|e| Error::Publish {
-            message: format!("spawn unshare cp: {e}"),
-        })?;
-    if !status.success() {
-        return Err(Error::Publish {
-            message: format!(
-                "unshare --user --map-root-user cp --reflink=auto -a {} {} exited {}",
-                src.display(),
-                dst.display(),
-                status
-            ),
-        });
-    }
-    Ok(())
+    eprintln!(
+        "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms)",
+        total_pkgs,
+        total_bytes,
+        sysroot_dir.display(),
+        started.elapsed().as_millis()
+    );
+    Ok(Some(sysroot_dir))
 }
 
 /// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
