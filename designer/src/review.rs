@@ -958,12 +958,15 @@ pub fn apply_action(
     Ok(())
 }
 
-/// Decide on a pending proposal. With `canonical_recipes_root`
-/// configured, runs the full promotion ceremony (filesystem copy
-/// + registry append + journal decide + target advance to
-/// promoted). Without one, falls back to the legacy bare
-/// `decide_proposal(Approved)` write so the TUI keeps working
-/// against deployments that haven't configured a canonical tree.
+/// Decide on a pending proposal by running the full promotion
+/// ceremony: filesystem copy into the canonical tree, registry
+/// append, journal decide, target advance to promoted. Refuses to
+/// approve when `canonical_recipes_root` is unset -- the previous
+/// fallback "bare `decide_proposal(Approved)` write" silently
+/// desynced the journal from reality (proposal Approved + target
+/// stuck at Proposed + nothing on disk), see the
+/// `target_advance_state` invariant in [`crate::reconcile`]. The
+/// only safe approve is the all-or-nothing one.
 fn approve_proposal(
     journal: &Journal,
     canonical_root: Option<&std::path::Path>,
@@ -973,33 +976,22 @@ fn approve_proposal(
     label: &str,
     note: Option<&str>,
 ) -> String {
-    let wake = || {
-        if let Some(d) = dirs {
-            let _ = wake::wake_designer(&d.pid_path);
-        }
+    let Some(root) = canonical_root else {
+        return format!(
+            "approve failed: canonical_recipes_root not configured in \
+             data/designer/config.toml (configure it and reopen the TUI)"
+        );
     };
-    match canonical_root {
-        Some(root) => match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
-            Ok(outcome) => {
-                wake();
-                let rebuild_summary =
-                    dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
-                flash_for_promote(label, &outcome, &rebuild_summary)
+    match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
+        Ok(outcome) => {
+            if let Some(d) = dirs {
+                let _ = wake::wake_designer(&d.pid_path);
             }
-            Err(e) => format!("promote failed: {e}"),
-        },
-        None => match journal.decide_proposal(
-            proposal_id,
-            ProposalState::Approved,
-            DECIDED_BY,
-            note,
-        ) {
-            Ok(_) => {
-                wake();
-                format!("approved proposal for {label} (no canonical_recipes_root configured)")
-            }
-            Err(e) => format!("approve failed: {e}"),
-        },
+            let rebuild_summary =
+                dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
+            flash_for_promote(label, &outcome, &rebuild_summary)
+        }
+        Err(e) => format!("promote failed: {e}"),
     }
 }
 
@@ -2140,9 +2132,12 @@ mod tests {
     }
 
     #[test]
-    fn confirm_accept_on_proposal_approves_and_wakes_off() {
-        // No DataDirs -> no wake attempt, but the journal flip
-        // must still happen. Approve does not mutate the target.
+    fn confirm_accept_without_canonical_root_refuses_and_changes_nothing() {
+        // No canonical_recipes_root configured -> the TUI refuses
+        // to approve. The journal must stay untouched (the prior
+        // bare-fallback that wrote `ProposalState::Approved`
+        // without advancing the target produced the m4-style
+        // drift that motivated the reconcile pass).
         let j = open();
         let (pid, tid) = seed_pending_proposal(&j, "m4");
         let mut state = AppState::load(&j, None).unwrap();
@@ -2152,20 +2147,20 @@ mod tests {
         }
         apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
 
+        // Proposal stays Pending; the journal write never happened.
         let got = j.get_proposal(&pid).unwrap().unwrap();
-        assert_eq!(got.state, ProposalState::Approved);
-        assert_eq!(got.decided_by.as_deref(), Some(DECIDED_BY));
-        assert_eq!(got.decision_note.as_deref(), Some("lgtm"));
-        // Approve leaves the target alone; promotion is the dispatch
-        // UI's job, not the TUI's.
+        assert_eq!(got.state, ProposalState::Pending);
+        assert!(got.decided_at.is_none());
+        assert!(got.decided_by.is_none());
+        // Target stays Pending too (never advanced).
         let t = j.get_target(&tid).unwrap().unwrap();
-        // The target was constructed in TargetState::Pending and
-        // never advanced -- so it's still Pending. The key assertion
-        // is that approve didn't *reset* it to anything weird.
         assert_eq!(t.state, crate::model::TargetState::Pending);
-        assert!(state.items.is_empty(), "proposal moved out of pending");
+        // Flash surfaces the configure-this-first error.
         let flash = state.flash.as_deref().unwrap();
-        assert!(flash.starts_with("approved proposal for m4"), "{flash}");
+        assert!(
+            flash.contains("canonical_recipes_root not configured"),
+            "{flash}"
+        );
     }
 
     #[test]
