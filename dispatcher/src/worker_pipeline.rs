@@ -45,6 +45,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use autobuilder_api::{ArtifactRef, JobId};
 use sha2::{Digest, Sha256};
@@ -506,6 +507,7 @@ fn run_real_pipeline(
         })?,
         arch: "x86_64".to_string(),
     });
+    let first_started = Instant::now();
     let first = autobuilder_core::run(
         &recipe.tree,
         &probes,
@@ -517,6 +519,7 @@ fn run_real_pipeline(
         },
         Some(&privkey),
     )?;
+    let first_elapsed_ms = first_started.elapsed().as_millis();
 
     for warning in &first.warnings {
         eprintln!(
@@ -530,8 +533,9 @@ fn run_real_pipeline(
     }
 
     eprintln!(
-        "worker: first build produced {} subpackage(s):",
-        first.manifests.len()
+        "worker: first build produced {} subpackage(s) in {} ms:",
+        first.manifests.len(),
+        first_elapsed_ms,
     );
     for (manifest, (_payload_path, payload_bytes)) in
         first.manifests.iter().zip(first.payloads.iter())
@@ -560,6 +564,7 @@ fn run_real_pipeline(
     })?;
     point_build_symlink(&build_link, &second_target)?;
     eprintln!("worker: starting reproducibility re-build");
+    let second_started = Instant::now();
     let second = autobuilder_core::run(
         &recipe.tree,
         &probes,
@@ -571,10 +576,12 @@ fn run_real_pipeline(
         },
         Some(&privkey),
     )?;
+    let second_elapsed_ms = second_started.elapsed().as_millis();
     assert_reproducible(&first, &second)?;
     eprintln!(
-        "worker: reproducibility gate passed ({} manifest(s))",
-        first.manifests.len()
+        "worker: reproducibility gate passed ({} manifest(s)) in {} ms",
+        first.manifests.len(),
+        second_elapsed_ms,
     );
     let result = first;
 
@@ -689,6 +696,12 @@ fn assemble_sysroot_if_needed(
     };
     let stage_dev = stage_repos.iter().find(|s| s.name == "stage-dev");
 
+    let started = Instant::now();
+    eprintln!(
+        "worker: assembling sysroot from stage0 ({})",
+        stage0.root.display()
+    );
+
     let sysroot_dir = job_work.join("sysroot");
     std::fs::create_dir_all(&sysroot_dir).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", sysroot_dir.display()),
@@ -775,10 +788,11 @@ fn assemble_sysroot_if_needed(
     })?;
 
     eprintln!(
-        "worker: assembled sysroot {} packages, {} bytes -> {}",
+        "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms)",
         total_pkgs,
         total_bytes,
-        sysroot_dir.display()
+        sysroot_dir.display(),
+        started.elapsed().as_millis()
     );
     Ok(Some(sysroot_dir))
 }
