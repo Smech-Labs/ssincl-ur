@@ -216,7 +216,10 @@ pre.log {
   border: 1px solid var(--border);
   margin: 0;
   padding: 0.5em;
-  max-height: 28em;
+  height: 28em;
+  min-height: 6em;
+  max-height: 90vh;
+  resize: vertical;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;

@@ -1355,6 +1355,18 @@
     const logSlot = h("div", { class: "log-pane" }, h("h2", null, "log"));
     const logBox = h("pre", { class: "log" });
     logSlot.appendChild(logBox);
+    // Stick-to-bottom state. The scroll event is the source of
+    // truth: any time the user (or our own programmatic scroll)
+    // settles, we recompute "at bottom" and update `follow`.
+    // Programmatic scrolls always land at bottom -> follow stays
+    // true; user scroll-up flips it false; user scroll-back-to-
+    // bottom flips it true again. No per-append heuristics; the
+    // browser's own scroll position is the only thing we trust.
+    let follow = true;
+    logBox.addEventListener("scroll", () => {
+      const slack = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight;
+      follow = slack < 4;
+    });
     root.appendChild(metaSlot);
     root.appendChild(outputsSlot);
     root.appendChild(eventsSlot);
@@ -1425,8 +1437,7 @@
         } else {
           logBox.appendChild(document.createTextNode(String(line) + "\n"));
         }
-        // Pin scroll to bottom if we're already near it.
-        if (logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 60) {
+        if (follow) {
           logBox.scrollTop = logBox.scrollHeight;
         }
       },
