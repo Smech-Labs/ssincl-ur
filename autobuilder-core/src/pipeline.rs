@@ -771,6 +771,40 @@ fn execute_build_plans(
     Ok(outputs)
 }
 
+/// Reject a build whose install phase ran to completion but
+/// produced no actual content. Counts regular files and symlinks
+/// across every probe's `BuildOutput.files`; directories alone
+/// don't count (an empty `/usr` is not a package). Runs *before*
+/// `inject_license_install` would add `/usr/share/pkg-licenses/
+/// <pkg>/...` entries, so the check sees only what the recipe
+/// itself installed -- the auto-licenses can't mask a no-op
+/// `make install`.
+///
+/// `outputs` empty (no probes applied) is *not* an EmptyInstall:
+/// that case is "the autobuilder had nothing to do here" and is
+/// already represented by an empty `BuildResult`. We only flag
+/// the case where probes ran and yet produced nothing material.
+fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error> {
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    let installed: usize = outputs
+        .iter()
+        .map(|(_, o)| {
+            o.files
+                .iter()
+                .filter(|f| !matches!(f, FileEntry::Directory(_)))
+                .count()
+        })
+        .sum();
+    if installed == 0 {
+        return Err(Error::EmptyInstall {
+            probes: outputs.iter().map(|(n, _)| n.clone()).collect(),
+        });
+    }
+    Ok(())
+}
+
 /// Emit a one-line banner for a patch stage when at least one patch
 /// in the series targets it. Silent when the stage has no patches,
 /// so quiet recipes stay quiet.
@@ -1149,5 +1183,116 @@ mod classify_outputs_tests {
             .collect();
         assert!(all_paths.contains(&"/usr/share/info"));
         assert!(!all_paths.contains(&"/usr/share/info/dir"));
+    }
+}
+
+#[cfg(test)]
+mod check_install_nonempty_tests {
+    use super::*;
+    use pkg_build::EnvHash;
+    use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.into(),
+            mode: 0o644,
+            sha256: "0".repeat(64),
+            size: 0,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn dir(path: &str) -> FileEntry {
+        FileEntry::Directory(DirectoryEntry {
+            path: path.into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn sym(path: &str, target: &str) -> FileEntry {
+        FileEntry::Symlink(SymlinkEntry {
+            path: path.into(),
+            target: target.into(),
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn out(name: &str, files: Vec<FileEntry>) -> (String, BuildOutput) {
+        (
+            name.to_string(),
+            BuildOutput {
+                staging: std::path::PathBuf::from("/dev/null"),
+                files,
+                log: Vec::new(),
+                env_hash: EnvHash([0u8; 32]),
+            },
+        )
+    }
+
+    #[test]
+    fn no_probes_applied_is_not_empty_install() {
+        // outputs.is_empty() means no probe ran, which is the
+        // "nothing to do" case, not the "broken recipe" case.
+        check_install_nonempty(&[]).unwrap();
+    }
+
+    #[test]
+    fn directories_only_is_empty_install() {
+        // A make install that only ran `install -d /usr` and
+        // installed nothing under it. This is the bug we exist
+        // to catch: without this check the pkg-licenses pass
+        // would later make the package look populated.
+        let outputs = vec![out("make", vec![dir("/usr"), dir("/usr/share")])];
+        let err = check_install_nonempty(&outputs).unwrap_err();
+        match err {
+            Error::EmptyInstall { probes } => assert_eq!(probes, vec!["make".to_string()]),
+            other => panic!("expected EmptyInstall, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn single_regular_file_passes() {
+        let outputs = vec![out("make", vec![dir("/usr/bin"), reg("/usr/bin/hello")])];
+        check_install_nonempty(&outputs).unwrap();
+    }
+
+    #[test]
+    fn symlink_alone_passes() {
+        // A package whose only artifact is a symlink (e.g. an
+        // alternatives-style compat shim) is still a real package.
+        let outputs = vec![out("make", vec![sym("/usr/bin/awk", "gawk")])];
+        check_install_nonempty(&outputs).unwrap();
+    }
+
+    #[test]
+    fn empty_across_multiple_probes_is_empty_install() {
+        // Two probes both produced only directory entries.
+        // The aggregate decides; per-probe emptiness doesn't.
+        let outputs = vec![
+            out("cargo", vec![dir("/usr")]),
+            out("make", vec![dir("/usr/share")]),
+        ];
+        let err = check_install_nonempty(&outputs).unwrap_err();
+        match err {
+            Error::EmptyInstall { probes } => {
+                assert_eq!(probes, vec!["cargo".to_string(), "make".to_string()]);
+            }
+            other => panic!("expected EmptyInstall, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nonempty_in_one_probe_is_enough() {
+        // One probe installs nothing, another installs a file --
+        // the aggregate is non-empty so the build proceeds.
+        let outputs = vec![
+            out("cargo", vec![dir("/usr")]),
+            out("make", vec![reg("/usr/bin/hello")]),
+        ];
+        check_install_nonempty(&outputs).unwrap();
     }
 }

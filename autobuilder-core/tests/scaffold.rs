@@ -260,9 +260,20 @@ impl Probe for RecordingProbe {
             env.arch.clone(),
             env.probe_args.clone(),
         ));
+        // Install a marker file so the pipeline's EmptyInstall check
+        // sees this stub probe as having produced real content. The
+        // file is incidental to what these tests assert; they care
+        // about plan dispatch / probe_args routing, not the install
+        // contents.
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
+            phases: vec![
+                Phase::Configure(Command::new("/usr/bin/true")),
+                Phase::Install(
+                    Command::new("/usr/bin/touch")
+                        .arg(format!("{}/installed-marker", env.staging.display())),
+                ),
+            ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
@@ -393,10 +404,19 @@ impl Probe for OwnsProbe {
     fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
         self.owns.iter().map(|s| PathPattern::new(*s)).collect()
     }
-    fn build_plan(&self, source_tree: &Path, _env: &BuildEnv) -> BuildPlan {
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        // Install a marker file so the EmptyInstall gate sees real
+        // content. OwnsProbe's purpose is exercising the overlap
+        // check, not install contents.
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Configure(Command::new("/usr/bin/true"))],
+            phases: vec![
+                Phase::Configure(Command::new("/usr/bin/true")),
+                Phase::Install(
+                    Command::new("/usr/bin/touch")
+                        .arg(format!("{}/installed-marker", env.staging.display())),
+                ),
+            ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,

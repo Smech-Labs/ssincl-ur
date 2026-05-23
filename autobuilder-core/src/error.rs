@@ -117,6 +117,11 @@ pub enum Error {
     #[error("build failed for probe {probe:?}: {message}")]
     BuildFailed { probe: String, message: String },
 
+    #[error(
+        "empty install: probes {probes:?} ran to completion but the merged staging tree contains no regular files or symlinks -- the recipe's install phase produced nothing"
+    )]
+    EmptyInstall { probes: Vec<String> },
+
     #[error("license discovery failed: {message}")]
     LicenseDiscovery { message: String },
 
