@@ -51,6 +51,16 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         "designer-mcp serve: ready (protocol {})",
         mcp::PROTOCOL_VERSION
     );
+    // Best-effort: bring target rows back in sync with the
+    // canonical registry.toml before serving any queries. Catches
+    // targets stuck at `proposed` from operator hand-edits or the
+    // (now-removed) TUI approve-fallback path. Failure logs and
+    // continues; reconcile is idempotent at the next start.
+    let canonical_root = Config::read(&dirs.config_path)
+        .ok()
+        .and_then(|c| c.canonical_recipes_root)
+        .map(PathBuf::from);
+    designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone());
     // Optional dispatcher: present iff config.toml + token are

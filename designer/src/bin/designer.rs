@@ -991,6 +991,15 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.canonical_recipes_root.clone())
         .map(std::path::PathBuf::from);
+    // Bring target rows back in sync with the canonical
+    // registry.toml before the TUI reads its first batch. See
+    // `designer::reconcile` for what this catches and why it's
+    // safe to run on every TUI start.
+    designer::reconcile_and_log(
+        &journal,
+        canonical_recipes_root.as_deref(),
+        "designer review",
+    );
     let scratch_stage_repo_root = cfg
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())

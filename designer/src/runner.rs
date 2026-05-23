@@ -154,6 +154,15 @@ impl Runner {
         let socket_path = PathBuf::from(&config.dispatcher_socket);
         let dispatcher =
             DispatcherClient::from_token_source(socket_path, &config.dispatcher_token)?;
+        // Bring target rows back in sync with the canonical
+        // registry.toml before the loop starts dispatching. See
+        // `crate::reconcile` for what this catches and why it's
+        // safe to run on every Runner::open.
+        let canonical_root = config
+            .canonical_recipes_root
+            .as_deref()
+            .map(std::path::Path::new);
+        crate::reconcile::reconcile_and_log(&journal, canonical_root, "designer run");
         Ok(Self {
             journal,
             dispatcher,

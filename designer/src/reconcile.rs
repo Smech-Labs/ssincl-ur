@@ -55,6 +55,9 @@ pub struct ReconcileOutcome {
 ///
 /// Missing or empty `registry.toml` is not an error -- a fresh
 /// deployment may not have written one yet.
+///
+/// Callers that need a uniform "log each advance" wrapper should
+/// reach for [`reconcile_and_log`] instead.
 pub fn reconcile_registry_with_targets(
     journal: &Journal,
     canonical_root: &Path,
@@ -118,6 +121,40 @@ fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String>>, 
         }
     }
     Ok(Some(names))
+}
+
+/// Convenience wrapper for binary startup paths: runs
+/// [`reconcile_registry_with_targets`] and emits a stderr line per
+/// advance. Swallows the result; reconciliation is best-effort at
+/// startup and never blocks the binary from running. Returns the
+/// number of advances so callers can decide whether to also log a
+/// summary.
+///
+/// `canonical_root` is optional because not every deployment
+/// configures it; an absent root is a clean no-op (no reconcile
+/// possible, no warning printed).
+pub fn reconcile_and_log(
+    journal: &Journal,
+    canonical_root: Option<&Path>,
+    invocation_tag: &str,
+) -> usize {
+    let Some(root) = canonical_root else {
+        return 0;
+    };
+    match reconcile_registry_with_targets(journal, root) {
+        Ok(out) => {
+            for (name, id) in &out.advanced {
+                eprintln!(
+                    "{invocation_tag}: reconciled target {name} ({id}): proposed -> promoted (registry.toml lists it)"
+                );
+            }
+            out.advanced.len()
+        }
+        Err(e) => {
+            eprintln!("{invocation_tag}: reconcile failed: {e}");
+            0
+        }
+    }
 }
 
 #[cfg(test)]
