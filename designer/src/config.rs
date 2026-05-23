@@ -52,16 +52,19 @@ pub struct Config {
     #[serde(default)]
     pub rule_retirement: RuleRetirement,
 
-    /// Root of the canonical recipe registry the TUI's approve
-    /// flow promotes winning candidates into. Must contain a
-    /// `registry.toml` and a `recipes/` subdirectory; the
+    /// Root of the canonical recipe registry the TUI / MCP
+    /// approve flow promotes winning candidates into. Must contain
+    /// a `registry.toml` and a `recipes/` subdirectory; the
     /// promotion helper writes a recipe directory at
     /// `<root>/recipes/<target.name>` and appends a registry
     /// entry if it isn't already listed. Relative paths resolve
     /// against the caller's cwd, matching the other paths above.
-    /// When unset, the TUI falls back to the bare
-    /// `decide_proposal(Approved)` write -- target stays at
-    /// `proposed`, nothing is copied.
+    /// Also read at every startup by `reconcile_and_log` to
+    /// advance any target the canonical tree already lists from
+    /// `proposed` to `promoted`.
+    /// When unset, the TUI and the MCP `proposal_decide` tool
+    /// both refuse to approve -- approve is all-or-nothing.
+    /// Reject / withdraw work either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_recipes_root: Option<String>,
 }
@@ -252,15 +255,19 @@ scratch_stage_repo = "stage-dev"
 # e.g. /home/auke/git/urlinux/data/repo/stage-dev
 # scratch_stage_repo_root = "data/repo/stage-dev"
 
-# Root of the canonical recipe registry the TUI's approve flow
-# promotes winning candidates into. The directory must contain a
+# Root of the canonical recipe registry the TUI / MCP approve
+# flow promotes winning candidates into, and the registry the
+# startup reconcile pass reads to advance already-installed
+# recipes' target rows. The directory must contain a
 # `registry.toml` and a `recipes/` subdirectory; promotion writes
 # `<root>/recipes/<target.name>/` and appends a `[[recipe]]` entry
-# to `<root>/registry.toml` if missing. Leave commented out to
-# disable promote-on-approve -- `designer review` falls back to a
-# bare `decide_proposal(Approved)` and the target stays at
-# `proposed`. No `git` calls; staging / committing the canonical
-# tree remains the operator's job.
+# to `<root>/registry.toml` if missing. Leave commented out and
+# both the TUI's approve action and the MCP `proposal_decide`
+# tool with decision="approve" refuse to run -- approve is
+# all-or-nothing (the previous bare-fallback silently desynced
+# the journal from reality). Reject / withdraw work either way.
+# No `git` calls; staging / committing the canonical tree remains
+# the operator's job.
 # canonical_recipes_root = "data/recipes/dev"
 
 # Maximum number of targets to keep `building` at once.
