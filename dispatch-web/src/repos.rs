@@ -55,6 +55,12 @@ pub struct RepoDetailView {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RunsView {
+    pub repo_root: String,
+    pub runs: Vec<RunSummaryView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct RunSummaryView {
     pub run_id: String,
     pub repo: String,
@@ -152,6 +158,41 @@ pub fn load_detail(repo_root: &Path, name: &str) -> Result<RepoDetailView, Strin
         summary,
         stage_root: stage_root.display().to_string(),
         recent_runs,
+    })
+}
+
+/// Cross-repo runs timeline. Walks every immediate child of
+/// `repo_root` (skipping scratch/), collects `runs/<run-id>/` from
+/// each, flattens, sorts newest first. Repos without a runs/
+/// subdirectory contribute nothing -- they're not an error.
+pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
+    if !repo_root.is_dir() {
+        return Err(format!(
+            "repo root {} does not exist",
+            repo_root.display()
+        ));
+    }
+    let mut runs: Vec<RunSummaryView> = Vec::new();
+    let entries = std::fs::read_dir(repo_root)
+        .map_err(|e| format!("read_dir {}: {e}", repo_root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("dirent under {}: {e}", repo_root.display()))?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        if name == "scratch" {
+            continue;
+        }
+        runs.extend(load_recent_runs(&name, &path));
+    }
+    runs.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(b.run_id.cmp(&a.run_id)));
+    Ok(RunsView {
+        repo_root: repo_root.display().to_string(),
+        runs,
     })
 }
 
@@ -444,6 +485,55 @@ mod tests {
         for r in &v.recent_runs {
             assert_eq!(r.repo, "stage-dev");
         }
+    }
+
+    #[test]
+    fn load_runs_view_returns_empty_when_no_repos_have_runs() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_runs_view(d.path()).unwrap();
+        assert_eq!(v.repo_root, d.path().display().to_string());
+        assert!(v.runs.is_empty());
+    }
+
+    #[test]
+    fn load_runs_view_flattens_across_repos_newest_first() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        write_repo(d.path(), "stage-baseos", TARGETS_M4);
+        // stage-dev gets one older run; stage-baseos gets a newer one.
+        let dev_run = d.path().join("stage-dev").join("runs").join("01HZ00000000000000000A");
+        fs::create_dir_all(&dev_run).unwrap();
+        fs::write(dev_run.join("manifest.toml"), "x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let base_run = d.path().join("stage-baseos").join("runs").join("01HZ00000000000000000B");
+        fs::create_dir_all(&base_run).unwrap();
+        fs::write(base_run.join("manifest.toml"), "x").unwrap();
+
+        let v = load_runs_view(d.path()).unwrap();
+        assert_eq!(v.runs.len(), 2);
+        assert_eq!(v.runs[0].repo, "stage-baseos");
+        assert_eq!(v.runs[0].run_id, "01HZ00000000000000000B");
+        assert_eq!(v.runs[1].repo, "stage-dev");
+    }
+
+    #[test]
+    fn load_runs_view_skips_scratch_subtree() {
+        let d = tempfile::tempdir().unwrap();
+        // scratch/ has a structurally similar subdir, but should be
+        // ignored: scratch lives behind /local/scratch, not /local/runs.
+        let scratch_run = d.path().join("scratch").join("01HZ00000000000000000X");
+        fs::create_dir_all(&scratch_run).unwrap();
+        fs::write(scratch_run.join("manifest.toml"), "x").unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let v = load_runs_view(d.path()).unwrap();
+        assert!(v.runs.is_empty(), "scratch must not appear in runs timeline");
+    }
+
+    #[test]
+    fn load_runs_view_rejects_missing_repo_root() {
+        let err = load_runs_view(Path::new("/nonexistent/repo-root")).unwrap_err();
+        assert!(err.contains("does not exist"), "got: {err}");
     }
 
     #[test]
