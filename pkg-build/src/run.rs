@@ -14,7 +14,15 @@ use crate::plan::{BuildPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
 use crate::uid::{current_user_identity, current_user_to_root};
 
-const PHASE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Per-phase wall-clock cap. The pkg-sandbox launcher SIGKILLs
+/// the child when the timer expires. Sized to fit a serial
+/// (no `-j`) build of the largest stage1 recipe -- gcc 15.x's
+/// build phase alone runs ~75-90 minutes on commodity hardware
+/// without parallelism. A future increment lights up `-jN` for
+/// the build phase once we have a reproducibility regression
+/// suite that catches parallel-make non-determinism; the cap
+/// can then drop back to ~30 minutes.
+const PHASE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
 const LUA_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
 const LUA_INSTRUCTION_CAP: u64 = 100_000_000;
@@ -693,8 +701,12 @@ mod tests {
     // `+`, silently shrinking the limits, with no consumer test that
     // observes the value.
     #[test]
-    fn phase_timeout_is_thirty_minutes() {
-        assert_eq!(PHASE_TIMEOUT.as_secs(), 1800);
+    fn phase_timeout_is_two_hours() {
+        // Pinned at 2h to fit gcc 15.x's serial build phase on
+        // commodity hardware; drop back toward 30 min once the
+        // autotools probe enables `-jN` and we have a repro
+        // regression suite to back it.
+        assert_eq!(PHASE_TIMEOUT.as_secs(), 7200);
     }
 
     #[test]
