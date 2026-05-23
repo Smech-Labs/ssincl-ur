@@ -2985,7 +2985,10 @@
                 null,
                 h(
                   "a",
-                  { class: "id-package", href: nvrHref(b.name, b.version, b.release) },
+                  {
+                    class: "id-package",
+                    href: nvrHref(b.name, b.version, b.release, b.repos[0]),
+                  },
                   `${b.name}-${b.version}-${b.release}`,
                 ),
               ),
@@ -3050,15 +3053,16 @@
       );
   }
 
-  function nvrHref(name, version, release) {
-    return (
+  function nvrHref(name, version, release, repo) {
+    const base =
       `#/packages/${encodeURIComponent(name)}/${encodeURIComponent(version)}` +
-      `/${encodeURIComponent(release)}`
-    );
+      `/${encodeURIComponent(release)}`;
+    return repo ? `${base}?repo=${encodeURIComponent(repo)}` : base;
   }
 
-  async function viewPackageDetail(name, version, release) {
+  async function viewPackageDetail(name, version, release, query) {
     const nvr = `${name}-${version}-${release}`;
+    const requestedRepo = (query && query.get("repo")) || "";
     const root = h("section");
     root.appendChild(
       h(
@@ -3067,12 +3071,16 @@
         h("a", { href: "#/packages" }, "packages"),
         " / ",
         nvr,
+        requestedRepo ? ` (repo: ${requestedRepo})` : null,
       ),
     );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const res = await fetchPackages();
+    // Scope the packages fetch to the requested repo when set so a
+    // shadowed package (same n-v-r in two repos with different
+    // bytes) renders the right repo's subpackages.
+    const res = await fetchPackages(requestedRepo || null);
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no local packages: ${res.reason}`));
@@ -3092,6 +3100,11 @@
       slot.appendChild(h("p", { class: "empty" }, `no build '${nvr}' in stage repo`));
       return root;
     }
+    // Pick which repo's pkg-meta to read for the contents body.
+    // Priority: explicit ?repo=<name> from URL > the first arch's
+    // repo tag on the matched build (covers single-repo dev trees
+    // and the common case where shadow rows aren't in play).
+    const contentsRepo = requestedRepo || firstRepoForBuild(build);
     slot.appendChild(renderPackageDetail(res.data, name, version, release, build));
     // Lazy-fetch the per-shard file listing rendered by the same
     // pkg_format::contents body the designer review TUI's `c`
@@ -3103,7 +3116,7 @@
     const contentsBody = h("pre", { class: "contents-body" }, "loading...");
     contentsBlock.appendChild(contentsBody);
     slot.appendChild(contentsBlock);
-    fetchPackageContents(name, version, release)
+    fetchPackageContents(name, version, release, contentsRepo)
       .then((text) => {
         contentsBody.textContent = text;
       })
@@ -3113,11 +3126,21 @@
     return root;
   }
 
-  async function fetchPackageContents(name, version, release) {
+  function firstRepoForBuild(build) {
+    for (const sub of build.subpackages || []) {
+      for (const arch of sub.arches || []) {
+        if (arch.repo) return arch.repo;
+      }
+    }
+    return "";
+  }
+
+  async function fetchPackageContents(name, version, release, repo) {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
     const url =
       `/local/packages/${encodeURIComponent(name)}` +
       `/${encodeURIComponent(version)}` +
-      `/${encodeURIComponent(release)}/contents`;
+      `/${encodeURIComponent(release)}/contents${qs}`;
     const r = await fetch(url, { headers: { Accept: "text/plain" } });
     if (!r.ok) {
       const body = await r.text().catch(() => "");
@@ -4066,6 +4089,7 @@
             decodeURIComponent(parts[1]),
             decodeURIComponent(parts[2]),
             decodeURIComponent(parts[3]),
+            query,
           );
         } else {
           view = h(
