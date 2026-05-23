@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    BindMount, Error, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap,
+    Error, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap,
 };
 
 fn root_uidmap() -> UidMap {
@@ -282,7 +282,6 @@ fn well_formed_full_spec_validates() {
         ],
         timeout: Duration::from_secs(120),
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     spec.validate().unwrap();
 }
@@ -297,72 +296,6 @@ fn deny_all_is_structurally_default_deny() {
     assert_eq!(spec.net, NetMode::None);
     assert!(spec.env.is_empty());
     assert_eq!(spec.syscall_allow, SyscallProfile::Minimal);
-}
-
-#[test]
-fn bind_mount_validate_accepts_canonical_build_mapping() {
-    // The autobuilder uses one bind_mount: host work_root surfaced
-    // at the in-namespace `/build`. Pin that this validates so a
-    // future tightening doesn't accidentally reject it.
-    let mut s = launchable();
-    s.bind_mounts = vec![BindMount::new("/var/lib/urlinux/work/job/build-1", "/build")];
-    s.validate().unwrap();
-}
-
-#[test]
-fn bind_mount_validate_rejects_relative_source() {
-    let mut s = launchable();
-    s.bind_mounts = vec![BindMount::new("relative/source", "/build")];
-    match s.validate().unwrap_err() {
-        Error::RelativePath(p) => assert_eq!(p, PathBuf::from("relative/source")),
-        other => panic!("expected RelativePath, got {other:?}"),
-    }
-}
-
-#[test]
-fn bind_mount_validate_rejects_relative_target() {
-    let mut s = launchable();
-    s.bind_mounts = vec![BindMount::new("/abs/source", "rel/target")];
-    match s.validate().unwrap_err() {
-        Error::RelativePath(p) => assert_eq!(p, PathBuf::from("rel/target")),
-        other => panic!("expected RelativePath, got {other:?}"),
-    }
-}
-
-#[test]
-fn bind_mount_validate_rejects_duplicate_targets() {
-    let mut s = launchable();
-    s.bind_mounts = vec![
-        BindMount::new("/host/a", "/build"),
-        BindMount::new("/host/b", "/build"),
-    ];
-    match s.validate().unwrap_err() {
-        Error::DuplicateBindMountTarget(p) => assert_eq!(p, PathBuf::from("/build")),
-        other => panic!("expected DuplicateBindMountTarget, got {other:?}"),
-    }
-}
-
-#[test]
-fn bind_mount_validate_rejects_shadowing_sysroot_targets() {
-    // Mounting host content at `/usr` or `/etc` would silently
-    // collide with the sysroot bind. Surface that early.
-    for shadow in ["/usr", "/etc"] {
-        let mut s = launchable();
-        s.bind_mounts = vec![BindMount::new("/host/anywhere", shadow)];
-        match s.validate().unwrap_err() {
-            Error::BindMountShadowsSysroot { target, sysroot_target } => {
-                assert_eq!(target, PathBuf::from(shadow));
-                assert_eq!(sysroot_target, PathBuf::from(shadow));
-            }
-            other => panic!("expected BindMountShadowsSysroot for {shadow}, got {other:?}"),
-        }
-    }
-}
-
-#[test]
-fn deny_all_starts_with_empty_bind_mounts() {
-    let spec = SandboxSpec::deny_all("/work");
-    assert!(spec.bind_mounts.is_empty());
 }
 
 #[test]

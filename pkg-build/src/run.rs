@@ -1,9 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use pkg_sandbox::{
-    BindMount, Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command,
-};
+use pkg_sandbox::{Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command};
 
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
 use crate::error::Error;
@@ -50,16 +48,10 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
                 continue;
             }
         };
-        // DESTDIR is what `make install` sees inside the sandbox, so
-        // it must use the in-namespace view of staging when a
-        // bind_mount maps the host staging path elsewhere. Without
-        // a bind_mount the translation is a no-op and DESTDIR stays
-        // a host path, matching the legacy behaviour.
-        let staging_in_ns = translate_to_namespace(staging, &plan.bind_mounts);
         let phase_env = match phase {
             Phase::Install(_) => merge_env(
                 &combined,
-                &[("DESTDIR".into(), staging_in_ns.to_string_lossy().into_owned())],
+                &[("DESTDIR".into(), staging.to_string_lossy().into_owned())],
             ),
             _ => combined.clone(),
         };
@@ -67,10 +59,9 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             phase,
             plan.net,
             &plan.source_tree,
-            &staging_in_ns,
+            staging,
             phase_env,
             plan.sysroot.clone(),
-            plan.bind_mounts.clone(),
         )?;
         log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
         write_phase_trace(&mut log, &spec.env, cmd);
@@ -166,7 +157,6 @@ fn phase_spec(
     staging: &Path,
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
-    bind_mounts: Vec<BindMount>,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
@@ -182,28 +172,7 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
-        bind_mounts,
     })
-}
-
-/// Translate a host path to its in-namespace path under any
-/// matching bind_mount. If `host_path` is a descendant of some
-/// `bm.source`, returns `bm.target / <rel>`. Otherwise returns the
-/// path unchanged.
-///
-/// `source_tree` and `staging` reach pkg-build as host paths from
-/// callers that haven't started using bind_mounts (tests, simple
-/// fixtures); with bind_mounts in play, the autobuilder pipeline
-/// constructs them as in-namespace paths up-front and the
-/// translation is a no-op. Either way the spec ends up with paths
-/// the child's filesystem view actually resolves.
-fn translate_to_namespace(host_path: &Path, bind_mounts: &[BindMount]) -> std::path::PathBuf {
-    for bm in bind_mounts {
-        if let Ok(rel) = host_path.strip_prefix(&bm.source) {
-            return bm.target.join(rel);
-        }
-    }
-    host_path.to_path_buf()
 }
 
 /// Per-phase user-namespace identity policy.
@@ -316,7 +285,6 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             Some(sysroot.clone()),
-            Vec::new(),
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
@@ -336,59 +304,9 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             None,
-            Vec::new(),
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
-    }
-
-    #[test]
-    fn phase_spec_threads_plan_bind_mounts_into_sandbox_spec() {
-        // Pin the threading: BuildPlan.bind_mounts must reach
-        // SandboxSpec.bind_mounts unchanged so the canonical
-        // host -> in-namespace mapping (/build) reaches the
-        // kernel where it matters. A future refactor that drops
-        // this trips here, not at the next gmp build.
-        use std::path::PathBuf;
-        let mounts = vec![BindMount::new("/host/work/job/build-1", "/build")];
-        let spec = phase_spec(
-            &Phase::Build(c()),
-            NetMode::None,
-            &PathBuf::from("/build"),
-            &PathBuf::from("/build/staging"),
-            vec![],
-            None,
-            mounts.clone(),
-        )
-        .expect("Build phase is infallible");
-        assert_eq!(spec.bind_mounts, mounts);
-    }
-
-    #[test]
-    fn translate_to_namespace_swaps_matching_prefix() {
-        use std::path::PathBuf;
-        let mounts = vec![BindMount::new("/host/work/job/build-1", "/build")];
-        let out =
-            translate_to_namespace(Path::new("/host/work/job/build-1/staging/auto"), &mounts);
-        assert_eq!(out, PathBuf::from("/build/staging/auto"));
-    }
-
-    #[test]
-    fn translate_to_namespace_passes_unmatched_paths_through() {
-        use std::path::PathBuf;
-        let mounts = vec![BindMount::new("/host/work/job/build-1", "/build")];
-        // Path not under any bind_mount source -> returned as-is,
-        // preserving the host view for callers that haven't moved
-        // to the in-namespace layout yet.
-        let out = translate_to_namespace(Path::new("/elsewhere"), &mounts);
-        assert_eq!(out, PathBuf::from("/elsewhere"));
-    }
-
-    #[test]
-    fn translate_to_namespace_is_noop_with_empty_mounts() {
-        use std::path::PathBuf;
-        let out = translate_to_namespace(Path::new("/whatever"), &[]);
-        assert_eq!(out, PathBuf::from("/whatever"));
     }
 
     #[test]
@@ -514,7 +432,6 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, Path::new("staging")) {
             Err(Error::StagingNotAbsolute(got)) => assert_eq!(got, PathBuf::from("staging")),
@@ -532,7 +449,6 @@ mod tests {
             env: vec![],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, staging.path()) {
             Err(Error::MissingSourceDateEpoch) => {}
@@ -553,7 +469,6 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, staging.path()).unwrap();
         assert!(out.files.is_empty(), "Lua phase does not populate staging");
@@ -577,7 +492,6 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, staging.path()) {
             Err(Error::LuaFailed {
@@ -598,7 +512,6 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, staging.path()) {
             Err(Error::EmptyPhases) => {}
@@ -617,7 +530,6 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, staging.path()) {
             Err(Error::StagingNotEmpty(got)) => assert_eq!(got, staging.path()),

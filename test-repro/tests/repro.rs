@@ -46,7 +46,6 @@ fn install_plan_writing(script: &str) -> (tempfile::TempDir, BuildPlan) {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     (keep, plan)
 }

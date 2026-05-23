@@ -29,19 +29,6 @@ use crate::unpack::unpack;
 
 pub use pkg_sign::PrivateKey;
 
-/// Canonical in-namespace path the autobuilder uses to surface the
-/// per-job work directory. Constant by convention: every host the
-/// fleet builds on agrees on this value, so any string the build
-/// captures (CFLAGS argument text, libtool .la paths, pkg-config
-/// .pc paths, getcwd() captures, DWARF __FILE__ macros) ends up
-/// host-invariant.
-///
-/// Production dispatchers point `RunConfig.bind_mount_root` here.
-/// The host must pre-create this directory as an empty mountpoint
-/// (e.g. `sudo mkdir /build`); the userns child has no write
-/// access to `/`, so it cannot create the target itself.
-pub const BIND_NS_ROOT: &str = "/build";
-
 /// Pipeline-level paths the caller supplies.
 ///
 /// `work_root` is where sources are unpacked, patches are applied,
@@ -70,19 +57,6 @@ pub struct RunConfig {
     /// `[recipe]` block through here; tests typically leave it
     /// `None` to exercise the fallback path.
     pub identity_hint: Option<PackageIdentity>,
-    /// Canonical in-namespace path to surface `work_root` at, so
-    /// that any embedded build path (CFLAGS argument text, libtool
-    /// `.la` files, pkg-config `.pc`, `getcwd()` captures, DWARF
-    /// `__FILE__` macros) is host-invariant. Production worker
-    /// pipelines set this to a host-prepared directory (e.g.
-    /// `/build`); tests leave it `None` to preserve the legacy
-    /// host-path behaviour and avoid the bind-mount entirely.
-    ///
-    /// When set, the pipeline composes a single `BindMount` from
-    /// `work_root` (host) to `bind_mount_root` (in-namespace), and
-    /// every BuildPlan's `source_tree` + `env.staging` get rewritten
-    /// to the in-namespace view so probes emit constant strings.
-    pub bind_mount_root: Option<PathBuf>,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -188,13 +162,7 @@ pub fn run(
 
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
-    let plans = collect_build_plans(
-        &applying,
-        tree,
-        &config.work_root,
-        config.sysroot.as_deref(),
-        config.bind_mount_root.as_deref(),
-    );
+    let plans = collect_build_plans(&applying, tree, &config.work_root, config.sysroot.as_deref());
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
@@ -860,28 +828,8 @@ fn collect_build_plans(
     tree: &UpstreamTree,
     work_root: &PathBuf,
     sysroot: Option<&Path>,
-    bind_mount_root: Option<&Path>,
 ) -> Vec<ProbePlan> {
-    // When the caller pinned a canonical in-namespace path, every
-    // path the probe gets to *see* and *embed* (source_tree,
-    // env.staging) is composed under it -- so the strings the
-    // probe bakes into build commands are byte-identical on every
-    // host. The bind_mount maps work_root (host) onto that path in
-    // each child's mount namespace. Without it, the legacy host-
-    // path layout flows through unchanged.
-    let (source_tree_view, ns_staging_root, bind_mounts): (
-        PathBuf,
-        PathBuf,
-        Vec<pkg_build::BindMount>,
-    ) = match bind_mount_root {
-        Some(ns_root) => (
-            ns_root.to_path_buf(),
-            ns_root.join("staging"),
-            vec![pkg_build::BindMount::new(work_root.clone(), ns_root.to_path_buf())],
-        ),
-        None => (work_root.clone(), work_root.join("staging"), Vec::new()),
-    };
-
+    let staging_root = work_root.join("staging");
     // Detect once per pipeline run: the sysroot is the same for
     // every probe, and the layout (which dir is real, which is a
     // symlink) doesn't change between probes.
@@ -893,7 +841,7 @@ fn collect_build_plans(
                 extra_env: tree.overrides.extra_env.clone(),
                 source_date_epoch: 0,
                 arch: "x86_64".to_string(),
-                staging: ns_staging_root.join(p.name()),
+                staging: staging_root.join(p.name()),
                 sysroot: sysroot.map(Path::to_path_buf),
                 probe_args: tree
                     .overrides
@@ -903,13 +851,9 @@ fn collect_build_plans(
                     .unwrap_or_default(),
                 libdir: libdir.clone(),
             };
-            let mut plan = p.build_plan(&source_tree_view, &env);
-            // Probes default to `bind_mounts: Vec::new()`; the
-            // pipeline owns the mapping, not the probe.
-            plan.bind_mounts = bind_mounts.clone();
             ProbePlan {
                 probe: p.name().to_string(),
-                plan,
+                plan: p.build_plan(work_root, &env),
             }
         })
         .collect()

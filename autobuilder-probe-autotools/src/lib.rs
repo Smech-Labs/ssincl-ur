@@ -76,7 +76,6 @@ impl Probe for AutotoolsProbe {
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
-            bind_mounts: Vec::new(),
         }
     }
 }
@@ -97,13 +96,10 @@ impl Probe for AutotoolsProbe {
 ///
 ///      `-ffile-prefix-map` rewrites paths in DWARF debug info,
 ///      `__FILE__` macro expansions, and assertions to a relative
-///      `./` form. The `<src>` substring is whatever absolute path
-///      the pipeline hands us as `source_tree`: when the worker
-///      host has the bind-mount target pre-created the pipeline
-///      passes `autobuilder_core::BIND_NS_ROOT` (i.e. `/build`),
-///      so the flag's *argument text* is host-invariant; on the
-///      fallback path it is the host work_root and the gate trips
-///      across hosts. `--build-id=sha1` content-hashes the linker
+///      `./` form, so debug-info paths don't bake in the worker's
+///      `$STATE/work/<job>/build-N/` directory (which differs
+///      between the repro-gate's two runs, then differs between
+///      build hosts). `--build-id=sha1` content-hashes the linker
 ///      build-id note rather than seeding it from `/dev/urandom`,
 ///      so the note is deterministic and still useful for
 ///      debuginfod lookup.

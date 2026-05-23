@@ -50,41 +50,6 @@ pub struct SandboxSpec {
     /// this; stage1+ builds against an assembled sysroot use the
     /// Some variant.
     pub sysroot: Option<PathBuf>,
-
-    /// Additional bind-mounts the launcher applies in the child's
-    /// mount namespace, after the sysroot mounts. Each entry maps
-    /// a host-side `source` directory onto an in-namespace `target`
-    /// path. The autobuilder uses this to surface a per-job work
-    /// directory at a canonical in-namespace path (`/build`), so
-    /// that any build output that captures CFLAGS / LDFLAGS /
-    /// `getcwd()` sees a host-invariant location -- the central
-    /// mechanism that replaces per-recipe patches scrubbing
-    /// embedded build paths.
-    ///
-    /// Both `source` and `target` must be absolute. `target` must
-    /// already exist on the host as a directory: the userns child
-    /// has no write access to `/`, so mkdir-on-mount is not an
-    /// option, and `mount(2)` requires the mountpoint to exist.
-    pub bind_mounts: Vec<BindMount>,
-}
-
-/// One bind-mount: host `source` directory surfaced at in-namespace
-/// `target`. Both paths are absolute. The launcher applies them via
-/// `mount(2)` with `MS_BIND | MS_REC` after `MS_REC|MS_PRIVATE` on
-/// `/`, so the mount stays local to the child's namespace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BindMount {
-    pub source: PathBuf,
-    pub target: PathBuf,
-}
-
-impl BindMount {
-    pub fn new(source: impl Into<PathBuf>, target: impl Into<PathBuf>) -> BindMount {
-        BindMount {
-            source: source.into(),
-            target: target.into(),
-        }
-    }
 }
 
 impl SandboxSpec {
@@ -102,7 +67,6 @@ impl SandboxSpec {
             env: Vec::new(),
             timeout: Duration::from_secs(60),
             sysroot: None,
-            bind_mounts: Vec::new(),
         }
     }
 
@@ -110,28 +74,6 @@ impl SandboxSpec {
         validate_path("working_dir", &self.working_dir)?;
         if let Some(ref p) = self.sysroot {
             validate_path("sysroot", p)?;
-        }
-
-        let mut seen_bind_targets: BTreeSet<PathBuf> = BTreeSet::new();
-        for bm in &self.bind_mounts {
-            validate_path("bind_mount.source", &bm.source)?;
-            validate_path("bind_mount.target", &bm.target)?;
-            if !seen_bind_targets.insert(bm.target.clone()) {
-                return Err(Error::DuplicateBindMountTarget(bm.target.clone()));
-            }
-            // Reject targets that would shadow a sysroot bind. The
-            // sysroot mounts are applied first; layering a bind over
-            // the same path would either silently mask the sysroot
-            // (if MS_BIND on a non-empty mountpoint) or fail at
-            // mount time -- neither is the caller's intent.
-            for sysroot_path in ["/usr", "/etc"] {
-                if bm.target == std::path::Path::new(sysroot_path) {
-                    return Err(Error::BindMountShadowsSysroot {
-                        target: bm.target.clone(),
-                        sysroot_target: PathBuf::from(sysroot_path),
-                    });
-                }
-            }
         }
 
         let mut seen_fs: BTreeSet<PathBuf> = BTreeSet::new();

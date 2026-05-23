@@ -34,7 +34,7 @@ pub use overrides::{
     BuildDepsOverrides, OverridesToml, PackageOverrides, StageOverrides, parse_overrides,
     parse_overrides_str,
 };
-pub use pipeline::{BIND_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
+pub use pipeline::{PackageIdentity, PrivateKey, RunConfig, run};
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use result::{BuildResult, Warning};
 pub use sources::{Source, SourcesToml, parse_sources, parse_sources_str};

@@ -64,7 +64,6 @@ impl Probe for GoProbe {
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
-            bind_mounts: Vec::new(),
         }
     }
 }

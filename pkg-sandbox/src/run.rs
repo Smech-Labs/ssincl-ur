@@ -173,18 +173,13 @@ where
     let fs_allow = spec.fs_allow.clone();
     let net_mode = spec.net;
     let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow)?;
-    // Build all bind-mount specs in the parent (allocation-friendly
-    // context). pre_exec runs in async-signal-safe context and
-    // consumes these as already-null-terminated bytes. The sysroot
-    // mounts (`/usr`, `/etc`) come first; explicit `bind_mounts`
-    // entries follow, so the canonical autobuilder mapping (host
-    // work_root -> in-namespace `/build`) layers on top without
-    // colliding with `/usr` or `/etc` (rejected at validate time).
-    let mut mounts: Vec<MountSpec> = match &spec.sysroot {
+    // Build sysroot bind-mount specs in the parent (allocation-
+    // friendly context). pre_exec runs in async-signal-safe context
+    // and consumes these as already-null-terminated bytes.
+    let mounts: Vec<MountSpec> = match &spec.sysroot {
         Some(root) => build_sysroot_mounts(root),
         None => Vec::new(),
     };
-    mounts.extend(spec.bind_mounts.iter().map(MountSpec::from_bind_mount));
 
     let mut std_cmd = StdCommand::new(&cmd.program);
     std_cmd.args(&cmd.args);
@@ -392,16 +387,6 @@ fn format_idmap(ranges: &[IdRange]) -> String {
 struct MountSpec {
     source: Vec<u8>,
     target: Vec<u8>,
-}
-
-impl MountSpec {
-    fn from_bind_mount(bm: &crate::BindMount) -> MountSpec {
-        let mut source = bm.source.as_os_str().as_encoded_bytes().to_vec();
-        source.push(0);
-        let mut target = bm.target.as_os_str().as_encoded_bytes().to_vec();
-        target.push(0);
-        MountSpec { source, target }
-    }
 }
 
 /// Compose the set of sysroot bind-mounts to apply. Returns empty

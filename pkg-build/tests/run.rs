@@ -48,7 +48,6 @@ fn build_phase_running_true_succeeds() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = run(plan, &staging).expect("run should succeed");
     assert_eq!(out.staging, staging);
@@ -80,7 +79,6 @@ fn install_phase_sees_destdir_pointing_at_staging() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     run(plan, &staging).expect("install phase should see DESTDIR equal to staging");
 }
@@ -101,7 +99,6 @@ fn nonzero_exit_surfaces_phase_failed_for_every_command_phase() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, &staging) {
             Err(pkg_build::Error::PhaseFailed { phase, .. }) => {
@@ -124,7 +121,6 @@ fn missing_program_surfaces_sandbox_launch_error() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     // A non-existent program either surfaces as PhaseFailed (with the
     // exec failure in the log) or SandboxLaunch (if pkg-sandbox catches
@@ -155,7 +151,6 @@ fn install_phase_populates_staging_and_walk_captures_it() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = run(plan, &staging).expect("install should succeed");
     let paths: Vec<&str> = out.files.iter().map(|e| e.path()).collect();
@@ -207,7 +202,6 @@ fn lua_phase_runs_in_process_without_userns() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = run(plan, staging.path()).expect("lua phase should succeed");
     assert!(out.files.is_empty());
@@ -231,7 +225,6 @@ fn lua_phase_instruction_cap_terminates_infinite_loop() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     match run(plan, staging.path()) {
         Err(pkg_build::Error::LuaFailed {
@@ -255,7 +248,6 @@ fn lua_phase_runtime_error_surfaces() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     match run(plan, staging.path()) {
         Err(pkg_build::Error::LuaFailed {
@@ -284,7 +276,6 @@ fn lua_phase_cannot_call_pcall_or_loadfile() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         match run(plan, staging.path()) {
             Err(pkg_build::Error::LuaFailed {
@@ -323,7 +314,6 @@ fn lua_phase_interleaves_with_install_phase() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = run(plan, &staging).unwrap();
     let probe = out
@@ -352,7 +342,6 @@ fn pinned_files_hash_for_deterministic_install() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = run(plan, &staging).unwrap();
     let hex: String = out.files_hash().iter().map(|b| format!("{b:02x}")).collect();
@@ -389,7 +378,6 @@ fn reproducibility_gate_n_3_with_explicit_umask() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, &staging).unwrap();
         std::mem::forget(dir);
@@ -440,7 +428,6 @@ fn back_to_back_install_runs_byte_compare_files_and_env_hash() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, &staging).unwrap();
         std::mem::forget(dir);
@@ -491,7 +478,6 @@ fn real_toolchain_make_cc_install_pipeline() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = match run(plan, &staging) {
         Ok(out) => out,
@@ -541,7 +527,6 @@ fn env_hash_is_stable_across_back_to_back_runs() {
         ],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let plan_b = BuildPlan {
         source_tree: source_b,
@@ -552,7 +537,6 @@ fn env_hash_is_stable_across_back_to_back_runs() {
         ],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let a = run(plan_a, &staging_a).unwrap();
     let b = run(plan_b, &staging_b).unwrap();
@@ -669,7 +653,6 @@ fn autotools_configure_build_install_pipeline() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = match run(plan, &staging) {
         Ok(out) => out,
@@ -750,7 +733,6 @@ fn autotools_reproducibility_gate_n_3() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, &staging).unwrap_or_else(|e| {
             panic!("autotools repro run failed: {e:?}");
@@ -832,7 +814,6 @@ fn cmake_configure_build_install_pipeline() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = match run(plan, &staging) {
         Ok(out) => out,
@@ -898,7 +879,6 @@ fn cmake_reproducibility_gate_n_3() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, &staging).unwrap_or_else(|e| {
             panic!("cmake repro run failed: {e:?}");
@@ -977,7 +957,6 @@ fn meson_configure_build_install_pipeline() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = match run(plan, &staging) {
         Ok(out) => out,
@@ -1038,7 +1017,6 @@ fn meson_reproducibility_gate_n_3() {
             env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         };
         let out = run(plan, &staging).unwrap_or_else(|e| {
             panic!("meson repro run failed: {e:?}");
@@ -1123,7 +1101,6 @@ fn cargo_build_install_pipeline() {
         ],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     let out = match run(plan, &staging) {
         Ok(out) => out,
@@ -1196,7 +1173,6 @@ fn ar_ranlib_reproducibility_via_make_default_vars() {
         env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
         net: NetMode::None,
         sysroot: None,
-        bind_mounts: Vec::new(),
     };
     if let Err(e) = run(plan, &staging) {
         if let pkg_build::Error::PhaseFailed { phase, status, log } = &e {

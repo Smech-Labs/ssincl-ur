@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use pkg_sandbox::{BindMount, Command, NetMode};
+use pkg_sandbox::{Command, NetMode};
 
 use crate::canonical::is_reserved_env_key;
 use crate::error::Error;
@@ -22,13 +22,6 @@ use crate::error::Error;
 /// reproducibility-CI flag, not a hard reject.
 #[derive(Debug, Clone)]
 pub struct BuildPlan {
-    /// Path of the unpacked source tree as the build phases see it.
-    /// When `bind_mounts` maps a host work directory into the
-    /// sandbox at a canonical target (typically `/build`), this is
-    /// the *in-namespace* path -- the same on every host, so any
-    /// flag text or recorded cwd that includes it stays
-    /// reproducible. Without `bind_mounts`, it is the host path
-    /// directly.
     pub source_tree: PathBuf,
     pub phases: Vec<Phase>,
     pub env: Vec<(String, String)>,
@@ -36,16 +29,6 @@ pub struct BuildPlan {
     /// Optional pre-assembled sysroot. See SandboxSpec::sysroot;
     /// pkg-build threads this into spec.sysroot.
     pub sysroot: Option<PathBuf>,
-    /// Bind-mounts the sandbox applies in the child's mount
-    /// namespace. The autobuilder populates a single entry that
-    /// maps the host's per-job work directory onto a canonical
-    /// in-namespace path (e.g. `/build`), so embedded build paths
-    /// (CFLAGS argument text, libtool `.la` files, pkg-config
-    /// `.pc`, `getcwd()` captures, DWARF `__FILE__` macros) become
-    /// host-invariant. Empty for callers that don't need the
-    /// remapping; pkg-build then uses host paths directly and the
-    /// behaviour matches the pre-bind-mounts world.
-    pub bind_mounts: Vec<BindMount>,
 }
 
 /// One phase of a build plan.
@@ -161,7 +144,6 @@ mod tests {
             env: Vec::new(),
             net: NetMode::None,
             sysroot: None,
-            bind_mounts: Vec::new(),
         }
     }
 

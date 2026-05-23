@@ -198,7 +198,6 @@ impl Runner {
             env: Vec::new(),
             timeout: rule.timeout,
             sysroot: None,
-            bind_mounts: Vec::new(),
         }
     }
 
