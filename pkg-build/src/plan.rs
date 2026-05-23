@@ -22,6 +22,11 @@ use crate::error::Error;
 /// reproducibility-CI flag, not a hard reject.
 #[derive(Debug, Clone)]
 pub struct BuildPlan {
+    /// Path of the unpacked source tree as the build phases see
+    /// it. When `work_dir` is set, this is the *in-sandbox* path
+    /// (typically `/build`) and is the same across hosts and
+    /// repro-gate attempts. When `work_dir` is None, it's the
+    /// host path the caller picked.
     pub source_tree: PathBuf,
     pub phases: Vec<Phase>,
     pub env: Vec<(String, String)>,
@@ -29,6 +34,14 @@ pub struct BuildPlan {
     /// Optional pre-assembled sysroot. See SandboxSpec::sysroot;
     /// pkg-build threads this into spec.sysroot.
     pub sysroot: Option<PathBuf>,
+    /// Optional host directory pkg-sandbox should pivot into the
+    /// sandbox at `/build`. When set, pkg-build uses post-pivot
+    /// paths (`/build`, `/build/staging/<rel>`) for the in-sandbox
+    /// view of DESTDIR, working_dir, and landlock fs_allow -- so
+    /// every string the build embeds in delivered files is host-
+    /// invariant. The staging path the caller hands to `run`
+    /// stays host-side (used for the post-build `walk_staging`).
+    pub work_dir: Option<PathBuf>,
 }
 
 /// One phase of a build plan.
@@ -144,6 +157,7 @@ mod tests {
             env: Vec::new(),
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         }
     }
 

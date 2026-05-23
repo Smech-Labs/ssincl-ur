@@ -126,6 +126,7 @@ mod tests {
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         }
     }
 

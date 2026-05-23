@@ -78,6 +78,7 @@ impl Probe for GradleProbe {
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
+            work_dir: None,
         }
     }
 }

@@ -109,6 +109,7 @@ mod tests {
                 env: Vec::new(),
                 net: NetMode::None,
                 sysroot: None,
+                work_dir: None,
             }
         }
     }

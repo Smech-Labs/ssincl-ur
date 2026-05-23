@@ -48,10 +48,16 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
                 continue;
             }
         };
+        // When work_dir is set, the sandbox pivots so the host
+        // work_dir surfaces at /build. DESTDIR / working_dir /
+        // landlock all need post-pivot paths; only walk_staging
+        // and check_staging_empty (which run in the parent) use
+        // the host path.
+        let staging_in_sandbox = translate_to_in_sandbox(staging, plan.work_dir.as_deref());
         let phase_env = match phase {
             Phase::Install(_) => merge_env(
                 &combined,
-                &[("DESTDIR".into(), staging.to_string_lossy().into_owned())],
+                &[("DESTDIR".into(), staging_in_sandbox.to_string_lossy().into_owned())],
             ),
             _ => combined.clone(),
         };
@@ -59,9 +65,10 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             phase,
             plan.net,
             &plan.source_tree,
-            staging,
+            &staging_in_sandbox,
             phase_env,
             plan.sysroot.clone(),
+            plan.work_dir.clone(),
         )?;
         log.extend_from_slice(format!("=== phase: {} ===\n", phase.name()).as_bytes());
         write_phase_trace(&mut log, &spec.env, cmd);
@@ -157,6 +164,7 @@ fn phase_spec(
     staging: &Path,
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
+    work_dir: Option<std::path::PathBuf>,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
@@ -172,11 +180,30 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
-        // work_dir wiring (pivot_root into a tmpfs root with /build)
-        // lands in the next step; pkg-build keeps using host paths
-        // until it does.
-        work_dir: None,
+        // When set, pkg-sandbox pivots the host work_dir to /build
+        // inside the sandbox. spec.working_dir / fs_allow / DESTDIR
+        // were already composed in the in-sandbox (/build/...) view
+        // by the caller of phase_spec.
+        work_dir,
     })
+}
+
+/// If `work_dir` is set (the host directory pkg-sandbox will
+/// pivot to `/build`), translate a host path under it to its
+/// in-sandbox equivalent under `/build`. Otherwise pass the
+/// host path through unchanged.
+///
+/// Used so `pkg-build` can compose DESTDIR / working_dir /
+/// landlock paths in the post-pivot view while the staging tree
+/// the caller hands us stays a host path (the parent's
+/// `walk_staging` and `check_staging_empty` need that).
+fn translate_to_in_sandbox(host_path: &Path, work_dir: Option<&Path>) -> std::path::PathBuf {
+    if let Some(wd) = work_dir {
+        if let Ok(rel) = host_path.strip_prefix(wd) {
+            return std::path::Path::new("/build").join(rel);
+        }
+    }
+    host_path.to_path_buf()
 }
 
 /// Per-phase user-namespace identity policy.
@@ -289,6 +316,7 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             Some(sysroot.clone()),
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
@@ -308,9 +336,58 @@ mod tests {
             &PathBuf::from("/work/stage"),
             vec![],
             None,
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
+    }
+
+    #[test]
+    fn phase_spec_threads_plan_work_dir_into_sandbox_spec() {
+        // Pin the threading: BuildPlan.work_dir must reach
+        // SandboxSpec.work_dir so pkg-sandbox knows to pivot.
+        // Future refactor that drops this would silently lose
+        // the pivot and trip the gmp/binutils class of repro
+        // failures again.
+        use std::path::PathBuf;
+        let wd = PathBuf::from("/host/work/job/build-1");
+        let spec = phase_spec(
+            &Phase::Build(c()),
+            NetMode::None,
+            &PathBuf::from("/build"),
+            &PathBuf::from("/build/staging/auto"),
+            vec![],
+            None,
+            Some(wd.clone()),
+        )
+        .expect("Build phase is infallible");
+        assert_eq!(spec.work_dir, Some(wd));
+    }
+
+    #[test]
+    fn translate_to_in_sandbox_swaps_work_dir_prefix() {
+        use std::path::PathBuf;
+        let wd = PathBuf::from("/host/work/job/build-1");
+        let out = translate_to_in_sandbox(
+            Path::new("/host/work/job/build-1/staging/auto"),
+            Some(&wd),
+        );
+        assert_eq!(out, PathBuf::from("/build/staging/auto"));
+    }
+
+    #[test]
+    fn translate_to_in_sandbox_passes_unrelated_paths_through() {
+        use std::path::PathBuf;
+        let wd = PathBuf::from("/host/work/job/build-1");
+        let out = translate_to_in_sandbox(Path::new("/elsewhere"), Some(&wd));
+        assert_eq!(out, PathBuf::from("/elsewhere"));
+    }
+
+    #[test]
+    fn translate_to_in_sandbox_is_noop_when_work_dir_none() {
+        use std::path::PathBuf;
+        let out = translate_to_in_sandbox(Path::new("/host/whatever"), None);
+        assert_eq!(out, PathBuf::from("/host/whatever"));
     }
 
     #[test]
@@ -436,6 +513,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         match run(plan, Path::new("staging")) {
             Err(Error::StagingNotAbsolute(got)) => assert_eq!(got, PathBuf::from("staging")),
@@ -453,6 +531,7 @@ mod tests {
             env: vec![],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         match run(plan, staging.path()) {
             Err(Error::MissingSourceDateEpoch) => {}
@@ -473,6 +552,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         let out = run(plan, staging.path()).unwrap();
         assert!(out.files.is_empty(), "Lua phase does not populate staging");
@@ -496,6 +576,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         match run(plan, staging.path()) {
             Err(Error::LuaFailed {
@@ -516,6 +597,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         match run(plan, staging.path()) {
             Err(Error::EmptyPhases) => {}
@@ -534,6 +616,7 @@ mod tests {
             env: vec![(SOURCE_DATE_EPOCH.into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
+            work_dir: None,
         };
         match run(plan, staging.path()) {
             Err(Error::StagingNotEmpty(got)) => assert_eq!(got, staging.path()),

@@ -79,6 +79,7 @@ impl Probe for CargoProbe {
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
+            work_dir: None,
         }
     }
 }
