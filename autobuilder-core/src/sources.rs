@@ -218,6 +218,17 @@ sha256 = "{VALID_SHA}"
     }
 
     #[test]
+    fn is_http_url_requires_content_after_scheme() {
+        // Scheme-only strings have nothing to fetch. "https://" is
+        // exactly 8 bytes, so the `> 8` guard (not `>= 8`) rejects it.
+        assert!(!is_http_url("https://"));
+        assert!(!is_http_url("http://"));
+        assert!(is_http_url("https://a"));
+        assert!(is_http_url("http://example.org/x.tar.gz"));
+        assert!(!is_http_url("ftp://example.org"));
+    }
+
+    #[test]
     fn short_sha_rejected() {
         let text = r#"
 [[source]]

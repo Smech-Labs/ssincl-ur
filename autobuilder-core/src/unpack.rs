@@ -389,6 +389,15 @@ mod tests {
     }
 
     #[test]
+    fn format_names_are_stable() {
+        assert_eq!(ArchiveFormat::TarGzip.name(), "tar.gz");
+        assert_eq!(ArchiveFormat::TarXz.name(), "tar.xz");
+        assert_eq!(ArchiveFormat::TarBzip2.name(), "tar.bz2");
+        assert_eq!(ArchiveFormat::TarZstd.name(), "tar.zst");
+        assert_eq!(ArchiveFormat::Zip.name(), "zip");
+    }
+
+    #[test]
     fn detect_zip_pk_078() {
         // Spanned zip data descriptor signature.
         assert_eq!(

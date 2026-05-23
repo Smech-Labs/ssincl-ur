@@ -161,6 +161,11 @@ mod tests {
     }
 
     #[test]
+    fn path_pattern_as_str_round_trips() {
+        assert_eq!(PathPattern::new("usr/lib/*.so").as_str(), "usr/lib/*.so");
+    }
+
+    #[test]
     fn detect_libdir_returns_lib64_when_usr_lib64_is_real_dir() {
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib64")).unwrap();

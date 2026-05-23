@@ -1024,6 +1024,21 @@ mod identity_tests {
     }
 
     #[test]
+    fn parse_filename_trailing_dash_is_none_not_panic() {
+        // The dash is the last byte: i + 1 == len. The bounds guard
+        // must keep us from indexing bytes[i + 1]; weakening it
+        // (< -> <=, or i + 1 -> i - 1 / i) would index out of range.
+        assert_eq!(parse_name_version_from_filename("foo-"), None);
+    }
+
+    #[test]
+    fn parse_filename_empty_name_is_none() {
+        // Leading dash + digit: version is "1" but the name is empty.
+        // Both halves must be non-empty (&&, not ||) to accept.
+        assert_eq!(parse_name_version_from_filename("-1"), None);
+    }
+
+    #[test]
     fn parse_filename_returns_none_when_version_does_not_start_with_digit() {
         // No '-' is followed by a digit, so we never split.
         assert_eq!(parse_name_version_from_filename("foo-bar.tar.gz"), None);
