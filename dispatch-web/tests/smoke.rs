@@ -141,7 +141,6 @@ fn serve_returns_bundle_js() {
         "headers = {head}"
     );
     assert!(body.contains("dispatch-web SPA"), "bundle body marker missing");
-    // Twelve views as documented in docs/components/dispatch-web.md.
     for marker in [
         "viewActivity",
         "viewBuildsList",
@@ -156,6 +155,9 @@ fn serve_returns_bundle_js() {
         "viewPackages",
         "viewPackageDetail",
         "viewTrust",
+        "viewRepos",
+        "viewRepoDetail",
+        "viewRuns",
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }

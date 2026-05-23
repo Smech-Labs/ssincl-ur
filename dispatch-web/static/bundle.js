@@ -3551,6 +3551,389 @@
     return block;
   }
 
+  // -- View: repos (multi-stage-repo summary) ------------------------
+
+  async function fetchRepos() {
+    const r = await fetch("/local/repos", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function fetchRepoDetail(name) {
+    const r = await fetch(`/local/repos/${encodeURIComponent(name)}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not found" }));
+      return { ok: false, status: 404, reason: detail.reason || "not found" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function fetchPackagesForRepo(repo) {
+    const r = await fetch(
+      `/local/packages?repo=${encodeURIComponent(repo)}`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewRepos() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Repos"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Stage repos enumerated from ",
+        h("code", null, "<data-dir>/repo/"),
+        ". Each row links to the per-repo dashboard. Scratch lives at ",
+        h("a", { href: "#/scratch" }, "scratch"),
+        "; catalog-declared identities are in ",
+        h("a", { href: "#/catalog" }, "catalog"),
+        ".",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchRepos();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(
+        h("p", { class: "empty" }, `no local repos: ${res.reason}`),
+      );
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(
+        h("div", { class: "err" }, `repos read failed: ${res.reason}`),
+      );
+      return root;
+    }
+    slot.appendChild(renderReposList(res.data));
+    return root;
+  }
+
+  function renderReposList(d) {
+    const wrap = h("div", { class: "repos-list" });
+    if (!d.repos.length) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          `no stage repos with metadata under ${d.repo_root}`,
+          d.skipped.length ? ` (skipped: ${d.skipped.join(", ")})` : "",
+        ),
+      );
+      return wrap;
+    }
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "repos" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "repo"),
+            h("th", null, "tuf v"),
+            h("th", null, "expires"),
+            h("th", null, "packages"),
+            h("th", null, "subpkgs"),
+            h("th", null, "versions"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          d.repos.map((r) =>
+            h(
+              "tr",
+              null,
+              h(
+                "td",
+                null,
+                h(
+                  "a",
+                  { class: "id-repo", href: repoHref(r.name) },
+                  r.name,
+                ),
+              ),
+              h("td", null, String(r.tuf_version)),
+              h("td", { class: "expires" }, r.tuf_expires),
+              h("td", null, String(r.packages)),
+              h("td", null, String(r.subpackages)),
+              h("td", null, String(r.versions)),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (d.skipped.length) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "note" },
+          `skipped (no metadata/targets.json): ${d.skipped.join(", ")}`,
+        ),
+      );
+    }
+    return wrap;
+  }
+
+  function repoHref(name) {
+    return `#/repos/${encodeURIComponent(name)}`;
+  }
+
+  async function viewRepoDetail(name) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/repos" }, "repos"),
+        " / ",
+        name,
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const [detailRes, pkgRes] = await Promise.all([
+      fetchRepoDetail(name),
+      fetchPackagesForRepo(name),
+    ]);
+    clear(slot);
+    if (!detailRes.ok && detailRes.status === 404) {
+      slot.appendChild(
+        h("p", { class: "empty" }, `repo not found: ${detailRes.reason}`),
+      );
+      return root;
+    }
+    if (!detailRes.ok) {
+      slot.appendChild(
+        h("div", { class: "err" }, `repo detail failed: ${detailRes.reason}`),
+      );
+      return root;
+    }
+    slot.appendChild(renderRepoDetail(detailRes.data, pkgRes));
+    return root;
+  }
+
+  function renderRepoDetail(d, pkgRes) {
+    const wrap = h("div", { class: "repo-detail" });
+    const s = d.summary;
+    wrap.appendChild(
+      h(
+        "dl",
+        { class: "meta" },
+        h("dt", null, "stage root"),
+        h("dd", null, h("code", null, d.stage_root)),
+        h("dt", null, "metadata dir"),
+        h("dd", null, h("code", null, s.metadata_dir)),
+        h("dt", null, "tuf version"),
+        h("dd", null, String(s.tuf_version)),
+        h("dt", null, "tuf expires"),
+        h("dd", null, s.tuf_expires),
+        h("dt", null, "packages"),
+        h(
+          "dd",
+          null,
+          `${s.packages} package(s), ${s.subpackages} subpackage(s), ${s.versions} version(s)`,
+        ),
+      ),
+    );
+
+    // Recent runs section
+    wrap.appendChild(
+      h("h2", null, `recent runs (${d.recent_runs.length})`),
+    );
+    if (!d.recent_runs.length) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "(no runs/ directory yet -- the dispatcher hasn't published one for this repo)",
+        ),
+      );
+    } else {
+      wrap.appendChild(renderRunsTable(d.recent_runs, { showRepo: false }));
+    }
+
+    // Inline package list (uses /local/packages?repo=<name>).
+    wrap.appendChild(h("h2", null, "packages in this repo"));
+    if (!pkgRes.ok) {
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "err" },
+          `packages read failed: ${pkgRes.reason}`,
+        ),
+      );
+    } else {
+      wrap.appendChild(renderPackagesList(pkgRes.data));
+    }
+    return wrap;
+  }
+
+  // Shared: render a runs table. `showRepo: true` adds a repo column
+  // (used by /#/runs cross-repo view); false omits it (per-repo
+  // dashboard already names the repo in the header).
+  function renderRunsTable(runs, opts) {
+    const showRepo = opts && opts.showRepo;
+    return h(
+      "table",
+      { class: "runs" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "when"),
+          showRepo ? h("th", null, "repo") : null,
+          h("th", null, "run id"),
+          h("th", null, "manifest"),
+          h("th", null, "signed"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        runs.map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", { class: "ts" }, fmtMtime(r.mtime_ms)),
+            showRepo
+              ? h(
+                  "td",
+                  null,
+                  h(
+                    "a",
+                    { class: "id-repo", href: repoHref(r.repo) },
+                    r.repo,
+                  ),
+                )
+              : null,
+            h(
+              "td",
+              null,
+              h("code", null, r.run_id),
+            ),
+            h("td", null, r.manifest_present ? "yes" : "no"),
+            h("td", null, r.manifest_sig_present ? "yes" : "no"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function fmtMtime(ms) {
+    if (!ms) return "(unknown)";
+    return new Date(ms).toISOString();
+  }
+
+  // -- View: runs (cross-repo timeline) ------------------------------
+
+  async function fetchRuns() {
+    const r = await fetch("/local/runs", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewRuns() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Runs"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Cross-repo timeline of stage-repo publish runs ",
+        "(",
+        h("code", null, "<repo>/runs/<run-id>/"),
+        "). Scratch attempts live under ",
+        h("a", { href: "#/scratch" }, "scratch"),
+        ".",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchRuns();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(
+        h("p", { class: "empty" }, `no local runs: ${res.reason}`),
+      );
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(
+        h("div", { class: "err" }, `runs read failed: ${res.reason}`),
+      );
+      return root;
+    }
+    const d = res.data;
+    if (!d.runs.length) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          `no runs/ directories under ${d.repo_root} yet`,
+        ),
+      );
+      return root;
+    }
+    slot.appendChild(renderRunsTable(d.runs, { showRepo: true }));
+    return root;
+  }
+
   // -- Router --------------------------------------------------------
 
   async function route() {
@@ -3626,6 +4009,21 @@
             h("p", null, `no view for #/${raw} (packages need #/packages/<name>/<version>/<release>)`),
           );
         }
+      } else if (parts[0] === "repos") {
+        if (parts.length === 1) {
+          view = await viewRepos();
+        } else if (parts.length === 2) {
+          view = await viewRepoDetail(decodeURIComponent(parts[1]));
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h("p", null, `no view for #/${raw} (repos need #/repos or #/repos/<name>)`),
+          );
+        }
+      } else if (parts[0] === "runs") {
+        view = await viewRuns();
       } else if (parts[0] === "scratch") {
         view = await viewScratch();
       } else if (parts[0] === "trust") {
@@ -3656,6 +4054,10 @@
       h("a", { href: "#/registries" }, "registries"),
       " | ",
       h("a", { href: "#/packages" }, "packages"),
+      " | ",
+      h("a", { href: "#/repos" }, "repos"),
+      " | ",
+      h("a", { href: "#/runs" }, "runs"),
       " | ",
       h("a", { href: "#/scratch" }, "scratch"),
       " | ",
