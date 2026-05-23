@@ -705,18 +705,32 @@ fn assemble_sysroot_if_needed(
     let cache_dir = cache_root.join(&cache_key);
     let sysroot_dir = job_work.join("sysroot");
 
-    if cache_dir.is_dir() {
+    if cache_dir.is_dir() && sysroot_manifest_path(&cache_dir).is_file() {
         eprintln!(
             "worker: sysroot cache hit (key {})",
             &cache_key[..16]
         );
+        let installed = read_sysroot_manifest(&cache_dir)?;
         reflink_clone_dir(&cache_dir, &sysroot_dir)?;
+        log_installed_packages(&installed);
         eprintln!(
-            "worker: sysroot ready via cache clone -> {} ({} ms)",
+            "worker: sysroot ready via cache clone {} packages -> {} ({} ms)",
+            installed.len(),
             sysroot_dir.display(),
             started.elapsed().as_millis()
         );
         return Ok(Some(sysroot_dir));
+    }
+    if cache_dir.is_dir() {
+        // Legacy cache entry from before the manifest landed. Drop
+        // it so the populate path below rebuilds with a manifest.
+        eprintln!(
+            "worker: sysroot cache entry missing manifest (key {}); rebuilding",
+            &cache_key[..16]
+        );
+        std::fs::remove_dir_all(&cache_dir).map_err(|e| Error::Publish {
+            message: format!("remove legacy cache {}: {e}", cache_dir.display()),
+        })?;
     }
 
     eprintln!(
@@ -738,8 +752,17 @@ fn assemble_sysroot_if_needed(
         message: format!("mkdir {}: {e}", tmp_dir.display()),
     })?;
 
-    let (total_pkgs, total_bytes) =
+    let (mut installed, total_bytes) =
         populate_sysroot(&tmp_dir, stage0, stage_dev, &cross_deps)?;
+    installed.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.subpkg.cmp(&b.subpkg))
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.release.cmp(&b.release))
+            .then_with(|| a.arch.cmp(&b.arch))
+    });
+    write_sysroot_manifest(&tmp_dir, &installed)?;
 
     match std::fs::rename(&tmp_dir, &cache_dir) {
         Ok(()) => {}
@@ -758,9 +781,10 @@ fn assemble_sysroot_if_needed(
     }
 
     reflink_clone_dir(&cache_dir, &sysroot_dir)?;
+    log_installed_packages(&installed);
     eprintln!(
         "worker: sysroot populated cache + cloned {} packages, {} bytes (key {}) -> {} ({} ms)",
-        total_pkgs,
+        installed.len(),
         total_bytes,
         &cache_key[..16],
         sysroot_dir.display(),
@@ -797,12 +821,12 @@ fn populate_sysroot(
     stage0: &StageRepoConfig,
     stage_dev: Option<&StageRepoConfig>,
     cross_deps: &[String],
-) -> Result<(usize, u64), Error> {
+) -> Result<(Vec<pkg_sysroot::InstalledPackage>, u64), Error> {
     let mut all_pending: Vec<(PathBuf, u32)> = Vec::new();
 
     let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
     let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
-    let (summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
+    let (mut summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
         &pkg_sysroot::AssembleRequest {
             stage_repos: &chain_stage0,
             install: &stage0_install,
@@ -813,7 +837,7 @@ fn populate_sysroot(
         message: format!("sysroot assembly (stage0 pass) failed: {e}"),
     })?;
     all_pending.extend(pending0);
-    let mut total_pkgs = summary0.installed.len();
+    let mut installed = std::mem::take(&mut summary0.installed);
     let mut total_bytes = summary0.bytes_extracted;
 
     if let Some(dev) = stage_dev {
@@ -826,7 +850,7 @@ fn populate_sysroot(
         if !dev_install.is_empty() {
             let chain_dev: Vec<&Path> =
                 vec![dev.root.as_path(), stage0.root.as_path()];
-            let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
+            let (mut summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &chain_dev,
                     install: &dev_install,
@@ -837,7 +861,7 @@ fn populate_sysroot(
                 message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
             })?;
             all_pending.extend(pending1);
-            total_pkgs += summary1.installed.len();
+            installed.append(&mut summary1.installed);
             total_bytes += summary1.bytes_extracted;
         }
     }
@@ -848,7 +872,89 @@ fn populate_sysroot(
         }
     })?;
 
-    Ok((total_pkgs, total_bytes))
+    Ok((installed, total_bytes))
+}
+
+// Per-package log lines for the assembled sysroot. Emits one line
+// per (name/subpkg version-release.arch). Drives the operator's
+// "what got into my sysroot?" view; printed on both the cache-miss
+// and the cache-hit path so the answer is the same shape either
+// way.
+fn log_installed_packages(installed: &[pkg_sysroot::InstalledPackage]) {
+    for p in installed {
+        eprintln!(
+            "worker:   sysroot {}/{} {}-{}.{}",
+            p.name, p.subpkg, p.version, p.release, p.arch
+        );
+    }
+}
+
+fn sysroot_manifest_path(root: &Path) -> PathBuf {
+    root.join(".urlinux-sysroot-manifest")
+}
+
+// Persist the install set alongside the cached sysroot tree so a
+// future cache hit can print the same per-package detail without
+// re-walking the stage repos. Format: one line per package,
+// `<name>/<subpkg>/<version>/<release>/<arch>`. The leading dot
+// keeps the file out of pkg-sandbox's /usr and /etc bind mounts,
+// so the build inside the sandbox never sees it.
+fn write_sysroot_manifest(
+    root: &Path,
+    installed: &[pkg_sysroot::InstalledPackage],
+) -> Result<(), Error> {
+    let mut text = String::new();
+    for p in installed {
+        text.push_str(&format!(
+            "{}/{}/{}/{}/{}\n",
+            p.name, p.subpkg, p.version, p.release, p.arch
+        ));
+    }
+    let path = sysroot_manifest_path(root);
+    std::fs::write(&path, text.as_bytes()).map_err(|e| Error::Publish {
+        message: format!("write {}: {e}", path.display()),
+    })?;
+    Ok(())
+}
+
+fn read_sysroot_manifest(
+    root: &Path,
+) -> Result<Vec<pkg_sysroot::InstalledPackage>, Error> {
+    let path = sysroot_manifest_path(root);
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::Publish {
+        message: format!("read {}: {e}", path.display()),
+    })?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.splitn(5, '/').collect();
+        if parts.len() != 5 {
+            return Err(Error::Publish {
+                message: format!(
+                    "malformed sysroot manifest line in {}: {line}",
+                    path.display()
+                ),
+            });
+        }
+        let release: u32 = parts[3].parse().map_err(|e| Error::Publish {
+            message: format!(
+                "bad release '{}' in {}: {e}",
+                parts[3],
+                path.display()
+            ),
+        })?;
+        out.push(pkg_sysroot::InstalledPackage {
+            name: parts[0].to_string(),
+            subpkg: parts[1].to_string(),
+            version: parts[2].to_string(),
+            release,
+            arch: parts[4].to_string(),
+            file_count: 0,
+        });
+    }
+    Ok(out)
 }
 
 // Cache key for the assembled sysroot. Path-immutability on stage
