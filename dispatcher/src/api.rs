@@ -732,6 +732,36 @@ mod tests {
     }
 
     #[test]
+    fn validate_recipe_name_accepts_plain_and_rejects_traversal() {
+        assert!(validate_recipe_name("hello").is_ok());
+        assert!(validate_recipe_name("lib-foo.2").is_ok());
+        // One bad reason per case so each `||` clause is exercised.
+        assert!(validate_recipe_name("").is_err());
+        assert!(validate_recipe_name(".").is_err());
+        assert!(validate_recipe_name("..").is_err());
+        assert!(validate_recipe_name("a/b").is_err());
+        assert!(validate_recipe_name("a\\b").is_err());
+        assert!(validate_recipe_name("a\0b").is_err());
+    }
+
+    #[test]
+    fn parse_job_state_round_trips_every_arm() {
+        assert!(matches!(parse_job_state("pending"), Ok(JobState::Pending)));
+        assert!(matches!(parse_job_state("running"), Ok(JobState::Running)));
+        assert!(matches!(
+            parse_job_state("succeeded"),
+            Ok(JobState::Succeeded)
+        ));
+        assert!(matches!(parse_job_state("failed"), Ok(JobState::Failed)));
+        assert!(matches!(parse_job_state("skipped"), Ok(JobState::Skipped)));
+        assert!(matches!(
+            parse_job_state("cancelled"),
+            Ok(JobState::Cancelled)
+        ));
+        assert!(parse_job_state("bogus").is_err());
+    }
+
+    #[test]
     fn next_complete_lines_no_newline() {
         let (events, consumed) = next_complete_lines(b"partial-no-newline", 0);
         assert!(events.is_empty(), "partial line must not emit");
