@@ -2,8 +2,39 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-22"
+last_updated = "2026-05-24"
 notes = """
+2026-05-24: orphaned `running` jobs survive a daemon restart
+unreconciled (observed, not yet fixed).
+
+A gcc layer-0 job (01KSBC3QX3T8DAJ5DWVPZX8KAZ, run
+01KSBC3QWZW4JRQ62YXSNHCS2Z) sat in `running` for ~6h with no live
+cc1plus / xg++ / make process and no log write since the build's
+last line. Root cause: restarting the `dispatch serve` daemon tears
+down the in-flight worker's process tree, but startup recovery never
+transitions the orphaned job out of `running`. Only the
+pending->running job_event exists; no terminal event was written. So
+/api/v1/jobs and dispatch-web's #/builds advertise a zombie build
+indefinitely, and the run never reaches a terminal aggregate state.
+
+Wanted: on daemon startup, scan jobs in non-terminal states whose
+owning worker is no longer alive and transition them to Failed,
+stamping finished_at + duration_s via the existing terminal branch
+in update_job_state. JobFailureKind currently has only compile /
+repro / sandbox / other, so an interrupted job lands as `other`
+today; a dedicated `Interrupted` variant (api/types.rs +
+to_failure_kind_str / parse_failure_kind in state_sqlite.rs) would
+read better and is worth adding with the fix.
+Open question: how the parent re-identifies a dead worker after a
+restart (per-job pid file? heartbeat column? the work dir already
+keys on job id). Note only -- no code change in this commit.
+
+The 01KSBC3QX3T8DAJ5DWVPZX8KAZ instance above was reconciled by hand
+on 2026-05-24: state -> failed, failure_kind=other, finished_at set
+to the last log write (duration_s 2621), plus a running->failed
+job_event for the audit trail. The run aggregate
+(01KSBC3QWZW4JRQ62YXSNHCS2Z) was left as-is.
+
 2026-05-22: stage0 = buildroot for every stage1 build.
 
 `assemble_sysroot_if_needed` no longer walks just the recipe's
