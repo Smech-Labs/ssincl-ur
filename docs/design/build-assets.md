@@ -77,7 +77,7 @@ Recipes must produce byte-identical output across builders. Common sources of no
 - Package install order -- sorted package lists; never let install order leak into the output.
 - Pinned upstream versions -- exact base distro release, exact package versions, exact mirror URLs where applicable.
 - Fixed UUIDs / machine-id / random seeds -- hard-code or derive deterministically from inputs.
-- Locale -- always `LANG=C.UTF-8`.
+- Locale -- always `LC_ALL=C.UTF-8` (overrides any `LC_*`/`LANG` the recipe inherits; C collation, UTF-8 charset).
 - `tar` normalization where tarballs are involved: `--sort=name`, `--owner=0`, `--group=0`, `--numeric-owner`, `--mtime=@$SOURCE_DATE_EPOCH`.
 - Compression layers (zstd, qcow2 internal compression, etc.) -- use deterministic compressors with fixed levels.
 

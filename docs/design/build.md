@@ -33,8 +33,30 @@ Common sources of nondeterminism to fight:
 - Timestamps in build output (overrides via `SOURCE_DATE_EPOCH`).
 - RNG-seeded outputs (sphinx, javadoc, jar timestamps).
 - Parallel-build determinism (`make -j` ordering effects).
-- Locale leaks (`LANG=C.UTF-8` always).
+- Locale leaks. Pin `LC_ALL=C.UTF-8` (overrides any `LC_*`/`LANG` a
+  recipe or upstream Makefile sets; `C.UTF-8` keeps C collation with a
+  UTF-8 charset, avoiding the ASCII corruption of plain `LC_ALL=C`).
 - Kernel UID-namespace differences between builders.
+
+### Build-path canonicalization
+
+The primary mechanism is the sandbox **`/build` pivot**: `pkg-sandbox`
+pivots the host scratch dir so every build sees a constant `/build`
+regardless of where the worker placed it. `__FILE__`, debug paths, and
+embedded `getcwd` results are therefore already constant across machines
+without any per-toolchain flag plumbing -- the pivot is recipe- and
+build-system-agnostic (cargo, meson, cmake, autotools alike). test-repro
+deliberately varies the *host* scratch dir to catch paths that escape the
+pivot (`/tmp`, sysroot, anything resolved before the pivot).
+
+The GCC `-ffile-prefix-map` / `-fdebug-prefix-map` / `-fmacro-prefix-map`
+family is therefore **complementary, not load-bearing**: useful only to
+normalize the constant `/build` to a neutral string or to cover the rare
+tool that records a non-pivoted absolute path. `-frandom-seed` is
+independent of paths (it pins GCC/LTO random symbol names) and, when
+needed, is derived deterministically from the recipe NVR. Inject any of
+these by *appending* to recipe `CFLAGS`/`CXXFLAGS`/`RUSTFLAGS`, never by
+reserving the whole variable.
 
 Debian's reproducible-builds project is a decade of evidence on what fails. Inherit their patches and methodology.
 
