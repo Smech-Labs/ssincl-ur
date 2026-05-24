@@ -4,6 +4,12 @@ pub const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH";
 
 pub fn canonical_base_env() -> Vec<(String, String)> {
     vec![
+        // LANG is the lowest-priority locale var; a recipe or upstream
+        // Makefile that sets LC_COLLATE / LC_ALL silently overrides it
+        // and sort order drifts. Pin LC_ALL (which beats everything) to
+        // C.UTF-8: C collation, UTF-8 charset -- avoids the ASCII-charset
+        // corruption that plain LC_ALL=C inflicts on UTF-8 output.
+        ("LC_ALL".into(), "C.UTF-8".into()),
         ("LANG".into(), "C.UTF-8".into()),
         ("TZ".into(), "UTC".into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
@@ -27,7 +33,7 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
 pub fn is_reserved_env_key(key: &str) -> bool {
     matches!(
         key,
-        "LANG" | "TZ" | "PATH" | "DESTDIR" | "ARFLAGS" | "AR_FLAGS" | "RANLIB"
+        "LC_ALL" | "LANG" | "TZ" | "PATH" | "DESTDIR" | "ARFLAGS" | "AR_FLAGS" | "RANLIB"
     )
 }
 
@@ -66,9 +72,19 @@ mod tests {
     #[test]
     fn canonical_base_env_pins_locale_tz_path() {
         let e = canonical_base_env();
-        assert_eq!(e[0], ("LANG".into(), "C.UTF-8".into()));
-        assert_eq!(e[1], ("TZ".into(), "UTC".into()));
-        assert_eq!(e[2], ("PATH".into(), "/usr/bin:/bin".into()));
+        assert_eq!(e[0], ("LC_ALL".into(), "C.UTF-8".into()));
+        assert_eq!(e[1], ("LANG".into(), "C.UTF-8".into()));
+        assert_eq!(e[2], ("TZ".into(), "UTC".into()));
+        assert_eq!(e[3], ("PATH".into(), "/usr/bin:/bin".into()));
+    }
+
+    #[test]
+    fn lc_all_overrides_and_is_reserved() {
+        let e = canonical_base_env();
+        let by_key: std::collections::BTreeMap<&str, &str> =
+            e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(by_key.get("LC_ALL"), Some(&"C.UTF-8"));
+        assert!(is_reserved_env_key("LC_ALL"));
     }
 
     #[test]
