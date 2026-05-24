@@ -167,7 +167,7 @@ fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
 }
 
 #[test]
-fn run_end_to_end_with_no_probes_yields_empty_build_result() {
+fn run_end_to_end_with_no_probes_fails_empty_install() {
     // Three roots: an upstream-tree dir (sources.toml + patches/),
     // a content-addressed cache pre-populated with our tarball
     // (no network needed), and a work_root for the pipeline to
@@ -185,13 +185,15 @@ fn run_end_to_end_with_no_probes_yields_empty_build_result() {
         identity_hint: None,
     };
 
-    let result = run(&tree, &probes, &config, None).expect("run should succeed");
-    // No probes -> no plans -> no installed files -> no
-    // subpackages -> no manifests/payloads.
-    assert!(result.manifests.is_empty());
-    assert!(result.payloads.is_empty());
-    // The "unsigned" warning is always present until signing lands.
-    assert!(result.warnings.iter().any(|w| w.kind == "unsigned"));
+    // No probe matched the source tree -> nothing installed. That is
+    // a failure, not an empty-but-successful build: otherwise the
+    // license-discovery pass fabricates a license-only package (the
+    // glibc / kernel-headers bug). The gate fires before license
+    // injection, so run() never reaches manifest emit.
+    match run(&tree, &probes, &config, None) {
+        Err(Error::EmptyInstall { probes }) => assert!(probes.is_empty()),
+        other => panic!("expected EmptyInstall, got {other:?}"),
+    }
     // Pre-probe stage still ran: the unpacked file is in work_root.
     assert_eq!(fs::read(work_root.join("hello")).unwrap(), b"hi\n");
 }
@@ -768,7 +770,14 @@ sha256 = "{sha}"
     );
     // No overrides.toml -- no [package].name available.
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let probes: Vec<Box<dyn Probe>> = Vec::new();
+    // A probe that installs a file: clears the empty-install gate so
+    // the pipeline reaches metadata resolution, which is what this
+    // test exercises. With no probe at all the run would short out
+    // at EmptyInstall before resolve_package_identity ever runs.
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_main",
+        install_to: "usr/bin/marker",
+    })];
     let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None};
 
     match run(&tree, &probes, &config, None) {

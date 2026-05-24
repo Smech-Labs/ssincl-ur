@@ -780,14 +780,16 @@ fn execute_build_plans(
 /// itself installed -- the auto-licenses can't mask a no-op
 /// `make install`.
 ///
-/// `outputs` empty (no probes applied) is *not* an EmptyInstall:
-/// that case is "the autobuilder had nothing to do here" and is
-/// already represented by an empty `BuildResult`. We only flag
-/// the case where probes ran and yet produced nothing material.
+/// `outputs` empty (no probe applied) is *also* an EmptyInstall:
+/// for a recipe we were asked to build, "no build-system probe
+/// matched the source tree" is a failure, not a no-op. Letting it
+/// through is exactly how the glibc / kernel-headers builds shipped
+/// license-only packages -- classification yielded nothing, then
+/// `inject_license_install` fabricated a `main` subpackage out of
+/// the discovered COPYING files and `emit_manifests` published it.
+/// Failing here, before license injection, keeps that phantom
+/// package from ever existing.
 fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error> {
-    if outputs.is_empty() {
-        return Ok(());
-    }
     let installed: usize = outputs
         .iter()
         .map(|(_, o)| {
@@ -1249,10 +1251,17 @@ mod check_install_nonempty_tests {
     }
 
     #[test]
-    fn no_probes_applied_is_not_empty_install() {
-        // outputs.is_empty() means no probe ran, which is the
-        // "nothing to do" case, not the "broken recipe" case.
-        check_install_nonempty(&[]).unwrap();
+    fn no_probes_applied_is_empty_install() {
+        // outputs.is_empty() means no build-system probe matched
+        // the source tree. For a recipe we were asked to build,
+        // that is a failure: nothing got installed, so the only
+        // thing a manifest could carry is auto-injected licenses.
+        // The empty `probes` vec tells the reader no probe ran.
+        let err = check_install_nonempty(&[]).unwrap_err();
+        match err {
+            Error::EmptyInstall { probes } => assert!(probes.is_empty()),
+            other => panic!("expected EmptyInstall, got {other:?}"),
+        }
     }
 
     #[test]

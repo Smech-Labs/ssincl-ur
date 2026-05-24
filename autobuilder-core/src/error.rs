@@ -118,7 +118,7 @@ pub enum Error {
     BuildFailed { probe: String, message: String },
 
     #[error(
-        "empty install: probes {probes:?} ran to completion but the merged staging tree contains no regular files or symlinks -- the recipe's install phase produced nothing"
+        "empty install: the build produced no regular files or symlinks (at most empty directories) -- probes that ran: {probes:?}. Either no build-system probe matched the source tree, or the install phase is a no-op. Auto-installed pkg-licenses do not count as package content."
     )]
     EmptyInstall { probes: Vec<String> },
 
