@@ -634,3 +634,25 @@ async fn shutdown_signal() {
         _ = term => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_repo_name_accepts_plain_names() {
+        assert!(is_safe_repo_name("myrepo"));
+        assert!(is_safe_repo_name("repo-1"));
+        assert!(is_safe_repo_name("foo.bar")); // dot allowed mid-name
+    }
+
+    #[test]
+    fn safe_repo_name_rejects_traversal_and_hidden() {
+        assert!(!is_safe_repo_name(""));
+        assert!(!is_safe_repo_name("a/b"));
+        assert!(!is_safe_repo_name("a\\b"));
+        assert!(!is_safe_repo_name("."));
+        assert!(!is_safe_repo_name(".."));
+        assert!(!is_safe_repo_name(".hidden"));
+    }
+}

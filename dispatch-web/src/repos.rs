@@ -353,6 +353,23 @@ mod tests {
     }"#;
 
     #[test]
+    fn valid_repo_name_accepts_plain_names() {
+        assert!(is_valid_repo_name("myrepo"));
+        assert!(is_valid_repo_name("repo-1"));
+        assert!(is_valid_repo_name("foo.bar")); // dot allowed mid-name
+    }
+
+    #[test]
+    fn valid_repo_name_rejects_traversal_and_hidden() {
+        assert!(!is_valid_repo_name(""));
+        assert!(!is_valid_repo_name("a/b"));
+        assert!(!is_valid_repo_name("a\\b"));
+        assert!(!is_valid_repo_name("."));
+        assert!(!is_valid_repo_name(".."));
+        assert!(!is_valid_repo_name(".hidden"));
+    }
+
+    #[test]
     fn rejects_missing_repo_root() {
         let err = load_view(Path::new("/nonexistent/repo-root")).unwrap_err();
         assert!(err.contains("does not exist"), "got: {err}");
