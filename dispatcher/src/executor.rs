@@ -29,7 +29,7 @@
 //!   [`StateStore::append_event`] for future SSE replay; the runtime
 //!   broadcast channel arrives with the API server.
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use autobuilder_api::{BuildMode, JobEvent, JobId, JobState, RunId};
 
@@ -38,11 +38,56 @@ use crate::event_bus::{EventBus, EventMessage};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::{WorkerExit, WorkerHarness};
 
+/// A blocking counting semaphore that caps how many worker
+/// subprocesses run at once across every concurrently-executing run.
+/// `execute_run` holds one permit for the lifetime of each worker
+/// (`config.max_parallel_builds` permits total).
+struct BuildGate {
+    available: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl BuildGate {
+    fn new(permits: usize) -> Self {
+        // Clamp to >=1: a zero gate would deadlock every build.
+        BuildGate {
+            available: Mutex::new(permits.max(1)),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Block until a build slot is free, then take it. The returned
+    /// permit releases the slot when dropped.
+    fn acquire(&self) -> BuildPermit<'_> {
+        let mut available = self.available.lock().unwrap();
+        while *available == 0 {
+            available = self.cv.wait(available).unwrap();
+        }
+        *available -= 1;
+        BuildPermit { gate: self }
+    }
+}
+
+/// RAII slot from [`BuildGate::acquire`]. Returns the permit to the
+/// gate on drop -- including on panic / early `?` return.
+struct BuildPermit<'a> {
+    gate: &'a BuildGate,
+}
+
+impl Drop for BuildPermit<'_> {
+    fn drop(&mut self) {
+        let mut available = self.gate.available.lock().unwrap();
+        *available += 1;
+        self.gate.cv.notify_one();
+    }
+}
+
 /// Walks dispatched runs through their layers.
 pub struct LayerExecutor {
     state: Arc<dyn StateStore>,
     harness: Arc<dyn WorkerHarness>,
     bus: Arc<EventBus>,
+    gate: BuildGate,
 }
 
 impl std::fmt::Debug for LayerExecutor {
@@ -56,11 +101,13 @@ impl LayerExecutor {
         state: Arc<dyn StateStore>,
         harness: Arc<dyn WorkerHarness>,
         bus: Arc<EventBus>,
+        max_parallel_builds: usize,
     ) -> Self {
         LayerExecutor {
             state,
             harness,
             bus,
+            gate: BuildGate::new(max_parallel_builds),
         }
     }
 
@@ -99,6 +146,13 @@ impl LayerExecutor {
                     }
                     continue;
                 }
+
+                // Cap concurrent workers across all in-flight runs:
+                // block until a build slot is free before claiming the
+                // job, so a job only enters Running once a worker can
+                // actually start. The permit is released when it drops
+                // at the end of this iteration (or on early return).
+                let _permit = self.gate.acquire();
 
                 // Pending -> Running. Refused transitions mean the job
                 // was cancelled out-of-band (e.g., via DELETE /jobs/

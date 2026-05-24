@@ -20,7 +20,9 @@ use dispatcher::{
 /// they just need a bus to exist so the executor's constructor is
 /// satisfied.
 fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> LayerExecutor {
-    LayerExecutor::new(state, harness, Arc::new(EventBus::default()))
+    // Effectively unbounded: these tests assert state-machine and
+    // summary behavior, not the concurrency cap.
+    LayerExecutor::new(state, harness, Arc::new(EventBus::default()), usize::MAX)
 }
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -488,4 +490,82 @@ fn execute_run_persists_finished_at_after_completion() {
     exec.execute_run(&run_id).expect("execute");
     let after = fx.state.get_run(&run_id).unwrap().unwrap();
     assert!(after.finished_at.is_some());
+}
+
+/// A worker harness that tracks how many workers are live at once.
+/// `spawn` bumps the gauge and sleeps briefly so concurrent runs
+/// actually overlap; `wait` drops it. The high-water mark must never
+/// exceed the executor's `max_parallel_builds`.
+struct ConcurrencyHarness {
+    current: Mutex<usize>,
+    max_seen: Mutex<usize>,
+}
+
+impl ConcurrencyHarness {
+    fn new() -> Self {
+        ConcurrencyHarness {
+            current: Mutex::new(0),
+            max_seen: Mutex::new(0),
+        }
+    }
+}
+
+impl WorkerHarness for ConcurrencyHarness {
+    fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
+        {
+            let mut cur = self.current.lock().unwrap();
+            *cur += 1;
+            let mut max = self.max_seen.lock().unwrap();
+            if *cur > *max {
+                *max = *cur;
+            }
+        }
+        // Hold the slot long enough that other runs would overlap if
+        // the gate let them.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(WorkerHandle {
+            job_id: job_id.clone(),
+            pid: 0,
+        })
+    }
+    fn wait(&self, _handle: WorkerHandle) -> Result<WorkerExit, Error> {
+        *self.current.lock().unwrap() -= 1;
+        Ok(WorkerExit::Ok)
+    }
+    fn cancel(&self, _handle: &WorkerHandle) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn executor_caps_concurrent_workers_across_runs() {
+    // Four runs (four jobs each) all driven through one executor whose
+    // gate permits only two builds at once. Each run is serial within
+    // itself; the cap bounds concurrency *across* runs.
+    let fx = build_fixture();
+    let run_ids: Vec<_> = (0..4).map(|_| dispatch(&fx, BuildMode::Release)).collect();
+
+    let harness = Arc::new(ConcurrencyHarness::new());
+    let exec = Arc::new(LayerExecutor::new(
+        fx.state.clone() as Arc<dyn StateStore>,
+        harness.clone(),
+        Arc::new(EventBus::default()),
+        2,
+    ));
+
+    let handles: Vec<_> = run_ids
+        .into_iter()
+        .map(|rid| {
+            let exec = exec.clone();
+            std::thread::spawn(move || exec.execute_run(&rid).expect("execute"))
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let max = *harness.max_seen.lock().unwrap();
+    assert!(max <= 2, "never more than the cap in flight, saw {max}");
+    assert!(max >= 2, "the cap should allow real overlap, saw {max}");
+    assert_eq!(*harness.current.lock().unwrap(), 0, "all permits released");
 }

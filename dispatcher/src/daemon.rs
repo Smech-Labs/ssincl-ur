@@ -92,7 +92,12 @@ impl Daemon {
                 ))
             }
         };
-        let executor = Arc::new(LayerExecutor::new(store.clone(), harness, bus.clone()));
+        let executor = Arc::new(LayerExecutor::new(
+            store.clone(),
+            harness,
+            bus.clone(),
+            config.max_parallel_builds,
+        ));
 
         let app_state = AppState {
             store,

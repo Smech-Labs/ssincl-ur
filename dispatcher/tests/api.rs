@@ -151,6 +151,7 @@ fn build_fixture() -> Fixture {
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
+        usize::MAX,
     ));
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
@@ -547,6 +548,7 @@ unpack_to = "."
         store.clone() as Arc<dyn StateStore>,
         Arc::new(NoopWorkerHarness),
         bus.clone(),
+        usize::MAX,
     ));
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,

@@ -226,7 +226,7 @@ async fn executor_publishes_state_change_events_to_bus() {
     let exec_bus = bus.clone();
     let exec_run = run_id.clone();
     tokio::task::spawn_blocking(move || {
-        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus);
+        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
         exec.execute_run(&exec_run).unwrap();
     })
     .await
@@ -306,7 +306,7 @@ async fn refused_transition_does_not_publish() {
     let exec_state = store.clone() as Arc<dyn StateStore>;
     let exec_bus = bus.clone();
     tokio::task::spawn_blocking(move || {
-        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus);
+        let exec = LayerExecutor::new(exec_state, Arc::new(NoopWorkerHarness), exec_bus, usize::MAX);
         exec.execute_run(&run_id).unwrap();
     })
     .await
