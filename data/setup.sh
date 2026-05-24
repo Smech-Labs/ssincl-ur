@@ -350,6 +350,8 @@ dispatch_body="# Dev dispatcher config. Regenerated on each ./data/setup.sh run.
 socket_path = \"$STATE/api.sock\"
 state_dir   = \"$STATE\"
 worker_mode = \"subprocess\"
+# Cap concurrent worker subprocesses across all in-flight runs.
+max_parallel_builds = 3
 # The dev registry ships the hello recipe with its tarball primed
 # into the autobuilder cache (no fetch required), so the worker
 # can run the real autobuilder pipeline end-to-end.
