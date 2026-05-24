@@ -24,11 +24,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use autobuilder_api::{ArtifactRef, BuildMode, JobState};
+use autobuilder_api::{ArtifactRef, BuildMode, Job, JobId, JobState};
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::dispatcher::DispatcherClient;
+use crate::dispatcher::{DispatcherClient, is_terminal};
 use crate::error::Error;
 use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
@@ -48,6 +48,27 @@ struct DispatchOutcome {
     error_excerpt: Option<String>,
     artifacts: Vec<ArtifactRef>,
     log_path: Option<String>,
+}
+
+/// One scratch build the runner has submitted but not yet
+/// finalized. The concurrent scheduler keeps up to
+/// `max_parallel_targets` of these in flight at once; the serial
+/// `run_once` path holds exactly one.
+struct InFlight {
+    target: Target,
+    attempt_id: AttemptId,
+    budget_class: String,
+    recipe_path: PathBuf,
+    run_id: String,
+    job_id: JobId,
+}
+
+/// Result of starting a target. Either a live build to wait on,
+/// or an already-terminal `Step` for targets that never reached
+/// dispatch (no recipe_path) or whose submit errored.
+enum BeginOutcome {
+    InFlight(Box<InFlight>),
+    Done(Step),
 }
 use crate::manifest_scan;
 use crate::model::{
@@ -214,18 +235,82 @@ impl Runner {
     /// from a journal write; transient dispatcher errors are mapped
     /// to a `novel_failure` block on the target and the loop
     /// continues.
+    ///
+    /// Keeps up to `config.max_parallel_targets` scratch builds in
+    /// flight at once. Each fill pulls fresh `pending` targets and
+    /// submits them without waiting; the wait phase polls every
+    /// in-flight build and finalizes the ones that reached a
+    /// terminal state, then loops back to refill. At
+    /// `max_parallel_targets == 1` this is exactly the old serial
+    /// shape (one submit, one wait, repeat).
+    ///
+    /// Inter-target ordering is preserved by the journal, not here:
+    /// a target waiting on a dependency is `blocked`, not `pending`,
+    /// so `pick_next_target` never hands it out. Parallelism only
+    /// ever runs targets that are simultaneously `pending` (mutually
+    /// independent).
     pub fn run_until_idle(&self) -> Result<RunSummary, Error> {
+        let cap = self.config.max_parallel_targets.max(1) as usize;
         let mut summary = RunSummary::default();
+        let mut inflight: Vec<InFlight> = Vec::new();
         loop {
-            match self.run_once()? {
-                Step::Idle => return Ok(summary),
-                Step::Proposed { .. } => summary.proposed += 1,
-                Step::Failed { .. } => summary.failed += 1,
-                Step::NeedRecipePath { .. } => summary.need_recipe_path += 1,
-                Step::RuleApplied { .. } => summary.rules_applied += 1,
+            while inflight.len() < cap {
+                let Some((_cid, target)) = self.pick_next_target()? else {
+                    break;
+                };
+                match self.begin_target(&target)? {
+                    BeginOutcome::InFlight(f) => inflight.push(*f),
+                    BeginOutcome::Done(step) => self.tally(&mut summary, &step),
+                }
             }
-            summary.iterations += 1;
+            if inflight.is_empty() {
+                return Ok(summary);
+            }
+            // Wait phase: sweep every in-flight build, finalize each
+            // one that's terminal, and loop back to refill once at
+            // least one slot frees up. A get_job error is treated
+            // like a dispatcher failure on that single target -- it
+            // becomes a block and frees the slot -- never crashing
+            // the whole loop.
+            loop {
+                let mut freed = false;
+                let mut i = 0;
+                while i < inflight.len() {
+                    let step = match self.poll_inflight(&inflight[i]) {
+                        Ok(None) => {
+                            i += 1;
+                            continue;
+                        }
+                        Ok(Some(outcome)) => {
+                            let f = inflight.swap_remove(i);
+                            self.finalize_attempt(f, outcome)?
+                        }
+                        Err(e) => {
+                            let f = inflight.swap_remove(i);
+                            self.record_dispatch_error(&f.target, &f.attempt_id, e)?
+                        }
+                    };
+                    self.tally(&mut summary, &step);
+                    freed = true;
+                }
+                if freed {
+                    break;
+                }
+                std::thread::sleep(self.params.poll_interval);
+            }
         }
+    }
+
+    /// Fold a finalized `Step` into the running summary.
+    fn tally(&self, summary: &mut RunSummary, step: &Step) {
+        match step {
+            Step::Idle => return,
+            Step::Proposed { .. } => summary.proposed += 1,
+            Step::Failed { .. } => summary.failed += 1,
+            Step::NeedRecipePath { .. } => summary.need_recipe_path += 1,
+            Step::RuleApplied { .. } => summary.rules_applied += 1,
+        }
+        summary.iterations += 1;
     }
 
     /// Long-running watch mode. Iterates `run_until_idle`, then
@@ -304,14 +389,30 @@ impl Runner {
         Ok(None)
     }
 
-    /// Drive one target through the full per-attempt flow. Pure
-    /// function of journal + dispatcher; the only side effects on
-    /// the wider system are dispatcher API calls.
+    /// Drive one target through one full attempt synchronously:
+    /// submit, block until terminal, finalize. The serial entry
+    /// point used by `run_once`; `run_until_idle` instead
+    /// interleaves `begin_target` / `poll_inflight` /
+    /// `finalize_attempt` across many targets at once.
     fn process_target(
         &self,
         _closure_id: &ClosureId,
         target: &Target,
     ) -> Result<Step, Error> {
+        match self.begin_target(target)? {
+            BeginOutcome::Done(step) => Ok(step),
+            BeginOutcome::InFlight(f) => match self.wait_inflight(&f) {
+                Ok(outcome) => self.finalize_attempt(*f, outcome),
+                Err(e) => self.record_dispatch_error(&f.target, &f.attempt_id, e),
+            },
+        }
+    }
+
+    /// Start one target: advance it to `building`, record the
+    /// attempt row, and submit the scratch build without waiting.
+    /// A target with no recipe_path short-circuits to a block; a
+    /// submit error becomes a block too.
+    fn begin_target(&self, target: &Target) -> Result<BeginOutcome, Error> {
         // targets.recipe_path is now the source of truth -- the
         // closure loader populates it from seed.recipe_path at load
         // time, and `designer add-seed` writes it directly. The
@@ -319,7 +420,11 @@ impl Runner {
         // is iteration state (mutable).
         let recipe_path = match target.recipe_path.as_deref() {
             Some(p) => PathBuf::from(p),
-            None => return self.surface_missing_recipe_path(target),
+            None => {
+                return Ok(BeginOutcome::Done(
+                    self.surface_missing_recipe_path(target)?,
+                ));
+            }
         };
 
         // Move to building, insert attempts row.
@@ -344,209 +449,253 @@ impl Runner {
             budget_class: Some(budget_class.clone()),
         })?;
 
-        // Dispatch + wait.
-        let dispatch_result = self.dispatch_and_wait(&recipe_path);
-
-        match dispatch_result {
-            Ok(DispatchOutcome {
-                verdict,
-                run_id: run_id_str,
-                error_excerpt,
-                artifacts,
-                log_path,
-            }) => {
-                self.journal.attempt_set_run_id(&attempt_id, &run_id_str)?;
-                self.journal.attempt_finish(
-                    &attempt_id,
-                    verdict,
-                    error_excerpt.as_deref(),
-                    log_path.as_deref(),
-                )?;
-                // If a curated rule fired on the previous attempt
-                // for this target, refine its outcome now that we
-                // have the next-attempt verdict.
-                self.refine_pending_rule_application(&target.id, verdict)?;
-                if verdict == AttemptVerdict::Pass {
-                    let proposal_id = self.journal.propose_promotion(&NewProposal {
-                        target_id: target.id.clone(),
-                        winning_attempt_id: attempt_id.clone(),
-                        rationale: format!(
-                            "1 attempt; operator-provided recipe at {} passed scratch build (run {})",
-                            recipe_path.display(),
-                            run_id_str,
-                        ),
-                    })?;
-                    self.journal
-                        .advance_target_state(&target.id, TargetState::Proposed)?;
-                    // Best-effort manifest scan: each Pass artifact's
-                    // [deps.requires] becomes a ClosureExpand seed
-                    // suggestion (dedup'd against existing targets +
-                    // pending suggestions). Failures here don't
-                    // unwind the Pass; they're logged via the
-                    // returned Vec<Error> being ignored.
-                    let _ = self.scan_artifacts_for_deps(
-                        target,
-                        &attempt_id,
-                        &artifacts,
-                    );
-                    Ok(Step::Proposed {
-                        target_id: target.id.clone(),
-                        proposal_id,
-                    })
-                } else {
-                    // ---- knowledge-rule application ----
-                    // Before escalating to a NovelFailure block,
-                    // look for a curated rule whose condition
-                    // matches this attempt's (verdict, log
-                    // excerpt). On match we clone the recipe with
-                    // the rule's mutation applied, set the target
-                    // back to Pending so the loop tries again,
-                    // and record a rule_application row.
-                    //
-                    // Budget guard: if the target already burned
-                    // through explore_budget.default attempts, we
-                    // skip rule application and surface a
-                    // BudgetExhausted block so the operator
-                    // sees the dead-end.
-                    let fresh_target = self
-                        .journal
-                        .get_target(&target.id)?
-                        .unwrap_or_else(|| target.clone());
-                    // Read the just-finished attempt's class back
-                    // from the journal -- that's what derive_next
-                    // wrote -- and count attempts on this target
-                    // in that class. >= cap means the class is
-                    // exhausted: opening a BudgetExhausted block
-                    // is the only way for the operator to see the
-                    // class-specific dead-end.
-                    let class_count = self.journal.count_attempts_for_target_in_class(
-                        &target.id,
-                        &budget_class,
-                    )? as u32;
-                    let class_cap =
-                        self.config.explore_budget.cap_for(&budget_class);
-                    if class_count >= class_cap {
-                        let block_id = self.journal.open_block(&NewBlock {
-                            target_id: Some(target.id.clone()),
-                            closure_id: None,
-                            kind: BlockKind::BudgetExhausted,
-                            summary: format!(
-                                "exhausted {budget_class:?} budget ({class_count}/{class_cap}) on {}",
-                                target.name
-                            ),
-                            detail: error_excerpt.clone().unwrap_or_default(),
-                            attempts_ladder: json!([attempt_id.as_str()]).to_string(),
-                            waiting_for_target_id: None,
-                        })?;
-                        return Ok(Step::Failed {
-                            target_id: target.id.clone(),
-                            block_id,
-                        });
-                    }
-                    let _ = fresh_target;
-                    // Classification rules fire first: emit any
-                    // suggestions named by curated patterns. They
-                    // accumulate for review and don't pre-empt
-                    // mutation rules from also acting on the same
-                    // attempt -- a graduated rule will become a
-                    // mutation rule, at which point this fan-out
-                    // stops naturally.
-                    let _ = self.try_emit_classification_suggestions(
-                        &fresh_target,
-                        &attempt_id,
-                        verdict,
-                        error_excerpt.as_deref(),
-                        log_path.as_deref(),
-                    )?;
-                    if let Some(applied) = self.try_apply_curated_rule(
-                        &fresh_target,
-                        &attempt_id,
-                        verdict,
-                        error_excerpt.as_deref(),
-                    )? {
-                        return Ok(applied);
-                    }
-                    let block_id = self.journal.open_block(&NewBlock {
-                        target_id: Some(target.id.clone()),
-                        closure_id: None,
-                        kind: BlockKind::NovelFailure,
-                        summary: format!(
-                            "scratch build of {} failed ({verdict:?})",
-                            target.name
-                        ),
-                        detail: error_excerpt.unwrap_or_else(|| {
-                            "dispatcher reported a failed terminal state; \
-                             no error excerpt available yet (classifier integration pending)."
-                                .into()
-                        }),
-                        attempts_ladder: json!([attempt_id.as_str()]).to_string(),
-                        waiting_for_target_id: None,
-                    })?;
-                    Ok(Step::Failed {
-                        target_id: target.id.clone(),
-                        block_id,
-                    })
-                }
-            }
-            Err(e) => {
-                // Dispatcher itself errored before we got a terminal
-                // verdict. Mark the attempt as "error" and surface a
-                // block so the operator can investigate without
-                // crashing the loop.
-                let _ = self.journal.attempt_finish(
-                    &attempt_id,
-                    AttemptVerdict::Error,
-                    Some(&format!("{e}")),
-                    None,
-                );
-                let block_id = self.journal.open_block(&NewBlock {
-                    target_id: Some(target.id.clone()),
-                    closure_id: None,
-                    kind: BlockKind::NovelFailure,
-                    summary: format!("dispatcher error while building {}", target.name),
-                    detail: format!("{e}"),
-                    attempts_ladder: json!([attempt_id.as_str()]).to_string(),
-                    waiting_for_target_id: None,
-                })?;
-                Ok(Step::Failed {
-                    target_id: target.id.clone(),
-                    block_id,
-                })
-            }
+        match self.submit_build(&recipe_path) {
+            Ok((run_id, job_id)) => Ok(BeginOutcome::InFlight(Box::new(InFlight {
+                target: target.clone(),
+                attempt_id,
+                budget_class,
+                recipe_path,
+                run_id,
+                job_id,
+            }))),
+            Err(e) => Ok(BeginOutcome::Done(
+                self.record_dispatch_error(target, &attempt_id, e)?,
+            )),
         }
     }
 
-    fn dispatch_and_wait(&self, recipe_path: &Path) -> Result<DispatchOutcome, Error> {
+    /// Submit one scratch build and resolve its single job id. No
+    /// waiting.
+    fn submit_build(&self, recipe_path: &Path) -> Result<(String, JobId), Error> {
         let run = self.dispatcher.submit_scratch(
             recipe_path,
             &self.config.scratch_stage_repo,
             BuildMode::Release,
         )?;
         let jobs = self.dispatcher.list_jobs_for_run(&run.id)?;
-        let job = jobs.into_iter().next().ok_or_else(|| Error::DispatcherProtocol(
-            format!("run {} reports no jobs", run.id.as_str()),
-        ))?;
-        let final_job = self.dispatcher.wait_for_job_done(
-            &job.id,
+        let job = jobs.into_iter().next().ok_or_else(|| {
+            Error::DispatcherProtocol(format!("run {} reports no jobs", run.id.as_str()))
+        })?;
+        Ok((run.id.as_str().to_string(), job.id))
+    }
+
+    /// Block until an in-flight build reaches a terminal state.
+    /// The dispatcher owns the build-side timeout in production
+    /// (`per_build_budget` is None); tests pass a short cap.
+    fn wait_inflight(&self, f: &InFlight) -> Result<DispatchOutcome, Error> {
+        let job = self.dispatcher.wait_for_job_done(
+            &f.job_id,
             self.params.poll_interval,
             self.params.per_build_budget,
         )?;
-        let verdict = job_to_verdict(&final_job);
-        let excerpt = if verdict == AttemptVerdict::Pass {
+        Ok(self.outcome_from_job(f, job))
+    }
+
+    /// Non-blocking check on an in-flight build. `None` while still
+    /// running; `Some(outcome)` once terminal.
+    fn poll_inflight(&self, f: &InFlight) -> Result<Option<DispatchOutcome>, Error> {
+        let job = self.dispatcher.get_job(&f.job_id)?;
+        if is_terminal(job.state) {
+            Ok(Some(self.outcome_from_job(f, job)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Build the classifier `DispatchOutcome` from a terminal job.
+    fn outcome_from_job(&self, f: &InFlight, job: Job) -> DispatchOutcome {
+        let verdict = job_to_verdict(&job);
+        let error_excerpt = if verdict == AttemptVerdict::Pass {
             None
         } else {
             Some(format!(
                 "job {} ended in state {:?}",
-                final_job.id.as_str(),
-                final_job.state
+                job.id.as_str(),
+                job.state
             ))
         };
-        Ok(DispatchOutcome {
+        DispatchOutcome {
             verdict,
-            run_id: run.id.as_str().to_string(),
-            error_excerpt: excerpt,
-            artifacts: final_job.artifacts,
-            log_path: final_job.log_path,
+            run_id: f.run_id.clone(),
+            error_excerpt,
+            artifacts: job.artifacts,
+            log_path: job.log_path,
+        }
+    }
+
+    /// Record one finished build's terminal verdict and route the
+    /// target onward: Pass -> promotion proposal + manifest scan;
+    /// failure -> budget guard, curated-rule application, else a
+    /// NovelFailure block.
+    fn finalize_attempt(&self, f: InFlight, outcome: DispatchOutcome) -> Result<Step, Error> {
+        let InFlight {
+            target,
+            attempt_id,
+            budget_class,
+            recipe_path,
+            ..
+        } = f;
+        let DispatchOutcome {
+            verdict,
+            run_id: run_id_str,
+            error_excerpt,
+            artifacts,
+            log_path,
+        } = outcome;
+        self.journal.attempt_set_run_id(&attempt_id, &run_id_str)?;
+        self.journal.attempt_finish(
+            &attempt_id,
+            verdict,
+            error_excerpt.as_deref(),
+            log_path.as_deref(),
+        )?;
+        // If a curated rule fired on the previous attempt
+        // for this target, refine its outcome now that we
+        // have the next-attempt verdict.
+        self.refine_pending_rule_application(&target.id, verdict)?;
+        if verdict == AttemptVerdict::Pass {
+            let proposal_id = self.journal.propose_promotion(&NewProposal {
+                target_id: target.id.clone(),
+                winning_attempt_id: attempt_id.clone(),
+                rationale: format!(
+                    "1 attempt; operator-provided recipe at {} passed scratch build (run {})",
+                    recipe_path.display(),
+                    run_id_str,
+                ),
+            })?;
+            self.journal
+                .advance_target_state(&target.id, TargetState::Proposed)?;
+            // Best-effort manifest scan: each Pass artifact's
+            // [deps.requires] becomes a ClosureExpand seed
+            // suggestion (dedup'd against existing targets +
+            // pending suggestions). Failures here don't
+            // unwind the Pass; they're logged via the
+            // returned Vec<Error> being ignored.
+            let _ = self.scan_artifacts_for_deps(&target, &attempt_id, &artifacts);
+            Ok(Step::Proposed {
+                target_id: target.id.clone(),
+                proposal_id,
+            })
+        } else {
+            // ---- knowledge-rule application ----
+            // Before escalating to a NovelFailure block,
+            // look for a curated rule whose condition
+            // matches this attempt's (verdict, log
+            // excerpt). On match we clone the recipe with
+            // the rule's mutation applied, set the target
+            // back to Pending so the loop tries again,
+            // and record a rule_application row.
+            //
+            // Budget guard: if the target already burned
+            // through explore_budget.default attempts, we
+            // skip rule application and surface a
+            // BudgetExhausted block so the operator
+            // sees the dead-end.
+            let fresh_target = self
+                .journal
+                .get_target(&target.id)?
+                .unwrap_or_else(|| target.clone());
+            // Read the just-finished attempt's class back
+            // from the journal -- that's what derive_next
+            // wrote -- and count attempts on this target
+            // in that class. >= cap means the class is
+            // exhausted: opening a BudgetExhausted block
+            // is the only way for the operator to see the
+            // class-specific dead-end.
+            let class_count = self
+                .journal
+                .count_attempts_for_target_in_class(&target.id, &budget_class)?
+                as u32;
+            let class_cap = self.config.explore_budget.cap_for(&budget_class);
+            if class_count >= class_cap {
+                let block_id = self.journal.open_block(&NewBlock {
+                    target_id: Some(target.id.clone()),
+                    closure_id: None,
+                    kind: BlockKind::BudgetExhausted,
+                    summary: format!(
+                        "exhausted {budget_class:?} budget ({class_count}/{class_cap}) on {}",
+                        target.name
+                    ),
+                    detail: error_excerpt.clone().unwrap_or_default(),
+                    attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                    waiting_for_target_id: None,
+                })?;
+                return Ok(Step::Failed {
+                    target_id: target.id.clone(),
+                    block_id,
+                });
+            }
+            let _ = fresh_target;
+            // Classification rules fire first: emit any
+            // suggestions named by curated patterns. They
+            // accumulate for review and don't pre-empt
+            // mutation rules from also acting on the same
+            // attempt -- a graduated rule will become a
+            // mutation rule, at which point this fan-out
+            // stops naturally.
+            let _ = self.try_emit_classification_suggestions(
+                &fresh_target,
+                &attempt_id,
+                verdict,
+                error_excerpt.as_deref(),
+                log_path.as_deref(),
+            )?;
+            if let Some(applied) = self.try_apply_curated_rule(
+                &fresh_target,
+                &attempt_id,
+                verdict,
+                error_excerpt.as_deref(),
+            )? {
+                return Ok(applied);
+            }
+            let block_id = self.journal.open_block(&NewBlock {
+                target_id: Some(target.id.clone()),
+                closure_id: None,
+                kind: BlockKind::NovelFailure,
+                summary: format!("scratch build of {} failed ({verdict:?})", target.name),
+                detail: error_excerpt.unwrap_or_else(|| {
+                    "dispatcher reported a failed terminal state; \
+                     no error excerpt available yet (classifier integration pending)."
+                        .into()
+                }),
+                attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                waiting_for_target_id: None,
+            })?;
+            Ok(Step::Failed {
+                target_id: target.id.clone(),
+                block_id,
+            })
+        }
+    }
+
+    /// Mark the attempt errored and open a NovelFailure block when
+    /// the dispatcher itself fails (submit, list, or wait) before a
+    /// terminal verdict -- so the operator can investigate without
+    /// crashing the loop.
+    fn record_dispatch_error(
+        &self,
+        target: &Target,
+        attempt_id: &AttemptId,
+        e: Error,
+    ) -> Result<Step, Error> {
+        let _ = self.journal.attempt_finish(
+            attempt_id,
+            AttemptVerdict::Error,
+            Some(&format!("{e}")),
+            None,
+        );
+        let block_id = self.journal.open_block(&NewBlock {
+            target_id: Some(target.id.clone()),
+            closure_id: None,
+            kind: BlockKind::NovelFailure,
+            summary: format!("dispatcher error while building {}", target.name),
+            detail: format!("{e}"),
+            attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+            waiting_for_target_id: None,
+        })?;
+        Ok(Step::Failed {
+            target_id: target.id.clone(),
+            block_id,
         })
     }
 
@@ -3418,5 +3567,209 @@ ld: error: cannot find -lreadline
             )
             .unwrap();
         assert!(sugs.is_empty());
+    }
+
+    // ---- concurrency harness ----
+
+    /// State shared with `routing_stub`: per-job poll counts plus the
+    /// high-water mark of simultaneously-in-flight builds, so tests
+    /// can assert the scheduler never exceeds its cap.
+    #[derive(Default)]
+    struct StubState {
+        submitted: usize,
+        inflight: usize,
+        max_inflight: usize,
+        polls: std::collections::HashMap<String, usize>,
+        terminal: std::collections::HashSet<String>,
+    }
+
+    fn run_id_for(idx: usize) -> String {
+        format!("01KAB{idx:021}")
+    }
+    fn job_id_for(idx: usize) -> String {
+        format!("01KJB{idx:021}")
+    }
+    fn idx_of(id: &str) -> usize {
+        id[5..].trim_start_matches('0').parse().unwrap_or(0)
+    }
+    fn job_json(job_id: &str, run_id: &str, state: &str) -> String {
+        format!(
+            r#"{{"id":"{job_id}","run_id":"{run_id}","recipe":"m4","layer":0,"state":"{state}","artifacts":[]}}"#
+        )
+    }
+
+    /// A dispatcher stub that correlates requests by run/job id, so
+    /// multiple builds can be in flight at once. Each job reports
+    /// `running` until polled `flip_after` times, then flips to
+    /// `terminal_state` (and the in-flight gauge drops). The Nth
+    /// `POST /api/v1/jobs` is assigned run/job index N.
+    fn routing_stub(
+        socket: PathBuf,
+        flip_after: usize,
+        terminal_state: &'static str,
+    ) -> std::sync::Arc<std::sync::Mutex<StubState>> {
+        use std::sync::{Arc, Mutex};
+        let state = Arc::new(Mutex::new(StubState::default()));
+        let thread_state = Arc::clone(&state);
+        let (ready_tx, ready_rx) = sync_channel::<()>(1);
+        thread::spawn(move || {
+            let listener = UnixListener::bind(&socket).unwrap();
+            ready_tx.send(()).unwrap();
+            while let Ok((mut conn, _)) = listener.accept() {
+                let mut buf = vec![0u8; 65536];
+                let mut read = 0;
+                loop {
+                    let n = conn.read(&mut buf[read..]).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    read += n;
+                    let marker = b"\r\n\r\n";
+                    if let Some(idx) = buf[..read].windows(marker.len()).position(|w| w == marker) {
+                        let cl = std::str::from_utf8(&buf[..idx])
+                            .ok()
+                            .and_then(|s| {
+                                s.split("\r\n").find_map(|l| {
+                                    l.strip_prefix("Content-Length:")
+                                        .or_else(|| l.strip_prefix("content-length:"))
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                            })
+                            .unwrap_or(0);
+                        let total = idx + 4 + cl;
+                        while read < total {
+                            let n = conn.read(&mut buf[read..]).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            read += n;
+                        }
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf[..read]).to_string();
+                let line = head.lines().next().unwrap_or("");
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+
+                let body: &'static [u8] = {
+                    let mut st = thread_state.lock().unwrap();
+                    if path.contains("/api/v1/jobs/") {
+                        let jid = path.rsplit('/').next().unwrap_or("").to_string();
+                        let rid = run_id_for(idx_of(&jid));
+                        let count = st.polls.entry(jid.clone()).or_insert(0);
+                        *count += 1;
+                        let flipped = *count >= flip_after;
+                        if flipped && st.terminal.insert(jid.clone()) {
+                            st.inflight -= 1;
+                        }
+                        let s = if flipped { terminal_state } else { "running" };
+                        ok_with(&job_json(&jid, &rid, s))
+                    } else if method == "GET" && path.contains("run_id=") {
+                        let rid = path.split("run_id=").nth(1).unwrap_or("").to_string();
+                        let jid = job_id_for(idx_of(&rid));
+                        ok_with(&format!("[{}]", job_json(&jid, &rid, "running")))
+                    } else {
+                        let idx = st.submitted;
+                        st.submitted += 1;
+                        st.inflight += 1;
+                        if st.inflight > st.max_inflight {
+                            st.max_inflight = st.inflight;
+                        }
+                        accepted_with(&sample_run(&run_id_for(idx)))
+                    }
+                };
+                conn.write_all(body).unwrap();
+                conn.flush().unwrap();
+            }
+        });
+        ready_rx.recv().unwrap();
+        state
+    }
+
+    fn multi_seed_spec(seeds: &[(&str, bool)]) -> String {
+        let mut s = String::from("[closure]\nname = \"stage1-core\"\n");
+        for (name, has_path) in seeds {
+            s.push_str("[[seeds]]\n");
+            s.push_str(&format!("name = \"{name}\"\n"));
+            s.push_str(&format!("upstream = \"https://example.com/{name}.tar\"\n"));
+            if *has_path {
+                s.push_str(&format!("recipe_path = \"/abs/{name}\"\n"));
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn run_until_idle_runs_targets_concurrently_up_to_cap() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(
+            tmp.path(),
+            "stage1-core",
+            &multi_seed_spec(&[("a", true), ("b", true), ("c", true)]),
+        );
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // flip terminal on the first poll; cap 4 > 3 targets, so all
+        // three are submitted before any is finalized.
+        let state = routing_stub(socket.clone(), 1, "succeeded");
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.max_parallel_targets = 4;
+
+        let summary = runner.run_until_idle().unwrap();
+        assert_eq!(summary.proposed, 3);
+        assert_eq!(summary.iterations, 3);
+        assert_eq!(state.lock().unwrap().submitted, 3);
+        // All three overlapped before any finalize.
+        assert_eq!(state.lock().unwrap().max_inflight, 3);
+    }
+
+    #[test]
+    fn run_until_idle_caps_in_flight_builds() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(
+            tmp.path(),
+            "stage1-core",
+            &multi_seed_spec(&[("a", true), ("b", true), ("c", true), ("d", true)]),
+        );
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // flip_after 2 keeps each job "running" across one full sweep,
+        // so a cap of 2 is observable as the high-water mark.
+        let state = routing_stub(socket.clone(), 2, "succeeded");
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.max_parallel_targets = 2;
+
+        let summary = runner.run_until_idle().unwrap();
+        assert_eq!(summary.proposed, 4);
+        assert_eq!(summary.iterations, 4);
+        let st = state.lock().unwrap();
+        assert_eq!(st.submitted, 4);
+        assert_eq!(st.max_inflight, 2, "never more than the cap in flight");
+    }
+
+    #[test]
+    fn run_until_idle_blocks_recipeless_target_without_stalling_others() {
+        let tmp = tempdir().unwrap();
+        // "b" has no recipe_path -> immediate block in the fill loop;
+        // it must not consume a build slot or stall "a".
+        let spec_path = write_spec(
+            tmp.path(),
+            "stage1-core",
+            &multi_seed_spec(&[("a", true), ("b", false)]),
+        );
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let state = routing_stub(socket.clone(), 1, "succeeded");
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.max_parallel_targets = 4;
+
+        let summary = runner.run_until_idle().unwrap();
+        assert_eq!(summary.proposed, 1);
+        assert_eq!(summary.need_recipe_path, 1);
+        assert_eq!(summary.iterations, 2);
+        // Only the recipe-bearing target was ever submitted.
+        assert_eq!(state.lock().unwrap().submitted, 1);
     }
 }
