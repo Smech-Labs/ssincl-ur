@@ -1184,11 +1184,52 @@
         h("span", { class: "sha", title: run.recipe_path }, run.recipe_path),
       ),
     ].filter(Boolean);
-    return h(
+    const table = h(
       "table",
       { class: "meta build-meta" },
       h("tbody", null, rows),
     );
+    if (!(run && run.recipe_path)) return table;
+    return h("div", null, table, renderRecipeInspector(run.recipe_path));
+  }
+
+  // Lazy recipe.toml inspector for scratch / designer dispatches.
+  // The Run carries only a recipe_path (a directory on the dispatch
+  // host); dispatch-web's /local/recipe-toml reads recipe.toml under
+  // it and returns the raw text. Fetched on first expand, then left
+  // in place. A read failure is shown inline and re-armed so a retry
+  // expand tries again.
+  function renderRecipeInspector(recipePath) {
+    const body = h("pre", { class: "toml" });
+    let loaded = false;
+    const details = h(
+      "details",
+      { class: "recipe-inspect" },
+      h("summary", null, "recipe.toml"),
+      body,
+    );
+    details.addEventListener("toggle", async () => {
+      if (!details.open || loaded) return;
+      loaded = true;
+      body.textContent = "loading...";
+      try {
+        const r = await fetch(
+          `/local/recipe-toml?path=${encodeURIComponent(recipePath)}`,
+          { headers: { Accept: "text/plain" } },
+        );
+        const text = await r.text();
+        if (!r.ok) {
+          loaded = false;
+          body.textContent = `read failed: ${text}`;
+          return;
+        }
+        body.textContent = text;
+      } catch (e) {
+        loaded = false;
+        body.textContent = `read failed: ${e}`;
+      }
+    });
+    return details;
   }
 
   // Trigger shapes (per autobuilder-api types.rs):

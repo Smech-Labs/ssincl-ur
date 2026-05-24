@@ -286,7 +286,8 @@ table.recipes td.desc {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   width: 100%;
 }
-.recipe-detail pre.toml {
+.recipe-detail pre.toml,
+.recipe-inspect pre.toml {
   background: #fcfcfc;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -299,6 +300,15 @@ table.recipes td.desc {
   max-height: 36em;
   overflow: auto;
 }
+.recipe-inspect { margin-bottom: 0.8em; }
+.recipe-inspect > summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--fg-mute);
+}
+.recipe-inspect > summary:hover { color: var(--fg); }
+.recipe-inspect[open] > summary { margin-bottom: 0.5em; }
 
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }

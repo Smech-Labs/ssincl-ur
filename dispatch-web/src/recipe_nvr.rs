@@ -32,21 +32,7 @@ pub struct RecipeNvr {
 /// is missing, when the file doesn't parse, or when the path
 /// fails the safety check.
 pub fn load_nvr(recipe_dir: &Path) -> Result<RecipeNvr, String> {
-    if !recipe_dir.is_absolute() {
-        return Err(format!(
-            "recipe_dir {} is not absolute",
-            recipe_dir.display()
-        ));
-    }
-    if recipe_dir.components().any(|c| {
-        matches!(c, std::path::Component::ParentDir)
-    }) {
-        return Err(format!(
-            "recipe_dir {} contains a parent-dir component",
-            recipe_dir.display()
-        ));
-    }
-    let recipe_toml = recipe_dir.join("recipe.toml");
+    let recipe_toml = checked_recipe_toml_path(recipe_dir)?;
     let bytes = std::fs::read_to_string(&recipe_toml).map_err(|e| {
         format!("read {}: {e}", recipe_toml.display())
     })?;
@@ -69,6 +55,40 @@ pub fn load_nvr(recipe_dir: &Path) -> Result<RecipeNvr, String> {
         version: parsed.recipe.version,
         release: parsed.recipe.release,
     })
+}
+
+/// Read the raw `<dir>/recipe.toml` text, unparsed, for display in
+/// the SPA's recipe inspector. Same path-safety rules as
+/// `load_nvr`: absolute, no parent-dir component, read restricted
+/// to `recipe.toml` under the directory. Scratch and designer
+/// dispatches live outside any registry, so this is the only way
+/// the build-detail page can surface the recipe the operator
+/// actually built from.
+pub fn load_recipe_toml(recipe_dir: &Path) -> Result<String, String> {
+    let recipe_toml = checked_recipe_toml_path(recipe_dir)?;
+    std::fs::read_to_string(&recipe_toml)
+        .map_err(|e| format!("read {}: {e}", recipe_toml.display()))
+}
+
+/// Validate `recipe_dir` and project it to `<dir>/recipe.toml`.
+/// Rejects relative paths and any `..` component before touching
+/// the filesystem.
+fn checked_recipe_toml_path(recipe_dir: &Path) -> Result<PathBuf, String> {
+    if !recipe_dir.is_absolute() {
+        return Err(format!(
+            "recipe_dir {} is not absolute",
+            recipe_dir.display()
+        ));
+    }
+    if recipe_dir.components().any(|c| {
+        matches!(c, std::path::Component::ParentDir)
+    }) {
+        return Err(format!(
+            "recipe_dir {} contains a parent-dir component",
+            recipe_dir.display()
+        ));
+    }
+    Ok(recipe_dir.join("recipe.toml"))
 }
 
 /// Inner helper used by `designer.rs` to enrich TargetView /
@@ -136,6 +156,37 @@ mod tests {
         std::fs::write(dir.join("recipe.toml"), "this is not toml [ [").unwrap();
         let err = load_nvr(&dir).unwrap_err();
         assert!(err.contains("parse"), "{err}");
+    }
+
+    #[test]
+    fn load_recipe_toml_returns_raw_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("zlib");
+        write_recipe(&dir, "zlib", "1.3.1", 1);
+        let raw = load_recipe_toml(&dir).unwrap();
+        assert!(raw.contains("[recipe]"), "{raw}");
+        assert!(raw.contains("name    = \"zlib\""), "{raw}");
+    }
+
+    #[test]
+    fn load_recipe_toml_rejects_relative_path() {
+        let err = load_recipe_toml(Path::new("relative/dir")).unwrap_err();
+        assert!(err.contains("not absolute"), "{err}");
+    }
+
+    #[test]
+    fn load_recipe_toml_rejects_parent_dir_traversal() {
+        let err = load_recipe_toml(Path::new("/etc/../etc")).unwrap_err();
+        assert!(err.contains("parent-dir"), "{err}");
+    }
+
+    #[test]
+    fn load_recipe_toml_propagates_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("empty");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = load_recipe_toml(&dir).unwrap_err();
+        assert!(err.contains("read"), "{err}");
     }
 
     #[test]

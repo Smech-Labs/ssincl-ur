@@ -591,6 +591,55 @@ fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     assert!(body.contains("\"release\":2"), "body={body}");
 }
 
+#[test]
+fn serve_data_dir_local_recipe_toml_returns_raw_text() {
+    // Companion to the recipe-nvr smoke test: /local/recipe-toml
+    // returns recipe.toml verbatim so the build-detail inspector
+    // can show a scratch recipe in full.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let recipe_dir = tmp.path().join("scratch-recipe");
+    std::fs::create_dir_all(&recipe_dir).unwrap();
+    let recipe_body = "[recipe]\nname    = \"tar\"\nversion = \"1.35\"\nrelease = 2\n";
+    std::fs::write(recipe_dir.join("recipe.toml"), recipe_body).unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let q = format!(
+        "/local/recipe-toml?path={}",
+        urlencode(recipe_dir.to_str().unwrap()),
+    );
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+
+    let result = (|| -> Result<String, String> {
+        let mut last_err = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match try_get(&listen, &q) {
+                Ok((200, body)) => return Ok(body),
+                Ok((s, b)) => last_err = format!("status {s}, body {b}"),
+                Err(e) => last_err = e,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(last_err)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let body = result.expect("/local/recipe-toml");
+    assert_eq!(body, recipe_body, "body={body}");
+}
+
 /// Minimal URL-encoder for the test's `path=` query value. Only
 /// percent-encodes the characters likely to appear in tempdir
 /// paths (`/` is allowed in the query string; the slashes here

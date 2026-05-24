@@ -24,7 +24,7 @@ use crate::packages::{
     LocalPackages, RepoSpec, load_view as load_packages_view, name_from_metadata_dir,
 };
 use crate::proxy::{self, ProxyTarget};
-use crate::recipe_nvr::load_nvr as load_recipe_nvr;
+use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_toml};
 use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
@@ -228,7 +228,8 @@ fn router(
         .route("/local/runs", get(serve_local_runs))
         .with_state(local_repos);
     let local_rnvr = Router::new()
-        .route("/local/recipe-nvr", get(serve_local_recipe_nvr));
+        .route("/local/recipe-nvr", get(serve_local_recipe_nvr))
+        .route("/local/recipe-toml", get(serve_local_recipe_toml));
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -491,6 +492,25 @@ async fn serve_local_recipe_nvr(Query(q): Query<RecipeNvrQuery>) -> Response {
     match load_recipe_nvr(p) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
+    }
+}
+
+/// GET /local/recipe-toml?path=<absolute dir> -- read recipe.toml
+/// under <path> and return it verbatim as text/plain. The SPA's
+/// build-detail inspector calls this so a scratch / designer
+/// dispatch (whose recipe lives outside any registry) can still be
+/// read in full from the page, the same way the registry recipe
+/// detail view shows recipe.toml.
+async fn serve_local_recipe_toml(Query(q): Query<RecipeNvrQuery>) -> Response {
+    let p = Path::new(&q.path);
+    match load_recipe_toml(p) {
+        Ok(text) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
+            text,
+        )
+            .into_response(),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-toml", &reason),
     }
 }
 
