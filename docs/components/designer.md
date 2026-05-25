@@ -773,6 +773,35 @@ plus an append to the relevant satellite table (`attempts`,
 `proposals`, `blocks`). Designer holds no in-process state the
 journal lacks; a restart re-reads the journal and resumes.
 
+That invariant has teeth for an in-flight build. When designer
+dispatches an attempt it must persist the dispatcher `run_id` onto
+the `attempts` row *before* it begins waiting -- not just hold it in
+the in-memory wait handle. Otherwise a designer restart mid-build
+strands the attempt: the target sits in `building`, the attempt has a
+null `run_id`, and there is no way to reconnect it to the dispatcher
+job it launched.
+
+On startup designer reconciles every `building` target's open attempt:
+
+- **`run_id` present:** re-list the dispatcher's jobs for that run and
+  resume following the same job. If it already reached a terminal
+  state while designer was down, finalize the verdict now; if it is
+  still running (or was interrupted and re-dispatched by the
+  dispatcher, see dispatcher.md "Job lifecycle and restart recovery"),
+  re-enter the wait.
+- **`run_id` null (legacy orphan):** the attempt can never be
+  reconnected. Surface it -- abandon the dangling attempt and return
+  the target to `pending` so the next loop re-dispatches cleanly --
+  rather than leaving the target wedged in `building`.
+
+A dispatcher job that comes back `Interrupted` is not a build failure:
+designer does not score it against the attempt budget. It keeps
+following the job (the dispatcher resumes it) and only records a
+verdict once the job reaches a genuine terminal state. The cap on
+dispatcher-side restarts (after which the job becomes
+`Failed`/`Interrupted`) is what bounds this; designer treats that
+terminal `Failed` like any other.
+
 ## Key invariants
 
 - **Designer never writes outside `data/designer/`.** Any path

@@ -442,7 +442,8 @@ Reap rules per `work/<job-id>/`:
   while bounding both their count and age.
 - **Orphan (no matching job row):** reaped once older than
   `work_retention_days`.
-- **Pending / Running:** never touched -- the job may still be writing.
+- **Pending / Running / Interrupted:** never touched -- the job may
+  still be writing, or (Interrupted) is about to be re-dispatched.
 
 Per-job logs reap on their own `log_retention_days` clock, independent
 of the work-dir lifecycle, so a succeeded job's log outlives its
@@ -463,12 +464,61 @@ content-addressed fetch cache (`<state_dir>/cache/`, shared across
 jobs and cheap to keep) or any stage repo. Orphan stage-repo blob
 collection is the separate, still-deferred `stage-repo gc`.
 
+## Job lifecycle and restart recovery
+
+A job moves `Pending -> Running -> {Succeeded, Failed, Cancelled,
+Skipped}`. One more state, `Interrupted`, exists for the case the
+daemon process dies while a job is still `Running` -- a restart, a
+crash, a SIGKILL, or a host reboot. Without it a killed daemon leaves
+the job frozen in `Running` forever: the work never completes, GC
+never reaps the tree (Running is never touched), and a downstream
+consumer such as `designer` waits on a job that will never reach a
+terminal state.
+
+`Interrupted` is recorded but not terminal -- it is the signal "this
+job was running when the daemon went away, and was not finished." The
+daemon both produces it and acts on it:
+
+- **Best-effort at shutdown.** On a graceful SIGINT/SIGTERM, the
+  daemon flips every still-`Running` job to `Interrupted` before it
+  exits. This is advisory only; a hard crash or SIGKILL never runs it.
+- **Authoritative at startup.** Before it begins serving, the daemon
+  reconciles. Any job still `Running` in the store (whether the
+  shutdown hook marked it or not) is treated as interrupted. This
+  startup pass is the guarantee: it covers crash, SIGKILL, and power
+  loss, which no shutdown hook can.
+
+Reconciliation then decides per interrupted job, bounded by a retry
+cap so a job that crashes the daemon on every boot cannot wedge the
+autobuilder in a restart loop:
+
+- The job carries an `interrupt_count`, incremented each time it is
+  found interrupted.
+- If `interrupt_count <= interrupt_retry_cap` (default 3), the job is
+  returned to `Pending`. Builds are not checkpointed, so a resumed job
+  re-runs from scratch; the per-job work dir is reset.
+- If the cap is exceeded, the job is moved to `Failed` with
+  `failure_kind = Interrupted`, so the consumer sees a real terminal
+  state and the operator can inspect a job that refuses to complete.
+
+After the reconcile pass, the daemon re-spawns `execute_run` for every
+run that still has `Pending` jobs. `execute_run` only acts on
+`Pending` jobs -- already-terminal jobs refuse the `Pending -> Running`
+transition -- so resuming a run picks up exactly the interrupted and
+not-yet-started work and leaves completed jobs alone.
+
+GC treats `Interrupted` like `Running`: never reaped while in that
+state, since it is about to be re-dispatched or has just been
+re-classified.
+
 ## Data flow at MVP (build side)
 
 ```
 [startup]   load per-host config; if catalog.url is set, fetch the
             catalog repo and validate via the `catalog` crate;
-            otherwise fall back to inline Config registries/stage_repos.
+            otherwise fall back to inline Config registries/stage_repos;
+            reconcile interrupted jobs (see "Job lifecycle and restart
+            recovery") and resume runs with pending work.
     |
     v
 [trigger]   registry push / scheduled / manual API request
