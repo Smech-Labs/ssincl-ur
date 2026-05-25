@@ -10,7 +10,7 @@
 #   2. Edit this file: fedora_release, fedora_fingerprint.
 #   3. Run ./scripts/regen-closure.sh
 #      (regenerates recipes/*.toml from the resolved closure).
-#   4. Run ./scripts/build-all.sh
+#   4. Run `make seed` from the workspace root
 #      (converts every recipe; pins hashes.toml).
 #   5. Commit the diff.
 

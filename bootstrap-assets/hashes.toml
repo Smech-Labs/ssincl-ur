@@ -1,6 +1,6 @@
 # Pinned sha256 + size + recipe pointer for each artifact this
-# component produces. Regenerated wholesale by
-# scripts/build-all.sh; do not hand-edit.
+# component produces. Regenerated wholesale by `make seed`;
+# do not hand-edit.
 #
 # Schema lives in ../docs/design/build-assets.md.
 

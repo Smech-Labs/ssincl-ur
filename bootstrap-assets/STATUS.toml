@@ -52,7 +52,7 @@ End-to-end status (2026-05-15):
   the 100-char ustar link-name limit. Trap cleanup chmods the stage
   tree readable before rm to handle filesystem-package directory
   perms.
-- scripts/build-all.sh: converts every recipe under recipes/ in path-
+- `make seed` (workspace root): converts every recipe under recipes/ in path-
   sorted order, captures per-recipe stderr to .build-logs/<name>.log,
   rewrites hashes.toml from scratch with one [<name>] entry per
   successful conversion. Does not fail-fast; exit code reflects
@@ -141,7 +141,7 @@ goes live).""",
     """\
 Cross-runner reproducibility CI gate is the last implementing -> mvp \
 item. The conversion + signing is locally N-times-byte-identical; \
-what's missing is a CI provider running build-all.sh on two distinct \
+what's missing is a CI provider running `make seed` on two distinct \
 runners and byte-comparing every payload + signed manifest. Blocked \
 on the workspace picking a CI provider, not on this component.""",
 ]

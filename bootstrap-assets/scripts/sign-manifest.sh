@@ -31,7 +31,7 @@
 #
 # Performance: dump_canonical is built once (incremental cargo
 # check is fast on warm trees) and the path is cached in
-# URLINUX_DUMP_CANONICAL so scripts/build-all.sh's ~200 calls
+# URLINUX_DUMP_CANONICAL so `make seed`'s ~200 calls
 # do not pay the cargo overhead per invocation.
 
 set -euo pipefail
@@ -59,7 +59,7 @@ fi
 
 # Build (or reuse a built) dump_canonical. Cargo's incremental
 # check is cheap when nothing changed; the URLINUX_DUMP_CANONICAL
-# escape hatch lets build-all.sh build once and skip the per-call
+# escape hatch lets `make seed` build once and skip the per-call
 # overhead for the remaining 205 packages.
 if [[ -n "${URLINUX_DUMP_CANONICAL:-}" && -x "${URLINUX_DUMP_CANONICAL}" ]]; then
     dump_canonical="${URLINUX_DUMP_CANONICAL}"

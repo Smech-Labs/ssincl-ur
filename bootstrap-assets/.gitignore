@@ -12,7 +12,7 @@ out/
 # keys/fedora-*.asc on first build.
 .rpmdb/
 
-# Per-recipe build logs from scripts/build-all.sh.
+# Per-recipe build logs from `make seed`.
 .build-logs/
 
 # Stage0 signing keypair: generated locally per maintainer, never

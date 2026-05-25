@@ -47,7 +47,7 @@ out_dir="${component_dir}/out"
 hashes_toml="${component_dir}/hashes.toml"
 
 if [[ ! -f "${hashes_toml}" ]]; then
-    echo "error: ${hashes_toml} missing; run ./scripts/build-all.sh first" >&2
+    echo "error: ${hashes_toml} missing; run 'make seed' (workspace root) first" >&2
     exit 1
 fi
 
