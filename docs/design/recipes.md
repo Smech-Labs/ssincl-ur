@@ -30,7 +30,7 @@ registry shape.
 <recipe-dir>/
 +-- recipe.toml          # identity + build_deps + stage
 +-- sources.toml         # how to fetch sources (autobuilder.md)
-+-- overrides.toml       # probe_args, classify, license overrides
++-- overrides.toml       # probe_args, build, classify, license overrides
 +-- patches/series       # patch ordering (autobuilder.md)
 +-- overrides.lua        # optional Lua hook (autobuilder.md)
 +-- STATUS.toml          # recipe lifecycle status (optional in dev)
@@ -363,12 +363,28 @@ unpack_to = "."
 # autotools = ["--disable-static"]
 # cmake     = ["-DBUILD_TESTING=OFF"]
 
+# Build-system knobs.
+# [build]
+# serial       = true     # omit -jN, run the build sequentially
+# timeout_secs = 172800   # raise pkg-build's per-phase wall-clock cap
+
 # Classify overrides -- rarely needed.
 # [classify]
 
 # Per-source SPDX hints -- rarely needed.
 # [license]
 ```
+
+The `[build]` table tunes how probes drive the underlying build
+system. `serial` (default false) forces probes to omit `-jN` and
+build sequentially; the autobuilder flips it on a `FailRepro`
+verdict to test whether parallel make caused the non-determinism.
+`timeout_secs` overrides pkg-build's per-phase wall-clock cap (a 2h
+default; the sandbox SIGKILLs the phase when it expires). Omit it
+unless a recipe's build phase legitimately outruns the default --
+gcc's full 3-stage bootstrap, which compares stage2 against stage3
+serially, needs hours. A zero value is rejected at parse time. The
+cap applies to every phase, not just build.
 
 A generator tool (out of scope for this doc; nicely fits into
 `pkg-cli`) populates this skeleton from an upstream URL + sha256
