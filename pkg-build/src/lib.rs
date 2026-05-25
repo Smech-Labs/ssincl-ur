@@ -26,6 +26,6 @@ mod uid;
 pub use error::Error;
 pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};
-pub use run::run;
+pub use run::{run, run_with_timeout};
 
 pub use pkg_sandbox::{Command, NetMode};

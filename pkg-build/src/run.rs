@@ -14,14 +14,17 @@ use crate::plan::{BuildPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
 use crate::uid::{current_user_identity, current_user_to_root};
 
-/// Per-phase wall-clock cap. The pkg-sandbox launcher SIGKILLs
-/// the child when the timer expires. Sized to fit a serial
-/// (no `-j`) build of the largest stage1 recipe -- gcc 15.x's
-/// build phase alone runs ~75-90 minutes on commodity hardware
-/// without parallelism. A future increment lights up `-jN` for
-/// the build phase once we have a reproducibility regression
-/// suite that catches parallel-make non-determinism; the cap
-/// can then drop back to ~30 minutes.
+/// Default per-phase wall-clock cap. The pkg-sandbox launcher
+/// SIGKILLs the child when the timer expires. Sized to fit a
+/// serial (no `-j`) build of a typical stage1 recipe. Recipes
+/// whose build phase legitimately runs longer (gcc's full
+/// 3-stage bootstrap, which compares stage2 vs stage3 serially
+/// and blows well past this default) raise it via the
+/// `[build] timeout_secs` override, threaded in by the caller
+/// through `run_with_timeout`. A future increment lights up
+/// `-jN` for the build phase once we have a reproducibility
+/// regression suite that catches parallel-make non-determinism;
+/// the default can then drop back to ~30 minutes.
 const PHASE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
 const LUA_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
@@ -35,6 +38,23 @@ const LUA_INSTRUCTION_CAP: u64 = 100_000_000;
 /// After all phases finish, the staging tree is walked deterministically
 /// and emitted into `BuildOutput.files` for manifest generation.
 pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
+    run_with_timeout(plan, staging, None)
+}
+
+/// Like [`run`], but with an optional per-phase wall-clock cap.
+///
+/// `phase_timeout` of `None` uses [`PHASE_TIMEOUT`]; `Some(d)`
+/// overrides it for every phase of this plan. The caller resolves
+/// this from a recipe's `[build] timeout_secs` override -- pkg-build
+/// itself has no notion of recipes. A zero duration is the caller's
+/// responsibility to reject; we pass whatever we are handed through
+/// to the sandbox spec verbatim.
+pub fn run_with_timeout(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+) -> Result<BuildOutput, Error> {
+    let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
     if !staging.is_absolute() {
         return Err(Error::StagingNotAbsolute(staging.to_path_buf()));
@@ -80,6 +100,7 @@ pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
             phase_env,
             plan.sysroot.clone(),
             plan.work_dir.clone(),
+            phase_timeout,
         )?;
         let banner = format!("=== phase: {} ===\n", phase.name());
         tee_to_stderr(&mut log, banner.as_bytes());
@@ -237,6 +258,7 @@ fn phase_spec(
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
     work_dir: Option<std::path::PathBuf>,
+    timeout: Duration,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
@@ -245,7 +267,7 @@ fn phase_spec(
         uid_map: uid_map_for_phase(phase)?,
         working_dir: source_tree.to_path_buf(),
         env,
-        timeout: PHASE_TIMEOUT,
+        timeout,
         // Thread plan.sysroot into the sandbox spec. Pre-fix this was
         // hardcoded `None`, dropping `BuildPlan.sysroot` on the floor
         // despite plan.rs documenting "pkg-build threads this into
@@ -389,6 +411,7 @@ mod tests {
             vec![],
             Some(sysroot.clone()),
             None,
+            PHASE_TIMEOUT,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
@@ -409,6 +432,7 @@ mod tests {
             vec![],
             None,
             None,
+            PHASE_TIMEOUT,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
@@ -431,6 +455,7 @@ mod tests {
             vec![],
             None,
             Some(wd.clone()),
+            PHASE_TIMEOUT,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.work_dir, Some(wd));
@@ -702,11 +727,29 @@ mod tests {
     // observes the value.
     #[test]
     fn phase_timeout_is_two_hours() {
-        // Pinned at 2h to fit gcc 15.x's serial build phase on
-        // commodity hardware; drop back toward 30 min once the
-        // autotools probe enables `-jN` and we have a repro
-        // regression suite to back it.
+        // The default cap. Recipes that need more (gcc's 3-stage
+        // bootstrap) raise it via `[build] timeout_secs`; drop the
+        // default back toward 30 min once the autotools probe
+        // enables `-jN` and we have a repro regression suite.
         assert_eq!(PHASE_TIMEOUT.as_secs(), 7200);
+    }
+
+    #[test]
+    fn phase_spec_honors_supplied_timeout() {
+        use std::path::PathBuf;
+        let custom = Duration::from_secs(48 * 60 * 60);
+        let spec = phase_spec(
+            &Phase::Build(c()),
+            NetMode::None,
+            &PathBuf::from("/work/src"),
+            &PathBuf::from("/work/stage"),
+            vec![],
+            None,
+            None,
+            custom,
+        )
+        .expect("Build phase is infallible");
+        assert_eq!(spec.timeout, custom);
     }
 
     #[test]
