@@ -71,6 +71,9 @@ pub enum Error {
     #[error("overrides.toml: [stage] bound is empty")]
     OverridesStageValueEmpty,
 
+    #[error("overrides.toml: [build].timeout_secs must be greater than zero")]
+    OverridesBuildTimeoutZero,
+
     #[error("overrides.toml: [package].name is empty")]
     OverridesPackageNameEmpty,
 

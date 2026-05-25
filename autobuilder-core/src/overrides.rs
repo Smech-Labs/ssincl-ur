@@ -53,18 +53,24 @@ pub struct OverridesToml {
     pub build: BuildOverrides,
 }
 
-/// `[build]` shape. Today: a single `serial` switch that forces
-/// probes to omit `-jN` and run sequentially. Default false:
-/// probes pick a parallelism appropriate for the recipe's tier
-/// (autotools currently `-j4`).
+/// `[build]` shape. `serial` forces probes to omit `-jN` and run
+/// sequentially (default false: probes pick a parallelism
+/// appropriate for the recipe's tier -- autotools currently `-j4`).
+/// Designer flips it to true on a `FailRepro` verdict and retries;
+/// if the retry still fails to reproduce, parallel make wasn't the
+/// cause and the failure surfaces for operator review.
 ///
-/// Designer flips this to true on a `FailRepro` verdict and
-/// retries; if the retry still fails to reproduce, parallel
-/// make wasn't the cause and the failure surfaces for operator
-/// review.
+/// `timeout_secs` raises pkg-build's per-phase wall-clock cap for
+/// this recipe. None leaves pkg-build's 2h default in place; Some
+/// applies to every phase. Set it when a recipe's build phase
+/// legitimately outruns the default -- gcc's full 3-stage bootstrap
+/// (which compares stage2 vs stage3 serially) needs hours. Zero is
+/// rejected at parse time: a zero cap would SIGKILL the build the
+/// instant it starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildOverrides {
     pub serial: bool,
+    pub timeout_secs: Option<u64>,
 }
 
 /// `[build_deps]` shape. Two lists of urlinux package names: `needed`
@@ -128,6 +134,8 @@ struct RawOverridesToml {
 struct RawBuild {
     #[serde(default)]
     serial: bool,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -306,6 +314,10 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         }
     }
 
+    if raw.build.timeout_secs == Some(0) {
+        return Err(Error::OverridesBuildTimeoutZero);
+    }
+
     Ok(OverridesToml {
         package: PackageOverrides {
             name: raw.package.name,
@@ -329,6 +341,7 @@ pub fn parse_overrides_str(text: &str) -> Result<OverridesToml, Error> {
         },
         build: BuildOverrides {
             serial: raw.build.serial,
+            timeout_secs: raw.build.timeout_secs,
         },
     })
 }
@@ -714,6 +727,46 @@ min = ""
             parse_overrides_str(text),
             Err(Error::OverridesStageValueEmpty)
         ));
+    }
+
+    #[test]
+    fn build_section_parses() {
+        let text = r#"
+[build]
+serial = true
+timeout_secs = 172800
+"#;
+        let o = parse_overrides_str(text).unwrap();
+        assert!(o.build.serial);
+        assert_eq!(o.build.timeout_secs, Some(172800));
+    }
+
+    #[test]
+    fn build_missing_defaults() {
+        let o = parse_overrides_str("").unwrap();
+        assert!(!o.build.serial);
+        assert_eq!(o.build.timeout_secs, None);
+    }
+
+    #[test]
+    fn build_timeout_zero_rejected() {
+        let text = r#"
+[build]
+timeout_secs = 0
+"#;
+        assert!(matches!(
+            parse_overrides_str(text),
+            Err(Error::OverridesBuildTimeoutZero)
+        ));
+    }
+
+    #[test]
+    fn build_unknown_key_rejected() {
+        let text = r#"
+[build]
+parallelism = 4
+"#;
+        assert!(matches!(parse_overrides_str(text), Err(Error::Parse { .. })));
     }
 
     #[test]

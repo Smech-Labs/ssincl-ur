@@ -201,7 +201,12 @@ pub fn run(
         "autobuilder-core: executing {} build plan(s)",
         plans.len()
     );
-    let outputs = execute_build_plans(plans, &config.work_root)?;
+    let phase_timeout = tree
+        .overrides
+        .build
+        .timeout_secs
+        .map(std::time::Duration::from_secs);
+    let outputs = execute_build_plans(plans, &config.work_root, phase_timeout)?;
     eprintln!(
         "autobuilder-core: build complete ({} probe(s) produced output)",
         outputs.len()
@@ -739,6 +744,7 @@ fn classify_outputs(
 fn execute_build_plans(
     plans: Vec<ProbePlan>,
     work_root: &PathBuf,
+    phase_timeout: Option<std::time::Duration>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -754,7 +760,7 @@ fn execute_build_plans(
         // time the call returns. Just mark the probe boundary so
         // operators reading the log can see which probe owned the
         // phases that just ran.
-        let output = pkg_build::run(plan, &staging).map_err(|e| {
+        let output = pkg_build::run_with_timeout(plan, &staging, phase_timeout).map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
                 eprintln!(
                     "---- autobuilder-core: probe {probe:?} phase {phase:?} FAILED ({status:?}) ----"
