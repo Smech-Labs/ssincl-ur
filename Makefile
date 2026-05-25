@@ -256,7 +256,7 @@ init: build
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
-	    "$(CACHE_ROOT)"
+	    "$(CACHE_ROOT)" "$(DESIGNER)"
 	#
 	# helpers ---------------------------------------------------------
 	generate_key() {
