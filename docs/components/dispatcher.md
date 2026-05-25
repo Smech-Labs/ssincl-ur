@@ -155,6 +155,10 @@ post-MVP refactor decision.
 |              | driven config lands.                                        |
 | `daemon`     | Top-level wiring: build the runtime, start the API server,  |
 |              | start the scheduler, install signal handlers.               |
+| `gc`         | Builder reclamation: a pure planner over the job            |
+|              | snapshot + on-disk work/ and logs/ entries, plus the        |
+|              | apply step. Drives eager reap (executor), the periodic      |
+|              | daemon sweep, and the `dispatch gc` subcommand.             |
 
 The `worker` module also drives the worker-subprocess entrypoint
 itself (same binary, different subcommand) so build orchestration
@@ -206,6 +210,17 @@ dispatch stage-repo retract --config PATH --stage-repo NAME
     sweep belongs to a separate GC pass). `--dry-run` lists the
     target keys + on-disk files without writing.
 
+dispatch gc --config PATH [--dry-run]
+    Reclaim builder scratch space under the config's state_dir:
+    per-job work trees (<state_dir>/work/<job-id>/) and per-job logs
+    (<state_dir>/logs/<job-id>.log). Applies the [gc] retention policy
+    (see "Builder garbage collection"). --dry-run prints the work dirs
+    and logs that would be removed plus an estimated byte total without
+    deleting. Runs regardless of `gc.enabled`, so a host with auto-GC
+    off can still reclaim on demand. Distinct from `stage-repo gc`,
+    which sweeps orphan content-addressed data/ blobs in a stage repo;
+    this sweeps the builder's transient per-job trees.
+
 dispatch version
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
@@ -220,7 +235,9 @@ Subcommands deferred to implementing or MVP phase:
   Intended consumers: catalog-repo CI and operators verifying a
   candidate catalog before deploying it.
 - `migrate` -- run state-store schema migrations.
-- `stage-repo gc` -- sweep orphan data/ blobs after retracts.
+- `stage-repo gc` -- sweep orphan data/ blobs after retracts. (Distinct
+  from `dispatch gc`, which reclaims builder work dirs / logs and has
+  shipped.)
 - `dump-state` / `dump-events` -- forensic export.
 
 ## Public API surface
@@ -254,6 +271,7 @@ pub struct Config {
     pub max_parallel_builds: usize,
     pub max_parallel_composes: usize,
     pub auth_verify_key_hex: String,
+    pub gc: GcConfig,             // builder work-dir / log retention
     // ...
 }
 
@@ -269,6 +287,7 @@ pub struct HostsConfig {
 
 pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_path: PathBuf, pub default_stage_repo: String, pub default_mode: BuildMode }
 pub struct StageRepoConfig { pub name: String, pub root: PathBuf, pub trust_root_path: PathBuf, pub retention_days: u32 }
+pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_kept_failures: usize, pub log_retention_days: u32, pub sweep_interval_secs: u64 }
 
 pub fn load_config(path: &Path) -> Result<Config, Error>;
 
@@ -360,7 +379,11 @@ shapes.
   `version` is gated; an absent or invalid token returns 401.
 - **Audit on every privileged action.** Job submit/cancel, registry
   refresh, token mint (when added), GC trigger -- all append to the
-  audit table, periodically signed by `pkg-sign`.
+  audit table, periodically signed by `pkg-sign`. This covers
+  token-gated API actions; builder GC driven by the `dispatch gc` CLI
+  or the daemon's own background sweep is operator-local (no token, no
+  request context) and is logged to stderr rather than the audit
+  table.
 - **Per-layer publish atomicity.** A layer either publishes all its
   successful artefacts (TUF timestamp.json swap) or none.
 - **Scratch publishes are per-attempt and never touch a canonical
@@ -385,6 +408,60 @@ shapes.
 - **No release-key access from the build path.** Signing service is
   a separate trait; in v0 it holds the hot key, but the daemon's
   scheduler never sees raw key bytes.
+
+## Builder garbage collection
+
+Each build job materialises a work tree at
+`<state_dir>/work/<job-id>/` holding `build-1/`, `build-2/`, a
+`build` symlink, and an assembled `sysroot/` (the stage0 buildroot,
+~250 MB) -- 250 MB to ~1 GB per job. Left uncollected these fill the
+filesystem and surface as spurious `No space left on device` failures
+at the sysroot-assembly stage, before any probe runs. The `gc` module
+reclaims them under an operator-tunable retention policy.
+
+Policy lives in an optional `[gc]` config section (`GcConfig`).
+Defaults are sized for a single dev host; the section may be omitted:
+
+| Field                 | Default | Meaning                                   |
+| --------------------- | ------- | ----------------------------------------- |
+| `enabled`             | `true`  | Master switch for eager reap + sweep. The `dispatch gc` CLI ignores it. |
+| `work_retention_days` | `7`     | Max age a terminal work dir survives.     |
+| `max_kept_failures`   | `20`    | Cap on retained failed-job work dirs.     |
+| `log_retention_days`  | `5`     | Max age a per-job log survives.           |
+| `sweep_interval_secs` | `3600`  | Daemon background sweep cadence.          |
+
+Reap rules per `work/<job-id>/`:
+
+- **Succeeded / Skipped:** always reapable. Artefacts are already
+  published to the stage repo; the build tree is pure derived output.
+- **Cancelled:** reaped once older than `work_retention_days`.
+- **Failed:** kept only while it is BOTH within the most-recent
+  `max_kept_failures` failures (by `finished_at`) AND younger than
+  `work_retention_days`; whichever bound trips first makes it
+  reapable. This preserves recent novel-failure trees for inspection
+  while bounding both their count and age.
+- **Orphan (no matching job row):** reaped once older than
+  `work_retention_days`.
+- **Pending / Running:** never touched -- the job may still be writing.
+
+Per-job logs reap on their own `log_retention_days` clock, independent
+of the work-dir lifecycle, so a succeeded job's log outlives its
+eagerly-reaped work dir.
+
+Three drivers share one pure decision core (`plan_sweep`):
+
+1. **Eager.** The executor removes a job's work dir the instant it
+   reaches `Succeeded`.
+2. **Periodic.** The daemon spawns a sweep loop (interval =
+   `sweep_interval_secs`, first tick immediate so a fresh daemon
+   clears any backlog). Each sweep runs on a blocking thread; per-path
+   removal errors are logged, not fatal.
+3. **Manual.** `dispatch gc [--dry-run]`, the operator escape hatch.
+
+Reclamation is intentionally narrow: it never touches the
+content-addressed fetch cache (`<state_dir>/cache/`, shared across
+jobs and cheap to keep) or any stage repo. Orphan stage-repo blob
+collection is the separate, still-deferred `stage-repo gc`.
 
 ## Data flow at MVP (build side)
 
