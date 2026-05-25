@@ -62,11 +62,10 @@ Follow-up out-of-lane (not landed here):
   - docs/components/autobuilder-deps.md needs a section on
     `required_in_closure` (docs/ tree is shared, deferred to
     maintainer).
-  - data/setup.sh emits registry.toml from scratch and needs to
-    preserve / inject the `required_in_closure = "filesystem"`
+  - `make init` (workspace root) emits registry.toml from scratch
+    and now injects the `required_in_closure = "filesystem"`
     line when regenerating the dev registry. Lives in the data/
-    tree (which is being peeled off into its own repo), so also
-    deferred.
+    tree (which is being peeled off into its own repo).
 
 Design context: data/recipes/DESIGN.md ("Closure enforcement"
 subsection) describes why this is enforcement (not injection)

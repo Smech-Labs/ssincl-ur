@@ -195,9 +195,9 @@ target/debug/dispatch token-mint \
     --exp-secs 86400 > <designer-dir>/data/keys/designer.token
 ```
 
-This belongs in `data/setup.sh` (or a sibling helper) once
-designer becomes part of the dev tree's setup -- a
-candidate future slice, but not a designer-code one.
+This is now done by `make init` (via its `mcp` target) at the
+workspace root: it mints the operator-role `designer.token` and
+writes `.mcp.json`. Not a designer-code concern.
 
 ## 2026-05-18 (third pass) -- auto-seed + dashboard
 
