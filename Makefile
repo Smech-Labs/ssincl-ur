@@ -70,10 +70,16 @@ TOKEN_EXP_SECS := 315360000
 # clean-work: `make clean-work DRY_RUN=1` to preview.
 GC_FLAGS := $(if $(DRY_RUN),--dry-run,)
 
-# One make target per recipe so `make -j[N] seed` parallelizes the
-# conversions through make's own job server.
+# One stamp-file target per recipe so `make -j[N] seed` both
+# parallelizes (make's job server) and skips up-to-date recipes
+# (make's timestamp check). A stamp is touched only on a successful
+# conversion, so failed/changed recipes reconvert on the next run.
 SEED_RECIPES := $(sort $(basename $(notdir $(wildcard $(BA_RECIPES)/*.toml))))
-SEED_ONE     := $(addprefix seed-one/,$(SEED_RECIPES))
+SEED_STAMPS  := $(addprefix $(BA_LOGS)/,$(addsuffix .stamp,$(SEED_RECIPES)))
+
+# A recipe reconverts when its .toml or any conversion script changes.
+SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
+             $(BA_SCRIPTS)/sign-manifest.sh
 
 # Built once by the `warmup` target; exported here so every per-recipe
 # conversion finds it and skips its own cargo build of dump_canonical
@@ -81,14 +87,14 @@ SEED_ONE     := $(addprefix seed-one/,$(SEED_RECIPES))
 export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key init import-stage0 mcp install-units \
-        enable restart build clean-work clean $(SEED_ONE)
+        enable restart build clean-work clean
 
 # --- help (default) --------------------------------------------------
 
 help:
 	@echo "urlinux deployment targets:"
 	@echo "  make all            full bring-up: seed -> init -> install-units"
-	@echo "  make -jN seed       convert upstream Fedora RPMs into bootstrap-assets/out (N-way parallel)"
+	@echo "  make -jN seed       convert Fedora RPMs -> bootstrap-assets/out (N-way parallel, incremental)"
 	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
 	@echo "  make init           initialize data/ (keys, catalog, config, token, stage0 import)"
 	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
@@ -148,11 +154,13 @@ stage0-key:
 # detached ed25519 sig), then rewrite hashes.toml with one pinned
 # entry per successful payload.
 #
-# Each recipe is its own make target (seed-one/<name>), so
-# `make -jN seed` parallelizes the conversions through make's job
-# server. Bare `-j` is unbounded (one job per recipe) -- prefer a
-# concrete `-jN` to bound network/CPU. `make seed` with no -j is
-# serial.
+# Each recipe is a stamp-file target ($(BA_LOGS)/<name>.stamp), so
+# `make -jN seed` both parallelizes (make's job server) and skips
+# recipes whose stamp is newer than the recipe .toml and the
+# conversion scripts -- repeat runs only reconvert what changed or
+# what previously failed. `make seed` with no -j is serial; bare `-j`
+# is unbounded. To force a full reconvert: `make clean` (drops
+# .build-logs) or rm a single .stamp.
 #
 # `warmup` (an order-only prereq of every conversion, so it completes
 # first and exactly once) primes the two shared-state pieces a cold
@@ -165,9 +173,10 @@ stage0-key:
 # Each conversion fetches/writes uniquely-named files under
 # .rpm-cache/ and out/, so the fan-out itself shares nothing.
 #
-# Does not fail-fast: a conversion records its own failure as a
-# .failed marker and still exits 0 (so make keeps scheduling the
-# rest); the seed join target reports the offenders and exits 1.
+# Does not fail-fast: a failed conversion writes a .failed marker, does
+# NOT touch its stamp (so it reconverts next run), and still exits 0 so
+# make keeps scheduling the rest; the seed join target reports the
+# offenders and exits 1.
 
 warmup: stage0-key
 	mkdir -p "$(BA_OUT)" "$(BA_LOGS)"
@@ -176,17 +185,18 @@ warmup: stage0-key
 	    mkdir -p "$(BA)/.rpmdb"
 	    rpmkeys --dbpath="$(BA)/.rpmdb" --import "$(BA_KEYS)/fedora-43.asc" >/dev/null
 	fi
-	rm -f "$(BA_LOGS)"/*.failed
 
-$(SEED_ONE): seed-one/%: | warmup
+$(SEED_STAMPS): $(BA_LOGS)/%.stamp: $(BA_RECIPES)/%.toml $(SEED_DEPS) | warmup
 	if "$(BA_SCRIPTS)/build.sh" "$*" > "$(BA_LOGS)/$*.log" 2>&1; then
+	    rm -f "$(BA_LOGS)/$*.failed"
+	    touch "$@"
 	    echo "  ok   $*"
 	else
-	    echo "  FAIL $*  (see $(BA_LOGS)/$*.log)"
 	    : > "$(BA_LOGS)/$*.failed"
+	    echo "  FAIL $*  (see $(BA_LOGS)/$*.log)"
 	fi
 
-seed: $(SEED_ONE)
+seed: $(SEED_STAMPS)
 	if [ -z "$(strip $(SEED_RECIPES))" ]; then
 	    echo "error: no recipes found under $(BA_RECIPES)" >&2
 	    exit 1
