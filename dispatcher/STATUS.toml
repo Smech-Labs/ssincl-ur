@@ -2,8 +2,56 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-24"
+last_updated = "2026-05-25"
 notes = """
+2026-05-25: builder GC lands -- reclaims <state_dir>/work/ and
+<state_dir>/logs/ so completed build trees stop filling the disk.
+
+Motivation: per-job work/<job-id>/{build-1,build-2,sysroot} trees
+(~250MB-1GB each) had no reclamation; 118 of them filled /home to
+128G and produced spurious 'No space left' novel failures.
+
+New src/gc.rs: pure plan_sweep() decision core over a job snapshot
+plus on-disk entries, fully unit-tested (10 cases). Policy in
+GcConfig (optional [gc] section; defaults: enabled, 7d work, 20
+kept failures, 5d logs, hourly sweep):
+  - Succeeded/Skipped work dirs: always reapable (derived output;
+    artefacts already published).
+  - Cancelled: reaped past work_retention_days.
+  - Failed: kept only while BOTH within the most-recent
+    max_kept_failures AND younger than work_retention_days;
+    whichever bound trips first reaps it (preserves recent
+    novel-failure trees for inspection).
+  - Orphan dirs (no job row): reaped past work_retention_days.
+  - Pending/Running: never touched.
+  - Logs reap on an independent log_retention_days clock, so a
+    succeeded job's log outlives its eagerly-reaped work dir.
+
+Three drivers, all sharing the gc.rs core:
+  1. Eager: LayerExecutor::with_eager_gc reaps a job's work dir the
+     instant it reaches Succeeded.
+  2. Periodic: daemon spawns gc_sweep_loop (tokio interval, first
+     tick immediate so a fresh daemon clears backlog) running each
+     sweep on a blocking thread; per-path errors logged, not fatal.
+  3. Manual: `dispatch gc --config <p> [--dry-run]` operator escape
+     hatch; runs regardless of gc.enabled.
+
+Verified: dry-run against the live data/state backlog reports it
+would reclaim ~119GB across 116 work dirs + 40 logs (2 dirs kept:
+in-flight / most-recent). The actual reclamation sweep is a
+maintainer go (destructive); the running daemon also needs a
+restart onto the new binary before auto-GC takes effect.
+
+Cross-lane observation (NOT fixed here -- autobuilder-core's lane):
+dispatcher/tests/worker_pipeline.rs::
+demo_worker_real_pipeline_errors_when_no_probe_applies fails on a
+stale assertion. It expects a 'no probe applied' diagnostic, but
+autobuilder-core now emits 'empty install: the build produced no
+regular files or symlinks ... probes that ran: []'. The assertion
+string is unchanged since before this work (verified at 6b98c76);
+autobuilder-core changed its message. The test's expected substring
+needs updating to match, in autobuilder-core's coordination.
+
 2026-05-24: orphaned `running` jobs survive a daemon restart
 unreconciled (observed, not yet fixed).
 
