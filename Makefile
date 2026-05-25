@@ -51,6 +51,7 @@ BA_RECIPES  := $(BA)/recipes
 BA_OUT      := $(BA)/out
 BA_LOGS     := $(BA)/.build-logs
 BA_HASHES   := $(BA)/hashes.toml
+BA_KEYS     := $(BA)/keys
 
 DISPATCH_BIN := $(REPO)/target/debug/dispatch
 IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
@@ -69,8 +70,8 @@ TOKEN_EXP_SECS := 315360000
 # clean-work: `make clean-work DRY_RUN=1` to preview.
 GC_FLAGS := $(if $(DRY_RUN),--dry-run,)
 
-.PHONY: help all seed init import-stage0 mcp install-units enable restart \
-        build clean-work clean
+.PHONY: help all seed stage0-key init import-stage0 mcp install-units enable \
+        restart build clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -78,6 +79,7 @@ help:
 	@echo "urlinux deployment targets:"
 	@echo "  make all            full bring-up: seed -> init -> install-units"
 	@echo "  make seed           convert upstream Fedora RPMs into bootstrap-assets/out"
+	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
 	@echo "  make init           initialize data/ (keys, catalog, config, token, stage0 import)"
 	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
 	@echo "  make mcp            write .mcp.json + mint data/keys/designer.token"
@@ -109,6 +111,26 @@ build:
 	cargo build -p dispatcher --bin dispatch
 	cargo build -p pkg-format --example import_to_stage_repo
 
+# --- stage0-key: ed25519 keypair that signs converted stage0 pkgs --
+#
+# bootstrap-assets/scripts/build.sh (and sign-manifest.sh) refuse to
+# run without keys/id_ed25519{,.pub}. The keypair is gitignored (only
+# keys/README.md is tracked), so a fresh clone has none. Generate-if-
+# absent, never overwrite: this key is operational, not a trust root,
+# and re-signing already-converted content with a fresh key is point-
+# less churn. PKCS#8 PEM is mandatory (openssl pkeyutl -sign -rawin
+# does not accept the OpenSSH format) -- see bootstrap-assets/keys/
+# README.md.
+
+stage0-key:
+	if [ ! -f "$(BA_KEYS)/id_ed25519" ] || [ ! -f "$(BA_KEYS)/id_ed25519.pub" ]; then
+	    mkdir -p "$(BA_KEYS)"
+	    openssl genpkey -algorithm ed25519 -out "$(BA_KEYS)/id_ed25519"
+	    openssl pkey -in "$(BA_KEYS)/id_ed25519" -pubout -out "$(BA_KEYS)/id_ed25519.pub"
+	    chmod 0600 "$(BA_KEYS)/id_ed25519"
+	    echo "  generated stage0 signing keypair under $(BA_KEYS)/"
+	fi
+
 # --- seed: bootstrap-assets (was scripts/build-all.sh) --------------
 #
 # Convert every recipe under bootstrap-assets/recipes/*.toml via
@@ -118,7 +140,7 @@ build:
 # failure is recorded, the loop continues, and a non-zero exit reports
 # the offenders at the end.
 
-seed:
+seed: stage0-key
 	mkdir -p "$(BA_OUT)" "$(BA_LOGS)"
 	mapfile -t recipes < <( \
 	    find "$(BA_RECIPES)" -maxdepth 1 -name '*.toml' -printf '%f\n' | LC_ALL=C sort )
