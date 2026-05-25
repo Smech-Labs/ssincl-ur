@@ -224,8 +224,49 @@ pub fn reap_work_dir_now(work_root: &Path, job_id: &str) -> std::io::Result<u64>
         return Ok(0);
     }
     let bytes = dir_size(&path);
-    std::fs::remove_dir_all(&path)?;
+    force_remove_dir_all(&path)?;
     Ok(bytes)
+}
+
+/// Remove a tree even when build installs left read-only directories
+/// behind (pm-utils ships `module.d` et al. at mode 0555). The plain
+/// [`std::fs::remove_dir_all`] cannot unlink children of a directory
+/// that lacks the owner write bit, so a fast attempt is followed, on
+/// `PermissionDenied`, by a walk that restores `u+wx` on every
+/// directory before retrying.
+fn force_remove_dir_all(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            restore_dir_writability(path)?;
+            std::fs::remove_dir_all(path)
+        }
+        other => other,
+    }
+}
+
+/// Add owner read/write/execute to every directory in the tree so its
+/// entries can be unlinked. Files are left untouched -- unlinking a
+/// file needs write on its parent, not on the file itself.
+fn restore_dir_writability(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let md = std::fs::symlink_metadata(&dir)?;
+        if !md.is_dir() {
+            continue;
+        }
+        let mut perms = md.permissions();
+        perms.set_mode(perms.mode() | 0o700);
+        std::fs::set_permissions(&dir, perms)?;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Execute a plan. Failures on individual paths are collected into
@@ -237,7 +278,7 @@ pub fn apply_plan(plan: &GcPlan) -> (GcReport, Vec<(PathBuf, std::io::Error)>) {
 
     for dir in &plan.work_dirs {
         let bytes = dir_size(dir);
-        match std::fs::remove_dir_all(dir) {
+        match force_remove_dir_all(dir) {
             Ok(()) => {
                 report.work_dirs_removed += 1;
                 report.bytes_reclaimed += bytes;
@@ -473,6 +514,29 @@ mod tests {
         assert_eq!(report.bytes_reclaimed, 1024 + 16);
         assert!(!d.exists());
         assert!(!log.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn apply_plan_removes_read_only_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = std::env::temp_dir().join(format!("gc-ro-{}", ulid::Ulid::new()));
+        let job = tmp.join("work").join("j1");
+        let ro = job.join("sysroot").join("pm-utils").join("module.d");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::write(ro.join("f"), vec![0u8; 512]).unwrap();
+        // Strip the write bit, deepest dir first, as a build install would.
+        for d in [&ro, ro.parent().unwrap(), ro.parent().unwrap().parent().unwrap()] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        let plan = GcPlan { work_dirs: vec![job.clone()], logs: vec![] };
+        let (report, errors) = apply_plan(&plan);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(report.work_dirs_removed, 1);
+        assert!(!job.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
