@@ -1118,6 +1118,17 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Re-attach to any scratch build that was in flight when designer
+    // last exited before starting fresh work. See
+    // Runner::reconcile_inflight.
+    match runner.reconcile_inflight() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("designer run: reconciled {n} in-flight target(s) from a prior session"),
+        Err(e) => {
+            eprintln!("designer run: reconcile: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     if watch {
         eprintln!(
             "designer run --watch: poll={poll_secs}s, pidfile {}",

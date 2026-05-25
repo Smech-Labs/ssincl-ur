@@ -3,9 +3,12 @@ use std::sync::Arc;
 
 use tokio::net::UnixListener;
 
+use autobuilder_api::{JobFailureKind, JobState, RunId};
+
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
 use crate::config::{GcConfig, WorkerMode};
+use crate::state::JobFilter;
 use crate::event_bus::EventBus;
 use crate::executor::LayerExecutor;
 use crate::scheduler_local::LocalScheduler;
@@ -170,13 +173,60 @@ impl Daemon {
             ));
         }
 
-        let router = routes(self.app_state);
+        // Authoritative restart recovery: reconcile jobs the previous
+        // process left non-terminal and re-spawn the runs that still
+        // have pending work. Runs before we accept any request. See
+        // docs/components/dispatcher.md "Job lifecycle and restart
+        // recovery".
+        {
+            let store = self.app_state.store.clone();
+            let cap = self.config.interrupt_retry_cap;
+            let resume = tokio::task::spawn_blocking(move || {
+                reconcile_interrupted_jobs(&store, cap)
+            })
+            .await
+            .map_err(|e| Error::State {
+                message: format!("reconcile join: {e}"),
+            })??;
+            for run_id in resume {
+                eprintln!("reconcile: resuming run {}", run_id.as_str());
+                let exec = self.app_state.executor.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = exec.execute_run(&run_id) {
+                        eprintln!(
+                            "execute_run({}) failed on resume: {e}",
+                            run_id.as_str()
+                        );
+                    }
+                });
+            }
+        }
+
+        let router = routes(self.app_state.clone());
         let serve_result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
             .await
             .map_err(|e| Error::State {
                 message: format!("serve: {e}"),
             });
+
+        // Best-effort on graceful shutdown: flag jobs still Running as
+        // Interrupted so a consumer polling right now sees a non-Running
+        // state without waiting for the next startup. This is advisory;
+        // the startup reconcile above is what actually guarantees no
+        // job is stranded (it also covers crash / SIGKILL, which never
+        // reach this path).
+        if let Ok(running) = self.app_state.store.list_jobs(&JobFilter {
+            state: Some(JobState::Running),
+            ..Default::default()
+        }) {
+            for job in running {
+                let _ = self
+                    .app_state
+                    .store
+                    .update_job_state(&job.id, JobState::Interrupted);
+            }
+        }
 
         // Always try to unlink the socket on the way out so a clean
         // restart doesn't see a stale file. The cleanup at startup
@@ -227,6 +277,72 @@ fn now_utc() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
 }
 
+/// Reconcile jobs a previous daemon process left non-terminal, then
+/// report which runs still have pending work and should be resumed.
+///
+/// A job found `Running` (the daemon died mid-build) or already
+/// `Interrupted` (a graceful-shutdown hook flagged it but the process
+/// exited before the next startup) is counted once and either returned
+/// to `Pending` for a re-run or, once it has been interrupted more than
+/// `cap` times, moved to `Failed` with `failure_kind = Interrupted` so
+/// a job that crashes the daemon on every boot cannot wedge the
+/// autobuilder. See docs/components/dispatcher.md.
+fn reconcile_interrupted_jobs(
+    store: &Arc<dyn StateStore>,
+    cap: u32,
+) -> Result<Vec<RunId>, Error> {
+    let mut interrupted = store.list_jobs(&JobFilter {
+        state: Some(JobState::Running),
+        ..Default::default()
+    })?;
+    interrupted.extend(store.list_jobs(&JobFilter {
+        state: Some(JobState::Interrupted),
+        ..Default::default()
+    })?);
+
+    for job in &interrupted {
+        let count = store.bump_interrupt_count(&job.id)?;
+        // Record the interrupt first so a crash mid-reconcile still
+        // leaves a non-Running row that the next pass re-processes.
+        let _ = store.update_job_state(&job.id, JobState::Interrupted);
+        if count <= cap {
+            store.update_job_state(&job.id, JobState::Pending)?;
+            eprintln!(
+                "reconcile: job {} interrupted ({count} <= cap {cap}); will resume",
+                job.id.as_str()
+            );
+        } else {
+            store.set_job_failure_kind(&job.id, JobFailureKind::Interrupted)?;
+            store.update_job_state(&job.id, JobState::Failed)?;
+            eprintln!(
+                "reconcile: job {} interrupted {count} times (> cap {cap}); marking failed",
+                job.id.as_str()
+            );
+        }
+    }
+
+    // Resume every run that still has pending work and was not already
+    // marked finished. Dedup run ids; execute_run only acts on Pending
+    // jobs, so resuming a run re-runs exactly the interrupted and
+    // not-yet-started jobs and leaves completed ones alone.
+    let pending = store.list_jobs(&JobFilter {
+        state: Some(JobState::Pending),
+        ..Default::default()
+    })?;
+    let mut runs: Vec<RunId> = Vec::new();
+    for job in pending {
+        if runs.contains(&job.run_id) {
+            continue;
+        }
+        if let Some(run) = store.get_run(&job.run_id)? {
+            if run.finished_at.is_none() {
+                runs.push(job.run_id);
+            }
+        }
+    }
+    Ok(runs)
+}
+
 /// Wait for Ctrl-C (and on Unix, SIGTERM). Resolving this future
 /// triggers axum's graceful shutdown.
 async fn shutdown_signal() {
@@ -247,5 +363,145 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = term => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_sqlite::SqliteStateStore;
+    use autobuilder_api::{
+        BuildMode, Job, JobId, RecipeName, RegistryName, Run, RunSummary, StageRepoName, Trigger,
+    };
+
+    fn store() -> Arc<dyn StateStore> {
+        Arc::new(SqliteStateStore::open_in_memory().expect("in-memory"))
+    }
+
+    fn make_run(store: &Arc<dyn StateStore>, id: &str, finished: bool) {
+        let run = Run {
+            id: RunId::from(id),
+            trigger: Trigger::Manual {
+                operator: "t".into(),
+            },
+            mode: BuildMode::Release,
+            registry: RegistryName::from("native"),
+            registry_sha: "deadbeef".into(),
+            stage_repo: StageRepoName::from("native"),
+            started_at: "2026-05-24T00:00:00Z".into(),
+            finished_at: finished.then(|| "2026-05-24T01:00:00Z".into()),
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        };
+        store.create_run(&run).expect("create run");
+    }
+
+    fn make_job(store: &Arc<dyn StateStore>, id: &str, run: &str, state: JobState) {
+        let job = Job {
+            id: JobId::from(id),
+            run_id: RunId::from(run),
+            recipe: RecipeName::from("gcc"),
+            layer: 0,
+            state: JobState::Pending,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+        };
+        store.create_job(&job).expect("create job");
+        if state != JobState::Pending {
+            store.update_job_state(&JobId::from(id), state).expect("set state");
+        }
+    }
+
+    #[test]
+    fn reconcile_resumes_a_running_job_under_cap() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Running);
+
+        let resume = reconcile_interrupted_jobs(&store, 3).expect("reconcile");
+        assert_eq!(resume, vec![RunId::from("R1")]);
+        let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Pending, "under cap -> back to pending");
+    }
+
+    #[test]
+    fn reconcile_fails_a_job_once_it_exceeds_the_cap() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Running);
+
+        // cap = 0: the very first interrupt already exceeds it.
+        let resume = reconcile_interrupted_jobs(&store, 0).expect("reconcile");
+        assert!(resume.is_empty(), "no pending work, nothing to resume");
+        let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Failed);
+        assert_eq!(job.failure_kind, Some(JobFailureKind::Interrupted));
+    }
+
+    #[test]
+    fn reconcile_counts_each_restart_until_the_cap_trips() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Running);
+
+        // cap = 2: interrupts 1 and 2 resume; the 3rd gives up.
+        for _ in 0..2 {
+            reconcile_interrupted_jobs(&store, 2).expect("reconcile");
+            // Simulate the resumed run putting the job back to Running.
+            store
+                .update_job_state(&JobId::from("J1"), JobState::Running)
+                .unwrap();
+        }
+        let resume = reconcile_interrupted_jobs(&store, 2).expect("third");
+        assert!(resume.is_empty());
+        let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Failed);
+        assert_eq!(job.failure_kind, Some(JobFailureKind::Interrupted));
+    }
+
+    #[test]
+    fn reconcile_treats_already_interrupted_jobs_too() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Running);
+        // A graceful-shutdown hook already flagged it before exit.
+        store
+            .update_job_state(&JobId::from("J1"), JobState::Interrupted)
+            .unwrap();
+
+        let resume = reconcile_interrupted_jobs(&store, 3).expect("reconcile");
+        assert_eq!(resume, vec![RunId::from("R1")]);
+        assert_eq!(
+            store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
+            JobState::Pending
+        );
+    }
+
+    #[test]
+    fn reconcile_skips_finished_runs_and_leaves_terminal_jobs_alone() {
+        let store = store();
+        make_run(&store, "R1", true);
+        make_job(&store, "J1", "R1", JobState::Succeeded);
+        make_run(&store, "R2", false);
+        make_job(&store, "J2", "R2", JobState::Pending);
+
+        let resume = reconcile_interrupted_jobs(&store, 3).expect("reconcile");
+        // R1 is finished; R2 has genuine pending work to resume.
+        assert_eq!(resume, vec![RunId::from("R2")]);
+        assert_eq!(
+            store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
+            JobState::Succeeded
+        );
     }
 }

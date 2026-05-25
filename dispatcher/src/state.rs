@@ -60,6 +60,12 @@ pub trait StateStore: Send + Sync {
         id: &JobId,
         kind: JobFailureKind,
     ) -> Result<(), Error>;
+    /// Increment a job's interrupt counter (incremented once each
+    /// time startup reconciliation finds the job interrupted by a
+    /// daemon death) and return the new value. The caller compares it
+    /// against `Config.interrupt_retry_cap` to decide resume vs. give
+    /// up. Unknown job ids return [`Error::JobNotFound`].
+    fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error>;
     /// Replace the job's persisted artifacts list. Called by the
     /// worker once a publish completes so consumers of `get_job` /
     /// `list_jobs` (notably dispatch-web) can see the n-v-r the

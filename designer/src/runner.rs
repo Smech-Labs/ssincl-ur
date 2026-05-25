@@ -301,6 +301,128 @@ impl Runner {
         }
     }
 
+    /// Re-attach to scratch builds that were in flight when designer
+    /// last exited (a restart, crash, or SIGKILL mid-build). For every
+    /// `building` target with an open (not-yet-finalized) attempt:
+    ///
+    ///   - run_id present: re-derive the dispatcher job, wait for it to
+    ///     reach a terminal state, and finalize the verdict on the SAME
+    ///     attempt -- no new attempt, no extra budget burned. A job the
+    ///     dispatcher is still running or resuming (Interrupted) is
+    ///     simply waited on; `is_terminal` keeps the poll going.
+    ///   - run_id absent: a legacy orphan that predates run-id
+    ///     persistence and can never be reconnected. Record the attempt
+    ///     as errored and return the target to `pending` for a clean
+    ///     re-dispatch.
+    ///
+    /// Returns the number of targets reconciled. Call once at startup,
+    /// before the run / watch loop. See
+    /// docs/components/designer.md "Design loop".
+    pub fn reconcile_inflight(&self) -> Result<usize, Error> {
+        let mut stmt = self.journal.conn().prepare(
+            "SELECT id FROM closures WHERE state = 'active' ORDER BY name ASC",
+        )?;
+        let closures = stmt
+            .query_map([], |row| row.get::<_, ClosureId>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut reconciled = 0usize;
+        for cid in closures {
+            let building = self
+                .journal
+                .list_targets_by_state(&cid, TargetState::Building)?;
+            for target in building {
+                let Some(attempt) = self.open_attempt_for_target(&target.id)? else {
+                    continue;
+                };
+                match attempt.run_id.as_deref() {
+                    Some(run_id) if !run_id.is_empty() => {
+                        self.reattach_attempt(&target, &attempt, run_id)?;
+                    }
+                    _ => self.reset_orphan_attempt(&target, &attempt)?,
+                }
+                reconciled += 1;
+            }
+        }
+        Ok(reconciled)
+    }
+
+    /// The most recent not-yet-finalized attempt on a target -- the one
+    /// designer was waiting on when it exited. `list_attempts_for_target`
+    /// returns rows oldest-first, so the last verdict-less row wins.
+    fn open_attempt_for_target(
+        &self,
+        target_id: &TargetId,
+    ) -> Result<Option<crate::rows::Attempt>, Error> {
+        let mut open = None;
+        for a in self.journal.list_attempts_for_target(target_id)? {
+            if a.verdict.is_none() {
+                open = Some(a);
+            }
+        }
+        Ok(open)
+    }
+
+    fn reattach_attempt(
+        &self,
+        target: &Target,
+        attempt: &crate::rows::Attempt,
+        run_id: &str,
+    ) -> Result<(), Error> {
+        let jobs = self
+            .dispatcher
+            .list_jobs_for_run(&autobuilder_api::RunId::from(run_id))?;
+        let Some(job) = jobs.into_iter().next() else {
+            eprintln!(
+                "designer reconcile: run {run_id} for target {} reports no job; resetting to pending",
+                target.name
+            );
+            return self.reset_orphan_attempt(target, attempt);
+        };
+        let f = InFlight {
+            target: target.clone(),
+            attempt_id: attempt.id.clone(),
+            budget_class: attempt
+                .budget_class
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            recipe_path: PathBuf::from(&attempt.recipe_path),
+            run_id: run_id.to_string(),
+            job_id: job.id,
+        };
+        eprintln!(
+            "designer reconcile: re-attaching target {} to job {} (run {run_id})",
+            target.name,
+            f.job_id.as_str()
+        );
+        let outcome = self.wait_inflight(&f)?;
+        self.finalize_attempt(f, outcome)?;
+        Ok(())
+    }
+
+    fn reset_orphan_attempt(
+        &self,
+        target: &Target,
+        attempt: &crate::rows::Attempt,
+    ) -> Result<(), Error> {
+        eprintln!(
+            "designer reconcile: target {} has an in-flight attempt with no run-id; cannot reconnect -- resetting to pending",
+            target.name
+        );
+        self.journal.attempt_finish(
+            &attempt.id,
+            AttemptVerdict::Error,
+            Some(
+                "orphaned: designer restarted before the dispatcher run-id was persisted; cannot reconnect to the build",
+            ),
+            None,
+        )?;
+        self.journal
+            .advance_target_state(&target.id, TargetState::Pending)?;
+        Ok(())
+    }
+
     /// Fold a finalized `Step` into the running summary.
     fn tally(&self, summary: &mut RunSummary, step: &Step) {
         match step {
@@ -450,14 +572,22 @@ impl Runner {
         })?;
 
         match self.submit_build(&recipe_path) {
-            Ok((run_id, job_id)) => Ok(BeginOutcome::InFlight(Box::new(InFlight {
-                target: target.clone(),
-                attempt_id,
-                budget_class,
-                recipe_path,
-                run_id,
-                job_id,
-            }))),
+            Ok((run_id, job_id)) => {
+                // Persist the run-id onto the attempt row before we
+                // begin waiting. If designer restarts mid-build, this
+                // is the only handle that lets startup reconciliation
+                // reconnect the `building` target to its dispatcher
+                // job; without it the attempt is stranded forever.
+                self.journal.attempt_set_run_id(&attempt_id, &run_id)?;
+                Ok(BeginOutcome::InFlight(Box::new(InFlight {
+                    target: target.clone(),
+                    attempt_id,
+                    budget_class,
+                    recipe_path,
+                    run_id,
+                    job_id,
+                })))
+            }
             Err(e) => Ok(BeginOutcome::Done(
                 self.record_dispatch_error(target, &attempt_id, e)?,
             )),
@@ -1455,8 +1585,13 @@ pub fn job_to_verdict(job: &autobuilder_api::Job) -> AttemptVerdict {
         (JobState::Failed, _) => AttemptVerdict::FailCompile,
         (JobState::Skipped, _) => AttemptVerdict::FailClassify,
         (JobState::Cancelled, _) => AttemptVerdict::Error,
-        // shouldn't happen -- caller awaits terminal state.
-        (JobState::Pending | JobState::Running, _) => AttemptVerdict::Error,
+        // Non-terminal: the caller (wait/poll, gated by `is_terminal`)
+        // never finalizes on these. Interrupted in particular means
+        // the dispatcher is resuming the job -- designer keeps
+        // following it and does not score it against the budget.
+        (JobState::Pending | JobState::Running | JobState::Interrupted, _) => {
+            AttemptVerdict::Error
+        }
     }
 }
 
@@ -1469,7 +1604,7 @@ pub fn job_state_to_verdict(state: JobState) -> AttemptVerdict {
         JobState::Failed => AttemptVerdict::FailCompile,
         JobState::Skipped => AttemptVerdict::FailClassify,
         JobState::Cancelled => AttemptVerdict::Error,
-        JobState::Pending | JobState::Running => AttemptVerdict::Error,
+        JobState::Pending | JobState::Running | JobState::Interrupted => AttemptVerdict::Error,
     }
 }
 
@@ -1693,6 +1828,89 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
         assert_eq!(runner.run_once().unwrap(), Step::Idle);
         let summary = runner.run_until_idle().unwrap();
         assert_eq!(summary, RunSummary::default());
+    }
+
+    #[test]
+    fn reconcile_resets_orphan_building_attempt_with_no_run_id() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+
+        // Strand a target the way a designer crash mid-dispatch would:
+        // building, with an attempt that never got its run_id persisted.
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+
+        // No dispatcher call happens on this path, so the socket can
+        // stay dead.
+        let n = runner.reconcile_inflight().unwrap();
+        assert_eq!(n, 1);
+        let t = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(t.state, TargetState::Pending, "orphan resets to pending");
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Error));
+    }
+
+    #[test]
+    fn reconcile_reattaches_building_attempt_with_run_id_and_finalizes() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // Reconcile re-derives the job (GET /jobs?run_id=) then waits on
+        // it (GET /jobs/{id} -> succeeded).
+        let _ = stub(
+            socket.clone(),
+            vec![
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_set_run_id(&attempt_id, "01KAB000000000000000000000")
+            .unwrap();
+
+        let n = runner.reconcile_inflight().unwrap();
+        assert_eq!(n, 1);
+        let t = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(t.state, TargetState::Proposed, "succeeded build is finalized");
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, Some(AttemptVerdict::Pass));
     }
 
     #[test]

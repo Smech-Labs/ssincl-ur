@@ -13,6 +13,7 @@
   --pending: #888;
   --cancelled: #888;
   --skipped: #888;
+  --interrupted: #b8860b;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
@@ -194,10 +195,12 @@ table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
 .s-pending   { color: var(--pending); }
 .s-cancelled { color: var(--cancelled); }
 .s-skipped   { color: var(--skipped); }
+.s-interrupted { color: var(--interrupted); }
 
-li.job.s-failed    { border-color: var(--fail); }
-li.job.s-running   { border-color: var(--running); }
-li.job.s-succeeded { border-color: var(--ok); }
+li.job.s-failed       { border-color: var(--fail); }
+li.job.s-running      { border-color: var(--running); }
+li.job.s-succeeded    { border-color: var(--ok); }
+li.job.s-interrupted  { border-color: var(--interrupted); }
 
 /* Job-detail panes */
 .job-meta { margin-bottom: 0.8em; }

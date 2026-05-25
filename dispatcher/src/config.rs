@@ -99,6 +99,16 @@ pub struct Config {
     /// the section may be omitted entirely.
     #[serde(default)]
     pub gc: GcConfig,
+    /// Maximum number of times a job interrupted by a daemon death
+    /// (mid-`Running` restart, crash, SIGKILL, reboot) is returned to
+    /// `Pending` and resumed on startup before reconciliation gives
+    /// up and marks it `Failed` with `failure_kind = Interrupted`.
+    /// Guards against a job that crashes the daemon on every boot
+    /// wedging the autobuilder in a restart loop. See
+    /// `docs/components/dispatcher.md`, "Job lifecycle and restart
+    /// recovery".
+    #[serde(default = "default_interrupt_retry_cap")]
+    pub interrupt_retry_cap: u32,
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -186,6 +196,10 @@ impl Config {
 
 fn default_worker_run_pipeline() -> bool {
     true
+}
+
+fn default_interrupt_retry_cap() -> u32 {
+    3
 }
 
 fn default_max_parallel_builds() -> usize {
@@ -278,6 +292,7 @@ mod tests {
             stage_repos: vec![],
             scratch_repo_root: scratch,
             gc: GcConfig::default(),
+            interrupt_retry_cap: default_interrupt_retry_cap(),
         }
     }
 

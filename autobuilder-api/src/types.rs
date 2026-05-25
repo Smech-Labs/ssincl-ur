@@ -126,6 +126,13 @@ pub enum JobState {
     Failed,
     Skipped,
     Cancelled,
+    /// The daemon died (restart, crash, SIGKILL, reboot) while the
+    /// job was `Running`. Recorded but not terminal: startup
+    /// reconciliation returns it to `Pending` for a re-run, or
+    /// `Failed` once the per-job restart cap is exceeded. See
+    /// `docs/components/dispatcher.md`, "Job lifecycle and restart
+    /// recovery".
+    Interrupted,
 }
 
 /// Sub-classification of a failed `Job`. Populated by the
@@ -143,6 +150,10 @@ pub enum JobFailureKind {
     Repro,
     /// pkg-sandbox launch or setup error.
     Sandbox,
+    /// The job was interrupted (daemon died mid-`Running`) more times
+    /// than the restart cap allows; reconciliation gave up and moved
+    /// it to `Failed` instead of resuming again.
+    Interrupted,
     /// Catch-all for any other dispatcher / worker error.
     Other,
 }

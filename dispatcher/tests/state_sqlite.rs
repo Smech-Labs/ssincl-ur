@@ -886,3 +886,73 @@ fn update_job_state_unknown_job_still_errors_not_found() {
         .expect_err("not found");
     assert!(matches!(err, Error::JobNotFound(s) if s == "ghost"));
 }
+
+#[test]
+fn running_to_interrupted_round_trips_and_clears_started_at() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Running);
+    let started = store.get_job(&JobId::from("J1")).unwrap().unwrap().started_at;
+    assert!(started.is_some(), "running job should have started_at stamped");
+
+    let changed = store
+        .update_job_state(&JobId::from("J1"), JobState::Interrupted)
+        .unwrap();
+    assert!(changed);
+    let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Interrupted);
+    assert!(
+        job.started_at.is_none(),
+        "interrupt must clear started_at so the resumed run measures cleanly"
+    );
+}
+
+#[test]
+fn interrupted_can_return_to_pending_and_to_failed() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Interrupted);
+    assert!(
+        store
+            .update_job_state(&JobId::from("J1"), JobState::Pending)
+            .unwrap(),
+        "interrupted -> pending must be allowed (resume path)"
+    );
+
+    make_job_in_state(&store, "J2", JobState::Interrupted);
+    assert!(
+        store
+            .update_job_state(&JobId::from("J2"), JobState::Failed)
+            .unwrap(),
+        "interrupted -> failed must be allowed (cap-exceeded path)"
+    );
+}
+
+#[test]
+fn bump_interrupt_count_increments_and_returns_new_value() {
+    let store = open_in_mem();
+    make_job_in_state(&store, "J1", JobState::Running);
+    assert_eq!(store.bump_interrupt_count(&JobId::from("J1")).unwrap(), 1);
+    assert_eq!(store.bump_interrupt_count(&JobId::from("J1")).unwrap(), 2);
+    assert_eq!(store.bump_interrupt_count(&JobId::from("J1")).unwrap(), 3);
+}
+
+#[test]
+fn bump_interrupt_count_unknown_job_errors_not_found() {
+    let store = open_in_mem();
+    let err = store
+        .bump_interrupt_count(&JobId::from("ghost"))
+        .expect_err("not found");
+    assert!(matches!(err, Error::JobNotFound(s) if s == "ghost"));
+}
+
+#[test]
+fn job_state_interrupted_string_round_trips_through_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let store = open(dir.path());
+        make_job_in_state(&store, "J1", JobState::Interrupted);
+    }
+    // Reopen: the "interrupted" TEXT must parse back into the enum.
+    let store = open(dir.path());
+    let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Interrupted);
+}

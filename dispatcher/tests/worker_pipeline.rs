@@ -110,6 +110,7 @@ fn build_fixture() -> Fixture {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -258,6 +259,7 @@ fn demo_worker_rejects_missing_signing_key() {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -400,6 +402,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -474,6 +477,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -524,6 +528,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -693,6 +698,7 @@ unpack_to = "."
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -960,6 +966,7 @@ unpack_to = "."
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();

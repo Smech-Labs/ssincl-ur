@@ -148,7 +148,7 @@ fn reap_work_dir(
 ) -> bool {
     let too_old = age_days > cfg.work_retention_days as i64;
     match meta.map(|m| m.state) {
-        Some(JobState::Pending) | Some(JobState::Running) => false,
+        Some(JobState::Pending) | Some(JobState::Running) | Some(JobState::Interrupted) => false,
         Some(JobState::Succeeded) | Some(JobState::Skipped) => true,
         Some(JobState::Cancelled) => too_old,
         Some(JobState::Failed) => too_old || !in_recent_failures,
@@ -161,7 +161,7 @@ fn reap_work_dir(
 /// clock.
 fn reap_log(state: Option<JobState>, age_days: i64, cfg: &GcConfig) -> bool {
     match state {
-        Some(JobState::Pending) | Some(JobState::Running) => false,
+        Some(JobState::Pending) | Some(JobState::Running) | Some(JobState::Interrupted) => false,
         _ => age_days > cfg.log_retention_days as i64,
     }
 }

@@ -110,6 +110,12 @@ const MIGRATIONS: &[&str] = &[
     // pre-v3 rows. Designer reads this to pick the right
     // AttemptVerdict (`FailRepro` vs `FailCompile`).
     "ALTER TABLE jobs ADD COLUMN failure_kind TEXT;",
+    // v4: restart recovery. Counts how many times a job was found
+    // interrupted (daemon died mid-Running) and resumed. Startup
+    // reconciliation stops resuming once it exceeds
+    // Config.interrupt_retry_cap. NOT NULL DEFAULT 0 backfills
+    // pre-v4 rows. See docs/components/dispatcher.md.
+    "ALTER TABLE jobs ADD COLUMN interrupt_count INTEGER NOT NULL DEFAULT 0;",
 ];
 
 impl SqliteStateStore {
@@ -218,6 +224,7 @@ fn job_state_str(s: JobState) -> &'static str {
         JobState::Failed => "failed",
         JobState::Skipped => "skipped",
         JobState::Cancelled => "cancelled",
+        JobState::Interrupted => "interrupted",
     }
 }
 
@@ -229,6 +236,7 @@ fn parse_job_state(s: &str) -> Result<JobState, Error> {
         "failed" => Ok(JobState::Failed),
         "skipped" => Ok(JobState::Skipped),
         "cancelled" => Ok(JobState::Cancelled),
+        "interrupted" => Ok(JobState::Interrupted),
         other => Err(Error::State {
             message: format!("invalid job_state in db: {other}"),
         }),
@@ -329,6 +337,7 @@ fn failure_kind_str(k: JobFailureKind) -> &'static str {
         JobFailureKind::Compile => "compile",
         JobFailureKind::Repro => "repro",
         JobFailureKind::Sandbox => "sandbox",
+        JobFailureKind::Interrupted => "interrupted",
         JobFailureKind::Other => "other",
     }
 }
@@ -338,6 +347,7 @@ fn parse_failure_kind(s: &str) -> Result<JobFailureKind, Error> {
         "compile" => Ok(JobFailureKind::Compile),
         "repro" => Ok(JobFailureKind::Repro),
         "sandbox" => Ok(JobFailureKind::Sandbox),
+        "interrupted" => Ok(JobFailureKind::Interrupted),
         "other" => Ok(JobFailureKind::Other),
         other => Err(Error::State {
             message: format!("invalid failure_kind in db: {other}"),
@@ -457,6 +467,17 @@ impl StateStore for SqliteStateStore {
                    AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
                 params![job_state_str(new), id.as_str()],
             )?,
+            // running -> interrupted: not terminal. Clear started_at
+            // so the resumed run (interrupted -> pending -> running)
+            // re-stamps a fresh start and duration_s reflects the
+            // attempt that actually finishes, not the wall-clock that
+            // spans the daemon's downtime.
+            JobState::Interrupted => conn.execute(
+                "UPDATE jobs SET state = ?1, started_at = NULL
+                 WHERE id = ?2
+                   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
+                params![job_state_str(new), id.as_str()],
+            )?,
         };
         if n == 1 {
             return Ok(true);
@@ -493,6 +514,23 @@ impl StateStore for SqliteStateStore {
             params![failure_kind_str(kind), id.as_str()],
         )?;
         Ok(())
+    }
+
+    fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE jobs SET interrupt_count = interrupt_count + 1 WHERE id = ?1",
+            params![id.as_str()],
+        )?;
+        if n == 0 {
+            return Err(Error::JobNotFound(id.as_str().to_string()));
+        }
+        let count: i64 = conn.query_row(
+            "SELECT interrupt_count FROM jobs WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(count as u32)
     }
 
     fn update_job_artifacts(

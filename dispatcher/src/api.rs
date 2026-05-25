@@ -1099,6 +1099,7 @@ fn parse_job_state(s: &str) -> Result<JobState, &'static str> {
         "failed" => Ok(JobState::Failed),
         "skipped" => Ok(JobState::Skipped),
         "cancelled" => Ok(JobState::Cancelled),
+        "interrupted" => Ok(JobState::Interrupted),
         _ => Err("invalid job state filter"),
     }
 }

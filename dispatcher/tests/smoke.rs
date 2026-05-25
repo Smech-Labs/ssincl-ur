@@ -193,6 +193,9 @@ impl StateStore for StubState {
     ) -> Result<(), Error> {
         Err(Error::NotImplemented)
     }
+    fn bump_interrupt_count(&self, _: &JobId) -> Result<u32, Error> {
+        Ok(1)
+    }
     fn append_event(
         &self,
         _: &JobId,
@@ -361,5 +364,6 @@ fn sample_config() -> Config {
         }],
         scratch_repo_root: None,
         gc: Default::default(),
+        interrupt_retry_cap: 3,
     }
 }
