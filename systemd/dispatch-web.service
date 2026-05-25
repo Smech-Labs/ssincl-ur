@@ -1,15 +1,15 @@
 [Unit]
 Description=urlinux dispatch-web (read-only web UI over dispatcher + designer journals)
-Documentation=file:///home/sofar/git/urlinux/dispatch-web/STATUS.toml
+Documentation=file://%h/git/urlinux/dispatch-web/STATUS.toml
 Wants=dispatcher.service
 After=dispatcher.service
 
 [Service]
 Type=simple
-WorkingDirectory=/home/sofar/git/urlinux
+WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
-Environment=PATH=/home/sofar/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/sofar/.cargo/bin/cargo run -p dispatch-web --bin dispatch-web -- serve data --listen 192.168.1.200:8081
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.cargo/bin/cargo run -p dispatch-web --bin dispatch-web -- serve data --listen 192.168.1.200:8081
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

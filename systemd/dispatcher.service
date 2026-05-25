@@ -1,13 +1,13 @@
 [Unit]
 Description=urlinux dispatcher (scratch build orchestrator, UDS API)
-Documentation=file:///home/sofar/git/urlinux/dispatcher/STATUS.toml
+Documentation=file://%h/git/urlinux/dispatcher/STATUS.toml
 
 [Service]
 Type=simple
-WorkingDirectory=/home/sofar/git/urlinux
+WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
-Environment=PATH=/home/sofar/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/sofar/.cargo/bin/cargo run -p dispatcher --bin dispatch -- serve --config data/config/dispatch.toml
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.cargo/bin/cargo run -p dispatcher --bin dispatch -- serve --config data/config/dispatch.toml
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

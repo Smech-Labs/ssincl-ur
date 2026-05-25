@@ -1,15 +1,15 @@
 [Unit]
 Description=urlinux designer runner (autonomous recipe-crafting loop)
-Documentation=file:///home/sofar/git/urlinux/designer/STATUS.toml
+Documentation=file://%h/git/urlinux/designer/STATUS.toml
 Wants=dispatcher.service
 After=dispatcher.service
 
 [Service]
 Type=simple
-WorkingDirectory=/home/sofar/git/urlinux
+WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
-Environment=PATH=/home/sofar/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/sofar/.cargo/bin/cargo run -p designer --bin designer -- run data/designer --watch
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer -- run data/designer --watch
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
