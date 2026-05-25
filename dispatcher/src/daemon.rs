@@ -5,7 +5,7 @@ use tokio::net::UnixListener;
 
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
-use crate::config::WorkerMode;
+use crate::config::{GcConfig, WorkerMode};
 use crate::event_bus::EventBus;
 use crate::executor::LayerExecutor;
 use crate::scheduler_local::LocalScheduler;
@@ -159,6 +159,17 @@ impl Daemon {
             socket_path.display()
         );
 
+        // Background builder GC. Reaps stale work dirs and logs on an
+        // interval so completed-but-uncollected build trees can't fill
+        // the filesystem (the eager reap only covers succeeded jobs).
+        if self.config.gc.enabled {
+            tokio::spawn(gc_sweep_loop(
+                self.app_state.store.clone(),
+                self.config.state_dir.clone(),
+                self.config.gc.clone(),
+            ));
+        }
+
         let router = routes(self.app_state);
         let serve_result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
@@ -174,6 +185,46 @@ impl Daemon {
         let _ = std::fs::remove_file(&socket_path);
         serve_result
     }
+}
+
+/// Periodic builder GC. Ticks every `gc.sweep_interval_secs`; the
+/// first tick fires immediately so a freshly-started daemon reclaims
+/// any backlog. Each sweep runs on a blocking thread (it walks the
+/// filesystem) and never aborts the loop on error.
+async fn gc_sweep_loop(
+    store: Arc<dyn crate::state::StateStore>,
+    state_dir: PathBuf,
+    gc: GcConfig,
+) {
+    let period = std::time::Duration::from_secs(gc.sweep_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let store = store.clone();
+        let state_dir = state_dir.clone();
+        let gc = gc.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::gc::run_sweep(&*store, &state_dir, &gc, now_utc())
+        })
+        .await;
+        match outcome {
+            Ok(Ok(report)) => {
+                if report.work_dirs_removed + report.logs_removed > 0 {
+                    eprintln!(
+                        "gc: sweep reclaimed {} work dir(s), {} log(s), {} bytes",
+                        report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+                    );
+                }
+            }
+            Ok(Err(e)) => eprintln!("gc: sweep failed: {e}"),
+            Err(e) => eprintln!("gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+fn now_utc() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_utc()
 }
 
 /// Wait for Ctrl-C (and on Unix, SIGTERM). Resolving this future

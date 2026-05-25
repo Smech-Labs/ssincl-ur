@@ -47,7 +47,10 @@ pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
-pub use gc::{GcPlan, GcReport, JobMeta, apply_plan, estimate_bytes, plan_sweep, reap_work_dir_now};
+pub use gc::{
+    GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, plan_sweep,
+    reap_work_dir_now, run_sweep,
+};
 pub use daemon::Daemon;
 pub use error::Error;
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};

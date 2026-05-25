@@ -102,6 +102,7 @@ min = "stage0"
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    state_dir: std::path::PathBuf,
     state: Arc<SqliteStateStore>,
     scheduler: LocalScheduler,
 }
@@ -127,6 +128,7 @@ fn build_fixture() -> Fixture {
         LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
     Fixture {
         _dir: dir,
+        state_dir,
         state,
         scheduler,
     }
@@ -289,6 +291,70 @@ fn eager_gc_reaps_succeeded_but_keeps_failed_work_dirs() {
     }
     assert!(after.iter().any(|j| j.state == JobState::Succeeded));
     assert!(after.iter().any(|j| j.state == JobState::Failed));
+}
+
+#[test]
+fn run_sweep_reaps_terminal_dirs_against_live_store() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Bootstrap);
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let work = fx.state_dir.join("work");
+    let logs = fx.state_dir.join("logs");
+    for job in &jobs {
+        fs::create_dir_all(work.join(job.id.as_str())).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join(format!("{}.log", job.id.as_str())), b"x").unwrap();
+    }
+
+    for job in &jobs {
+        match job.recipe.as_str() {
+            "m4" => {
+                fx.state.update_job_state(&job.id, JobState::Running).unwrap();
+                fx.state.update_job_state(&job.id, JobState::Succeeded).unwrap();
+            }
+            "make" => {
+                fx.state.update_job_state(&job.id, JobState::Running).unwrap();
+                fx.state.update_job_state(&job.id, JobState::Failed).unwrap();
+            }
+            "perl" => { /* leave Pending */ }
+            "bash" => {
+                fx.state.update_job_state(&job.id, JobState::Running).unwrap();
+            }
+            _ => {}
+        }
+    }
+
+    let report = dispatcher::run_sweep(
+        &*fx.state.clone() as &dyn StateStore,
+        &fx.state_dir,
+        &GcConfig::default(),
+        time::OffsetDateTime::now_utc(),
+    )
+    .unwrap();
+
+    let id_of = |recipe: &str| {
+        jobs.iter()
+            .find(|j| j.recipe.as_str() == recipe)
+            .unwrap()
+            .id
+            .as_str()
+            .to_string()
+    };
+
+    assert!(!work.join(id_of("m4")).exists(), "succeeded m4 must be reaped");
+    assert!(work.join(id_of("make")).exists(), "recent failed make must survive");
+    assert!(work.join(id_of("perl")).exists(), "pending perl must survive");
+    assert!(work.join(id_of("bash")).exists(), "running bash must survive");
+    assert_eq!(report.work_dirs_removed, 1);
+    // m4's log shares its job's recent finished_at (well within 5d) -> kept.
+    assert!(logs.join(format!("{}.log", id_of("m4"))).exists());
 }
 
 #[test]

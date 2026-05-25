@@ -32,7 +32,9 @@ use autobuilder_api::{Job, JobState};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::Error;
 use crate::config::GcConfig;
+use crate::state::{JobFilter, StateStore};
 
 /// The slice of a [`Job`] the planner reasons over.
 #[derive(Debug, Clone)]
@@ -178,6 +180,40 @@ fn most_recent_failures(jobs: &[JobMeta], keep: usize) -> HashSet<&str> {
         .take(keep)
         .map(|j| j.id.as_str())
         .collect()
+}
+
+/// Plan one sweep from a live state store, without applying it. Shared
+/// by the daemon's background sweep, the `dispatch gc` CLI, and its
+/// `--dry-run`. Reads the full job snapshot once.
+pub fn build_sweep_plan(
+    store: &dyn StateStore,
+    state_dir: &Path,
+    cfg: &GcConfig,
+    now: OffsetDateTime,
+) -> Result<GcPlan, Error> {
+    let jobs = store.list_jobs(&JobFilter::default())?;
+    let metas: Vec<JobMeta> = jobs.iter().map(JobMeta::from_job).collect();
+    plan_sweep(&state_dir.join("work"), &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
+        Error::State {
+            message: format!("gc: read state dir {}: {e}", state_dir.display()),
+        }
+    })
+}
+
+/// Plan and apply one sweep. Per-path removal errors are logged, not
+/// fatal; the reclaimable remainder is still freed.
+pub fn run_sweep(
+    store: &dyn StateStore,
+    state_dir: &Path,
+    cfg: &GcConfig,
+    now: OffsetDateTime,
+) -> Result<GcReport, Error> {
+    let plan = build_sweep_plan(store, state_dir, cfg, now)?;
+    let (report, errors) = apply_plan(&plan);
+    for (path, e) in &errors {
+        eprintln!("gc: failed to remove {}: {e}", path.display());
+    }
+    Ok(report)
 }
 
 /// Eagerly reap a single succeeded job's work dir. Idempotent: a
