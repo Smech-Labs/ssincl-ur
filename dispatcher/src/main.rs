@@ -3,9 +3,10 @@ use std::process::ExitCode;
 
 use autobuilder_api::Role;
 use dispatcher::{
-    Daemon, DemoWorkerArgs, Error, load_config, retract_package_nvra,
-    run_demo_worker, signer_from_seed_hex,
+    Daemon, DemoWorkerArgs, Error, SqliteStateStore, build_sweep_plan, estimate_bytes, load_config,
+    retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex,
 };
+use time::OffsetDateTime;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -23,15 +24,16 @@ fn main() -> ExitCode {
         "worker" => worker(&args),
         "token-mint" => token_mint(&args),
         "stage-repo" => stage_repo(&args),
+        "gc" => gc(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
+                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|version>"
             );
             return ExitCode::from(2);
         }
@@ -109,6 +111,52 @@ fn worker(args: &[String]) -> Result<(), Error> {
         job_id,
         config_path,
     })
+}
+
+/// `gc [--dry-run]` subcommand body. Reclaims stale builder work
+/// dirs and logs under the config's `state_dir`, applying the same
+/// [`dispatcher::GcConfig`] policy the daemon's background sweep uses.
+/// The operator escape hatch: runs regardless of `gc.enabled`, so a
+/// disabled-auto-GC host can still reclaim on demand.
+///
+/// Usage:
+///
+/// ```text
+/// dispatch gc --config <path> [--dry-run]
+/// ```
+fn gc(args: &[String]) -> Result<(), Error> {
+    let config_path = parse_flag(args, "--config")
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::ConfigInvalid {
+            message: "gc requires --config <path>".into(),
+        })?;
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let cfg = load_config(&config_path)?;
+    let store = SqliteStateStore::open(&cfg.state_dir)?;
+    let now = OffsetDateTime::now_utc();
+
+    if dry_run {
+        let plan = build_sweep_plan(&store, &cfg.state_dir, &cfg.gc, now)?;
+        println!(
+            "gc --dry-run: would remove {} work dir(s), {} log(s), ~{} bytes",
+            plan.work_dirs.len(),
+            plan.logs.len(),
+            estimate_bytes(&plan)
+        );
+        for d in &plan.work_dirs {
+            println!("  work {}", d.display());
+        }
+        for l in &plan.logs {
+            println!("  log  {}", l.display());
+        }
+    } else {
+        let report = run_sweep(&store, &cfg.state_dir, &cfg.gc, now)?;
+        println!(
+            "gc: removed {} work dir(s), {} log(s), {} bytes",
+            report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+        );
+    }
+    Ok(())
 }
 
 /// Mint a PASETO v4 public token signed by an Ed25519 private key.
