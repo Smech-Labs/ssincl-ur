@@ -3,8 +3,30 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-23"
+last_updated = "2026-05-25"
 notes = """
+2026-05-25: header disk-free indicator.
+
+New GET /local/diskfree (src/diskfree.rs): statvfs the dispatch-web
+data dir, return {path, free_bytes, total_bytes}. free_bytes is
+f_bavail * f_frsize (unprivileged-usable space, matching what a
+build can actually consume, not the root-reserve-inclusive figure).
+Local read like the other /local/* endpoints; wired via
+Server::with_local_diskfree(LocalDiskFree { data_dir }). Explicit-
+config startup (no data tree) -> 404, and the header indicator
+hides itself. libc added as a direct dep (already transitively in
+the workspace tree) for the statvfs FFI.
+
+Frontend: a right-aligned indicator in the static header (index.html
+gains <span id="diskfree">; header became flex space-between).
+bundle.js updateDiskFree() fetches on boot + every 30s, renders
+"NN GB free" (one decimal under 10 GB), tooltips total + path, and
+adds class "low" (red) below 5% free. Motivated by the autobuilder
+filling <data-dir>/state/work/ with per-job build trees -- an
+at-a-glance low-disk signal that pairs with dispatcher's new builder
+GC. Tests: 2 diskfree unit tests + 2 smoke tests (200 with data-dir,
+404 without).
+
 2026-05-23: multi-repo entry points -- /local/repos + per-repo
 detail + /local/runs + multi-repo /local/packages.
 
