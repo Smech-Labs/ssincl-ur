@@ -70,19 +70,25 @@ TOKEN_EXP_SECS := 315360000
 # clean-work: `make clean-work DRY_RUN=1` to preview.
 GC_FLAGS := $(if $(DRY_RUN),--dry-run,)
 
-# seed parallelism: per-recipe conversions fan out this many at a time.
-# `make seed JOBS=4` to cap; `make seed JOBS=1` for serial.
-JOBS := $(shell nproc 2>/dev/null || echo 4)
+# One make target per recipe so `make -j[N] seed` parallelizes the
+# conversions through make's own job server.
+SEED_RECIPES := $(sort $(basename $(notdir $(wildcard $(BA_RECIPES)/*.toml))))
+SEED_ONE     := $(addprefix seed-one/,$(SEED_RECIPES))
 
-.PHONY: help all seed stage0-key init import-stage0 mcp install-units enable \
-        restart build clean-work clean
+# Built once by the `warmup` target; exported here so every per-recipe
+# conversion finds it and skips its own cargo build of dump_canonical
+# (sign-manifest.sh's URLINUX_DUMP_CANONICAL escape hatch).
+export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
+
+.PHONY: help all seed warmup stage0-key init import-stage0 mcp install-units \
+        enable restart build clean-work clean $(SEED_ONE)
 
 # --- help (default) --------------------------------------------------
 
 help:
 	@echo "urlinux deployment targets:"
 	@echo "  make all            full bring-up: seed -> init -> install-units"
-	@echo "  make seed           convert upstream Fedora RPMs into bootstrap-assets/out (parallel; JOBS=N to cap)"
+	@echo "  make -jN seed       convert upstream Fedora RPMs into bootstrap-assets/out (N-way parallel)"
 	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
 	@echo "  make init           initialize data/ (keys, catalog, config, token, stage0 import)"
 	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
@@ -140,50 +146,54 @@ stage0-key:
 # Convert every recipe under bootstrap-assets/recipes/*.toml via
 # scripts/build.sh (rpm2cpio + deterministic tar.zst + manifest +
 # detached ed25519 sig), then rewrite hashes.toml with one pinned
-# entry per successful payload. Does not fail-fast: per-recipe
-# failures are recorded and a non-zero exit reports the offenders.
+# entry per successful payload.
 #
-# Parallel by default ($(JOBS) at a time; override with JOBS=N). Two
-# pieces of shared state build.sh/sign-manifest.sh would otherwise
-# race on a cold tree are primed serially up front:
+# Each recipe is its own make target (seed-one/<name>), so
+# `make -jN seed` parallelizes the conversions through make's job
+# server. Bare `-j` is unbounded (one job per recipe) -- prefer a
+# concrete `-jN` to bound network/CPU. `make seed` with no -j is
+# serial.
+#
+# `warmup` (an order-only prereq of every conversion, so it completes
+# first and exactly once) primes the two shared-state pieces a cold
+# parallel run would otherwise race:
 #   - target/debug/examples/dump_canonical (cargo build once;
-#     URLINUX_DUMP_CANONICAL then lets every conversion skip it).
+#     URLINUX_DUMP_CANONICAL, exported above, then lets every
+#     conversion skip it).
 #   - bootstrap-assets/.rpmdb (the private Fedora keyring; imported
 #     once, read-only and concurrency-safe thereafter).
 # Each conversion fetches/writes uniquely-named files under
 # .rpm-cache/ and out/, so the fan-out itself shares nothing.
+#
+# Does not fail-fast: a conversion records its own failure as a
+# .failed marker and still exits 0 (so make keeps scheduling the
+# rest); the seed join target reports the offenders and exits 1.
 
-seed: stage0-key
+warmup: stage0-key
 	mkdir -p "$(BA_OUT)" "$(BA_LOGS)"
 	cargo build --quiet --manifest-path "$(REPO)/Cargo.toml" -p pkg-format --example dump_canonical
-	export URLINUX_DUMP_CANONICAL="$(REPO)/target/debug/examples/dump_canonical"
 	if [ ! -d "$(BA)/.rpmdb" ]; then
 	    mkdir -p "$(BA)/.rpmdb"
 	    rpmkeys --dbpath="$(BA)/.rpmdb" --import "$(BA_KEYS)/fedora-43.asc" >/dev/null
 	fi
-	mapfile -t recipes < <( \
-	    find "$(BA_RECIPES)" -maxdepth 1 -name '*.toml' -printf '%f\n' | LC_ALL=C sort )
-	if [ $${#recipes[@]} -eq 0 ]; then
+	rm -f "$(BA_LOGS)"/*.failed
+
+$(SEED_ONE): seed-one/%: | warmup
+	if "$(BA_SCRIPTS)/build.sh" "$*" > "$(BA_LOGS)/$*.log" 2>&1; then
+	    echo "  ok   $*"
+	else
+	    echo "  FAIL $*  (see $(BA_LOGS)/$*.log)"
+	    : > "$(BA_LOGS)/$*.failed"
+	fi
+
+seed: $(SEED_ONE)
+	if [ -z "$(strip $(SEED_RECIPES))" ]; then
 	    echo "error: no recipes found under $(BA_RECIPES)" >&2
 	    exit 1
 	fi
-	rm -f "$(BA_LOGS)"/*.failed
-	convert_one() {
-	    local name="$${1%.toml}"
-	    if "$(BA_SCRIPTS)/build.sh" "$$name" > "$(BA_LOGS)/$$name.log" 2>&1; then
-	        echo "  ok   $$name"
-	    else
-	        echo "  FAIL $$name  (see $(BA_LOGS)/$$name.log)"
-	        : > "$(BA_LOGS)/$$name.failed"
-	    fi
-	}
-	export -f convert_one
-	echo "==> converting $${#recipes[@]} recipes (JOBS=$(JOBS))"
-	printf '%s\n' "$${recipes[@]}" | xargs -P $(JOBS) -I{} bash -c 'convert_one "$$1"' _ {}
 	ok=()
 	failed=()
-	for recipe_file in "$${recipes[@]}"; do
-	    name="$${recipe_file%.toml}"
+	for name in $(SEED_RECIPES); do
 	    if [ -e "$(BA_LOGS)/$$name.failed" ]; then failed+=("$$name"); else ok+=("$$name"); fi
 	done
 	awk_get() {
