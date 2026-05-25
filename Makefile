@@ -86,8 +86,8 @@ SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
 # (sign-manifest.sh's URLINUX_DUMP_CANONICAL escape hatch).
 export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
-.PHONY: help all seed warmup stage0-key init import-stage0 mcp install-units \
-        enable restart build clean-work clean
+.PHONY: help all seed warmup stage0-key designer-init init import-stage0 mcp \
+        install-units enable restart build clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -96,7 +96,8 @@ help:
 	@echo "  make all            full bring-up: seed -> init -> install-units"
 	@echo "  make -jN seed       convert Fedora RPMs -> bootstrap-assets/out (N-way parallel, incremental)"
 	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
-	@echo "  make init           initialize data/ (keys, catalog, config, token, stage0 import)"
+	@echo "  make designer-init  bootstrap data/designer (journal + config.toml; seed dep of init)"
+	@echo "  make init           initialize data/ (keys, catalog, config, token, designer, stage0 import)"
 	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
 	@echo "  make mcp            write .mcp.json + mint data/keys/designer.token"
 	@echo "  make install-units  copy systemd user units into $(UNIT_DST)"
@@ -250,13 +251,29 @@ seed: $(SEED_STAMPS)
 	    exit 1
 	fi
 
+# --- designer-init: bootstrap the designer data dir -----------------
+#
+# designer-run.service crash-loops on a fresh tree because `designer
+# run` opens data/designer/{designer.pid,config.toml} before anything
+# creates them. `designer init` is the supported bootstrap: it runs
+# init_data_dir (the dir + subdirs), creates the journal, and writes
+# config.toml from a template whose defaults already match this tree
+# (dispatcher_socket=data/state/api.sock, token=data/keys/designer.token,
+# scratch_stage_repo=stage-dev, all relative to the unit's
+# WorkingDirectory). Idempotent: config.toml is written only if absent,
+# so a hand-edited config survives re-runs.
+
+designer-init:
+	cargo build --quiet -p designer --bin designer
+	"$(REPO)/target/debug/designer" init "$(DESIGNER)"
+
 # --- init: data/ tree (was data/setup.sh) ---------------------------
 
-init: build
+init: build designer-init
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
-	    "$(CACHE_ROOT)" "$(DESIGNER)"
+	    "$(CACHE_ROOT)"
 	#
 	# helpers ---------------------------------------------------------
 	generate_key() {
