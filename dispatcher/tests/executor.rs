@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, JobFilter, JobId, JobState, LayerExecutor,
-    LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler, SqliteStateStore,
-    StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, GcConfig, JobFilter, JobId, JobState,
+    LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler,
+    SqliteStateStore, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 /// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
@@ -232,6 +232,96 @@ fn executor_happy_path_marks_all_succeeded() {
             .map(|j| (j.recipe.as_str(), j.state))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn eager_gc_reaps_succeeded_but_keeps_failed_work_dirs() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Bootstrap);
+
+    // m4 fails; the rest succeed. Bootstrap mode doesn't abort on a
+    // failure, so we exercise both eager-reap (succeeded) and keep
+    // (failed) in one pass.
+    let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
+    worker.set("m4", WorkerExit::Failed { exit_code: 1 });
+
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Stand up a work/<job-id>/ tree for every dispatched job, as the
+    // real worker pipeline would.
+    let gc_dir = tempfile::tempdir().unwrap();
+    let work_root = gc_dir.path().join("work");
+    for job in &jobs {
+        let d = work_root.join(job.id.as_str());
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("marker"), b"x").unwrap();
+    }
+
+    let exec = LayerExecutor::new(
+        fx.state.clone() as Arc<dyn StateStore>,
+        worker as Arc<dyn WorkerHarness>,
+        Arc::new(EventBus::default()),
+        usize::MAX,
+    )
+    .with_eager_gc(gc_dir.path(), &GcConfig::default());
+    exec.execute_run(&run_id).expect("execute");
+
+    let after = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id),
+            ..Default::default()
+        })
+        .unwrap();
+    for job in &after {
+        let d = work_root.join(job.id.as_str());
+        match job.state {
+            JobState::Succeeded => assert!(!d.exists(), "succeeded {} not reaped", job.recipe.as_str()),
+            JobState::Failed => assert!(d.exists(), "failed {} wrongly reaped", job.recipe.as_str()),
+            _ => {}
+        }
+    }
+    assert!(after.iter().any(|j| j.state == JobState::Succeeded));
+    assert!(after.iter().any(|j| j.state == JobState::Failed));
+}
+
+#[test]
+fn eager_gc_disabled_leaves_work_dirs_intact() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Release);
+
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let gc_dir = tempfile::tempdir().unwrap();
+    let work_root = gc_dir.path().join("work");
+    for job in &jobs {
+        fs::create_dir_all(work_root.join(job.id.as_str())).unwrap();
+    }
+
+    let disabled = GcConfig { enabled: false, ..GcConfig::default() };
+    let exec = LayerExecutor::new(
+        fx.state.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        Arc::new(EventBus::default()),
+        usize::MAX,
+    )
+    .with_eager_gc(gc_dir.path(), &disabled);
+    exec.execute_run(&run_id).expect("execute");
+
+    for job in &jobs {
+        assert!(work_root.join(job.id.as_str()).exists());
+    }
 }
 
 #[test]

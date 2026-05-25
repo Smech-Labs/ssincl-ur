@@ -33,7 +33,10 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use autobuilder_api::{BuildMode, JobEvent, JobId, JobState, RunId};
 
+use std::path::PathBuf;
+
 use crate::Error;
+use crate::config::GcConfig;
 use crate::event_bus::{EventBus, EventMessage};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::{WorkerExit, WorkerHarness};
@@ -88,6 +91,11 @@ pub struct LayerExecutor {
     harness: Arc<dyn WorkerHarness>,
     bus: Arc<EventBus>,
     gate: BuildGate,
+    /// When set, a job's `work/<job-id>/` tree is reaped the instant it
+    /// reaches `Succeeded` -- its artefacts are already published, so
+    /// the build tree is pure derived output. `None` disables eager
+    /// reap (the periodic sweep still runs). See [`Self::with_eager_gc`].
+    gc_work_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for LayerExecutor {
@@ -108,7 +116,19 @@ impl LayerExecutor {
             harness,
             bus,
             gate: BuildGate::new(max_parallel_builds),
+            gc_work_root: None,
         }
+    }
+
+    /// Enable eager reclamation of succeeded jobs' work dirs. When
+    /// `gc.enabled`, a job's `<state_dir>/work/<job-id>/` is removed
+    /// the moment it reaches `Succeeded`. A disabled `gc` leaves eager
+    /// reap off; the daemon's periodic sweep is configured separately.
+    pub fn with_eager_gc(mut self, state_dir: &std::path::Path, gc: &GcConfig) -> Self {
+        if gc.enabled {
+            self.gc_work_root = Some(state_dir.join("work"));
+        }
+        self
     }
 
     /// Execute a previously-dispatched run to completion. Returns when
@@ -172,6 +192,21 @@ impl LayerExecutor {
                     WorkerExit::Killed { .. } => JobState::Cancelled,
                 };
                 self.transition(&job.id, JobState::Running, new_state)?;
+
+                if matches!(new_state, JobState::Succeeded) {
+                    if let Some(root) = &self.gc_work_root {
+                        match crate::gc::reap_work_dir_now(root, job.id.as_str()) {
+                            Ok(bytes) => eprintln!(
+                                "gc: reaped succeeded work dir {} ({bytes} bytes)",
+                                job.id.as_str()
+                            ),
+                            Err(e) => eprintln!(
+                                "gc: failed to reap work dir {}: {e}",
+                                job.id.as_str()
+                            ),
+                        }
+                    }
+                }
 
                 match new_state {
                     JobState::Succeeded => summary.recipes_ok += 1,
