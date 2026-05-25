@@ -94,6 +94,77 @@ pub struct Config {
     /// [`Config::resolved_scratch_repo_root`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch_repo_root: Option<PathBuf>,
+    /// Builder garbage-collection policy for `<state_dir>/work/` and
+    /// `<state_dir>/logs/`. Defaults are sane for a single dev host;
+    /// the section may be omitted entirely.
+    #[serde(default)]
+    pub gc: GcConfig,
+}
+
+/// Reclamation policy for per-job builder work directories and logs.
+///
+/// Succeeded jobs are pure derived output (their artefacts are already
+/// published), so their `work/<job-id>/` tree is reaped eagerly the
+/// moment the job finishes and again by the sweep. Failed jobs are the
+/// novel-failure debugging trees: a failed `work/<job-id>/` survives
+/// only while it is BOTH within the most-recent `max_kept_failures`
+/// failures AND younger than `work_retention_days`; whichever bound
+/// trips first makes it reapable. Per-job logs in `<state_dir>/logs/`
+/// have their own independent `log_retention_days` window, so a
+/// succeeded job's log outlives its (eagerly-reaped) work dir.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GcConfig {
+    /// Master switch. When false the daemon runs no eager reap and no
+    /// periodic sweep; the `dispatch gc` subcommand still works.
+    #[serde(default = "default_gc_enabled")]
+    pub enabled: bool,
+    /// Max age (days, from a job's `finished_at`, else the dir mtime)
+    /// a terminal work dir survives before the sweep reaps it.
+    #[serde(default = "default_work_retention_days")]
+    pub work_retention_days: u32,
+    /// Cap on retained failed-job work dirs. Failures beyond the
+    /// most-recent N (by `finished_at`) are reapable regardless of age.
+    #[serde(default = "default_max_kept_failures")]
+    pub max_kept_failures: usize,
+    /// Max age (days) a per-job log file survives, independent of its
+    /// work dir's lifecycle.
+    #[serde(default = "default_log_retention_days")]
+    pub log_retention_days: u32,
+    /// How often the daemon's background sweep runs, in seconds.
+    #[serde(default = "default_gc_sweep_interval_secs")]
+    pub sweep_interval_secs: u64,
+}
+
+impl Default for GcConfig {
+    fn default() -> Self {
+        GcConfig {
+            enabled: default_gc_enabled(),
+            work_retention_days: default_work_retention_days(),
+            max_kept_failures: default_max_kept_failures(),
+            log_retention_days: default_log_retention_days(),
+            sweep_interval_secs: default_gc_sweep_interval_secs(),
+        }
+    }
+}
+
+fn default_gc_enabled() -> bool {
+    true
+}
+
+fn default_work_retention_days() -> u32 {
+    7
+}
+
+fn default_max_kept_failures() -> usize {
+    20
+}
+
+fn default_log_retention_days() -> u32 {
+    5
+}
+
+fn default_gc_sweep_interval_secs() -> u64 {
+    3600
 }
 
 impl Config {
@@ -206,6 +277,7 @@ mod tests {
             registries: vec![],
             stage_repos: vec![],
             scratch_repo_root: scratch,
+            gc: GcConfig::default(),
         }
     }
 

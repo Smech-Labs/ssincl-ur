@@ -360,5 +360,6 @@ fn sample_config() -> Config {
         signing_key_seed_hex: None,
         }],
         scratch_repo_root: None,
+        gc: Default::default(),
     }
 }

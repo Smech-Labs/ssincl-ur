@@ -37,6 +37,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         signing_key_seed_hex: None,
         }],
         scratch_repo_root: None,
+        gc: Default::default(),
     }
 }
 
