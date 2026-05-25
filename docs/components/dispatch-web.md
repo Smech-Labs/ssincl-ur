@@ -114,7 +114,16 @@ one binary:
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
-  / expiry / role threshold + keyids / the key set. None of the
+  / expiry / role threshold + keyids / the key set.
+  `GET /local/diskfree` statvfs's the data-dir filesystem and
+  projects `{path, free_bytes, total_bytes}`; `free_bytes` is the
+  unprivileged-usable figure (`f_bavail`, excluding the root
+  reserve) so it matches what a build running as the dispatcher
+  user can actually consume. The SPA polls it every 30s and renders
+  a right-aligned "NN GB free" indicator in the header (red below
+  5% free) -- an at-a-glance low-disk signal, since the autobuilder
+  fills `<data-dir>/state/work/` with per-job build trees (paired
+  with dispatcher's builder GC). None of the
   local reads verify signatures: the catalog view already
   validates the catalog signature chain, and a standalone TUF
   verify pass belongs in a future hardening surface; the local
@@ -338,6 +347,13 @@ impl Server {
     /// JSON reason.
     pub fn with_local_trust(self, lt: LocalTrust) -> Server;
 
+    /// Attach the data-dir to stat for the header disk-free
+    /// indicator. When `Some`, `GET /local/diskfree` returns free /
+    /// total bytes on the backing filesystem. When `None`
+    /// (explicit-config startup), the endpoint returns 404 and the
+    /// header indicator stays hidden.
+    pub fn with_local_diskfree(self, df: LocalDiskFree) -> Server;
+
     pub async fn run(self) -> Result<(), Error>;
 }
 
@@ -436,6 +452,11 @@ opaque byte streams.
   /api/v1/jobs/{id}/events streams the stub's SSE frames as they
   arrive (test asserts frames are received incrementally, not in one
   buffered chunk).
+- **Local reads:** `GET /local/diskfree` returns 200 with
+  `free_bytes`/`total_bytes` when launched with a data-dir, and 404
+  in explicit-config startup (header indicator hides). `load_diskfree`
+  unit-tested for plausible space on a real dir and an error on a
+  missing path.
 - **Property:** Header round-trip -- arbitrary header sets on the
   daemon response reach the browser unchanged.
 - **Concurrency:** Two browser tabs subscribe to the same job's event
