@@ -30,8 +30,17 @@ header {
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   padding: 0.6em 1em;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
 }
 header .brand { margin: 0; font-size: 1.1em; font-family: var(--mono); }
+header .diskfree {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--fg-mute);
+}
+header .diskfree.low { color: var(--fail); font-weight: 600; }
 
 nav {
   padding: 0.5em 1em;

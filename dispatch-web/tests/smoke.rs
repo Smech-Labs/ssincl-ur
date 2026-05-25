@@ -533,6 +533,51 @@ fn serve_data_dir_local_trust_404_when_absent() {
 }
 
 #[test]
+fn serve_data_dir_local_diskfree_reports_space() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/local/diskfree");
+    let _ = child.kill();
+    let _ = child.wait();
+    let (status, body) = result.expect("/local/diskfree");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"free_bytes\""), "body = {body}");
+    assert!(body.contains("\"total_bytes\""), "body = {body}");
+}
+
+#[test]
+fn serve_explicit_config_local_diskfree_404() {
+    // Explicit-config form has no data-dir -> /local/diskfree 404,
+    // and the header indicator stays hidden.
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(&listen, "/local/diskfree", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/diskfree"), 404);
+}
+
+#[test]
 fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     // Spin up dispatch-web with a data-dir, drop a recipe.toml
     // into a sibling temp dir, and hit /local/recipe-nvr with

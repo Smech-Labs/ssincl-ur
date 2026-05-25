@@ -1278,6 +1278,7 @@ dependencies = [
  "dispatch-token",
  "hyper",
  "hyper-util",
+ "libc",
  "pkg-format",
  "pkg-sign",
  "rusqlite",

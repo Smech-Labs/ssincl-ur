@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
+use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::designer::{
     LocalDesigner, load_target_detail as load_designer_target_detail,
     load_view as load_designer_view,
@@ -40,6 +41,7 @@ pub struct Server {
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_trust: LocalTrust,
+    local_diskfree: LocalDiskFree,
 }
 
 impl Server {
@@ -57,6 +59,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
+            local_diskfree: LocalDiskFree::default(),
         })
     }
 
@@ -73,6 +76,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_trust: LocalTrust::default(),
+            local_diskfree: LocalDiskFree::default(),
         }
     }
 
@@ -127,6 +131,16 @@ impl Server {
         self
     }
 
+    /// Attach the data-dir to stat for the header disk-free
+    /// indicator. When `Some`, `GET /local/diskfree` returns free /
+    /// total bytes on the backing filesystem. When `None` (explicit-
+    /// config startup), the endpoint returns 404 and the header
+    /// indicator stays hidden.
+    pub fn with_local_diskfree(mut self, df: LocalDiskFree) -> Self {
+        self.local_diskfree = df;
+        self
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {
@@ -156,6 +170,7 @@ impl Server {
             self.local_repos,
             self.local_scratch,
             self.local_trust,
+            self.local_diskfree,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -195,6 +210,7 @@ fn router(
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_trust: LocalTrust,
+    local_diskfree: LocalDiskFree,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -230,6 +246,9 @@ fn router(
     let local_rnvr = Router::new()
         .route("/local/recipe-nvr", get(serve_local_recipe_nvr))
         .route("/local/recipe-toml", get(serve_local_recipe_toml));
+    let local_df = Router::new()
+        .route("/local/diskfree", get(serve_local_diskfree))
+        .with_state(local_diskfree);
     Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -242,7 +261,22 @@ fn router(
         .merge(local_scr)
         .merge(local_tst)
         .merge(local_rnvr)
+        .merge(local_df)
         .fallback(get(not_found))
+}
+
+async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
+    let Some(dir) = df.data_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "disk free not configured",
+            "dispatch-web was launched without a data-dir, so it has no data tree to report free space for",
+        );
+    };
+    match load_diskfree(dir) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "diskfree", &reason),
+    }
 }
 
 async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {

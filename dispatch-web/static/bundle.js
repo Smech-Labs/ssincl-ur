@@ -4119,11 +4119,35 @@
     );
   }
 
+  // -- Header disk-free indicator ------------------------------------
+
+  // dispatch-web-local endpoint (not proxied): free/total bytes on the
+  // filesystem backing the data dir. 404 when launched without a
+  // data-dir -- in that case the indicator stays hidden.
+  async function updateDiskFree() {
+    const el = document.getElementById("diskfree");
+    if (!el) return;
+    try {
+      const d = await api("/local/diskfree");
+      const gib = (b) => b / (1024 * 1024 * 1024);
+      const free = gib(d.free_bytes);
+      el.textContent = `${free.toFixed(free < 10 ? 1 : 0)} GB free`;
+      el.title = `${free.toFixed(1)} GB free of ${gib(d.total_bytes).toFixed(1)} GB -- ${d.path}`;
+      const low = d.total_bytes > 0 && d.free_bytes < d.total_bytes * 0.05;
+      el.classList.toggle("low", low);
+      el.hidden = false;
+    } catch (_e) {
+      el.hidden = true;
+    }
+  }
+
   function init() {
     const main = document.getElementById("main");
     if (main && main.parentNode) {
       main.parentNode.insertBefore(buildNav(), main);
     }
+    updateDiskFree();
+    setInterval(updateDiskFree, 30000);
     window.addEventListener("hashchange", route);
     route();
   }
