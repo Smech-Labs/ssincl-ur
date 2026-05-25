@@ -781,18 +781,29 @@ strands the attempt: the target sits in `building`, the attempt has a
 null `run_id`, and there is no way to reconnect it to the dispatcher
 job it launched.
 
-On startup designer reconciles every `building` target's open attempt:
+On startup designer reconciles every `building` target's open attempt
+into a seed that the scheduler picks up -- reconcile does **not** wait
+on the recovered builds itself. Waiting at reconcile time would
+serialize the whole closure behind a single long build (gcc): the
+parallel scheduler does not start until reconcile returns, so a restart
+mid-gcc-build would pin designer to that one build for its full
+duration with every other slot idle. Instead:
 
 - **`run_id` present:** re-list the dispatcher's jobs for that run and
-  resume following the same job. If it already reached a terminal
-  state while designer was down, finalize the verdict now; if it is
-  still running (or was interrupted and re-dispatched by the
-  dispatcher, see dispatcher.md "Job lifecycle and restart recovery"),
-  re-enter the wait.
-- **`run_id` null (legacy orphan):** the attempt can never be
-  reconnected. Surface it -- abandon the dangling attempt and return
-  the target to `pending` so the next loop re-dispatches cleanly --
-  rather than leaving the target wedged in `building`.
+  hand the live build back as an occupied scheduler slot, on the SAME
+  attempt (no new attempt, no extra budget). The scheduler polls it to
+  terminal alongside fresh `pending` targets and finalizes the verdict
+  there -- whether the job already finished while designer was down, is
+  still running, or was interrupted and re-dispatched by the dispatcher
+  (see dispatcher.md "Job lifecycle and restart recovery"). The
+  remaining `max_parallel_targets` slots fill normally, so recovery
+  never blocks fresh work. (The single-step `--once` path, which has no
+  long-lived scheduler, drains the recovered builds synchronously.)
+- **`run_id` null (legacy orphan), or the dispatcher no longer knows
+  the run:** the attempt can never be reconnected. Surface it --
+  abandon the dangling attempt and return the target to `pending` so
+  the next loop re-dispatches cleanly -- rather than leaving the target
+  wedged in `building`.
 
 A dispatcher job that comes back `Interrupted` is not a build failure:
 designer does not score it against the attempt budget. It keeps

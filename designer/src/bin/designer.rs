@@ -1121,20 +1121,28 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // Re-attach to any scratch build that was in flight when designer
     // last exited before starting fresh work. See
     // Runner::reconcile_inflight.
-    match runner.reconcile_inflight() {
-        Ok(0) => {}
-        Ok(n) => eprintln!("designer run: reconciled {n} in-flight target(s) from a prior session"),
+    let reconciled = match runner.reconcile_inflight() {
+        Ok(r) => {
+            if !r.is_empty() {
+                eprintln!(
+                    "designer run: reconciled {} in-flight target(s) from a prior session",
+                    r.len()
+                );
+            }
+            r
+        }
         Err(e) => {
             eprintln!("designer run: reconcile: {e}");
             return ExitCode::FAILURE;
         }
-    }
+    };
     if watch {
         eprintln!(
             "designer run --watch: poll={poll_secs}s, pidfile {}",
             dirs.pid_path.display()
         );
         return match runner.run_watch(
+            reconciled,
             std::time::Duration::from_secs(poll_secs),
             std::time::Duration::from_millis(200),
         ) {
@@ -1155,6 +1163,10 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         };
     }
     if once {
+        if let Err(e) = runner.drain_inflight(reconciled) {
+            eprintln!("designer run --once: drain reattached builds: {e}");
+            return ExitCode::FAILURE;
+        }
         match runner.run_once() {
             Ok(step) => {
                 println!("{}", describe_step(&step));
@@ -1166,7 +1178,7 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             }
         }
     } else {
-        match runner.run_until_idle() {
+        match runner.run_until_idle_seeded(reconciled) {
             Ok(summary) => {
                 println!(
                     "designer run: idle after {} iteration(s) -- proposed={} failed={} need-recipe-path={}",

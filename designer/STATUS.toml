@@ -2,8 +2,41 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-23"
+last_updated = "2026-05-25"
 notes = """
+2026-05-25: startup reconcile no longer blocks the parallel scheduler.
+
+`reconcile_inflight` used to wait synchronously on each reattached
+build (`wait_inflight` + `finalize_attempt`) and ran ahead of the
+scheduler in bin/designer.rs. A restart mid-gcc-build therefore pinned
+designer to that single build for its full duration -- every other
+`max_parallel_targets` slot sat idle until gcc finished, so the
+closure ran effectively serial despite max_parallel_targets=4.
+Observed live: a 23:13 restart caught an in-flight gcc bootstrap, and
+a freshly-retried acl stayed `pending` behind it with no new attempt
+and no log activity.
+
+Fix: reconcile now rebuilds the in-flight slots WITHOUT waiting and
+returns them as a `Reconciled` seed. `run_watch` seeds its first
+`run_until_idle_seeded` iteration with it; the scheduler polls the
+reattached build to terminal alongside fresh `pending` targets and
+fills the remaining slots normally. `run_until_idle` is now a thin
+wrapper over `run_until_idle_seeded(Reconciled::default())`. The
+single-step `--once` path has no long-lived scheduler, so it drains
+the recovered builds synchronously via the new `drain_inflight`.
+`reattach_attempt` (blocking) became `reattach_inflight` (returns
+Option<InFlight>, resets to pending when the dispatcher no longer
+knows the run).
+
+Doc: docs/components/designer.md "Design loop" restart-recovery
+section updated to match (reconcile seeds, scheduler waits). This was
+a deliberate code-tracks-doc divergence directed by the maintainer.
+
+Tests: reattach test split -- reconcile-no-finalize asserts the build
+is left `building` for the scheduler; a new end-to-end test seeds the
+scheduler via reconcile and asserts it finalizes to Proposed. Designer
+test count: 428. Full crate build + test green.
+
 2026-05-23: candidate dirs always absolute.
 
 `DataDirs::at` accepts a relative root (the binaries take

@@ -70,6 +70,28 @@ enum BeginOutcome {
     InFlight(Box<InFlight>),
     Done(Step),
 }
+
+/// Scratch builds recovered at startup by
+/// [`Runner::reconcile_inflight`]: the still-live ones are carried
+/// as `inflight` to seed the scheduler (they are NOT waited on here,
+/// so a long build like gcc no longer blocks the parallel loop from
+/// filling its other slots); `reset` counts targets returned to
+/// `pending` because their job could not be reconnected. Opaque to
+/// callers -- `len` / `is_empty` exist only for startup logging.
+#[derive(Default)]
+pub struct Reconciled {
+    inflight: Vec<InFlight>,
+    reset: usize,
+}
+
+impl Reconciled {
+    pub fn len(&self) -> usize {
+        self.inflight.len() + self.reset
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 use crate::manifest_scan;
 use crate::model::{
     AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState, SuggestionConfidence,
@@ -250,9 +272,20 @@ impl Runner {
     /// ever runs targets that are simultaneously `pending` (mutually
     /// independent).
     pub fn run_until_idle(&self) -> Result<RunSummary, Error> {
+        self.run_until_idle_seeded(Reconciled::default())
+    }
+
+    /// `run_until_idle`, but the scheduler starts with the in-flight
+    /// builds recovered by [`Runner::reconcile_inflight`] already
+    /// occupying slots. The fill loop tops up the remaining slots up
+    /// to `max_parallel_targets`, so a reattached gcc build runs
+    /// concurrently with fresh pending targets instead of blocking
+    /// them. `reconciled.reset` targets are already back in `pending`
+    /// and get picked up by the fill loop in the normal way.
+    pub fn run_until_idle_seeded(&self, reconciled: Reconciled) -> Result<RunSummary, Error> {
         let cap = self.config.max_parallel_targets.max(1) as usize;
         let mut summary = RunSummary::default();
-        let mut inflight: Vec<InFlight> = Vec::new();
+        let mut inflight: Vec<InFlight> = reconciled.inflight;
         loop {
             while inflight.len() < cap {
                 let Some((_cid, target)) = self.pick_next_target()? else {
@@ -305,20 +338,23 @@ impl Runner {
     /// last exited (a restart, crash, or SIGKILL mid-build). For every
     /// `building` target with an open (not-yet-finalized) attempt:
     ///
-    ///   - run_id present: re-derive the dispatcher job, wait for it to
-    ///     reach a terminal state, and finalize the verdict on the SAME
-    ///     attempt -- no new attempt, no extra budget burned. A job the
-    ///     dispatcher is still running or resuming (Interrupted) is
-    ///     simply waited on; `is_terminal` keeps the poll going.
-    ///   - run_id absent: a legacy orphan that predates run-id
-    ///     persistence and can never be reconnected. Record the attempt
-    ///     as errored and return the target to `pending` for a clean
-    ///     re-dispatch.
+    ///   - run_id present and the job is reconnectable: re-derive the
+    ///     dispatcher job and hand the live build back to the caller as
+    ///     an in-flight slot -- the SAME attempt, no new attempt, no
+    ///     extra budget burned. The build is NOT waited on here; that
+    ///     would serialize the whole closure behind a long build (gcc)
+    ///     before the parallel scheduler ever starts. The scheduler
+    ///     polls it to terminal alongside fresh targets instead.
+    ///   - run_id present but the dispatcher reports no job, or run_id
+    ///     absent (a legacy orphan that predates run-id persistence and
+    ///     can never be reconnected): record the attempt as errored and
+    ///     return the target to `pending` for a clean re-dispatch.
     ///
-    /// Returns the number of targets reconciled. Call once at startup,
-    /// before the run / watch loop. See
-    /// docs/components/designer.md "Design loop".
-    pub fn reconcile_inflight(&self) -> Result<usize, Error> {
+    /// Returns the recovered builds as a [`Reconciled`] seed. Call once
+    /// at startup and feed the result into `run_watch` /
+    /// `run_until_idle_seeded`. See docs/components/designer.md
+    /// "Design loop".
+    pub fn reconcile_inflight(&self) -> Result<Reconciled, Error> {
         let mut stmt = self.journal.conn().prepare(
             "SELECT id FROM closures WHERE state = 'active' ORDER BY name ASC",
         )?;
@@ -327,7 +363,7 @@ impl Runner {
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
-        let mut reconciled = 0usize;
+        let mut recovered = Reconciled::default();
         for cid in closures {
             let building = self
                 .journal
@@ -338,14 +374,38 @@ impl Runner {
                 };
                 match attempt.run_id.as_deref() {
                     Some(run_id) if !run_id.is_empty() => {
-                        self.reattach_attempt(&target, &attempt, run_id)?;
+                        match self.reattach_inflight(&target, &attempt, run_id)? {
+                            Some(f) => recovered.inflight.push(f),
+                            None => recovered.reset += 1,
+                        }
                     }
-                    _ => self.reset_orphan_attempt(&target, &attempt)?,
+                    _ => {
+                        self.reset_orphan_attempt(&target, &attempt)?;
+                        recovered.reset += 1;
+                    }
                 }
-                reconciled += 1;
             }
         }
-        Ok(reconciled)
+        Ok(recovered)
+    }
+
+    /// Wait on each reattached build to terminal and finalize it. Used
+    /// only by the single-step `--once` path, where there is no
+    /// long-lived scheduler to fold the builds into; the `--watch` and
+    /// `run_until_idle` paths seed them instead via
+    /// [`Runner::run_until_idle_seeded`].
+    pub fn drain_inflight(&self, reconciled: Reconciled) -> Result<(), Error> {
+        for f in reconciled.inflight {
+            match self.wait_inflight(&f) {
+                Ok(outcome) => {
+                    self.finalize_attempt(f, outcome)?;
+                }
+                Err(e) => {
+                    self.record_dispatch_error(&f.target, &f.attempt_id, e)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The most recent not-yet-finalized attempt on a target -- the one
@@ -364,12 +424,16 @@ impl Runner {
         Ok(open)
     }
 
-    fn reattach_attempt(
+    /// Rebuild the in-flight slot for a `building` target whose attempt
+    /// carries a run_id. Returns `None` (after resetting the target to
+    /// `pending`) when the dispatcher no longer knows the run, so the
+    /// build can never be reconnected. Does not wait on the job.
+    fn reattach_inflight(
         &self,
         target: &Target,
         attempt: &crate::rows::Attempt,
         run_id: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<InFlight>, Error> {
         let jobs = self
             .dispatcher
             .list_jobs_for_run(&autobuilder_api::RunId::from(run_id))?;
@@ -378,9 +442,15 @@ impl Runner {
                 "designer reconcile: run {run_id} for target {} reports no job; resetting to pending",
                 target.name
             );
-            return self.reset_orphan_attempt(target, attempt);
+            self.reset_orphan_attempt(target, attempt)?;
+            return Ok(None);
         };
-        let f = InFlight {
+        eprintln!(
+            "designer reconcile: re-attaching target {} to job {} (run {run_id})",
+            target.name,
+            job.id.as_str()
+        );
+        Ok(Some(InFlight {
             target: target.clone(),
             attempt_id: attempt.id.clone(),
             budget_class: attempt
@@ -390,15 +460,7 @@ impl Runner {
             recipe_path: PathBuf::from(&attempt.recipe_path),
             run_id: run_id.to_string(),
             job_id: job.id,
-        };
-        eprintln!(
-            "designer reconcile: re-attaching target {} to job {} (run {run_id})",
-            target.name,
-            f.job_id.as_str()
-        );
-        let outcome = self.wait_inflight(&f)?;
-        self.finalize_attempt(f, outcome)?;
-        Ok(())
+        }))
     }
 
     fn reset_orphan_attempt(
@@ -452,10 +514,15 @@ impl Runner {
     /// the process the moment one arrives.
     pub fn run_watch(
         &self,
+        reconciled: Reconciled,
         poll_interval: Duration,
         tick: Duration,
     ) -> Result<RunSummary, Error> {
         let mut summary = RunSummary::default();
+        // Seed only the first iteration with the reattached builds; on
+        // every subsequent pass there is nothing in flight that the
+        // live process isn't already tracking, so the seed is empty.
+        let mut seed = Some(reconciled);
         loop {
             if crate::wake::should_exit() {
                 return Ok(summary);
@@ -465,7 +532,7 @@ impl Runner {
             // without acting on a signal that fired while we were
             // already busy.
             let _ = crate::wake::take_wake();
-            let local = self.run_until_idle()?;
+            let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
             summary.iterations += local.iterations;
             summary.proposed += local.proposed;
             summary.failed += local.failed;
@@ -1859,8 +1926,8 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
 
         // No dispatcher call happens on this path, so the socket can
         // stay dead.
-        let n = runner.reconcile_inflight().unwrap();
-        assert_eq!(n, 1);
+        let recovered = runner.reconcile_inflight().unwrap();
+        assert_eq!(recovered.len(), 1);
         let t = runner.journal.get_target(&target.id).unwrap().unwrap();
         assert_eq!(t.state, TargetState::Pending, "orphan resets to pending");
         let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
@@ -1868,13 +1935,60 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
     }
 
     #[test]
-    fn reconcile_reattaches_building_attempt_with_run_id_and_finalizes() {
+    fn reconcile_reattaches_building_attempt_without_finalizing() {
         let tmp = tempdir().unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
         let socket = tmp.path().join("d.sock");
-        // Reconcile re-derives the job (GET /jobs?run_id=) then waits on
-        // it (GET /jobs/{id} -> succeeded).
+        // Reconcile only re-derives the job (GET /jobs?run_id=); it must
+        // NOT wait on it (no GET /jobs/{id}), so the build is left in
+        // flight for the scheduler to poll alongside fresh targets. A
+        // long build (gcc) must not block the loop at startup.
+        let _ = stub(socket.clone(), vec![ok_with(&sample_job("running"))]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_set_run_id(&attempt_id, "01KAB000000000000000000000")
+            .unwrap();
+
+        let recovered = runner.reconcile_inflight().unwrap();
+        assert_eq!(recovered.len(), 1);
+        let t = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(
+            t.state,
+            TargetState::Building,
+            "reattached build stays in flight, not finalized by reconcile"
+        );
+        let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
+        assert_eq!(a.verdict, None, "verdict deferred to the scheduler");
+    }
+
+    #[test]
+    fn reconciled_seed_is_finalized_by_the_scheduler() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // reconcile: GET /jobs?run_id= -> running. Then the scheduler
+        // polls the seeded slot: GET /jobs/{id} -> succeeded -> Proposed.
+        // The single-seed spec has no other pending target, so no POST.
         let _ = stub(
             socket.clone(),
             vec![
@@ -1905,10 +2019,11 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             .attempt_set_run_id(&attempt_id, "01KAB000000000000000000000")
             .unwrap();
 
-        let n = runner.reconcile_inflight().unwrap();
-        assert_eq!(n, 1);
+        let recovered = runner.reconcile_inflight().unwrap();
+        let summary = runner.run_until_idle_seeded(recovered).unwrap();
+        assert_eq!(summary.proposed, 1);
         let t = runner.journal.get_target(&target.id).unwrap().unwrap();
-        assert_eq!(t.state, TargetState::Proposed, "succeeded build is finalized");
+        assert_eq!(t.state, TargetState::Proposed, "scheduler finalizes the seed");
         let a = runner.journal.get_attempt(&attempt_id).unwrap().unwrap();
         assert_eq!(a.verdict, Some(AttemptVerdict::Pass));
     }
@@ -3329,6 +3444,7 @@ recipe_path = "{}"
         };
         let summary = runner
             .run_watch(
+                Reconciled::default(),
                 std::time::Duration::from_millis(100),
                 std::time::Duration::from_millis(5),
             )
@@ -3373,6 +3489,7 @@ recipe_path = "{}"
         let start = std::time::Instant::now();
         let _ = runner
             .run_watch(
+                Reconciled::default(),
                 std::time::Duration::from_secs(60),
                 std::time::Duration::from_millis(10),
             )
