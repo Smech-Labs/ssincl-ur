@@ -70,6 +70,10 @@ TOKEN_EXP_SECS := 315360000
 # clean-work: `make clean-work DRY_RUN=1` to preview.
 GC_FLAGS := $(if $(DRY_RUN),--dry-run,)
 
+# seed parallelism: per-recipe conversions fan out this many at a time.
+# `make seed JOBS=4` to cap; `make seed JOBS=1` for serial.
+JOBS := $(shell nproc 2>/dev/null || echo 4)
+
 .PHONY: help all seed stage0-key init import-stage0 mcp install-units enable \
         restart build clean-work clean
 
@@ -78,7 +82,7 @@ GC_FLAGS := $(if $(DRY_RUN),--dry-run,)
 help:
 	@echo "urlinux deployment targets:"
 	@echo "  make all            full bring-up: seed -> init -> install-units"
-	@echo "  make seed           convert upstream Fedora RPMs into bootstrap-assets/out"
+	@echo "  make seed           convert upstream Fedora RPMs into bootstrap-assets/out (parallel; JOBS=N to cap)"
 	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
 	@echo "  make init           initialize data/ (keys, catalog, config, token, stage0 import)"
 	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
@@ -136,31 +140,51 @@ stage0-key:
 # Convert every recipe under bootstrap-assets/recipes/*.toml via
 # scripts/build.sh (rpm2cpio + deterministic tar.zst + manifest +
 # detached ed25519 sig), then rewrite hashes.toml with one pinned
-# entry per successful payload. Does not fail-fast: a single recipe's
-# failure is recorded, the loop continues, and a non-zero exit reports
-# the offenders at the end.
+# entry per successful payload. Does not fail-fast: per-recipe
+# failures are recorded and a non-zero exit reports the offenders.
+#
+# Parallel by default ($(JOBS) at a time; override with JOBS=N). Two
+# pieces of shared state build.sh/sign-manifest.sh would otherwise
+# race on a cold tree are primed serially up front:
+#   - target/debug/examples/dump_canonical (cargo build once;
+#     URLINUX_DUMP_CANONICAL then lets every conversion skip it).
+#   - bootstrap-assets/.rpmdb (the private Fedora keyring; imported
+#     once, read-only and concurrency-safe thereafter).
+# Each conversion fetches/writes uniquely-named files under
+# .rpm-cache/ and out/, so the fan-out itself shares nothing.
 
 seed: stage0-key
 	mkdir -p "$(BA_OUT)" "$(BA_LOGS)"
+	cargo build --quiet --manifest-path "$(REPO)/Cargo.toml" -p pkg-format --example dump_canonical
+	export URLINUX_DUMP_CANONICAL="$(REPO)/target/debug/examples/dump_canonical"
+	if [ ! -d "$(BA)/.rpmdb" ]; then
+	    mkdir -p "$(BA)/.rpmdb"
+	    rpmkeys --dbpath="$(BA)/.rpmdb" --import "$(BA_KEYS)/fedora-43.asc" >/dev/null
+	fi
 	mapfile -t recipes < <( \
 	    find "$(BA_RECIPES)" -maxdepth 1 -name '*.toml' -printf '%f\n' | LC_ALL=C sort )
 	if [ $${#recipes[@]} -eq 0 ]; then
 	    echo "error: no recipes found under $(BA_RECIPES)" >&2
 	    exit 1
 	fi
+	rm -f "$(BA_LOGS)"/*.failed
+	convert_one() {
+	    local name="$${1%.toml}"
+	    if "$(BA_SCRIPTS)/build.sh" "$$name" > "$(BA_LOGS)/$$name.log" 2>&1; then
+	        echo "  ok   $$name"
+	    else
+	        echo "  FAIL $$name  (see $(BA_LOGS)/$$name.log)"
+	        : > "$(BA_LOGS)/$$name.failed"
+	    fi
+	}
+	export -f convert_one
+	echo "==> converting $${#recipes[@]} recipes (JOBS=$(JOBS))"
+	printf '%s\n' "$${recipes[@]}" | xargs -P $(JOBS) -I{} bash -c 'convert_one "$$1"' _ {}
 	ok=()
 	failed=()
-	echo "==> building $${#recipes[@]} recipes"
 	for recipe_file in "$${recipes[@]}"; do
 	    name="$${recipe_file%.toml}"
-	    log_path="$(BA_LOGS)/$$name.log"
-	    if "$(BA_SCRIPTS)/build.sh" "$$name" > "$$log_path" 2>&1; then
-	        echo "  ok   $$name"
-	        ok+=("$$name")
-	    else
-	        echo "  FAIL $$name  (see $$log_path)"
-	        failed+=("$$name")
-	    fi
+	    if [ -e "$(BA_LOGS)/$$name.failed" ]; then failed+=("$$name"); else ok+=("$$name"); fi
 	done
 	awk_get() {
 	    awk -v key="$$1" '
