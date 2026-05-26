@@ -3,8 +3,36 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-25"
+last_updated = "2026-05-26"
 notes = """
+2026-05-26: designer proposal recipe-files inspector.
+
+The designer target page (#/designer/targets/<id>) showed the
+recipe_path but no way to read the recipe a proposal would promote.
+New GET /local/recipe-files?path=<dir> (src/recipe_nvr.rs,
+load_recipe_bundle) walks the candidate dir and returns every file
+as JSON: {dir, files:[{name, bytes, text?, note?}]}. recipe.toml /
+sources.toml / overrides.toml sort first, then the rest (patches/*,
+upstream-key.asc) alphabetically. Same path-safety guard as the
+existing recipe-toml reader (absolute, no `..`; the guard is now
+factored into check_recipe_dir). Per-file 256 KiB cap and a UTF-8
+check: oversized or binary files come back with text=None and a
+`note` instead of being slurped into the response. Symlinks are
+skipped so the walk can't escape the named dir.
+
+Frontend: renderRecipeFilesInspector in bundle.js renders the bundle
+under a new "recipe files" h2 on the target detail page -- an outer
+<details> (auto-opened, lazy-fetched) labelled with the candidate
+dir, each file an inner collapsible <details> with recipe.toml
+expanded by default. Styling in style.css (.recipe-files /
+.recipe-file).
+
+Tests: 5 unit tests in recipe_nvr (well-known ordering, binary
+marking, relative/parent-dir rejection, not-a-directory, symlink
+skip) + 1 smoke test (serve_data_dir_local_recipe_files_lists_candidate_dir).
+Crate tests: 93 unit + smoke green; clippy clean on changed files.
+Verified live on pc-dad:8081 against the bzip2 proposal candidate.
+
 2026-05-25: header disk-free indicator.
 
 New GET /local/diskfree (src/diskfree.rs): statvfs the dispatch-web

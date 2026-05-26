@@ -715,6 +715,68 @@ fn serve_data_dir_local_recipe_toml_returns_raw_text() {
     assert_eq!(body, recipe_body, "body={body}");
 }
 
+#[test]
+fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
+    // /local/recipe-files reads the whole candidate dir so the
+    // designer target page can show a proposal's recipe.toml +
+    // patches + sources in full.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let recipe_dir = tmp.path().join("candidate");
+    std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
+    std::fs::write(
+        recipe_dir.join("recipe.toml"),
+        "[recipe]\nname    = \"bzip2\"\nversion = \"1.0.8\"\nrelease = 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        recipe_dir.join("patches").join("0002-deterministic-ar.patch"),
+        "--- a/Makefile\n+++ b/Makefile\n",
+    )
+    .unwrap();
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let q = format!(
+        "/local/recipe-files?path={}",
+        urlencode(recipe_dir.to_str().unwrap()),
+    );
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+
+    let result = (|| -> Result<String, String> {
+        let mut last_err = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match try_get(&listen, &q) {
+                Ok((200, body)) => return Ok(body),
+                Ok((s, b)) => last_err = format!("status {s}, body {b}"),
+                Err(e) => last_err = e,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(last_err)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let body = result.expect("/local/recipe-files");
+    assert!(body.contains("recipe.toml"), "body={body}");
+    assert!(
+        body.contains("patches/0002-deterministic-ar.patch"),
+        "body={body}"
+    );
+    assert!(body.contains("deterministic"), "body={body}");
+}
+
 /// Minimal URL-encoder for the test's `path=` query value. Only
 /// percent-encodes the characters likely to appear in tempdir
 /// paths (`/` is allowed in the query string; the slashes here

@@ -299,7 +299,8 @@ table.recipes td.desc {
   width: 100%;
 }
 .recipe-detail pre.toml,
-.recipe-inspect pre.toml {
+.recipe-inspect pre.toml,
+.recipe-files pre.toml {
   background: #fcfcfc;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -321,6 +322,26 @@ table.recipes td.desc {
 }
 .recipe-inspect > summary:hover { color: var(--fg); }
 .recipe-inspect[open] > summary { margin-bottom: 0.5em; }
+
+/* Designer proposal recipe-files inspector. Outer details wraps
+   the candidate dir; each file is an inner collapsible details. */
+.recipe-files { margin-bottom: 1em; }
+.recipe-files > summary {
+  cursor: pointer;
+  font-size: 0.9em;
+  color: var(--fg-mute);
+}
+.recipe-files > summary:hover { color: var(--fg); }
+.recipe-files-body { margin-top: 0.6em; }
+.recipe-file { margin: 0 0 0.4em; }
+.recipe-file > summary {
+  cursor: pointer;
+  font-size: 0.9em;
+  padding: 0.2em 0;
+}
+.recipe-file-name { font-family: var(--mono); color: var(--fg); }
+.recipe-file-size { color: var(--fg-mute); font-size: 0.85em; }
+.recipe-file[open] > summary { margin-bottom: 0.4em; }
 
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }

@@ -25,7 +25,7 @@ use crate::packages::{
     LocalPackages, RepoSpec, load_view as load_packages_view, name_from_metadata_dir,
 };
 use crate::proxy::{self, ProxyTarget};
-use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_toml};
+use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_bundle, load_recipe_toml};
 use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
@@ -274,7 +274,8 @@ fn router(
         .with_state(local_repos);
     let local_rnvr = Router::new()
         .route("/local/recipe-nvr", get(serve_local_recipe_nvr))
-        .route("/local/recipe-toml", get(serve_local_recipe_toml));
+        .route("/local/recipe-toml", get(serve_local_recipe_toml))
+        .route("/local/recipe-files", get(serve_local_recipe_files));
     let local_df = Router::new()
         .route("/local/diskfree", get(serve_local_diskfree))
         .with_state(local_diskfree);
@@ -582,6 +583,21 @@ async fn serve_local_recipe_toml(Query(q): Query<RecipeNvrQuery>) -> Response {
         )
             .into_response(),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-toml", &reason),
+    }
+}
+
+/// GET /local/recipe-files?path=<absolute dir> -- read every file
+/// under a candidate / recipe directory (recipe.toml, sources.toml,
+/// overrides.toml, patches/*, upstream-key.asc, ...) and return them
+/// as JSON for the designer target page's proposal inspector. The
+/// SPA can't read the dispatch host's filesystem itself; a designer
+/// proposal's recipe lives under data/designer/candidates/ outside
+/// any registry, so this is the only way to review it in full.
+async fn serve_local_recipe_files(Query(q): Query<RecipeNvrQuery>) -> Response {
+    let p = Path::new(&q.path);
+    match load_recipe_bundle(p) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-files", &reason),
     }
 }
 

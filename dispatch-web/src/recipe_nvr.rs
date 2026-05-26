@@ -70,10 +70,10 @@ pub fn load_recipe_toml(recipe_dir: &Path) -> Result<String, String> {
         .map_err(|e| format!("read {}: {e}", recipe_toml.display()))
 }
 
-/// Validate `recipe_dir` and project it to `<dir>/recipe.toml`.
-/// Rejects relative paths and any `..` component before touching
-/// the filesystem.
-fn checked_recipe_toml_path(recipe_dir: &Path) -> Result<PathBuf, String> {
+/// Validate `recipe_dir`: reject relative paths and any `..`
+/// component before touching the filesystem. Shared by the
+/// single-file readers and the whole-directory bundle reader.
+fn check_recipe_dir(recipe_dir: &Path) -> Result<(), String> {
     if !recipe_dir.is_absolute() {
         return Err(format!(
             "recipe_dir {} is not absolute",
@@ -88,7 +88,136 @@ fn checked_recipe_toml_path(recipe_dir: &Path) -> Result<PathBuf, String> {
             recipe_dir.display()
         ));
     }
+    Ok(())
+}
+
+/// Validate `recipe_dir` and project it to `<dir>/recipe.toml`.
+fn checked_recipe_toml_path(recipe_dir: &Path) -> Result<PathBuf, String> {
+    check_recipe_dir(recipe_dir)?;
     Ok(recipe_dir.join("recipe.toml"))
+}
+
+/// Per-file display cap. A recipe's largest text artifact in
+/// practice is a patch; an upstream-key.asc or a stray binary
+/// should not be slurped into a JSON response, so anything past
+/// this is reported by size with no `text`.
+const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
+
+/// One file inside a recipe / candidate directory, projected for
+/// the SPA's proposal inspector. `text` carries the content when
+/// the file is UTF-8 and within [`MAX_RECIPE_FILE_BYTES`];
+/// otherwise `text` is None and `note` says why.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecipeFile {
+    /// Path relative to the recipe directory, e.g. `recipe.toml`
+    /// or `patches/0002-foo.patch`. Forward-slash separated.
+    pub name: String,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Every readable file under a recipe directory, for the proposal
+/// reviewer. Sorted with the well-known recipe files first
+/// (recipe.toml, sources.toml, overrides.toml) then the rest
+/// alphabetically.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecipeBundle {
+    pub dir: String,
+    pub files: Vec<RecipeFile>,
+}
+
+/// Read every regular file under `recipe_dir` (recursing into
+/// subdirectories such as `patches/`) and return their contents.
+/// Same path-safety rules as the single-file readers: absolute,
+/// no `..`. Symlinks are skipped (a `DirEntry` file_type reports
+/// the link itself, so neither is_file nor is_dir holds), which
+/// keeps the walk inside the directory the caller named.
+pub fn load_recipe_bundle(recipe_dir: &Path) -> Result<RecipeBundle, String> {
+    check_recipe_dir(recipe_dir)?;
+    if !recipe_dir.is_dir() {
+        return Err(format!(
+            "recipe_dir {} is not a directory",
+            recipe_dir.display()
+        ));
+    }
+    let mut files = Vec::new();
+    collect_recipe_files(recipe_dir, recipe_dir, &mut files)?;
+    files.sort_by(|a, b| {
+        recipe_file_rank(&a.name)
+            .cmp(&recipe_file_rank(&b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(RecipeBundle {
+        dir: recipe_dir.display().to_string(),
+        files,
+    })
+}
+
+fn recipe_file_rank(name: &str) -> u8 {
+    match name {
+        "recipe.toml" => 0,
+        "sources.toml" => 1,
+        "overrides.toml" => 2,
+        _ => 3,
+    }
+}
+
+fn collect_recipe_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<RecipeFile>,
+) -> Result<(), String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("read dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read entry under {}: {e}", dir.display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("stat {}: {e}", entry.path().display()))?;
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_recipe_files(root, &path, out)?;
+        } else if kind.is_file() {
+            out.push(read_recipe_file(root, &path)?);
+        }
+        // Symlinks / specials are intentionally skipped.
+    }
+    Ok(())
+}
+
+fn read_recipe_file(root: &Path, path: &Path) -> Result<RecipeFile, String> {
+    let name = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let len = bytes.len() as u64;
+    if len > MAX_RECIPE_FILE_BYTES {
+        return Ok(RecipeFile {
+            name,
+            bytes: len,
+            text: None,
+            note: Some(format!("{len} bytes; too large to display inline")),
+        });
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(RecipeFile {
+            name,
+            bytes: len,
+            text: Some(text),
+            note: None,
+        }),
+        Err(_) => Ok(RecipeFile {
+            name,
+            bytes: len,
+            text: None,
+            note: Some(format!("binary file ({len} bytes)")),
+        }),
+    }
 }
 
 /// Inner helper used by `designer.rs` to enrich TargetView /
@@ -202,5 +331,80 @@ mod tests {
     #[test]
     fn read_recipe_vr_none_when_file_missing() {
         assert!(read_recipe_vr("/does/not/exist/anywhere").is_none());
+    }
+
+    #[test]
+    fn load_recipe_bundle_reads_all_files_well_known_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("bzip2");
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        write_recipe(&dir, "bzip2", "1.0.8", 1);
+        std::fs::write(dir.join("sources.toml"), "[[source]]\nname = \"bzip2\"\n").unwrap();
+        std::fs::write(dir.join("overrides.toml"), "[build]\nserial = true\n").unwrap();
+        std::fs::write(dir.join("patches").join("series"), "0001-x.patch\n").unwrap();
+        std::fs::write(dir.join("patches").join("0001-x.patch"), "--- a\n+++ b\n").unwrap();
+
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let names: Vec<&str> = bundle.files.iter().map(|f| f.name.as_str()).collect();
+        // Well-known files first, in fixed order, then patches/ alpha.
+        assert_eq!(
+            names,
+            vec![
+                "recipe.toml",
+                "sources.toml",
+                "overrides.toml",
+                "patches/0001-x.patch",
+                "patches/series",
+            ]
+        );
+        let recipe = &bundle.files[0];
+        assert!(recipe.text.as_deref().unwrap().contains("[recipe]"));
+        assert!(recipe.note.is_none());
+    }
+
+    #[test]
+    fn load_recipe_bundle_marks_binary_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_recipe(&dir, "pkg", "1.0", 1);
+        std::fs::write(dir.join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let blob = bundle.files.iter().find(|f| f.name == "blob.bin").unwrap();
+        assert!(blob.text.is_none());
+        assert!(blob.note.as_deref().unwrap().contains("binary"));
+        assert_eq!(blob.bytes, 4);
+    }
+
+    #[test]
+    fn load_recipe_bundle_rejects_relative_and_parent_dir() {
+        assert!(load_recipe_bundle(Path::new("relative/dir"))
+            .unwrap_err()
+            .contains("not absolute"));
+        assert!(load_recipe_bundle(Path::new("/etc/../etc"))
+            .unwrap_err()
+            .contains("parent-dir"));
+    }
+
+    #[test]
+    fn load_recipe_bundle_errors_when_not_a_directory() {
+        let err = load_recipe_bundle(Path::new("/does/not/exist/anywhere")).unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+    }
+
+    #[test]
+    fn load_recipe_bundle_skips_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_recipe(&dir, "pkg", "1.0", 1);
+        // A symlink pointing outside the dir must not be followed or
+        // listed -- the walk stays inside the named directory.
+        std::os::unix::fs::symlink("/etc/hostname", dir.join("escape")).unwrap();
+
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let names: Vec<&str> = bundle.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["recipe.toml"]);
     }
 }

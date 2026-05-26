@@ -3003,6 +3003,84 @@
     );
   }
 
+  // Recipe-files inspector for a designer proposal. The target's
+  // recipe_path is a candidate dir on the dispatch host
+  // (data/designer/candidates/<name>/<ulid>/); dispatch-web's
+  // /local/recipe-files reads every file under it -- recipe.toml,
+  // sources.toml, overrides.toml, patches/*, upstream-key.asc -- so
+  // the operator can review exactly what a proposal would promote.
+  // Auto-loads on render (the point is the files are visible without
+  // hunting); recipe.toml is expanded, the rest collapsed. A read
+  // failure re-arms so collapse + re-expand retries.
+  function renderRecipeFilesInspector(recipePath) {
+    const body = h("div", { class: "recipe-files-body" });
+    let loaded = false;
+    const details = h(
+      "details",
+      { class: "recipe-files" },
+      h("summary", null, h("span", { class: "id-target" }, recipePath)),
+      body,
+    );
+    async function load() {
+      if (loaded) return;
+      loaded = true;
+      clear(body);
+      body.appendChild(h("p", { class: "note" }, "loading..."));
+      try {
+        const r = await fetch(
+          `/local/recipe-files?path=${encodeURIComponent(recipePath)}`,
+          { headers: { Accept: "application/json" } },
+        );
+        const data = await r.json().catch(() => null);
+        clear(body);
+        if (!r.ok) {
+          loaded = false;
+          body.appendChild(
+            h(
+              "div",
+              { class: "err" },
+              `read failed: ${data && data.reason ? data.reason : r.statusText}`,
+            ),
+          );
+          return;
+        }
+        if (!data || !data.files || !data.files.length) {
+          body.appendChild(h("p", { class: "empty" }, "(no files)"));
+          return;
+        }
+        for (const f of data.files) {
+          const fileBody = f.text != null
+            ? h("pre", { class: "toml" }, f.text)
+            : h("p", { class: "note" }, f.note || "not shown");
+          body.appendChild(
+            h(
+              "details",
+              { class: "recipe-file", open: f.name === "recipe.toml" },
+              h(
+                "summary",
+                null,
+                h("span", { class: "recipe-file-name" }, f.name),
+                " ",
+                h("span", { class: "recipe-file-size" }, `(${f.bytes} B)`),
+              ),
+              fileBody,
+            ),
+          );
+        }
+      } catch (e) {
+        loaded = false;
+        clear(body);
+        body.appendChild(h("div", { class: "err" }, `read failed: ${e}`));
+      }
+    }
+    details.addEventListener("toggle", () => {
+      if (details.open) load();
+    });
+    details.open = true;
+    load();
+    return details;
+  }
+
   // -- View: designer target detail ----------------------------------
 
   async function viewDesignerTarget(targetId) {
@@ -3099,6 +3177,11 @@
       h("dd", { title: t.updated_at }, fmtAgo(t.updated_at)),
     );
     wrap.appendChild(meta);
+
+    if (t.recipe_path) {
+      wrap.appendChild(h("h2", null, "recipe files"));
+      wrap.appendChild(renderRecipeFilesInspector(t.recipe_path));
+    }
 
     wrap.appendChild(
       h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
