@@ -132,16 +132,20 @@ by kind but all three already exist (or are cheap to add):
   accept/reject of the emitted suggestion -- accept -> helped,
   reject -> harmful. This is the review the operator performs
   anyway.
-- **classification / `emit_patch_hint`:** the block's resolution
-  -- resolved with `Retry` and the following attempt passes ->
-  helped; abandoned -> harmful; resolved but still failing ->
-  neutral.
+- **classification / `emit_patch_hint`:** the firing records a
+  `neutral` rule_application (a mild `-0.25` while the patch hint is
+  open), and the block's resolution settles it:
+  - resolved with `Retry` (the operator wrote the patch) -> the
+    next attempt is dispatched and its verdict refines the row
+    through the normal `refine_pending_rule_application` path:
+    pass -> **helped**, fail-the-same-way -> **harmful**;
+  - **abandoned** -> **harmful**, settled directly at resolve time
+    (`decision::resolve_block`).
 
 The score is aggregated from the rule's recorded outcomes (the
-`rule_applications` rows for mutation rules; suggestion
-accept/reject for `emit_suggestion`; block resolution for
-`emit_patch_hint`), so the three-way weighting needs no new
-column.
+`rule_applications` rows -- including the patch-hint firing row;
+suggestion accept/reject for `emit_suggestion`), so the three-way
+weighting needs no new column.
 
 ### Transitions, automatic and manual
 
@@ -710,10 +714,11 @@ core; three items deferred, marked below). Implementing checklist:
 - [x] Auto-maturity pass: `mature_probationary_rules_against` runs
       each `run_once` after auto-retire; promotes `candidate ->
       curated` (`promoted_by = "auto-mature"`) at `maturity_score`.
-- [ ] Patch-hint scoring signal: NOT done. Block resolution is not
-      yet wired back to the emitting rule's score; patch-hint rules
-      fire on probation but neither auto-mature nor auto-retire
-      (no helped/harmful signal) -- promote manually.
+- [x] Patch-hint scoring signal: the firing records a neutral
+      rule_application; resolve-with-Retry lets the next attempt's
+      verdict refine it (pass -> helped, fail -> harmful), and
+      Abandon settles it harmful in `decision::resolve_block`. So
+      patch-hint rules now auto-mature / auto-retire like the rest.
 - [x] `rule_promote` is an optional fast-track, not a precondition.
       Auto-retire (`retire_underperforming_rules_against`) broadened
       to candidate + curated. `rule_retire` / `rule_graduate`
