@@ -26,6 +26,7 @@ pub mod decision;
 pub mod dispatcher;
 pub mod error;
 pub mod flow;
+pub mod http;
 pub mod id;
 pub mod journal;
 pub mod layout;

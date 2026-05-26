@@ -1,0 +1,784 @@
+//! HTTP adapter over the [`crate::decision`] core: the
+//! `/designer/v1/*` surface that dispatch-web proxies for the web
+//! approval SPA.
+//!
+//! Sync by design. tiny_http serves HTTP/1.1 over a Unix socket; a
+//! small worker pool calls [`handle_request`], which locks the
+//! single-writer journal for the duration of a decision. There is no
+//! async runtime (see the crate CLAUDE.md).
+//!
+//! Every mutating endpoint is RBAC-gated (see `docs/design/rbac.md`):
+//!
+//! 1. The bearer PASETO is verified against the issuer key.
+//! 2. The token's role must satisfy the endpoint's minimum role
+//!    (viewer < curator < admin; see the permission matrix), and the
+//!    token's registry scope must include this instance's registry.
+//! 3. The decision's actor is stamped from the verified token `sub`
+//!    -- never from the request body. This is what makes the audit
+//!    trail trustworthy.
+//!
+//! [`handle_request`] is pure (state + request -> response) so the
+//! routing, authz, and actor-stamping are testable without sockets.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use autobuilder_api::{Role, TokenClaims};
+use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
+use serde_json::{Value, json};
+
+use crate::decision::{self, DecisionCtx, DecisionError};
+use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
+use crate::journal::Journal;
+use crate::layout::DataDirs;
+use crate::rows::{CurationRule, KnowledgeRule, NewCurationRule};
+
+/// Server state shared across worker threads.
+pub struct ApiState {
+    pub journal: Mutex<Journal>,
+    pub verifier: PasetoVerifier,
+    /// This instance's effective canonical registry name, used for
+    /// the token scope check. `None` for a scratch-only instance
+    /// (no canonical root): scope is then not registry-gated. See
+    /// the rbac.md scope-semantics section.
+    pub registry: Option<String>,
+    pub pid_path: Option<PathBuf>,
+    pub canonical_recipes_root: Option<PathBuf>,
+    pub data_dirs: Option<DataDirs>,
+}
+
+impl ApiState {
+    fn decision_ctx<'a>(&'a self, journal: &'a Journal) -> DecisionCtx<'a> {
+        DecisionCtx {
+            journal,
+            pid_path: self.pid_path.clone(),
+            data_dirs: self.data_dirs.as_ref(),
+            canonical_recipes_root: self.canonical_recipes_root.clone(),
+        }
+    }
+}
+
+/// A fully-formed HTTP response: a status code and a JSON body.
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
+impl HttpResponse {
+    fn ok(body: Value) -> Self {
+        HttpResponse { status: 200, body }
+    }
+    fn err(status: u16, message: impl Into<String>) -> Self {
+        HttpResponse {
+            status,
+            body: json!({ "error": message.into() }),
+        }
+    }
+}
+
+impl From<DecisionError> for HttpResponse {
+    fn from(e: DecisionError) -> Self {
+        HttpResponse::err(e.http_status(), e.to_string())
+    }
+}
+
+/// Route + authorize + dispatch one request. Pure: no sockets, no
+/// globals. `auth_header` is the raw `Authorization` value (may carry
+/// the `Bearer ` prefix).
+pub fn handle_request(
+    state: &ApiState,
+    method: &str,
+    path: &str,
+    auth_header: Option<&str>,
+    body: &str,
+) -> HttpResponse {
+    // Trim a trailing slash and split into segments.
+    let trimmed = path.trim_end_matches('/');
+    let segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+
+    // Unauthenticated liveness probe.
+    if method == "GET" && segs == ["designer", "v1", "healthz"] {
+        return HttpResponse::ok(json!({ "status": "ok", "registry": state.registry }));
+    }
+
+    if segs.len() < 2 || segs[0] != "designer" || segs[1] != "v1" {
+        return HttpResponse::err(404, format!("no such route: {method} {path}"));
+    }
+    let rest = &segs[2..];
+
+    let body_json: Value = if body.trim().is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::err(400, format!("invalid JSON body: {e}")),
+        }
+    };
+
+    match (method, rest) {
+        ("POST", ["proposals", id, "decide"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                proposal_decide(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["blocks", id, "resolve"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                block_resolve(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["suggestions", id, "accept"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                suggestion_accept(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["suggestions", id, "reject"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                suggestion_reject(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["rules"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
+            rule_propose(st, claims, &body_json)
+        }),
+        ("POST", ["rules", id, "promote"]) => {
+            guarded(state, auth_header, Role::Admin, |claims, st| {
+                rule_promote(st, claims, id)
+            })
+        }
+        ("POST", ["rules", id, "graduate"]) => {
+            guarded(state, auth_header, Role::Admin, |claims, st| {
+                rule_graduate(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["rules", id, "retire"]) => {
+            guarded(state, auth_header, Role::Admin, |claims, st| {
+                rule_retire(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["curation-rules"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
+            curation_rule_add(st, claims, &body_json)
+        }),
+        ("POST", ["curation-rules", id, "retire"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                curation_rule_retire(st, claims, id, &body_json)
+            })
+        }
+        _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
+    }
+}
+
+/// Authenticate, authorize against `required` (role + registry
+/// scope), then run `f` with the verified claims. Centralizes the
+/// 401/403 gate so no handler can forget it.
+fn guarded(
+    state: &ApiState,
+    auth_header: Option<&str>,
+    required: Role,
+    f: impl FnOnce(&TokenClaims, &ApiState) -> HttpResponse,
+) -> HttpResponse {
+    let bearer = match auth_header {
+        Some(b) if !b.trim().is_empty() => b,
+        _ => return HttpResponse::err(401, "missing Authorization header"),
+    };
+    let claims = match state.verifier.verify(bearer) {
+        Ok(c) => c,
+        Err(e) => return HttpResponse::err(401, e.to_string()),
+    };
+    match dispatch_token::verify::authorize(&claims, required, state.registry.as_deref(), None) {
+        AuthorizationDecision::Granted => f(&claims, state),
+        AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
+    }
+}
+
+fn req_str(body: &Value, key: &str) -> Result<String, HttpResponse> {
+    body.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| HttpResponse::err(400, format!("missing required string field {key:?}")))
+}
+
+fn opt_str(body: &Value, key: &str) -> Option<String> {
+    body.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+// ---- handlers (actor is always claims.sub) ------------------------
+
+fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let decision = match req_str(body, "decision") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let verb = match decision::ProposalVerb::parse(&decision) {
+        Ok(v) => v,
+        Err(e) => return e.into(),
+    };
+    let note = opt_str(body, "note");
+    let id = ProposalId::from(id);
+    let journal = state.journal.lock().unwrap();
+    let out = match decision::decide_proposal(
+        &state.decision_ctx(&journal),
+        &id,
+        verb,
+        &claims.sub,
+        note.as_deref(),
+    ) {
+        Ok(o) => o,
+        Err(e) => return e.into(),
+    };
+    let p = &out.proposal;
+    let mut resp = json!({
+        "id": p.id,
+        "state": p.state.as_str(),
+        "target_id": p.target_id,
+        "decided_at": p.decided_at,
+        "decided_by": p.decided_by,
+        "decision_note": p.decision_note,
+        "designer_woken": out.designer_woken,
+    });
+    if let Some(pr) = &out.promote {
+        resp["promoted"] = json!({
+            "name": pr.promoted_name,
+            "dest_dir": pr.dest_dir.display().to_string(),
+            "files_copied": pr.files_copied,
+            "registry_updated": pr.registry_updated,
+            "target_promoted": pr.target_promoted,
+            "rebuild_requests": pr.rebuild_requests.len(),
+        });
+    }
+    HttpResponse::ok(resp)
+}
+
+fn block_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let instruction = match req_str(body, "instruction") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let parsed = match instruction.as_str() {
+        "retry" => decision::BlockInstruction::Retry,
+        "try_mutation" => match req_str(body, "mutation") {
+            Ok(mutation) => decision::BlockInstruction::TryMutation { mutation },
+            Err(_) => {
+                return HttpResponse::err(400, "instruction 'try_mutation' requires a `mutation` field");
+            }
+        },
+        "abandon" => match req_str(body, "reason") {
+            Ok(reason) => decision::BlockInstruction::Abandon { reason },
+            Err(_) => return HttpResponse::err(400, "instruction 'abandon' requires a `reason` field"),
+        },
+        "propose_rule" => {
+            let slug = match req_str(body, "rule_slug") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let description = match req_str(body, "rule_description") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let condition = match req_str(body, "rule_condition") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let mutation = match req_str(body, "rule_mutation") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            decision::BlockInstruction::ProposeRule {
+                slug,
+                description,
+                condition,
+                mutation,
+                budget_class: opt_str(body, "rule_budget_class"),
+            }
+        }
+        other => {
+            return HttpResponse::err(
+                400,
+                format!(
+                    "instruction must be one of 'retry' / 'try_mutation' / 'abandon' / 'propose_rule'; got {other:?}"
+                ),
+            );
+        }
+    };
+    let id = BlockId::from(id);
+    let journal = state.journal.lock().unwrap();
+    let out = match decision::resolve_block(&state.decision_ctx(&journal), &id, parsed, &claims.sub) {
+        Ok(o) => o,
+        Err(e) => return e.into(),
+    };
+    let b = &out.block;
+    let target_after = out.target_snapshot.as_ref().map(|t| {
+        json!({ "id": t.id, "name": t.name, "state": t.state.as_str() })
+    });
+    HttpResponse::ok(json!({
+        "id": b.id,
+        "state": b.state.as_str(),
+        "target_id": b.target_id,
+        "resolved_at": b.resolved_at,
+        "resolved_by": b.resolved_by,
+        "resolution": b.resolution,
+        "target_snapshot": target_after,
+        "proposed_rule_id": out.proposed_rule_id,
+        "designer_woken": out.designer_woken,
+    }))
+}
+
+fn suggestion_accept(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let note = opt_str(body, "note");
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let id = SuggestionId::from(id);
+    let journal = state.journal.lock().unwrap();
+    let out = match decision::accept_suggestion(
+        &state.decision_ctx(&journal),
+        &id,
+        &claims.sub,
+        note.as_deref(),
+        force,
+    ) {
+        Ok(o) => o,
+        Err(e) => return e.into(),
+    };
+    let s = &out.accept.suggestion;
+    let a = &out.accept;
+    HttpResponse::ok(json!({
+        "id": s.id,
+        "state": s.state.as_str(),
+        "name": s.name,
+        "decided_at": s.decided_at,
+        "decided_by": s.decided_by,
+        "decision_note": s.decision_note,
+        "target_mutated_id": a.target_mutated_id,
+        "new_recipe_path": a.new_recipe_path,
+        "new_target_state": a.new_target_state.map(|s| s.as_str()),
+        "mutation_skipped_reason": a.mutation_skipped_reason,
+        "seeded_target_id": a.seeded_target_id,
+        "seed_skipped_reason": a.seed_skipped_reason,
+        "waiting_block_id": a.waiting_block_id,
+        "wait_skipped_reason": a.wait_skipped_reason,
+        "designer_woken": out.designer_woken,
+    }))
+}
+
+fn suggestion_reject(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let note = opt_str(body, "note");
+    let id = SuggestionId::from(id);
+    let journal = state.journal.lock().unwrap();
+    let out = match decision::reject_suggestion(
+        &state.decision_ctx(&journal),
+        &id,
+        &claims.sub,
+        note.as_deref(),
+    ) {
+        Ok(o) => o,
+        Err(e) => return e.into(),
+    };
+    let s = &out.suggestion;
+    HttpResponse::ok(json!({
+        "id": s.id,
+        "state": s.state.as_str(),
+        "name": s.name,
+        "decided_at": s.decided_at,
+        "decided_by": s.decided_by,
+        "decision_note": s.decision_note,
+        "designer_woken": out.designer_woken,
+    }))
+}
+
+fn rule_propose(state: &ApiState, _claims: &TokenClaims, body: &Value) -> HttpResponse {
+    let slug = match req_str(body, "slug") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let description = match req_str(body, "description") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let kind_str = match req_str(body, "kind") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let kind = match kind_str.parse::<crate::model::RuleKind>() {
+        Ok(k) => k,
+        Err(msg) => return HttpResponse::err(400, format!("kind: {msg}")),
+    };
+    let condition = match req_str(body, "condition") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let mutation = match req_str(body, "mutation") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let budget_class = opt_str(body, "budget_class");
+    let journal = state.journal.lock().unwrap();
+    match decision::propose_rule(
+        &state.decision_ctx(&journal),
+        slug,
+        description,
+        kind,
+        condition,
+        mutation,
+        budget_class,
+    ) {
+        Ok(rule) => HttpResponse::ok(json!({ "rule": rule_json(&rule) })),
+        Err(e) => e.into(),
+    }
+}
+
+fn rule_promote(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
+    let id = RuleId::from(id);
+    let journal = state.journal.lock().unwrap();
+    match decision::promote_rule(&state.decision_ctx(&journal), &id, &claims.sub) {
+        Ok(out) => HttpResponse::ok(json!({
+            "rule": rule_json(&out.rule),
+            "designer_woken": out.designer_woken,
+        })),
+        Err(e) => e.into(),
+    }
+}
+
+fn rule_graduate(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let new_mutation = match req_str(body, "new_mutation") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let id = RuleId::from(id);
+    let journal = state.journal.lock().unwrap();
+    match decision::graduate_rule(&state.decision_ctx(&journal), &id, &claims.sub, &new_mutation) {
+        Ok(out) => HttpResponse::ok(json!({
+            "rule": rule_json(&out.rule),
+            "designer_woken": out.designer_woken,
+        })),
+        Err(e) => e.into(),
+    }
+}
+
+fn rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let reason = match req_str(body, "reason") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let id = RuleId::from(id);
+    let journal = state.journal.lock().unwrap();
+    match decision::retire_rule(&state.decision_ctx(&journal), &id, &claims.sub, &reason) {
+        Ok(out) => HttpResponse::ok(json!({
+            "rule": rule_json(&out.rule),
+            "designer_woken": out.designer_woken,
+        })),
+        Err(e) => e.into(),
+    }
+}
+
+fn curation_rule_add(state: &ApiState, claims: &TokenClaims, body: &Value) -> HttpResponse {
+    let slug = match req_str(body, "slug") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let match_type_str = match req_str(body, "match_type") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let pattern = match req_str(body, "pattern") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let reason = match req_str(body, "reason") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let kind_str = opt_str(body, "kind").unwrap_or_else(|| "deny".into());
+    let match_type = match match_type_str.parse::<crate::model::CurationMatchType>() {
+        Ok(m) => m,
+        Err(msg) => return HttpResponse::err(400, format!("match_type: {msg}")),
+    };
+    let kind = match kind_str.parse::<crate::model::CurationRuleKind>() {
+        Ok(k) => k,
+        Err(msg) => return HttpResponse::err(400, format!("kind: {msg}")),
+    };
+    let journal = state.journal.lock().unwrap();
+    match decision::add_curation_rule(
+        &state.decision_ctx(&journal),
+        NewCurationRule {
+            slug,
+            kind,
+            match_type,
+            pattern,
+            reason,
+            created_by: claims.sub.clone(),
+        },
+    ) {
+        Ok(out) => HttpResponse::ok(json!({
+            "rule": curation_rule_json(&out.rule),
+            "retroactive_rejected_count": out.retroactive_rejected_count,
+            "designer_woken": out.designer_woken,
+        })),
+        Err(e) => e.into(),
+    }
+}
+
+fn curation_rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let note = match req_str(body, "note") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let id = CurationRuleId::from(id);
+    let journal = state.journal.lock().unwrap();
+    match decision::retire_curation_rule(&state.decision_ctx(&journal), &id, &claims.sub, &note) {
+        Ok(out) => HttpResponse::ok(json!({
+            "rule": curation_rule_json(&out.rule),
+            "designer_woken": out.designer_woken,
+        })),
+        Err(e) => e.into(),
+    }
+}
+
+fn rule_json(r: &KnowledgeRule) -> Value {
+    json!({
+        "id": r.id,
+        "slug": r.slug,
+        "state": r.state.as_str(),
+        "kind": r.kind.as_str(),
+        "description": r.description,
+        "condition": r.condition,
+        "mutation": r.mutation,
+        "budget_class": r.budget_class,
+        "successes": r.successes,
+        "failures": r.failures,
+        "derived_from_block_id": r.derived_from_block_id,
+        "created_at": r.created_at,
+        "promoted_at": r.promoted_at,
+        "promoted_by": r.promoted_by,
+        "retired_at": r.retired_at,
+        "retired_by": r.retired_by,
+        "retire_reason": r.retire_reason,
+    })
+}
+
+fn curation_rule_json(r: &CurationRule) -> Value {
+    json!({
+        "id": r.id,
+        "slug": r.slug,
+        "kind": r.kind.as_str(),
+        "match_type": r.match_type.as_str(),
+        "pattern": r.pattern,
+        "reason": r.reason,
+        "state": r.state.as_str(),
+        "created_at": r.created_at,
+        "created_by": r.created_by,
+        "retired_at": r.retired_at,
+        "retired_by": r.retired_by,
+        "retired_note": r.retired_note,
+    })
+}
+
+/// Serve the HTTP API on a Unix socket until the process is killed.
+/// Spawns a small fixed worker pool; each worker locks the journal
+/// only for the duration of a single decision.
+pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
+    // A stale socket file from a previous run would make bind fail.
+    let _ = std::fs::remove_file(socket_path);
+    let server = tiny_http::Server::http_unix(socket_path)
+        .map_err(|e| std::io::Error::other(format!("bind {}: {e}", socket_path.display())))?;
+    let server = Arc::new(server);
+
+    let mut workers = Vec::new();
+    for _ in 0..4 {
+        let server = Arc::clone(&server);
+        let state = Arc::clone(&state);
+        workers.push(std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let method = request.method().as_str().to_string();
+                let url = request.url().to_string();
+                let auth = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.as_str().to_string());
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
+
+                let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+                let data = resp.body.to_string();
+                let header = tiny_http::Header::from_bytes(
+                    &b"Content-Type"[..],
+                    &b"application/json"[..],
+                )
+                .expect("static header");
+                let response = tiny_http::Response::from_string(data)
+                    .with_status_code(resp.status)
+                    .with_header(header);
+                let _ = request.respond(response);
+            }
+        }));
+    }
+    for w in workers {
+        let _ = w.join();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use autobuilder_api::{Scope, TOKEN_AUDIENCE};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const TEST_SEED_HEX: &str =
+        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+
+    fn verifier() -> PasetoVerifier {
+        let seed: [u8; 32] = hex::decode(TEST_SEED_HEX).unwrap().try_into().unwrap();
+        let vk = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+        PasetoVerifier::from_bytes(vk.to_bytes())
+    }
+
+    fn now() -> i64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    fn token(role: Role, sub: &str, scope: Scope) -> String {
+        let claims = TokenClaims {
+            sub: sub.into(),
+            role,
+            scope,
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        dispatch_token::mint_with_claims(TEST_SEED_HEX, &claims).unwrap()
+    }
+
+    fn state_with(registry: Option<&str>) -> ApiState {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open_or_init(&dir.path().join("journal.sqlite")).unwrap();
+        // Leak the tempdir so the sqlite file outlives the test body.
+        std::mem::forget(dir);
+        ApiState {
+            journal: Mutex::new(journal),
+            verifier: verifier(),
+            registry: registry.map(|s| s.to_string()),
+            pid_path: None,
+            canonical_recipes_root: None,
+            data_dirs: None,
+        }
+    }
+
+    #[test]
+    fn healthz_needs_no_auth() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(&st, "GET", "/designer/v1/healthz", None, "");
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body["registry"], json!("dev"));
+    }
+
+    #[test]
+    fn missing_token_is_401() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/proposals/PID/decide",
+            None,
+            r#"{"decision":"reject"}"#,
+        );
+        assert_eq!(r.status, 401);
+    }
+
+    #[test]
+    fn bad_token_is_401() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/proposals/PID/decide",
+            Some("Bearer not-a-token"),
+            r#"{"decision":"reject"}"#,
+        );
+        assert_eq!(r.status, 401);
+    }
+
+    #[test]
+    fn viewer_cannot_decide_proposals() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/proposals/PID/decide",
+            Some(&format!("Bearer {tok}")),
+            r#"{"decision":"reject"}"#,
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_cannot_promote_rules_only_admin() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Curator, "c", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/rules/RID/promote",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn out_of_scope_registry_is_403() {
+        let st = state_with(Some("release"));
+        let tok = token(
+            Role::Curator,
+            "c",
+            Scope {
+                registries: vec!["dev-*".into()],
+                stage_repos: vec!["*".into()],
+            },
+        );
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/suggestions/SID/reject",
+            Some(&format!("Bearer {tok}")),
+            "{}",
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_reject_of_missing_suggestion_passes_authz_then_journal_errors() {
+        // Authz must succeed (curator, in scope); the failure comes
+        // from the journal not finding the row -- proving the gate
+        // let the request through to the decision core.
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Curator, "c", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/suggestions/01JZZZZZZZZZZZZZZZZZZZZZZZ/reject",
+            Some(&format!("Bearer {tok}")),
+            "{}",
+        );
+        assert_ne!(r.status, 401);
+        assert_ne!(r.status, 403);
+        assert!(
+            r.status == 404 || r.status == 500,
+            "expected a journal-level error, got {} ({})",
+            r.status,
+            r.body
+        );
+    }
+
+    #[test]
+    fn unknown_route_is_404() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Admin, "a", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/nope",
+            Some(&format!("Bearer {tok}")),
+            "{}",
+        );
+        assert_eq!(r.status, 404);
+    }
+}

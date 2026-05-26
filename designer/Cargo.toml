@@ -17,9 +17,18 @@ path = "src/bin/designer.rs"
 name = "designer-mcp"
 path = "src/bin/designer-mcp.rs"
 
+[[bin]]
+name = "designer-api"
+path = "src/bin/designer-api.rs"
+
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
+dispatch-token = { path = "../dispatch-token" }
 libc = { workspace = true }
+# Synchronous HTTP/1.1 server over a Unix socket. Sync by design:
+# designer has no async runtime (see CLAUDE.md), and the journal is a
+# single-writer rusqlite connection guarded by a Mutex.
+tiny_http = { version = "0.12", default-features = false }
 pkg-fetch = { path = "../pkg-fetch" }
 pkg-format = { path = "../pkg-format" }
 serde = { workspace = true }
@@ -48,3 +57,7 @@ smallvec = "1"
 # is enforced by the consumer side, not just a literal-string
 # assertion that can drift.
 autobuilder-core = { path = "../autobuilder-core" }
+# Test-only: derive a verification key from a seed to exercise the
+# HTTP API's PASETO gate end-to-end.
+hex = { workspace = true }
+ed25519-dalek = { workspace = true }
