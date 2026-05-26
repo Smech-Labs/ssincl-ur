@@ -4,6 +4,33 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: registry -> stage-repo convergence, planner core (slice 1).
+
+New src/convergence.rs: the pure planning core for the autonomous
+convergence loop specified in docs/design/rebuilds.md "Convergence".
+`recipe_built_at_nvr` is the built-state primitive -- the
+"already built at current N-V-R cache check" rebuilds.md references,
+which did not previously exist (the only `Skipped` path was
+dependency-failure). It reports whether a stage repo already holds any
+subpackage of a recipe at its current version/release/arch via the
+repo-layout pkgs path. `plan` partitions a recipe set into built /
+buildable-now (not built, all build-deps built) / blocked; decoupled
+from RecipeRef/Registry so it tests without a loaded registry.
+`plan_registry` is the adapter the driver will call.
+
+7 unit tests (unlock cascade, no-op pass, host-only dep gating,
+missing-dep blocking, N-V-R + arch specificity). Marked
+#[allow(dead_code)] until the next slice wires it.
+
+Remaining slices: (2) ConvergeConfig (enabled by default, interval +
+concurrency cap); (3) the daemon background driver -- like
+gc_sweep_loop, runs plan_registry per registry on a timer + after each
+build, with an in-flight guard (a recipe with a non-terminal job at
+its current N-V-R must not be re-dispatched) and failure backoff (a
+recipe whose current-N-V-R build failed is not retried every tick);
+(4) `dispatch-cli converge --registry NAME` + a one-shot API endpoint.
+API surface unchanged so far, hence phase/api_stable unchanged.
+
 2026-05-25: builder GC lands -- reclaims <state_dir>/work/ and
 <state_dir>/logs/ so completed build trees stop filling the disk.
 

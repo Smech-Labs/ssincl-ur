@@ -26,6 +26,7 @@ mod api;
 mod auth;
 mod auth_paseto;
 mod config;
+mod convergence;
 mod daemon;
 mod error;
 mod event_bus;
