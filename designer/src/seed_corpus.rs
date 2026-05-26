@@ -20,10 +20,7 @@ use crate::id::RuleId;
 use crate::journal::Journal;
 use crate::model::RuleKind;
 use crate::rows::NewKnowledgeRule;
-use crate::runner::{
-    parse_emit_patch_hint, parse_emit_suggestion, parse_rule_mutation_build_deps,
-    parse_rule_mutation_set_serial,
-};
+use crate::rule_bundle::{RuleBodyField, validate_knowledge_rule_body};
 
 /// Bundled corpus text. Shipped in the binary so a fresh
 /// installation doesn't need to chase a file on disk.
@@ -83,58 +80,18 @@ pub fn seed_classification_corpus(
                 field: "classification-corpus.toml [rule].kind",
                 reason: format!("{}: {msg}", entry.slug),
             })?;
-        // Cheap shape validation so a typo in the fixture
-        // surfaces as a load-time error rather than a rule that
-        // never fires. The matcher + emit parser are the
-        // authoritative validators; here we just call them and
-        // surface their error with the slug attached.
-        serde_json::from_str::<serde_json::Value>(&entry.condition).map_err(|e| {
-            Error::ConfigInvalid {
-                field: "classification-corpus.toml [rule].condition",
-                reason: format!("{}: parse: {e}", entry.slug),
-            }
-        })?;
-        match kind {
-            RuleKind::Classification => {
-                // Accept either classification body shape:
-                //   {emit_suggestion: {...}} -> dependency proposal
-                //   {emit_patch_hint: {...}} -> PatchHint block
-                let suggestion_ok = parse_emit_suggestion(&entry.mutation).is_ok();
-                let patch_hint_ok = parse_emit_patch_hint(&entry.mutation).is_ok();
-                if !suggestion_ok && !patch_hint_ok {
-                    return Err(Error::ConfigInvalid {
-                        field: "classification-corpus.toml [rule].mutation",
-                        reason: format!(
-                            "{}: unrecognized classification body shape; expected \
-                             {{emit_suggestion: {{...}}}} or {{emit_patch_hint: {{...}}}}",
-                            entry.slug
-                        ),
-                    });
-                }
-            }
-            RuleKind::Mutation => {
-                // Accept either recognized mutation body shape:
-                //   {add_build_deps: [...]}            (or the
-                //     legacy {set: {build_deps: [...]}} variant)
-                //   {set_overrides_build_serial: bool}
-                // Reject if neither parser recognizes the body so
-                // a typo surfaces at load time rather than as a
-                // silent no-op when the rule fires.
-                let deps_ok = parse_rule_mutation_build_deps(&entry.mutation).is_ok();
-                let serial_ok = parse_rule_mutation_set_serial(&entry.mutation).is_ok();
-                if !deps_ok && !serial_ok {
-                    return Err(Error::ConfigInvalid {
-                        field: "classification-corpus.toml [rule].mutation",
-                        reason: format!(
-                            "{}: unrecognized mutation body shape; expected \
-                             {{add_build_deps: [...]}} or \
-                             {{set_overrides_build_serial: bool}}",
-                            entry.slug
-                        ),
-                    });
-                }
-            }
-        }
+        // Cheap shape validation so a typo in the fixture surfaces
+        // as a load-time error rather than a rule that never fires.
+        // Shared with the rule-bundle importer; only the error
+        // `field` label differs.
+        validate_knowledge_rule_body(&entry.slug, kind, &entry.condition, &entry.mutation)
+            .map_err(|(which, reason)| Error::ConfigInvalid {
+                field: match which {
+                    RuleBodyField::Condition => "classification-corpus.toml [rule].condition",
+                    RuleBodyField::Mutation => "classification-corpus.toml [rule].mutation",
+                },
+                reason,
+            })?;
         let id = journal.insert_rule(&NewKnowledgeRule {
             slug: entry.slug.clone(),
             description: entry.description,

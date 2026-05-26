@@ -30,6 +30,8 @@ fn main() -> ExitCode {
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
         Some("seed-classification-corpus") => seed_classification_corpus(args),
+        Some("rule-export") => rule_export(args),
+        Some("rule-import") => rule_import(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
         Some("run") => run(args),
@@ -96,6 +98,20 @@ usage:
                                                       classification-rule corpus into the
                                                       journal as candidate rules.
                                                       Idempotent over rule slug.
+    designer rule-export  <data-dir> [--out PATH]
+                          [--knowledge-only | --curation-only] [--include-retired]
+                                                      write a portable TOML rule bundle to
+                                                      stdout (or --out PATH). Carries knowledge
+                                                      rules + curation rules; drops ids, scores,
+                                                      lifecycle state, timestamps. Deterministic
+                                                      (sorted by slug) modulo the meta timestamp.
+    designer rule-import  <data-dir> <bundle.toml>
+                          [--knowledge-only | --curation-only]
+                                                      load a rule bundle into the journal.
+                                                      Knowledge rules land as fresh candidates
+                                                      with zeroed scores (trust is re-earned
+                                                      locally); curation rules land active.
+                                                      Idempotent over slug.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -832,6 +848,148 @@ fn seed_classification_corpus<I: Iterator<Item = String>>(mut args: I) -> ExitCo
         }
         Err(e) => {
             eprintln!("designer seed-classification-corpus: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let data_dir = match args.first() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer rule-export: missing <data-dir>");
+            return ExitCode::from(2);
+        }
+    };
+    let mut out_path: Option<String> = None;
+    let mut knowledge = true;
+    let mut curation = true;
+    let mut include_retired = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => out_path = Some(p.clone()),
+                    None => {
+                        eprintln!("designer rule-export: --out needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--knowledge-only" => curation = false,
+            "--curation-only" => knowledge = false,
+            "--include-retired" => include_retired = true,
+            other => {
+                eprintln!("designer rule-export: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    if !knowledge && !curation {
+        eprintln!("designer rule-export: --knowledge-only and --curation-only are mutually exclusive");
+        return ExitCode::from(2);
+    }
+    let dirs = DataDirs::at(data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer rule-export: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match designer::export_rules(
+        &journal,
+        designer::ExportOptions { knowledge, curation, include_retired },
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("designer rule-export: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match out_path.as_deref() {
+        Some(p) => {
+            if let Err(e) = std::fs::write(p, &text) {
+                eprintln!("designer rule-export: write {p}: {e}");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("designer rule-export: wrote {p}");
+        }
+        None => print!("{text}"),
+    }
+    ExitCode::SUCCESS
+}
+
+fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    if args.len() < 2 {
+        eprintln!("designer rule-import: needs <data-dir> <bundle.toml>");
+        return ExitCode::from(2);
+    }
+    let data_dir = &args[0];
+    let bundle_path = &args[1];
+    let mut knowledge = true;
+    let mut curation = true;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--knowledge-only" => curation = false,
+            "--curation-only" => knowledge = false,
+            other => {
+                eprintln!("designer rule-import: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    if !knowledge && !curation {
+        eprintln!("designer rule-import: --knowledge-only and --curation-only are mutually exclusive");
+        return ExitCode::from(2);
+    }
+    let text = match std::fs::read_to_string(bundle_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("designer rule-import: read {bundle_path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dirs = DataDirs::at(data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer rule-import: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match designer::import_rules(&journal, &text, designer::ImportOptions { knowledge, curation }) {
+        Ok(out) => {
+            for (slug, id) in &out.knowledge_inserted {
+                println!("knowledge inserted: {slug} -> {}", id.as_str());
+            }
+            for slug in &out.knowledge_skipped {
+                println!("knowledge skipped (already present): {slug}");
+            }
+            for (slug, id) in &out.curation_inserted {
+                println!("curation inserted: {slug} -> {}", id.as_str());
+            }
+            for slug in &out.curation_skipped {
+                println!("curation skipped (already present): {slug}");
+            }
+            println!(
+                "designer rule-import: knowledge {}+{}, curation {}+{} (inserted+skipped)",
+                out.knowledge_inserted.len(),
+                out.knowledge_skipped.len(),
+                out.curation_inserted.len(),
+                out.curation_skipped.len(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer rule-import: {e}");
             ExitCode::FAILURE
         }
     }
