@@ -58,8 +58,8 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service
-UNIT_NAMES  := dispatcher designer-run dispatch-web
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
