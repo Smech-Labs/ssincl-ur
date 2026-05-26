@@ -4,6 +4,16 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: rule export/import shipped. New rule_bundle module +
+`designer rule-export` / `rule-import` subcommands move both rule
+families (knowledge + curation) in one designer-rule-bundle TOML.
+Trust is local: export drops ids/scores/state/timestamps/derived_from;
+import lands knowledge rules as fresh candidates (zeroed scores) via
+insert_rule, idempotent over slug like seed-classification-corpus.
+Per-rule shape validation factored out of seed_corpus into shared
+validate_knowledge_rule_body. Tests 463 -> 472. Doc: designer.md
+"Sharing rules: export and import".
+
 2026-05-26: probation_max_inflight is now ENFORCED (scheduler-level,
 no stranding). count_inflight_probationary_firings was retargeted to
 count `building` candidate-driven targets (live probationary builds);
