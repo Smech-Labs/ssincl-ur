@@ -129,6 +129,15 @@ pub fn promote_proposal(
             ),
         });
     }
+    // Build-side guard: a non-stage0 recipe with no build_deps would
+    // build against the host and fabricate FHS directories the
+    // registry's baseline recipe owns, then collide at compose. The
+    // registry-load assertion (autobuilder-deps `required_in_closure`)
+    // catches this, but only once the recipe is already in the tree;
+    // refuse it at promotion so the stub never lands. See
+    // docs/design/rebuilds.md "Convergence".
+    check_required_closure_guard(&candidate_dir, canonical_root)?;
+
     let dest_dir = canonical_root.join("recipes").join(&target.name);
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
     let registry_updated =
@@ -273,6 +282,76 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
+/// Refuse to promote a non-stage0 recipe that declares no build_deps.
+///
+/// The registry header names a baseline recipe (`required_in_closure`,
+/// e.g. `filesystem`) every non-stage0 recipe must reach in its
+/// build_deps closure. A `needed = []` stub reaches nothing, builds
+/// against the host, and ships pkg-meta that fabricates FHS dirs the
+/// baseline owns -- the failure `autobuilder-deps` asserts at
+/// registry-load. This moves the empty-`needed` catch to promotion so
+/// the stub never enters the canonical tree; the full transitive walk
+/// stays the registry-load backstop. A registry with no
+/// `required_in_closure` set (scratch / test) disables the guard.
+fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> Result<(), Error> {
+    let registry_path = canonical_root.join("registry.toml");
+    let Some(required) = read_required_in_closure(&registry_path)? else {
+        return Ok(());
+    };
+    let recipe_path = candidate_dir.join("recipe.toml");
+    let text = fs::read_to_string(&recipe_path).map_err(io_err("read recipe.toml", &recipe_path))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("promote: parse {}: {e}", recipe_path.display()),
+    })?;
+    // stage0 recipes build against the seed sysroot, not the registry
+    // closure -- exempt, matching the registry-load assertion.
+    let stage_max = doc
+        .get("stage")
+        .and_then(|s| s.get("max"))
+        .and_then(|v| v.as_str());
+    if stage_max == Some("stage0") {
+        return Ok(());
+    }
+    let needed_len = doc
+        .get("build_deps")
+        .and_then(|b| b.get("needed"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if needed_len == 0 {
+        return Err(Error::ConfigInvalid {
+            field: "recipe.build_deps.needed",
+            reason: format!(
+                "promote: recipe declares no [build_deps].needed; a non-stage0 recipe must \
+                 depend (transitively) on '{required}' so it builds in a hermetic sysroot and \
+                 does not fabricate FHS directories '{required}' owns. Fill in its real \
+                 build_deps before promoting."
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Read `[registry].required_in_closure` from the canonical registry,
+/// `None` when the field or the file is absent.
+fn read_required_in_closure(registry_path: &Path) -> Result<Option<String>, Error> {
+    let text = match fs::read_to_string(registry_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("read registry.toml", registry_path)(e)),
+    };
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "registry.toml",
+        reason: format!("promote: parse {}: {e}", registry_path.display()),
+    })?;
+    Ok(doc
+        .get("registry")
+        .and_then(|r| r.get("required_in_closure"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string()))
+}
+
 fn io_err<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> Error + 'a {
     move |e| Error::ConfigInvalid {
         field: "promote.io",
@@ -286,6 +365,74 @@ mod tests {
     use crate::id::{AttemptId, ClosureId, SuggestionId, TargetId};
     use crate::model::{SuggestionConfidence, SuggestionSource};
     use crate::rows::{NewAttempt, NewClosure, NewProposal, NewSeedSuggestion, NewTarget};
+
+    // ---- promotion guard (required_in_closure) ----
+
+    fn guard_fixture(registry: &str, recipe: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("registry.toml"), registry).unwrap();
+        let cand = tmp.path().join("cand");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(cand.join("recipe.toml"), recipe).unwrap();
+        tmp
+    }
+
+    const REG_WITH_REQUIRED: &str =
+        "[registry]\nname = \"dev\"\nseed = \"s\"\nrequired_in_closure = \"filesystem\"\n";
+
+    #[test]
+    fn guard_refuses_empty_needed_non_stage0() {
+        let tmp = guard_fixture(
+            REG_WITH_REQUIRED,
+            "[recipe]\nname=\"bzip2\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[]\n",
+        );
+        let err = check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("filesystem") && msg.contains("build_deps"), "{msg}");
+    }
+
+    #[test]
+    fn guard_allows_non_empty_needed() {
+        let tmp = guard_fixture(
+            REG_WITH_REQUIRED,
+            "[recipe]\nname=\"m4\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[\"gcc\"]\n",
+        );
+        assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn guard_exempts_stage0_recipes() {
+        let tmp = guard_fixture(
+            REG_WITH_REQUIRED,
+            "[recipe]\nname=\"filesystem\"\nversion=\"1.0\"\nrelease=1\n\
+             [stage]\nmax=\"stage0\"\n[build_deps]\nneeded=[]\n",
+        );
+        assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn guard_skipped_without_required_in_closure() {
+        // No required_in_closure in the registry -> guard disabled,
+        // even an empty-needed recipe promotes (scratch/test registry).
+        let tmp = guard_fixture(
+            "[registry]\nname = \"scratch\"\nseed = \"s\"\n",
+            "[recipe]\nname=\"x\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[]\n",
+        );
+        assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn guard_skipped_when_registry_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname=\"x\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[]\n",
+        )
+        .unwrap();
+        assert!(check_required_closure_guard(&cand, tmp.path()).is_ok());
+    }
 
     fn write_candidate(root: &Path, name: &str) -> PathBuf {
         let dir = root.join("candidates").join(name).join("01XXX");

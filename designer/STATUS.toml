@@ -4,6 +4,31 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: promotion guard -- refuse empty-build_deps stubs (dir-ownership slice 4).
+
+promote_proposal now runs check_required_closure_guard before copying
+a candidate into the canonical tree. If the registry header sets
+required_in_closure (e.g. "filesystem"), a non-stage0 recipe that
+declares no [build_deps].needed is refused at promotion -- it would
+build against the host and ship pkg-meta fabricating FHS dirs the
+baseline owns. This moves the autobuilder-deps registry-load assertion
+earlier so the stub never lands in the canonical tree; the full
+transitive walk stays the registry-load backstop. Self-contained
+(toml::Value parse of recipe.toml + registry.toml, like recipe_gen) --
+no autobuilder-deps dep, and it validates only the candidate, so it
+works even while the registry has other broken recipes. stage0 recipes
+and registries without required_in_closure are exempt.
+
+This is the build-side complement to autobuilder-core's runtime
+dir-ownership mechanism; together they are docs/design/rebuilds.md
+"Convergence" + docs/design/autobuilder.md "Directory ownership and
+derived requires". Note: it would have caught the premature bzip2
+promotion (bzip2's stub has needed = []).
+
+Tests: 5 guard unit tests (refuse empty/non-stage0, allow non-empty,
+exempt stage0, skip without required_in_closure, skip when registry
+missing). Full designer suite green (482); clippy clean.
+
 2026-05-26: rule export/import shipped. New rule_bundle module +
 `designer rule-export` / `rule-import` subcommands move both rule
 families (knowledge + curation) in one designer-rule-bundle TOML.
