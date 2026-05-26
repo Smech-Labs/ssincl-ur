@@ -129,7 +129,7 @@
               btn.disabled = false;
               return;
             }
-            await route();
+            await route({ keepScroll: true });
           } catch (e) {
             window.alert(String((e && e.message) || e));
             btn.disabled = false;
@@ -2243,7 +2243,7 @@
           );
           if (v === null) return;
           setDesignerToken(v.trim());
-          route();
+          route({ keepScroll: true });
         },
       },
       tok ? "change" : "set token",
@@ -2255,7 +2255,7 @@
             class: "act",
             onclick: () => {
               setDesignerToken("");
-              route();
+              route({ keepScroll: true });
             },
           },
           "clear",
@@ -4338,7 +4338,13 @@
 
   // -- Router --------------------------------------------------------
 
-  async function route() {
+  // opts.keepScroll: in-place refreshes (decision buttons, token
+  // set/clear) re-render the current view and want the scroll
+  // position held. Navigation (hashchange passes its Event here, which
+  // lacks keepScroll) falls through to the natural top-of-page reset.
+  async function route(opts) {
+    const keepScroll = opts && opts.keepScroll === true;
+    const y = window.scrollY;
     closeStreams();
     const main = document.getElementById("main");
     if (!main) return;
@@ -4444,6 +4450,7 @@
     }
     clear(main);
     main.appendChild(view);
+    if (keepScroll) window.scrollTo(0, y);
   }
 
   function buildNav() {
