@@ -886,6 +886,58 @@ impl Journal {
         self.list_rules_by_state(RuleState::Curated)
     }
 
+    /// Every rule the runner may fire: mature (`curated`) first,
+    /// then probationary (`candidate`). The ordering encodes
+    /// priority -- a mature rule wins over a probationary one when
+    /// both match the same attempt. Retired rules never fire and
+    /// are excluded.
+    pub fn list_firing_rules(&self) -> Result<Vec<KnowledgeRule>, Error> {
+        let mut rules = self.list_rules_by_state(RuleState::Curated)?;
+        rules.extend(self.list_rules_by_state(RuleState::Candidate)?);
+        Ok(rules)
+    }
+
+    /// Count this rule's `rule_applications` rows still recorded as
+    /// `neutral`. Feeds the three-way lifecycle score: a permanent
+    /// neutral (the idempotent no-op firing) costs the rule a
+    /// fraction of a point, in-flight neutrals resolve to
+    /// helped/harmful on the next verdict.
+    pub fn count_neutral_applications(&self, rule_id: &RuleId) -> Result<i64, Error> {
+        let n = self.conn.query_row(
+            "SELECT COUNT(*) FROM rule_applications \
+             WHERE rule_id = ?1 AND outcome = 'neutral'",
+            params![rule_id],
+            |row| row.get::<_, i64>(0),
+        )?;
+        Ok(n)
+    }
+
+    /// Count distinct targets currently being driven by a
+    /// probationary (`candidate`-state) mutation rule -- i.e.
+    /// targets with an unsettled (`neutral`) rule_application whose
+    /// rule is still a candidate. The probation in-flight cap is
+    /// checked against this before firing another probationary rule.
+    pub fn count_inflight_probationary_firings(&self) -> Result<i64, Error> {
+        let n = self.conn.query_row(
+            "SELECT COUNT(DISTINCT a.target_id) \
+             FROM rule_applications ra \
+             JOIN attempts a ON a.id = ra.attempt_id \
+             JOIN knowledge_rules kr ON kr.id = ra.rule_id \
+             WHERE ra.outcome = 'neutral' AND kr.state = 'candidate'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        Ok(n)
+    }
+
+    /// Candidate -> Curated via the automatic maturity pass.
+    /// Stamps `promoted_by = "auto-mature"`. Thin wrapper over
+    /// [`Self::promote_rule`] so the audit trail distinguishes
+    /// auto-maturity from a manual `rule_promote`.
+    pub fn mature_rule(&self, id: &RuleId) -> Result<KnowledgeRule, Error> {
+        self.promote_rule(id, "auto-mature")
+    }
+
     /// Candidate -> Curated. Records who promoted and when.
     pub fn promote_rule(
         &self,

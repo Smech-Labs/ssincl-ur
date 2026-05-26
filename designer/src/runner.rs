@@ -144,6 +144,26 @@ impl std::fmt::Display for RetirementRecord {
     }
 }
 
+/// One row recorded per auto-maturity firing -- a probationary
+/// rule whose score crossed `maturity_score` and was promoted to
+/// curated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaturityRecord {
+    pub rule_id: RuleId,
+    pub slug: String,
+    pub score: f64,
+}
+
+impl std::fmt::Display for MaturityRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "rule {} ({:?}) matured at score {:.2}",
+            self.rule_id, self.slug, self.score,
+        )
+    }
+}
+
 /// Counters across a multi-step `run_until_idle`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RunSummary {
@@ -245,6 +265,15 @@ impl Runner {
         if let Ok(records) = self.retire_underperforming_rules() {
             for r in &records {
                 eprintln!("designer auto-retire: {r}");
+            }
+        }
+        // Auto-mature probationary rules whose score has crossed the
+        // threshold, after retirement so a rule that trips both is
+        // retired (not matured). One stderr line per maturation,
+        // mirroring the retire pass.
+        if let Ok(records) = self.mature_probationary_rules() {
+            for r in &records {
+                eprintln!("designer auto-mature: {r}");
             }
         }
         let Some((closure_id, target)) = self.pick_next_target()? else {
@@ -990,8 +1019,8 @@ impl Runner {
         verdict: AttemptVerdict,
         error_excerpt: Option<&str>,
     ) -> Result<Option<KnowledgeRule>, Error> {
-        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
-        for rule in curated {
+        let firing = self.journal.list_firing_rules()?;
+        for rule in firing {
             if rule.kind != RuleKind::Mutation {
                 continue;
             }
@@ -1029,11 +1058,11 @@ impl Runner {
         error_excerpt: Option<&str>,
         log_path: Option<&str>,
     ) -> Result<Vec<SuggestionId>, Error> {
-        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
+        let firing = self.journal.list_firing_rules()?;
         let log_full: Option<String> = log_path
             .and_then(|p| std::fs::read_to_string(p).ok());
         let mut emitted = Vec::new();
-        for rule in curated {
+        for rule in firing {
             if rule.kind != RuleKind::Classification {
                 continue;
             }
@@ -1118,9 +1147,9 @@ impl Runner {
         error_excerpt: Option<&str>,
         log_path: Option<&str>,
     ) -> Result<Option<BlockId>, Error> {
-        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
+        let firing = self.journal.list_firing_rules()?;
         let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
-        for rule in curated {
+        for rule in firing {
             if rule.kind != RuleKind::Classification {
                 continue;
             }
@@ -1287,6 +1316,10 @@ impl Runner {
         retire_underperforming_rules_against(&self.journal, &self.config.rule_retirement)
     }
 
+    pub fn mature_probationary_rules(&self) -> Result<Vec<MaturityRecord>, Error> {
+        mature_probationary_rules_against(&self.journal, &self.config.rule_lifecycle)
+    }
+
     /// Poll the dispatcher for any attempts whose `run_id` is
     /// set but `finished_at` is null -- typically replay attempts
     /// injected by designer-mcp's `attempt_replay` tool (fire-and-
@@ -1372,6 +1405,16 @@ impl Runner {
             // Unknown class -- corrupt journal; fall through to
             // default rather than panic.
             "default".to_string()
+        };
+        // Probation budget guardrail: while a rule is still a
+        // candidate, clamp its effective budget down to the
+        // costliest allowed probation class so an unproven rule
+        // never drives an expensive_build / default retry. A mature
+        // (curated) rule spends its declared class unchanged.
+        let class = if rule.state == RuleState::Candidate {
+            self.config.rule_lifecycle.clamp_budget_class(&class)
+        } else {
+            class
         };
         Ok((class, Some(rule_id)))
     }
@@ -1793,7 +1836,10 @@ pub fn retire_underperforming_rules_against(
     journal: &Journal,
     policy: &crate::config::RuleRetirement,
 ) -> Result<Vec<RetirementRecord>, Error> {
-    let rules = journal.list_curated_rules()?;
+    // Both mature (curated) and probationary (candidate) rules are
+    // subject to retirement -- a bad probationary rule must be
+    // cullable before it ever matures.
+    let rules = journal.list_firing_rules()?;
     let mut records = Vec::new();
     for rule in rules {
         if !policy.should_retire(rule.successes, rule.failures) {
@@ -1815,6 +1861,35 @@ pub fn retire_underperforming_rules_against(
                 slug: rule.slug.clone(),
                 successes: rule.successes,
                 failures: rule.failures,
+            });
+        }
+    }
+    Ok(records)
+}
+
+/// Freestanding auto-maturity: promote every probationary
+/// (`candidate`-state) rule whose weighted lifecycle score has
+/// reached `lifecycle.maturity_score`. The score combines the
+/// rule's `successes` (helped) and `failures` (harmful) columns
+/// with its count of still-`neutral` rule_applications. Runs
+/// alongside the auto-retire pass each loop iteration; a rule that
+/// trips both (rare) is retired by the earlier pass and simply
+/// isn't found here.
+pub fn mature_probationary_rules_against(
+    journal: &Journal,
+    lifecycle: &crate::config::RuleLifecycle,
+) -> Result<Vec<MaturityRecord>, Error> {
+    let mut records = Vec::new();
+    for rule in journal.list_rules_by_state(RuleState::Candidate)? {
+        let neutral = journal.count_neutral_applications(&rule.id)?;
+        if !lifecycle.is_mature(rule.successes, neutral, rule.failures) {
+            continue;
+        }
+        if journal.mature_rule(&rule.id).is_ok() {
+            records.push(MaturityRecord {
+                rule_id: rule.id.clone(),
+                slug: rule.slug.clone(),
+                score: lifecycle.score(rule.successes, neutral, rule.failures),
             });
         }
     }
@@ -3287,6 +3362,194 @@ recipe_path = "{}"
             rusqlite::params![successes, failures, &id],
         ).unwrap();
         id
+    }
+
+    /// Insert a probationary (candidate, un-promoted) mutation rule
+    /// with an optional explicit budget_class and starting counters.
+    fn seed_candidate_rule_with(
+        j: &Journal,
+        slug: &str,
+        budget_class: Option<&str>,
+        successes: i64,
+        failures: i64,
+    ) -> crate::id::RuleId {
+        let id = j
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: slug.into(),
+                description: format!("{slug} candidate"),
+                condition: r#"{"verdict":"fail_compile"}"#.into(),
+                mutation: r#"{"add_build_deps":["x"]}"#.into(),
+                budget_class: budget_class.map(|s| s.to_string()),
+                kind: Some(RuleKind::Mutation),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        if successes != 0 || failures != 0 {
+            j.conn()
+                .execute(
+                    "UPDATE knowledge_rules SET successes = ?1, failures = ?2 WHERE id = ?3",
+                    rusqlite::params![successes, failures, &id],
+                )
+                .unwrap();
+        }
+        id
+    }
+
+    // ---- probation / maturity lifecycle ----
+
+    #[test]
+    fn candidate_mutation_rule_is_eligible_to_fire() {
+        // The core lifecycle change: select_matching_rule now returns
+        // probationary (candidate) rules, not just curated ones.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, _t, _a) = classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _ = runner
+            .journal
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: "cand-mut".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_compile","log_match":"cannot find"}"#.into(),
+                mutation: r#"{"add_build_deps":["readline"]}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Mutation),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        // Never promoted -- still candidate.
+        let got = runner
+            .select_matching_rule(AttemptVerdict::FailCompile, Some("cannot find -lreadline"))
+            .unwrap()
+            .expect("candidate mutation rule should be eligible");
+        assert_eq!(got.state, crate::model::RuleState::Candidate);
+    }
+
+    #[test]
+    fn probation_clamps_candidate_budget_but_not_mature() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let id = seed_candidate_rule_with(&runner.journal, "exp", Some("expensive_build"), 0, 0);
+        // An unsettled neutral application is what derive_next reads.
+        runner
+            .journal
+            .insert_rule_application(&id, &attempt_id, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        // Candidate: expensive_build clamps down to the ceiling.
+        let (class, rule_id) = runner.derive_next_budget_class(&target.id).unwrap();
+        assert_eq!(rule_id.as_ref(), Some(&id));
+        assert_eq!(class, "known_pattern_2x");
+        // Promote to mature: now the declared class is honored.
+        runner.journal.promote_rule(&id, "test").unwrap();
+        let (class, _) = runner.derive_next_budget_class(&target.id).unwrap();
+        assert_eq!(class, "expensive_build");
+    }
+
+    #[test]
+    fn mature_pass_promotes_candidate_at_threshold() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = seed_candidate_rule_with(&j, "ripe", None, 3, 0); // score 3.0 >= 3.0
+        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
+            .unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].rule_id, id);
+        assert_eq!(
+            j.get_rule(&id).unwrap().unwrap().state,
+            crate::model::RuleState::Curated
+        );
+        assert_eq!(j.get_rule(&id).unwrap().unwrap().promoted_by.as_deref(), Some("auto-mature"));
+    }
+
+    #[test]
+    fn mature_pass_leaves_subthreshold_candidate() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = seed_candidate_rule_with(&j, "green", None, 2, 0); // 2.0 < 3.0
+        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
+            .unwrap();
+        assert!(recs.is_empty());
+        assert_eq!(
+            j.get_rule(&id).unwrap().unwrap().state,
+            crate::model::RuleState::Candidate
+        );
+    }
+
+    #[test]
+    fn neutral_applications_depress_maturity_score() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = seed_candidate_rule_with(&j, "neut", None, 3, 0); // helped=3
+        // Insert a permanent-neutral application + an attempt to hang
+        // it on, so the score is 3 - 0.25 = 2.75 < 3.0.
+        let cid = j
+            .insert_closure(&crate::rows::NewClosure {
+                name: "c".into(),
+                spec_path: "".into(),
+            })
+            .unwrap();
+        let target = j
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: cid,
+                name: "p".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+        let att = j
+            .insert_attempt(&NewAttempt {
+                target_id: target,
+                parent_id: None,
+                recipe_path: "/abs".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.insert_rule_application(&id, &att, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        assert_eq!(j.count_neutral_applications(&id).unwrap(), 1);
+        let recs = mature_probationary_rules_against(&j, &crate::config::RuleLifecycle::default())
+            .unwrap();
+        assert!(recs.is_empty(), "2.75 < 3.0 should not mature");
+    }
+
+    #[test]
+    fn auto_retire_now_culls_candidate_rules() {
+        let j = Journal::open_in_memory().unwrap();
+        // failures 4 > 2 * successes 1, total 5 >= min_evaluations 5.
+        let id = seed_candidate_rule_with(&j, "bad-cand", None, 1, 4);
+        let recs = retire_underperforming_rules_against(&j, &crate::config::RuleRetirement::default())
+            .unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(
+            j.get_rule(&id).unwrap().unwrap().state,
+            crate::model::RuleState::Retired
+        );
+    }
+
+    #[test]
+    fn count_inflight_probationary_excludes_curated_and_settled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, _t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let j = &runner.journal;
+        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
+        // A candidate rule with an unsettled neutral application counts.
+        let cand = seed_candidate_rule_with(j, "cand", None, 0, 0);
+        let app = j
+            .insert_rule_application(&cand, &attempt_id, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 1);
+        // A curated rule's neutral application does NOT count.
+        let cur = seed_curated_rule(
+            j,
+            "cur",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["x"]}"#,
+        );
+        j.insert_rule_application(&cur, &attempt_id, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 1);
+        // Settling the candidate's application drops the count to 0.
+        j.refine_rule_application(&app, &cand, RuleApplicationOutcome::Helped)
+            .unwrap();
+        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
     }
 
     #[test]
