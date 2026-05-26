@@ -52,6 +52,13 @@ pub struct Config {
     #[serde(default)]
     pub rule_retirement: RuleRetirement,
 
+    /// Probation / maturity policy: how a freshly-authored rule
+    /// fires on probation and matures by score, plus the budget
+    /// guardrail that bounds an unproven rule's compute. See
+    /// [`RuleLifecycle`].
+    #[serde(default)]
+    pub rule_lifecycle: RuleLifecycle,
+
     /// Root of the canonical recipe registry the TUI / MCP
     /// approve flow promotes winning candidates into. Must contain
     /// a `registry.toml` and a `recipes/` subdirectory; the
@@ -181,6 +188,96 @@ impl RuleRetirement {
     }
 }
 
+/// Score weights for the three rule-application outcomes. A rule's
+/// lifecycle score is `helped*HELPED + neutral*NEUTRAL +
+/// harmful*HARMFUL`. See docs/design/classification-rules.md
+/// "Scoring".
+pub const SCORE_HELPED: f64 = 1.0;
+pub const SCORE_NEUTRAL: f64 = -0.25;
+pub const SCORE_HARMFUL: f64 = -1.0;
+
+/// Probation / maturity policy for knowledge rules.
+///
+/// Rules fire from birth on probation (`state = candidate`) and
+/// mature (`state = curated`) automatically once their weighted
+/// score reaches `maturity_score`. While probationary, a mutation
+/// rule's effective budget class is clamped so an unproven rule
+/// never drives an `expensive_build` retry, and at most
+/// `probation_max_inflight` targets are driven by probationary
+/// rules at once. Full model: docs/design/classification-rules.md
+/// "Rule lifecycle".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuleLifecycle {
+    pub maturity_score: f64,
+    /// Budget classes a probationary mutation rule may spend. A
+    /// rule declaring a costlier class is clamped down to the
+    /// costliest class in this set (never up).
+    pub probation_budget_classes: Vec<String>,
+    pub probation_max_inflight: u32,
+}
+
+impl Default for RuleLifecycle {
+    fn default() -> Self {
+        Self {
+            maturity_score: 3.0,
+            probation_budget_classes: vec![
+                "known_pattern".to_string(),
+                "known_pattern_2x".to_string(),
+            ],
+            probation_max_inflight: 1,
+        }
+    }
+}
+
+impl Eq for RuleLifecycle {}
+
+/// Cost ordering of the budget classes, cheapest first. Mirrors the
+/// caps in [`ExploreBudget`] (known_pattern 3 < known_pattern_2x 6 <
+/// expensive_build 10 < default 20) without needing the live caps.
+fn budget_class_rank(class: &str) -> u8 {
+    match class {
+        "known_pattern" => 0,
+        "known_pattern_2x" => 1,
+        "expensive_build" => 2,
+        _ => 3, // "default" and any unknown
+    }
+}
+
+impl RuleLifecycle {
+    /// Weighted lifecycle score from the three outcome counts.
+    pub fn score(&self, helped: i64, neutral: i64, harmful: i64) -> f64 {
+        helped as f64 * SCORE_HELPED
+            + neutral as f64 * SCORE_NEUTRAL
+            + harmful as f64 * SCORE_HARMFUL
+    }
+
+    /// True if a probationary rule with these counts has earned
+    /// maturity.
+    pub fn is_mature(&self, helped: i64, neutral: i64, harmful: i64) -> bool {
+        self.score(helped, neutral, harmful) >= self.maturity_score
+    }
+
+    /// Effective budget class for a probationary rule declaring
+    /// `declared`: keep it if it is no costlier than the costliest
+    /// allowed probation class, else clamp down to that ceiling.
+    /// Empty `probation_budget_classes` means no clamp (returns
+    /// `declared` unchanged) -- an explicit operator opt-out.
+    pub fn clamp_budget_class(&self, declared: &str) -> String {
+        let Some(ceiling) = self
+            .probation_budget_classes
+            .iter()
+            .max_by_key(|c| budget_class_rank(c))
+        else {
+            return declared.to_string();
+        };
+        if budget_class_rank(declared) <= budget_class_rank(ceiling) {
+            declared.to_string()
+        } else {
+            ceiling.clone()
+        }
+    }
+}
+
 impl Config {
     /// The registry name post-promotion landing dispatches target.
     /// Returns the explicit `canonical_registry_name` when set;
@@ -216,6 +313,7 @@ impl Config {
             max_parallel_targets: 4,
             explore_budget: ExploreBudget::default(),
             rule_retirement: RuleRetirement::default(),
+            rule_lifecycle: RuleLifecycle::default(),
         }
     }
 
@@ -361,6 +459,29 @@ expensive_build  = 10
 [rule_retirement]
 min_evaluations = 5
 failure_ratio   = 2.0
+
+# --- rule probation / maturity ------------------------------
+#
+# A freshly-authored rule fires from birth, on probation
+# (state=candidate), and matures (state=curated) automatically
+# once its weighted score reaches `maturity_score`. Score weights
+# are helped +1.0, neutral/no-op -0.25, harmful -1.0 (so
+# maturity_score = 3.0 is roughly three clean fixes, net). There
+# is no manual approval gate; `rule_promote` survives only as an
+# optional fast-track. Full model: docs/design/classification-rules.md.
+#
+# Guardrail: while probationary, a mutation rule's effective budget
+# class is clamped down to the costliest class listed in
+# `probation_budget_classes` (it never drives an expensive_build /
+# default retry while unproven), and at most
+# `probation_max_inflight` targets are driven by probationary rules
+# at once -- bounding the compute a wrong rule can spend before
+# auto-retirement culls it. An empty `probation_budget_classes`
+# disables the clamp (opt-out).
+[rule_lifecycle]
+maturity_score           = 3.0
+probation_budget_classes = ["known_pattern", "known_pattern_2x"]
+probation_max_inflight   = 1
 "#;
 
     fn validate(&self) -> Result<(), Error> {
@@ -478,6 +599,55 @@ mod tests {
         let s = cfg.to_toml();
         let back: Config = toml::from_str(&s).unwrap();
         assert_eq!(back.rule_retirement, cfg.rule_retirement);
+    }
+
+    #[test]
+    fn lifecycle_score_uses_the_documented_weights() {
+        let l = RuleLifecycle::default();
+        // helped +1, neutral -0.25, harmful -1.
+        assert_eq!(l.score(3, 0, 0), 3.0);
+        assert_eq!(l.score(0, 4, 0), -1.0);
+        assert_eq!(l.score(0, 0, 2), -2.0);
+        assert_eq!(l.score(4, 2, 1), 4.0 - 0.5 - 1.0);
+    }
+
+    #[test]
+    fn lifecycle_matures_at_threshold() {
+        let l = RuleLifecycle::default(); // maturity_score 3.0
+        assert!(!l.is_mature(2, 0, 0)); // 2.0 < 3.0
+        assert!(l.is_mature(3, 0, 0)); // 3.0 >= 3.0
+        // A neutral firing in the mix pushes maturity out by one.
+        assert!(!l.is_mature(3, 1, 0)); // 2.75 < 3.0
+        assert!(l.is_mature(4, 1, 0)); // 3.75 >= 3.0
+    }
+
+    #[test]
+    fn probation_clamps_costlier_classes_to_the_ceiling() {
+        let l = RuleLifecycle::default(); // [known_pattern, known_pattern_2x]
+        // Within the allowed set -> unchanged.
+        assert_eq!(l.clamp_budget_class("known_pattern"), "known_pattern");
+        assert_eq!(l.clamp_budget_class("known_pattern_2x"), "known_pattern_2x");
+        // Costlier than the ceiling (known_pattern_2x) -> clamped down.
+        assert_eq!(l.clamp_budget_class("expensive_build"), "known_pattern_2x");
+        assert_eq!(l.clamp_budget_class("default"), "known_pattern_2x");
+    }
+
+    #[test]
+    fn empty_probation_classes_disables_the_clamp() {
+        let l = RuleLifecycle {
+            maturity_score: 3.0,
+            probation_budget_classes: vec![],
+            probation_max_inflight: 1,
+        };
+        assert_eq!(l.clamp_budget_class("default"), "default");
+    }
+
+    #[test]
+    fn rule_lifecycle_round_trips_through_toml() {
+        let cfg = Config::default_for_init();
+        let s = cfg.to_toml();
+        let back: Config = toml::from_str(&s).unwrap();
+        assert_eq!(back.rule_lifecycle, cfg.rule_lifecycle);
     }
 
     #[test]

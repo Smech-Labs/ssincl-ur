@@ -2031,6 +2031,7 @@ mod tests {
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -2077,6 +2078,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -2419,6 +2421,7 @@ recipe_path = "/abs/b"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -2463,6 +2466,7 @@ recipe_path = "/abs/b"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -3579,6 +3583,7 @@ recipe_path = "{}"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -3636,6 +3641,7 @@ recipe_path = "{}"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -3668,6 +3674,7 @@ recipe_path = "{}"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -3757,6 +3764,7 @@ recipe_path = "{}"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -3795,6 +3803,7 @@ recipe_path = "{}"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
@@ -4031,6 +4040,7 @@ recipe_path = "/abs/readline"
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
+                rule_lifecycle: crate::config::RuleLifecycle::default(),
             },
             params: LoopParams::default(),
         };
