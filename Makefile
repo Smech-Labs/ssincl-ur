@@ -88,7 +88,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes init import-stage0 mcp install-units enable restart build \
-        web-auth-token clean-work clean
+        web-auth-token designer-token clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -650,6 +650,31 @@ web-auth-token: build
 	echo "  minted role=$(WEB_AUTH_ROLE) sub=$$sub exp=$(WEB_AUTH_EXP)s seed=$$(basename "$$seed")" >&2
 	echo "  paste into the dispatch-web Designer token bar (set token):" >&2
 	printf '%s\n' "$$tok"
+
+# --- designer runner dispatcher token -------------------------------
+# (Re)mint the operator-role token the designer runner presents to the
+# dispatcher when submitting scratch builds, and write it to
+# data/keys/designer.token. Unlike `make mcp` (which mints only when
+# the file is absent), this ALWAYS overwrites -- so an expired token,
+# which otherwise surfaces as spurious "dispatcher error" novel_failure
+# blocks, is a one-command fix. Long expiry (TOKEN_EXP_SECS, ~10y) so
+# it does not rot. Restart designer-run afterwards to pick it up.
+
+designer-token: build
+	@seed=""
+	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
+	    [ -f "$$s" ] && { seed="$$s"; break; }
+	done
+	if [ -z "$$seed" ]; then
+	    echo "designer-token: no auth seed ($(KEYS)/auth.seed.hex or auth-dev.seed.hex) -- run 'make init' first" >&2
+	    exit 1
+	fi
+	tok="$$("$(DISPATCH_BIN)" token-mint --auth-key-hex "$$(cat "$$seed")" \
+	    --role operator --sub designer --exp-secs $(TOKEN_EXP_SECS))"
+	printf '%s\n' "$$tok" > "$(KEYS)/designer.token.tmp"
+	mv "$(KEYS)/designer.token.tmp" "$(KEYS)/designer.token"
+	echo "  wrote $(KEYS)/designer.token (role=operator sub=designer exp=$(TOKEN_EXP_SECS)s seed=$$(basename "$$seed"))"
+	echo "  restart the runner to pick it up: systemctl --user restart designer-run.service"
 
 # --- systemd user units ---------------------------------------------
 
