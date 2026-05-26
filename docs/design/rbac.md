@@ -110,29 +110,43 @@ let that rule fire across the corpus.
 
 ## Scope semantics
 
-The existing `Scope` (registry + stage-repo globs) extends to
-designer decisions with one rule:
+The existing `Scope` (registry + stage-repo globs) maps onto designer
+decisions at the **instance boundary**, not per row. The designer
+journal carries no registry on any row: closures, targets,
+proposals, blocks, and suggestions have no registry field. Instead, a
+**designer instance maps to exactly one registry**, fixed by config:
+`Config::effective_canonical_registry_name()` returns the explicit
+`canonical_registry_name`, else the basename of
+`canonical_recipes_root` (so `data/recipes/dev` -> `dev`). Every
+proposal in that instance promotes into the same
+`<canonical_recipes_root>/recipes/<name>/`; every rule and curation
+rule is global to that one registry's corpus.
 
-- **Proposals are registry-scoped.** A proposal promotes a candidate
-  into `data/recipes/<registry>/recipes/<name>/`. A curator scoped
-  to `registries = ["dev-*"]` may decide only proposals whose target
-  registry matches. This reuses `Scope::matches_registry` unchanged.
-- **Knowledge rules and curation deny-rules are global.** They are
-  not registry-bound; they affect the whole corpus. Operating on
-  them requires an unrestricted registry scope (`registries =
-  ["*"]`). Admins doing rule lifecycle hold unrestricted tokens
-  anyway.
-- **Suggestions and blocks** inherit the registry of their owning
-  closure/target where one exists; closure-level blocks with no
-  registry require unrestricted scope. (TODO: confirm the
-  closure -> registry linkage in `designer/src/rows.rs`; if a closure
-  is not registry-bound today, either add the linkage or treat all
-  suggestion/block decisions as global for v0.)
+Therefore scope enforcement is a **single check applied uniformly to
+every `/designer/v1/*` mutation**, regardless of decision type: the
+token's `registries` glob must match the instance's
+`effective_canonical_registry_name()`. There is no per-proposal or
+per-closure registry to look up. A curator scoped to
+`registries = ["dev-*"]` may operate on any designer instance whose
+effective registry matches; an admin with `registries = ["*"]`
+reaches all of them.
 
-No new scope dimension is introduced. If per-rule or per-closure
-scoping is needed later, it is an additive `Scope` field and a major
-`API_VERSION` bump, deferred until there is a real multi-operator
-need.
+When `dispatch-web` fronts several designer instances (one UDS per
+registry), this same glob decides which instances an operator's token
+can reach -- the routing key is the instance's registry, checked once
+at the proxy/handler boundary.
+
+If an instance has no canonical registry configured
+(`effective_canonical_registry_name()` returns `None` -- a
+scratch-only instance that cannot promote), registry-gated operations
+have no registry to match against; treat such an instance as
+requiring an unrestricted (`["*"]`) token, or deny promotion-class
+operations outright. v0 may simply require `["*"]` there.
+
+No new scope dimension is introduced. If finer (per-rule or
+per-closure) scoping is ever needed, it is an additive `Scope` field
+and a major `API_VERSION` bump -- deferred until a real multi-operator
+need exists.
 
 ## Topology
 
@@ -159,7 +173,11 @@ dispatch-web  --/api/v1/* ----------> dispatcher UDS   (jobs, registries)
 - The designer API binds a **Unix domain socket** under the data
   tree (e.g. `<data-dir>/state/designer-api.sock`), matching the
   dispatcher's UDS pattern, so it is not network-exposed and
-  `dispatch-web` is the only gateway.
+  `dispatch-web` is the only gateway. Because a designer instance
+  maps to exactly one registry (see [Scope semantics](#scope-semantics)),
+  fronting multiple registries means one designer UDS per instance;
+  `dispatch-web` routes `/designer/v1/*` to the instance for the
+  target registry and applies the scope check there.
 - **Verification key placement.** The designer API verifies PASETO
   tokens with the same public verification key the dispatcher holds.
   `dispatch-web` forwards the operator's bearer token unchanged; it
@@ -256,10 +274,6 @@ currency.
 
 ## Open questions
 
-- **Closure -> registry linkage** for scoping suggestion/block
-  decisions (see [Scope semantics](#scope-semantics)). Confirm in
-  `designer/src/rows.rs` before wiring scope on those handlers; v0
-  may treat them as global.
 - **TUI retirement.** Once the SPA covers every decision the TUI
   does, the `"tui"` actor and the ratatui surface can be retired.
   Until then both write the same journal; the SPA's token-stamped
