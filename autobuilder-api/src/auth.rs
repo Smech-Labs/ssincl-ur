@@ -7,12 +7,16 @@ pub const TOKEN_AUDIENCE: &str = "autobuilder-pipeline";
 /// Role embedded in a PASETO token. A token has exactly one role; a
 /// human with multiple roles holds multiple tokens.
 ///
-/// See `docs/design/autobuilder-pipeline.md#auth-model`.
+/// `Curator` is the designer-domain approval role: it decides
+/// recipe-level outcomes and authors candidate rules, while the
+/// higher-blast-radius rule lifecycle stays with `Admin`. See
+/// `docs/design/rbac.md` and `docs/design/autobuilder-pipeline.md#auth-model`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
     Operator,
+    Curator,
     Admin,
     Signer,
 }

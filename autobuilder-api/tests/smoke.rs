@@ -117,6 +117,10 @@ fn role_serializes_lowercase() {
         serde_json::to_string(&Role::Operator).unwrap(),
         "\"operator\""
     );
+    assert_eq!(
+        serde_json::to_string(&Role::Curator).unwrap(),
+        "\"curator\""
+    );
     assert_eq!(serde_json::to_string(&Role::Admin).unwrap(), "\"admin\"");
     assert_eq!(serde_json::to_string(&Role::Signer).unwrap(), "\"signer\"");
 }
