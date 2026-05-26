@@ -93,22 +93,33 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 # --- help (default) --------------------------------------------------
 
 help:
-	@echo "urlinux deployment targets:"
-	@echo "  make all            full bring-up: seed -> init -> install-units"
-	@echo "  make -jN seed       convert Fedora RPMs -> bootstrap-assets/out (N-way parallel, incremental)"
-	@echo "  make stage0-key     generate the stage0 signing keypair if absent (seed dep)"
-	@echo "  make designer-init  bootstrap data/designer (journal + config.toml; seed dep of init)"
-	@echo "  make init           initialize data/ (keys, catalog, config, token, designer, stage0 import)"
-	@echo "  make seed-recipes   install filesystem+os-release+sysusers recipes + load a designer closure (auto-build)"
-	@echo "  make prime-recipes  (re)register data/recipes/dev into the cache + registry.toml"
-	@echo "  make import-stage0  (re)import bootstrap-assets/out into data/repo/stage0"
-	@echo "  make mcp            write .mcp.json + mint data/keys/designer.token"
-	@echo "  make install-units  copy systemd user units into $(UNIT_DST)"
-	@echo "  make enable         enable + start the user units"
-	@echo "  make restart        restart dispatcher, designer-run, dispatch-web"
-	@echo "  make build          build the binaries init/units need (dispatch, importer)"
-	@echo "  make clean-work     GC stale builder work dirs (DRY_RUN=1 to preview)"
-	@echo "  make clean          cargo clean + drop .build-logs"
+	@echo "urlinux -- deployment Makefile."
+	@echo
+	@echo "First-time bring-up, in this order (ordering matters):"
+	@echo "  1. make -jN seed      build stage0 pkgs from Fedora RPMs -> bootstrap-assets/out"
+	@echo "                        (heavy, network; parallel + incremental; must precede init"
+	@echo "                         so init can import stage0)"
+	@echo "  2. make init          initialize data/ (keys, catalog, config, token, designer,"
+	@echo "                         and import the stage0 pkgs that step 1 produced)"
+	@echo "  3. make seed-recipes  install base recipes (filesystem/os-release/sysusers) and"
+	@echo "                         load the designer build closure"
+	@echo "  4. make install-units install the systemd user units"
+	@echo "  5. make enable        enable + start dispatcher, designer-run, dispatch-web"
+	@echo "                        (designer-run then builds the closure from step 3)"
+	@echo
+	@echo "  make all              shortcut for steps 1 + 2 + 4 (seed, init, install-units)."
+	@echo "                        Run 'make seed-recipes' and 'make enable' after it."
+	@echo
+	@echo "Day-to-day:"
+	@echo "  make restart          restart the three user units"
+	@echo "  make prime-recipes    (re)register data/recipes/dev into the cache + registry.toml"
+	@echo "  make import-stage0    (re)import bootstrap-assets/out into data/repo/stage0"
+	@echo "  make mcp              write .mcp.json + mint data/keys/designer.token"
+	@echo "  make clean-work       GC stale builder work dirs (DRY_RUN=1 to preview)"
+	@echo "  make clean            cargo clean + drop .build-logs"
+	@echo
+	@echo "Run automatically as prerequisites (rarely invoked directly):"
+	@echo "  build  stage0-key  designer-init  warmup"
 
 # --- full bring-up ---------------------------------------------------
 #
