@@ -599,8 +599,23 @@ impl Runner {
                 Ok((row.get::<_, ClosureId>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // Probation fan-out cap: while `probation_max_inflight`
+        // probationary builds are already in flight, skip picking
+        // probationary-retry targets so proven work keeps flowing.
+        // Skipped retries stay `pending` and are picked on a later
+        // tick once a probationary slot frees -- never stranded. The
+        // floor is 1: a probationary firing always earns at least one
+        // build slot eventually (a cap of 0 would strand it pending).
+        let probation_cap = self.config.rule_lifecycle.probation_max_inflight.max(1) as i64;
+        let throttle_probationary =
+            self.journal.count_inflight_probationary_firings()? >= probation_cap;
         for (cid, _name) in closures {
-            if let Some(t) = self.journal.next_pending_target(&cid)? {
+            let picked = if throttle_probationary {
+                self.journal.next_pending_target_excluding_probationary(&cid)?
+            } else {
+                self.journal.next_pending_target(&cid)?
+            };
+            if let Some(t) = picked {
                 return Ok(Some((cid, t)));
             }
         }
@@ -3541,16 +3556,19 @@ recipe_path = "{}"
     }
 
     #[test]
-    fn count_inflight_probationary_excludes_curated_and_settled() {
+    fn count_inflight_probationary_counts_only_building_candidate_driven() {
         let tmp = tempfile::tempdir().unwrap();
-        let (runner, _t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let (runner, t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
         let j = &runner.journal;
         assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
-        // A candidate rule with an unsettled neutral application counts.
+        // Candidate rule + unsettled neutral application on the target.
         let cand = seed_candidate_rule_with(j, "cand", None, 0, 0);
         let app = j
             .insert_rule_application(&cand, &attempt_id, RuleApplicationOutcome::Neutral)
             .unwrap();
+        // Still 0 while the target is pending -- only building counts.
+        assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
+        j.advance_target_state(&t.id, TargetState::Building).unwrap();
         assert_eq!(j.count_inflight_probationary_firings().unwrap(), 1);
         // A curated rule's neutral application does NOT count.
         let cur = seed_curated_rule(
@@ -3566,6 +3584,74 @@ recipe_path = "{}"
         j.refine_rule_application(&app, &cand, RuleApplicationOutcome::Helped)
             .unwrap();
         assert_eq!(j.count_inflight_probationary_firings().unwrap(), 0);
+    }
+
+    #[test]
+    fn pick_next_target_throttles_probationary_at_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut runner, t, attempt_id) = classification_fixture(&tmp, LINK_FAILURE_LOG);
+        runner.config.rule_lifecycle.probation_max_inflight = 1;
+        let cid = t.closure_id.clone();
+        let cand = seed_candidate_rule_with(&runner.journal, "cand", None, 0, 0);
+        // Fixture target becomes a building probationary firing -- fills
+        // the single probation slot.
+        runner
+            .journal
+            .insert_rule_application(&cand, &attempt_id, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&t.id, TargetState::Building)
+            .unwrap();
+        // A plain pending target (high rank) and a probationary pending
+        // retry (low rank -- normally picked first).
+        let plain = runner
+            .journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: cid.clone(),
+                name: "plain".into(),
+                upstream: "u".into(),
+                topo_rank: 5,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+        let prob = runner
+            .journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: cid.clone(),
+                name: "prob".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+        let prob_attempt = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: prob.clone(),
+                parent_id: None,
+                recipe_path: "/abs".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        runner
+            .journal
+            .insert_rule_application(&cand, &prob_attempt, RuleApplicationOutcome::Neutral)
+            .unwrap();
+        // Cap reached -> the probationary retry is skipped; proven work
+        // (the plain target) is picked instead.
+        let (_c, picked) = runner.pick_next_target().unwrap().expect("a pickable target");
+        assert_eq!(picked.id, plain);
+        // Free the slot: the building firing leaves `building`.
+        runner
+            .journal
+            .advance_target_state(&t.id, TargetState::Proposed)
+            .unwrap();
+        // Slot open -> the probationary retry (lower rank) is now picked.
+        let (_c, picked2) = runner.pick_next_target().unwrap().expect("a target");
+        assert_eq!(picked2.id, prob, "probationary retry picked once a slot frees");
     }
 
     #[test]

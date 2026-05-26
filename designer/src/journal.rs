@@ -912,22 +912,59 @@ impl Journal {
         Ok(n)
     }
 
-    /// Count distinct targets currently being driven by a
-    /// probationary (`candidate`-state) mutation rule -- i.e.
-    /// targets with an unsettled (`neutral`) rule_application whose
-    /// rule is still a candidate. The probation in-flight cap is
-    /// checked against this before firing another probationary rule.
+    /// Count distinct `building` targets currently driven by a
+    /// probationary (`candidate`-state) rule -- a target in state
+    /// `building` with an unsettled (`neutral`) rule_application
+    /// whose rule is still a candidate. This is the live count of
+    /// probationary builds consuming a scratch-build slot; the
+    /// scheduler gates new probationary builds against
+    /// `probation_max_inflight` using it. (Pending probationary
+    /// retries waiting to be picked are deliberately excluded --
+    /// they aren't consuming a slot yet.)
     pub fn count_inflight_probationary_firings(&self) -> Result<i64, Error> {
         let n = self.conn.query_row(
-            "SELECT COUNT(DISTINCT a.target_id) \
-             FROM rule_applications ra \
-             JOIN attempts a ON a.id = ra.attempt_id \
+            "SELECT COUNT(DISTINCT t.id) \
+             FROM targets t \
+             JOIN attempts a ON a.target_id = t.id \
+             JOIN rule_applications ra ON ra.attempt_id = a.id \
              JOIN knowledge_rules kr ON kr.id = ra.rule_id \
-             WHERE ra.outcome = 'neutral' AND kr.state = 'candidate'",
+             WHERE t.state = 'building' AND ra.outcome = 'neutral' \
+               AND kr.state = 'candidate'",
             [],
             |row| row.get::<_, i64>(0),
         )?;
         Ok(n)
+    }
+
+    /// Like [`Self::next_pending_target`] but skips targets that are
+    /// probationary retries -- pending targets carrying an unsettled
+    /// (`neutral`) rule_application from a `candidate`-state rule.
+    /// The scheduler uses this when the probationary in-flight cap is
+    /// reached, so proven work still flows while unproven retries
+    /// wait their turn (they stay `pending`, never stranded).
+    pub fn next_pending_target_excluding_probationary(
+        &self,
+        closure_id: &ClosureId,
+    ) -> Result<Option<Target>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                        blocked_on, recipe_path, created_at, updated_at \
+                 FROM targets t \
+                 WHERE t.closure_id = ?1 AND t.state = 'pending' \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM rule_applications ra \
+                     JOIN attempts a ON a.id = ra.attempt_id \
+                     JOIN knowledge_rules kr ON kr.id = ra.rule_id \
+                     WHERE a.target_id = t.id AND ra.outcome = 'neutral' \
+                       AND kr.state = 'candidate' \
+                   ) \
+                 ORDER BY topo_rank ASC, name ASC LIMIT 1",
+                params![closure_id],
+                row_to_target,
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Candidate -> Curated via the automatic maturity pass.

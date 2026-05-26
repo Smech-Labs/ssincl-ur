@@ -4,6 +4,25 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: probation_max_inflight is now ENFORCED (scheduler-level,
+no stranding). count_inflight_probationary_firings was retargeted to
+count `building` candidate-driven targets (live probationary builds);
+pick_next_target consults it and, when the cap is reached, picks via
+next_pending_target_excluding_probationary -- skipping pending
+probationary retries so proven work flows while unproven retries wait
+(they stay pending, picked on a later tick once a slot frees; the
+existing fill/wait loop already handles "pick returned None but
+builds in flight"). Cap floors at 1 so a firing always earns a slot.
+Serial run_once is unaffected (no concurrent builds -> count 0).
+Tests +1 (pick_next_target_throttles_probationary_at_cap; the count
+test was retargeted to building-state). 462 -> 463.
+
+Only one lifecycle item now deferred: no-op-scores-neutral (the
+idempotent no-op still opens mutation_no_progress rather than scoring
+neutral + falling through). Low functional value -- a neutral does
+not bump failures, so it neither matures nor retires the rule; the
+no-op already gets a per-target loop guard. Left as-is.
+
 2026-05-26: patch-hint rules are now scored (completes the
 emit_patch_hint lifecycle loop). try_emit_patch_hint records a
 neutral rule_application when it fires; resolving the patch_hint
