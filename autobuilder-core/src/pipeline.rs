@@ -68,6 +68,14 @@ pub struct RunConfig {
     /// `[recipe]` block through here; tests typically leave it
     /// `None` to exercise the fallback path.
     pub identity_hint: Option<PackageIdentity>,
+    /// Manifests of the build closure -- the packages assembled into
+    /// `sysroot`. Used at manifest-emit to build the directory-
+    /// ownership map: a directory a closure package owns is pruned
+    /// from this build's own contents (it references rather than ships
+    /// it). Empty (the default, and what stage-0 / host-toolchain
+    /// builds pass) prunes nothing. See `docs/design/autobuilder.md`
+    /// "Directory ownership and derived requires".
+    pub closure_manifests: Vec<pkg_format::Manifest>,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -267,6 +275,9 @@ pub fn run(
         &mut subpackages,
     )?;
 
+    // Directory-ownership map for the build closure: drives contents
+    // pruning in emit. Empty closure -> empty map -> no pruning.
+    let ownership = crate::ownership::OwnershipMap::from_manifests(&config.closure_manifests);
     let (mut manifests, payloads) = emit_manifests(
         &identity,
         &subpackages,
@@ -274,6 +285,7 @@ pub fn run(
         &license_remap,
         &merged_root,
         &tree.overrides,
+        &ownership,
     )?;
     eprintln!(
         "autobuilder-core: emitted {} manifest(s)",
@@ -490,11 +502,21 @@ fn emit_manifests(
     license_remap: &std::collections::HashMap<std::path::PathBuf, String>,
     merged_root: &Path,
     overrides: &crate::overrides::OverridesToml,
+    ownership: &crate::ownership::OwnershipMap,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
 
     for (subpkg, files) in subpackages {
+        // Directory-ownership derivations (see docs/design/autobuilder.md
+        // "Directory ownership and derived requires"). Compute requires
+        // from the full contents (every owned directory the package
+        // installs into -> requires its owner), then prune the
+        // directories a closure dependency owns from what this package
+        // ships. Empty closure -> both are no-ops.
+        let derived_requires = ownership.derived_requires(&identity.name, files);
+        let pruned = ownership.prune_owned_dirs(&identity.name, files);
+        let files = &pruned;
         let header = PackageHeader {
             name: identity.name.clone(),
             subpkg: subpkg.clone(),
@@ -539,11 +561,21 @@ fn emit_manifests(
                 size: 0,
             },
             deps: Deps {
-                requires: overrides
-                    .extra_requires
-                    .iter()
-                    .map(|r| (r.clone(), String::new()))
-                    .collect(),
+                requires: {
+                    // Operator-declared requires, plus the ownership-
+                    // derived ones (the owner of every directory this
+                    // package installs into). Deduped via the map;
+                    // an operator-declared entry keeps its constraint.
+                    let mut requires: BTreeMap<String, String> = overrides
+                        .extra_requires
+                        .iter()
+                        .map(|r| (r.clone(), String::new()))
+                        .collect();
+                    for owner in &derived_requires {
+                        requires.entry(owner.clone()).or_default();
+                    }
+                    requires
+                },
                 provides: Default::default(),
                 conflicts: overrides
                     .extra_conflicts

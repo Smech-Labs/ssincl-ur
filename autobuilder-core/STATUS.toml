@@ -4,6 +4,37 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: contents pruning + derived requires (dir-ownership slices 2-3).
+
+emit_manifests now consumes the OwnershipMap (built in run() from the
+new RunConfig.closure_manifests). Per subpackage it derives requires
+from the full contents -- every directory the package installs into
+that a closure dependency owns contributes a requires on that owner --
+then prunes those owned directories from what the package ships. So a
+normal package stops listing /usr and gains requires: filesystem; the
+files it adds under /usr stay. Both keyed off real ownership, with
+self-exemption (a package is never pruned against / made to require
+its own dirs) and stage-0 exemption (empty closure -> both no-ops).
+Landed together because the map's API is only fully consumed by both;
+trimmed slice 1's speculative accessors to the consumed surface
+(from_*, prune_owned_dirs, derived_requires).
+
+RunConfig gains closure_manifests: Vec<pkg_format::Manifest> (default
+empty -> no-op, preserving every existing build path). Reproducibility
+holds: pruning + derivation are deterministic functions of the closure.
+
+Tests: 7 ownership unit tests (prune, derive, self/empty exemptions,
+parent-dir walk) + a scaffold end-to-end test that builds a
+"filesystem" owning /usr+/usr/bin, then a "bzip2" with it as closure,
+asserting /usr+/usr/bin are pruned, the file is kept, and
+requires: filesystem is derived. Full suite green; clippy clean on
+changed code.
+
+Pending activation: the dispatcher worker (worker_pipeline.rs) passes
+closure_manifests: Vec::new() with a TODO -- it must collect the
+build-closure pkg-metas from the assembled sysroot to make this live
+end-to-end. Plus slice 4: the promotion guard (designer / dispatch).
+
 2026-05-26: directory ownership map (slice 1 of dir-ownership / derived requires).
 
 New src/ownership.rs: OwnershipMap, built from the build-closure

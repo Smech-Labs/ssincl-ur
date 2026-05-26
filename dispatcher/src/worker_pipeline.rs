@@ -526,6 +526,10 @@ fn run_real_pipeline(
             cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
+            // TODO(dir-ownership): populate from the assembled sysroot's
+            // closure pkg-metas so emit prunes dep-owned dirs + derives
+            // the filesystem requires. Empty = no-op until wired.
+            closure_manifests: Vec::new(),
         },
         Some(&privkey),
     )?;
@@ -583,6 +587,10 @@ fn run_real_pipeline(
             cache_root,
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
+            // TODO(dir-ownership): populate from the assembled sysroot's
+            // closure pkg-metas so emit prunes dep-owned dirs + derives
+            // the filesystem requires. Empty = no-op until wired.
+            closure_manifests: Vec::new(),
         },
         Some(&privkey),
     )?;
