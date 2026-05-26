@@ -363,6 +363,13 @@ candidates, logs, candidate rules). Two `.gitignore` lines under
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics.
 
+This reflects the effective schema at `schema_version = 9` -- the
+cumulative result of `designer/migrations/0001`..`0009`. Columns and
+tables added by later migrations carry an inline `(NNNN)` tag naming
+the migration that introduced them; everything untagged is original
+to `0001`. The migrations are the source of truth; this block tracks
+them.
+
 ```sql
 CREATE TABLE closures (
     id          TEXT PRIMARY KEY,           -- ULID
@@ -370,7 +377,8 @@ CREATE TABLE closures (
     spec_path   TEXT NOT NULL,              -- data/designer/closures/<name>/closure.toml
     state       TEXT NOT NULL,              -- active | paused | completed | abandoned
     created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    updated_at  TEXT NOT NULL,
+    note        TEXT                        -- (0004) free-form audit text (abandon reason, etc.)
 );
 
 CREATE TABLE targets (
@@ -385,6 +393,7 @@ CREATE TABLE targets (
     blocked_on    TEXT REFERENCES blocks(id),
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
+    recipe_path   TEXT,                     -- (0002) per-target recipe dir for ad-hoc seeds
     UNIQUE(closure_id, name)
 );
 
@@ -428,7 +437,15 @@ CREATE TABLE blocks (
                                             -- | conflicting_options | license_unclear
                                             -- | upstream_choice | budget_exhausted
                                             -- | dep_inference_uncertain
+                                            -- | waiting_on_target (0002; pairs with
+                                            --   waiting_for_target_id below)
+                                            -- | dep_cycle | upstream_url_missing
                                             -- | mutation_no_progress
+                                            -- | patch_hint (classification rule with
+                                            --   an emit_patch_hint body matched; summary
+                                            --   + detail carry the diagnosis + remedy,
+                                            --   resolve with Retry once patched. See
+                                            --   docs/design/classification-rules.md)
     summary         TEXT NOT NULL,          -- one-liner
     detail          TEXT NOT NULL,          -- full prose context
     attempts_ladder TEXT NOT NULL,          -- JSON [attempt_id, ...]
@@ -436,7 +453,9 @@ CREATE TABLE blocks (
     created_at      TEXT NOT NULL,
     resolved_at     TEXT,
     resolved_by     TEXT,
-    resolution      TEXT                    -- free-form instruction
+    resolution      TEXT,                   -- free-form instruction
+    waiting_for_target_id TEXT REFERENCES targets(id)  -- (0002) set when kind=waiting_on_target;
+                                            -- auto-resolves when that target reaches proposed
 );
 
 CREATE TABLE knowledge_rules (
@@ -444,14 +463,24 @@ CREATE TABLE knowledge_rules (
     slug                  TEXT NOT NULL UNIQUE,   -- "autoreconf-stale-config-guess"
     state                 TEXT NOT NULL,          -- candidate | curated | retired
     description           TEXT NOT NULL,
-    condition             TEXT NOT NULL,          -- JSON pattern (verdict + regex + recipe shape)
-    mutation              TEXT NOT NULL,          -- JSON action (recipe diff)
+    condition             TEXT NOT NULL,          -- JSON pattern (verdict + log_scope + regex)
+    mutation              TEXT NOT NULL,          -- JSON action; shape depends on kind:
+                                                  --   mutation:       {add_build_deps:[...]}
+                                                  --                   | {set_overrides_build_serial:bool}
+                                                  --   classification: {emit_suggestion:{...}}
+                                                  --                   | {emit_patch_hint:{...}}  (2026-05-26)
     successes             INTEGER NOT NULL DEFAULT 0,
     failures              INTEGER NOT NULL DEFAULT 0,
     derived_from_block_id TEXT REFERENCES blocks(id),
     created_at            TEXT NOT NULL,
     promoted_at           TEXT,
-    promoted_by           TEXT
+    promoted_by           TEXT,
+    retired_at            TEXT,                   -- (0005) retirement audit trail
+    retired_by            TEXT,                   -- (0005)
+    retire_reason         TEXT,                   -- (0005)
+    budget_class          TEXT NOT NULL DEFAULT 'default',  -- (0006) default | known_pattern
+                                                  --   | known_pattern_2x | expensive_build
+    kind                  TEXT NOT NULL DEFAULT 'mutation'  -- (0009) mutation | classification
 );
 
 CREATE TABLE rule_applications (
@@ -462,25 +491,30 @@ CREATE TABLE rule_applications (
     created_at  TEXT NOT NULL
 );
 
-CREATE TABLE seed_suggestions (
+CREATE TABLE seed_suggestions (             -- (0002)
     id                TEXT PRIMARY KEY,    -- ULID
     name              TEXT NOT NULL,
     detail            TEXT NOT NULL,
-    source_kind       TEXT NOT NULL,       -- ClosureExpand | ...
+    source_kind       TEXT NOT NULL,       -- operator | attempt_dep | attempt_optional
+                                           -- | closure_expand | intercept_pkgconfig
+                                           -- | upstream_link | upstream_bump
     source_attempt_id TEXT REFERENCES attempts(id),
-    closure_id        TEXT REFERENCES closures(id),
-    version           TEXT,
     confidence        TEXT NOT NULL,       -- low | medium | high
-    state             TEXT NOT NULL,       -- pending | accepted | rejected
+    state             TEXT NOT NULL,       -- pending | accepted | rejected | snoozed
     created_at        TEXT NOT NULL,
     decided_at        TEXT,
     decided_by        TEXT,                -- "auke" | "claude-session-<id>"
                                            -- | "auto-curation:<rule_slug>"
-    decision_note     TEXT
+    decision_note     TEXT,
+    version           TEXT,                -- (0003) set by upstream_bump; NULL otherwise
+    closure_id        TEXT REFERENCES closures(id),       -- (0007) carries closure intent
+                                           --   for pre-attempt emissions
+    derived_from_rule_id TEXT REFERENCES knowledge_rules(id)  -- (0009) classification rule
+                                           --   that emitted this; accept/reject bumps its counters
 );
 
-CREATE TABLE curation_rules (
-    id           TEXT PRIMARY KEY,         -- ULID
+CREATE TABLE curation_rules (              -- (0008) operator deny-rules; auto-reject
+    id           TEXT PRIMARY KEY,         -- ULID; matching seed_suggestions at insert time
     slug         TEXT NOT NULL UNIQUE,     -- "deny-qt", "deny-python2"
     kind         TEXT NOT NULL,            -- 'deny' (only kind in v0)
     match_type   TEXT NOT NULL,            -- 'exact' | 'prefix' | 'substring'
@@ -501,8 +535,11 @@ CREATE INDEX idx_attempts_target_time  ON attempts(target_id, created_at);
 CREATE INDEX idx_proposals_pending     ON proposals(state)       WHERE state='pending';
 CREATE INDEX idx_blocks_open           ON blocks(state)          WHERE state='open';
 CREATE INDEX idx_rules_candidate       ON knowledge_rules(state) WHERE state='candidate';
-CREATE INDEX idx_suggestions_pending   ON seed_suggestions(state) WHERE state='pending';
-CREATE INDEX idx_curation_rules_active ON curation_rules(state)   WHERE state='active';
+CREATE INDEX idx_suggestions_pending   ON seed_suggestions(state) WHERE state='pending';      -- (0002)
+CREATE INDEX idx_blocks_waiting_for    ON blocks(waiting_for_target_id) WHERE waiting_for_target_id IS NOT NULL;  -- (0002)
+CREATE INDEX idx_suggestions_closure   ON seed_suggestions(closure_id) WHERE closure_id IS NOT NULL;  -- (0007)
+CREATE INDEX idx_curation_rules_active ON curation_rules(state)   WHERE state='active';        -- (0008)
+CREATE INDEX idx_knowledge_rules_kind_state ON knowledge_rules(kind, state);                   -- (0009)
 ```
 
 Two intentional design choices:
