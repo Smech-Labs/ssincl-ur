@@ -119,11 +119,15 @@ by kind but all three already exist (or are cheap to add):
   `neutral -> helped/harmful` refinement pass already attributes
   the *next* attempt's verdict to the rule that fired:
   - the next attempt passes -> **helped** (`+1.0`);
-  - the mutation produced no recipe change (the idempotent no-op
-    that today opens a `mutation_no_progress` block) -> **neutral**
-    (`-0.25`): a mild penalty, and the attempt falls through to the
-    next rule rather than blocking;
-  - the next attempt fails the same way -> **harmful** (`-1.0`).
+  - the next attempt fails the same way -> **harmful** (`-1.0`);
+  - while an attempt is in flight its application is still
+    **neutral** (`-0.25`), a transient mild penalty that resolves to
+    helped/harmful on the next verdict.
+  - (The idempotent no-op -- a mutation that produces a recipe
+    byte-identical to the one that just failed -- still opens a
+    `mutation_no_progress` block as before, preserving the loop
+    guard and the diagnostic; wiring it to score neutral-and-fall-
+    through instead is a deferred refinement.)
 - **classification / `emit_suggestion`:** the operator's
   accept/reject of the emitted suggestion -- accept -> helped,
   reject -> harmful. This is the review the operator performs
@@ -194,7 +198,12 @@ all targets. The guardrail bounds that blast radius:
   retry while unproven;
 - at most `probation_max_inflight` probationary firings run
   concurrently (default 1), so a bad rule cannot fan out across
-  the whole closure in a single sweep;
+  the whole closure in a single sweep (NOTE: this cap is specified
+  and the journal accounting exists, but enforcement at firing time
+  is deferred -- see the checklist -- because a naive gate would
+  strand a fixable target as a `novel_failure` under load; in the
+  meantime `max_parallel_targets` plus the budget clamp bound total
+  probationary compute);
 - a mature rule, having earned trust, fires under the recipe's
   normal budget class with no concurrency cap.
 
@@ -357,11 +366,11 @@ classification step inserts cleanly:
    path (after classification, before the recipe-mutation retry
    step). This ordering means a graduated rule no longer emits
    a suggestion -- it just acts. A *probationary* mutation rule
-   fires here only if the attempt's budget class is in
-   `probation_budget_classes`; otherwise it is skipped and the
-   attempt falls through (the rule stays unproven rather than
-   spending an expensive build). Mature mutation rules fire under
-   the normal budget.
+   fires here too, but its effective budget class is clamped down
+   to the costliest class in `probation_budget_classes`, so an
+   unproven rule never drives an `expensive_build` / `default`
+   retry (it still fires -- so it can earn maturity -- just
+   cheaply). Mature mutation rules spend their declared budget.
 
 A single failed attempt may emit multiple suggestions if multiple
 rules match different signatures in the same log. The existing
@@ -674,40 +683,49 @@ lives in the existing `mutation` column and the block kind is a new
 string value. See [`../components/designer.md`](../components/designer.md)
 blocks-table kinds.
 
-2026-05-26 lifecycle revision (design; NOT yet implemented). The
-codebase still gates `candidate -> curated` behind manual
-`rule_promote`; this section is the doc-first target. Implementing
-checklist:
+2026-05-26 lifecycle revision -- mostly shipped (commit lands the
+core; three items deferred, marked below). Implementing checklist:
 
-- [ ] Probationary firing: the runner fires `candidate`-state
-      rules, not just `curated`. `select_matching_rule` and
-      `try_emit_classification_suggestions` / `try_emit_patch_hint`
-      switch from "curated only" to "candidate or curated".
-- [ ] Probation budget guard: a probationary `mutation` rule fires
-      only when the attempt's budget class is in
-      `probation_budget_classes`; cap probationary firings at
-      `probation_max_inflight`.
-- [ ] Three-way scoring: weight `helped/neutral/harmful`
-      (`+1 / -0.25 / -1`) instead of routing only helped/harmful to
-      the `successes`/`failures` columns; the idempotent no-op that
-      currently opens a `mutation_no_progress` block instead scores
-      neutral and falls through.
-- [ ] Auto-maturity pass: alongside the existing auto-retire pass,
-      promote a `candidate` rule to `curated` when its score
-      reaches `maturity_score`.
-- [ ] Patch-hint scoring signal: wire block resolution
-      (Retry-then-pass / abandon / Retry-then-fail) back to the
-      emitting rule's score.
-- [ ] `rule_promote` becomes an optional fast-track, not a
-      precondition for firing. `rule_retire` / `rule_graduate`
+- [x] Probationary firing: the runner fires `candidate`-state
+      rules, not just `curated`. `select_matching_rule`,
+      `try_emit_classification_suggestions`, and `try_emit_patch_hint`
+      walk `Journal::list_firing_rules()` (curated first, then
+      candidate).
+- [x] Probation budget guard (clamp): `derive_next_budget_class`
+      clamps a candidate rule's effective class down to the costliest
+      class in `probation_budget_classes`. Mature rules unchanged.
+- [ ] Probation budget guard (in-flight cap): enforce
+      `probation_max_inflight` at firing time.
+      `count_inflight_probationary_firings` exists, but gating on it
+      there strands fixable targets as `novel_failure` under load.
+      Needs a scheduler-level deferral. `max_parallel_targets` + the
+      clamp bound compute meanwhile.
+- [x] Three-way scoring: `RuleLifecycle::score` weights
+      `helped/neutral/harmful` (`+1 / -0.25 / -1`); neutral counted
+      from `rule_applications` via `count_neutral_applications`.
+- [ ] No-op scores neutral and falls through: NOT done. The
+      idempotent no-op still opens a `mutation_no_progress` block
+      (loop guard + diagnostic preserved); neutral weight is fed by
+      in-flight applications only.
+- [x] Auto-maturity pass: `mature_probationary_rules_against` runs
+      each `run_once` after auto-retire; promotes `candidate ->
+      curated` (`promoted_by = "auto-mature"`) at `maturity_score`.
+- [ ] Patch-hint scoring signal: NOT done. Block resolution is not
+      yet wired back to the emitting rule's score; patch-hint rules
+      fire on probation but neither auto-mature nor auto-retire
+      (no helped/harmful signal) -- promote manually.
+- [x] `rule_promote` is an optional fast-track, not a precondition.
+      Auto-retire (`retire_underperforming_rules_against`) broadened
+      to candidate + curated. `rule_retire` / `rule_graduate`
       unchanged.
-- [ ] Config: `[rule_lifecycle]` block (`maturity_score`,
+- [x] Config: `[rule_lifecycle]` block (`maturity_score`,
       `probation_budget_classes`, `probation_max_inflight`)
-      alongside the existing `[rule_retirement]`.
-- [ ] Tests: a probationary rule fires under the budget guard and
-      is skipped outside it; a rule matures at the score threshold;
-      a bad probationary rule auto-retires before maturity; the
-      neutral no-op scores without blocking.
+      alongside `[rule_retirement]`.
+- [x] Tests: candidate rule is eligible to fire; candidate budget
+      clamps (mature does not); maturity at threshold (and not
+      below); neutral applications depress the score; auto-retire
+      culls a candidate; in-flight accounting excludes curated +
+      settled. (Designer suite 448 -> 460.)
 
 ## See also
 
