@@ -900,6 +900,18 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
         return ExitCode::from(2);
     }
     let dirs = DataDirs::at(data_dir);
+    // Refuse to conjure an empty journal: a missing one almost always
+    // means the wrong data dir was given, and open_or_init would
+    // silently create it and export nothing.
+    if !dirs.journal_path.exists() {
+        eprintln!(
+            "designer rule-export: no journal at {} -- wrong data dir? \
+             designer's journal usually lives at data/designer (you gave {:?}).",
+            dirs.journal_path.display(),
+            data_dir
+        );
+        return ExitCode::from(1);
+    }
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
         Err(e) => {
@@ -907,10 +919,28 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let text = match designer::export_rules(
+    let bundle = match designer::build_bundle(
         &journal,
         designer::ExportOptions { knowledge, curation, include_retired },
     ) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("designer rule-export: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (nk, nc) = (bundle.knowledge_rules.len(), bundle.curation_rules.len());
+    if bundle.rule_count() == 0 {
+        eprintln!(
+            "designer rule-export: 0 rules in the journal at {} -- nothing to export.\n  \
+             Wrong data dir? designer's journal usually lives at data/designer.\n  \
+             (If a family was excluded by --knowledge-only / --curation-only, the other \
+             family may still have rules.)",
+            dirs.journal_path.display()
+        );
+        return ExitCode::from(1);
+    }
+    let text = match bundle.to_toml() {
         Ok(t) => t,
         Err(e) => {
             eprintln!("designer rule-export: {e}");
@@ -934,7 +964,10 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
         eprintln!("designer rule-export: write {}: {e}", out_file.display());
         return ExitCode::FAILURE;
     }
-    eprintln!("designer rule-export: wrote {}", out_file.display());
+    eprintln!(
+        "designer rule-export: wrote {} ({nk} knowledge, {nc} curation)",
+        out_file.display()
+    );
     ExitCode::SUCCESS
 }
 

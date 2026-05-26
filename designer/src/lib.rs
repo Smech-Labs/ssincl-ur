@@ -57,8 +57,8 @@ pub use recipe_gen::{
 };
 pub use review::{RebuildDispatcher, run_review};
 pub use rule_bundle::{
-    ExportOptions, ImportOptions, ImportOutcome, SNAPSHOT_FILE, default_bundle_dir,
-    export_rules, import_dir, import_rules,
+    ExportOptions, ImportOptions, ImportOutcome, RuleBundle, SNAPSHOT_FILE, build_bundle,
+    default_bundle_dir, export_rules, import_dir, import_rules,
 };
 pub use seed_corpus::{BUNDLED_CORPUS, SeedOutcome, seed_classification_corpus};
 pub use runner::{LoopParams, RunSummary, Runner, Step};

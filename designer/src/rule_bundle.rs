@@ -184,10 +184,29 @@ pub(crate) fn validate_knowledge_rule_body(
     Ok(())
 }
 
-/// Build a portable TOML bundle from the journal's current rules.
-/// Output is deterministic: rules are emitted sorted by slug so the
-/// same journal yields a byte-identical bundle (modulo `exported_at`).
-pub fn export_rules(journal: &Journal, opts: ExportOptions) -> Result<String, Error> {
+impl RuleBundle {
+    /// Total rules carried, both families. Zero means an export would
+    /// produce only a `[meta]` header -- the caller should treat that
+    /// as an error (usually a wrong data dir).
+    pub fn rule_count(&self) -> usize {
+        self.knowledge_rules.len() + self.curation_rules.len()
+    }
+
+    /// Serialize to the bundle TOML form.
+    pub fn to_toml(&self) -> Result<String, Error> {
+        toml::to_string(self).map_err(|e| Error::ConfigInvalid {
+            field: "rule-bundle",
+            reason: format!("serialize: {e}"),
+        })
+    }
+}
+
+/// Gather the journal's current rules into a [`RuleBundle`]. Rules are
+/// sorted by slug so a given journal yields a byte-identical bundle
+/// (modulo `exported_at`). Callers that only want the serialized form
+/// use [`export_rules`]; callers that need the rule count first (to
+/// reject an empty export) build the bundle and inspect it.
+pub fn build_bundle(journal: &Journal, opts: ExportOptions) -> Result<RuleBundle, Error> {
     let mut knowledge = Vec::new();
     if opts.knowledge {
         let mut states = vec![RuleState::Candidate, RuleState::Curated];
@@ -228,7 +247,7 @@ pub fn export_rules(journal: &Journal, opts: ExportOptions) -> Result<String, Er
         curation.sort_by(|a, b| a.slug.cmp(&b.slug));
     }
 
-    let bundle = RuleBundle {
+    Ok(RuleBundle {
         meta: BundleMeta {
             format: FORMAT_TAG.to_string(),
             version: FORMAT_VERSION,
@@ -236,11 +255,13 @@ pub fn export_rules(journal: &Journal, opts: ExportOptions) -> Result<String, Er
         },
         knowledge_rules: knowledge,
         curation_rules: curation,
-    };
-    toml::to_string(&bundle).map_err(|e| Error::ConfigInvalid {
-        field: "rule-bundle",
-        reason: format!("serialize: {e}"),
     })
+}
+
+/// Build a portable TOML bundle from the journal's current rules.
+/// Convenience over [`build_bundle`] + [`RuleBundle::to_toml`].
+pub fn export_rules(journal: &Journal, opts: ExportOptions) -> Result<String, Error> {
+    build_bundle(journal, opts)?.to_toml()
 }
 
 /// Parse a TOML bundle and insert its rules into `journal`. Knowledge
@@ -620,6 +641,23 @@ mod tests {
             import_dir(&dst, Path::new("/nonexistent/knowledge"), ImportOptions::default())
                 .unwrap();
         assert_eq!(out, ImportOutcome::default());
+    }
+
+    #[test]
+    fn build_bundle_reports_zero_for_empty_journal() {
+        let j = Journal::open_in_memory().unwrap();
+        let b = build_bundle(&j, ExportOptions::default()).unwrap();
+        assert_eq!(b.rule_count(), 0);
+    }
+
+    #[test]
+    fn build_bundle_counts_both_families() {
+        let j = Journal::open_in_memory().unwrap();
+        seed_one_of_each(&j);
+        let b = build_bundle(&j, ExportOptions::default()).unwrap();
+        assert_eq!(b.knowledge_rules.len(), 1);
+        assert_eq!(b.curation_rules.len(), 1);
+        assert_eq!(b.rule_count(), 2);
     }
 
     #[test]
