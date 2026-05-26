@@ -559,6 +559,36 @@ fn serve_data_dir_local_diskfree_reports_space() {
 }
 
 #[test]
+fn serve_data_dir_designer_route_is_mounted_and_proxied() {
+    // The /designer/v1/* route is mounted in trivial-startup mode
+    // and proxies to <data-dir>/state/designer-api.sock. With no
+    // designer-api running, the proxy fails to connect and returns
+    // 502 -- proving the route is wired (a 404 would mean it never
+    // reached the proxy).
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let result = try_get(&listen, "/designer/v1/healthz");
+    let _ = child.kill();
+    let _ = child.wait();
+    let (status, body) = result.expect("/designer/v1/healthz");
+    assert_eq!(status, 502, "expected bad-gateway (route mounted, designer-api down); body = {body}");
+    assert!(body.contains("designer-api.sock"), "body = {body}");
+}
+
+#[test]
 fn serve_explicit_config_local_diskfree_404() {
     // Explicit-config form has no data-dir -> /local/diskfree 404,
     // and the header indicator stays hidden.

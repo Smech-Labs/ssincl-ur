@@ -32,6 +32,14 @@ pub struct Config {
     /// docs/components/dispatch-web.md.
     #[serde(default)]
     pub viewer_token_path: Option<PathBuf>,
+
+    /// Unix socket of the designer-api process. When set, the
+    /// `/designer/v1/*` approval surface is proxied there with the
+    /// operator's bearer token forwarded unchanged (no viewer-token
+    /// injection -- designer decisions need a real per-user token).
+    /// See docs/design/rbac.md.
+    #[serde(default)]
+    pub designer_api_socket: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -41,6 +49,7 @@ impl Default for Config {
             socket_path: default_socket_path(),
             cors_origin: None,
             viewer_token_path: None,
+            designer_api_socket: None,
         }
     }
 }

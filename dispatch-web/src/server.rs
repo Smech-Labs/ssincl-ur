@@ -35,6 +35,12 @@ use crate::trust::{LocalTrust, load_view as load_trust_view};
 pub struct Server {
     config: Config,
     viewer_token: Option<Arc<String>>,
+    /// Unix socket of the designer-api process. When `Some`, the
+    /// `/designer/v1/*` approval surface is proxied there. Unlike the
+    /// dispatcher proxy, the operator's bearer token is forwarded
+    /// unchanged (no viewer-token injection) -- designer decisions
+    /// require a real per-user token.
+    designer_api_socket: Option<PathBuf>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -50,9 +56,11 @@ impl Server {
             Some(p) => Some(Arc::new(read_viewer_token(p)?)),
             None => None,
         };
+        let designer_api_socket = config.designer_api_socket.clone();
         Ok(Self {
             config,
             viewer_token,
+            designer_api_socket,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -70,6 +78,7 @@ impl Server {
         Self {
             config,
             viewer_token: viewer_token.map(Arc::new),
+            designer_api_socket: None,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -93,6 +102,15 @@ impl Server {
     /// projects a snapshot. When `None`, the endpoint returns 404.
     pub fn with_local_designer(mut self, ld: LocalDesigner) -> Self {
         self.local_designer = ld;
+        self
+    }
+
+    /// Attach the designer-api Unix socket. When `Some`, the
+    /// `/designer/v1/*` approval surface is proxied there with the
+    /// operator's bearer token forwarded unchanged. When `None`, the
+    /// route is not mounted (requests fall through to 404).
+    pub fn with_designer_api(mut self, socket: Option<PathBuf>) -> Self {
+        self.designer_api_socket = socket;
         self
     }
 
@@ -161,9 +179,19 @@ impl Server {
             socket_path: Arc::new(self.config.socket_path.clone()),
             viewer_token: self.viewer_token,
         };
+        // The operator's own bearer token is forwarded unchanged to
+        // the designer-api -- no viewer-token injection. Designer
+        // decisions are RBAC-gated and must carry a real per-user
+        // token; an unauthenticated request gets a clean 401 from
+        // designer-api rather than a silent Viewer downgrade.
+        let designer_target = self.designer_api_socket.map(|p| ProxyTarget {
+            socket_path: Arc::new(p),
+            viewer_token: None,
+        });
         let config = Arc::new(self.config);
         let app = router(
             target,
+            designer_target,
             self.local_catalog,
             self.local_designer,
             self.local_packages,
@@ -204,6 +232,7 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
 
 fn router(
     target: ProxyTarget,
+    designer_target: Option<ProxyTarget>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -249,7 +278,12 @@ fn router(
     let local_df = Router::new()
         .route("/local/diskfree", get(serve_local_diskfree))
         .with_state(local_diskfree);
-    Router::new()
+    let designer_api = designer_target.map(|t| {
+        Router::new()
+            .route("/designer/v1/{*rest}", any(proxy::handler))
+            .with_state(t)
+    });
+    let mut app = Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
         .route("/style.css", get(serve_style_css))
@@ -261,8 +295,11 @@ fn router(
         .merge(local_scr)
         .merge(local_tst)
         .merge(local_rnvr)
-        .merge(local_df)
-        .fallback(get(not_found))
+        .merge(local_df);
+    if let Some(designer_api) = designer_api {
+        app = app.merge(designer_api);
+    }
+    app.fallback(get(not_found))
 }
 
 async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
