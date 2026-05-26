@@ -2776,11 +2776,11 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "when"),
           h("th", null, "kind"),
           h("th", null, "target"),
           h("th", null, "summary"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2798,12 +2798,6 @@
           return h(
             "tr",
             null,
-            h("td", null, fmtAgo(b.created_at)),
-            h("td", { class: "kind" }, b.kind),
-            h("td", { title: targetTitle },
-              targetCellLink(b, designerTargetLabel(b)),
-            ),
-            h("td", { class: "summary", title: b.summary || "" }, b.summary),
             h(
               "td",
               { class: "actions" },
@@ -2838,6 +2832,12 @@
                 });
               }),
             ),
+            h("td", null, fmtAgo(b.created_at)),
+            h("td", { class: "kind" }, b.kind),
+            h("td", { title: targetTitle },
+              targetCellLink(b, designerTargetLabel(b)),
+            ),
+            h("td", { class: "summary", title: b.summary || "" }, ellipsize(b.summary, 120)),
           );
         }),
       ),
