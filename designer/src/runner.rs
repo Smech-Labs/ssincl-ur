@@ -1127,6 +1127,40 @@ impl Runner {
         } else {
             return Ok(None);
         }
+        // No-progress guard: a mutation that produced a recipe
+        // byte-identical to the one that just failed (e.g.
+        // set_overrides_build_serial=true on a recipe already
+        // serial, or an add_build_dep whose dep was present) would
+        // re-dispatch the same inputs and fail the same way, looping
+        // until the budget cap. Detect it, drop the orphan candidate,
+        // and surface a MutationNoProgress block instead.
+        if crate::recipe_gen::recipe_contents_equal(
+            std::path::Path::new(src_recipe_path),
+            &current,
+        )? {
+            let _ = std::fs::remove_dir_all(&current);
+            let block_id = self.journal.open_block(&NewBlock {
+                target_id: Some(target.id.clone()),
+                closure_id: None,
+                kind: BlockKind::MutationNoProgress,
+                summary: format!(
+                    "rule {} fired on {verdict:?} but produced no recipe change for {}",
+                    rule.id.as_str(),
+                    target.name
+                ),
+                detail: format!(
+                    "the rule's mutation is a no-op for this recipe; retrying would loop. \
+                     source recipe: {src_recipe_path}\n{}",
+                    error_excerpt.unwrap_or_default()
+                ),
+                attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                waiting_for_target_id: None,
+            })?;
+            return Ok(Some(Step::Failed {
+                target_id: target.id.clone(),
+                block_id,
+            }));
+        }
         let new_path_str = current.display().to_string();
         let now = crate::journal::now_rfc3339_public();
         self.journal.conn().execute(
@@ -2658,6 +2692,83 @@ recipe_path = "{}"
     }
 
     #[test]
+    fn fail_with_noop_mutation_opens_mutation_no_progress_block() {
+        let tmp = tempdir().unwrap();
+        let base_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
+        let spec_body = format!(
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name = "m4"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            base_dir.display(),
+        );
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("failed")),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Pre-generate the recipe's canonical form (zlib already in
+        // [build_deps].needed). A second add_build_dep("zlib") then
+        // reserializes to byte-identical bytes -- a true no-op.
+        let canonical =
+            crate::recipe_gen::add_build_dep(&runner.dirs, &base_dir, "m4", "zlib").unwrap();
+        runner
+            .journal
+            .conn()
+            .execute(
+                "UPDATE targets SET recipe_path = ?1",
+                rusqlite::params![canonical.to_str().unwrap()],
+            )
+            .unwrap();
+        // Rule re-adds a dep that is already present -> no-op mutation.
+        let rule_id = seed_curated_rule(
+            &runner.journal,
+            "readd-zlib",
+            r#"{"verdict":"fail_compile"}"#,
+            r#"{"add_build_deps":["zlib"]}"#,
+        );
+        let step = runner.run_once().unwrap();
+        let (target_id, block_id) = match step {
+            Step::Failed { target_id, block_id } => (target_id, block_id),
+            other => panic!("expected Failed, got {other:?}"),
+        };
+        // The block names the no-op, and the target is parked, not
+        // re-queued for another identical attempt.
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::MutationNoProgress);
+        let target_after = runner.journal.get_target(&target_id).unwrap().unwrap();
+        assert_eq!(target_after.state, TargetState::Blocked);
+        // A no-op mutation is not recorded as a rule application.
+        let count: i64 = runner
+            .journal
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM rule_applications WHERE rule_id = ?1",
+                rusqlite::params![&rule_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        // The orphan candidate the guard generated was removed: only
+        // the pre-seeded canonical dir remains under candidates/m4.
+        let n = std::fs::read_dir(runner.dirs.candidates.join("m4"))
+            .unwrap()
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
     fn fail_without_matching_rule_falls_through_to_novel_failure() {
         let tmp = tempdir().unwrap();
         let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
@@ -2795,7 +2906,7 @@ recipe_path = "{}"
     }
 
     #[test]
-    fn known_pattern_budget_caps_at_three_attempts() {
+    fn known_pattern_class_budget_cap_is_honored() {
         let tmp = tempdir().unwrap();
         let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
         let spec_body = format!(
@@ -2812,11 +2923,14 @@ recipe_path = "{}"
         let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
         let socket = tmp.path().join("d.sock");
-        // Three failing iterations: first one is "default"
-        // (cap=20, far from limit), but the rule fires, so the
-        // next two attempts are "known_pattern" (cap=3). On the
-        // third attempt's fail, count_attempts_in_class=3 == cap;
-        // BudgetExhausted opens.
+        // Two failing iterations: the first is "default" (cap=20,
+        // far from limit) and the rule fires, genuinely adding a
+        // dep -- so the next attempt inherits "known_pattern". With
+        // that class capped at 1, the second attempt's fail trips
+        // the per-class budget. The budget check precedes the
+        // no-progress guard, so this exercises the class cap on a
+        // genuinely-mutated recipe rather than the idempotent loop
+        // (which the no-progress guard now stops at iteration 2).
         let _ = stub(
             socket.clone(),
             vec![
@@ -2826,15 +2940,10 @@ recipe_path = "{}"
                 accepted_with(&sample_run("01KAB000000000000000000001")),
                 ok_with(&sample_job("running")),
                 ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000002")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
-                accepted_with(&sample_run("01KAB000000000000000000003")),
-                ok_with(&sample_job("running")),
-                ok_with(&sample_job_single("failed")),
             ],
         );
-        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.explore_budget.known_pattern = 1;
         let _ = seed_curated_rule_with_class(
             &runner.journal,
             "add-readline",
@@ -2842,26 +2951,14 @@ recipe_path = "{}"
             r#"{"add_build_deps":["readline"]}"#,
             "known_pattern",
         );
-        // Iteration 1 -- attempt class "default"; cap=20; fail
-        // triggers rule application.
+        // Iteration 1 -- attempt class "default"; cap=20; the rule
+        // adds readline (genuine change) and re-queues.
         match runner.run_once().unwrap() {
             Step::RuleApplied { .. } => {}
             other => panic!("expected RuleApplied, got {other:?}"),
         }
-        // Iteration 2 -- attempt class "known_pattern"; count=1
-        // < cap=3; fail triggers rule application again.
-        match runner.run_once().unwrap() {
-            Step::RuleApplied { .. } => {}
-            other => panic!("expected RuleApplied, got {other:?}"),
-        }
-        // Iteration 3 -- attempt class "known_pattern"; count=2
-        // < cap=3; fail triggers rule application.
-        match runner.run_once().unwrap() {
-            Step::RuleApplied { .. } => {}
-            other => panic!("expected RuleApplied, got {other:?}"),
-        }
-        // Iteration 4 -- attempt class "known_pattern"; count=3
-        // == cap=3 on this iteration's fail; BudgetExhausted.
+        // Iteration 2 -- attempt class "known_pattern"; on fail
+        // count=1 == cap=1; BudgetExhausted before any mutation.
         match runner.run_once().unwrap() {
             Step::Failed { block_id, .. } => {
                 let b = runner.journal.get_block(&block_id).unwrap().unwrap();

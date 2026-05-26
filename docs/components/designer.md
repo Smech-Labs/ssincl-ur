@@ -428,6 +428,7 @@ CREATE TABLE blocks (
                                             -- | conflicting_options | license_unclear
                                             -- | upstream_choice | budget_exhausted
                                             -- | dep_inference_uncertain
+                                            -- | mutation_no_progress
     summary         TEXT NOT NULL,          -- one-liner
     detail          TEXT NOT NULL,          -- full prose context
     attempts_ladder TEXT NOT NULL,          -- JSON [attempt_id, ...]

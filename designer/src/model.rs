@@ -117,6 +117,12 @@ string_enum!(
         /// fetches + verifies + writes a stub recipe and points the
         /// target at it.
         UpstreamUrlMissing   = "upstream_url_missing",
+        /// A curated mutation rule fired but produced a recipe
+        /// byte-identical to the one that just failed -- the
+        /// mutation is a no-op for this recipe, so retrying it
+        /// would loop forever. The fix is not expressible as the
+        /// rule's mutation; an operator must author it.
+        MutationNoProgress   = "mutation_no_progress",
     }
 );
 

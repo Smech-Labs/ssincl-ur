@@ -13,6 +13,7 @@
 //! overrides.toml, build_deps, or patches fail their first attempt
 //! and the operator iterates from a real candidate dir.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ulid::Ulid;
@@ -578,6 +579,40 @@ fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
         }
         // Symlinks and other special entries are ignored -- recipes
         // are expected to be plain files / dirs.
+    }
+    Ok(())
+}
+
+/// True when two recipe directories have byte-identical contents:
+/// the same set of relative file paths, each with identical bytes.
+/// Mirrors `clone_dir_contents` traversal -- regular files and
+/// subdirectories only; symlinks and special entries are ignored,
+/// exactly as the clone path drops them. The runner's no-progress
+/// guard uses this to detect a curated mutation that changed
+/// nothing, which would otherwise loop until the budget cap.
+pub(crate) fn recipe_contents_equal(a: &Path, b: &Path) -> Result<bool, Error> {
+    let mut ma = BTreeMap::new();
+    let mut mb = BTreeMap::new();
+    collect_recipe_files(a, PathBuf::new(), &mut ma)?;
+    collect_recipe_files(b, PathBuf::new(), &mut mb)?;
+    Ok(ma == mb)
+}
+
+fn collect_recipe_files(
+    dir: &Path,
+    rel: PathBuf,
+    out: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let from = entry.path();
+        let rel_child = rel.join(entry.file_name());
+        if kind.is_dir() {
+            collect_recipe_files(&from, rel_child, out)?;
+        } else if kind.is_file() {
+            out.insert(rel_child, std::fs::read(&from)?);
+        }
     }
     Ok(())
 }
@@ -1273,5 +1308,28 @@ needed = "not an array"
         .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("gpg") || msg.contains("verify"), "{msg}");
+    }
+
+    #[test]
+    fn recipe_contents_equal_detects_identical_and_divergent_trees() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        std::fs::create_dir_all(a.join("patches")).unwrap();
+        std::fs::create_dir_all(b.join("patches")).unwrap();
+        std::fs::write(a.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
+        std::fs::write(b.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
+        std::fs::write(a.join("patches").join("series"), b"").unwrap();
+        std::fs::write(b.join("patches").join("series"), b"").unwrap();
+        assert!(recipe_contents_equal(&a, &b).unwrap());
+
+        // One byte differs -> not equal.
+        std::fs::write(b.join("recipe.toml"), b"name = \"m5\"\n").unwrap();
+        assert!(!recipe_contents_equal(&a, &b).unwrap());
+
+        // Extra file in one tree -> not equal.
+        std::fs::write(b.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
+        std::fs::write(b.join("overrides.toml"), b"[build]\n").unwrap();
+        assert!(!recipe_contents_equal(&a, &b).unwrap());
     }
 }

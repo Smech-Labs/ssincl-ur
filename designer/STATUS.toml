@@ -2,8 +2,44 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-25"
+last_updated = "2026-05-26"
 notes = """
+2026-05-26: no-progress guard stops the idempotent-mutation retry loop.
+
+A curated mutation rule that fires every iteration but produces a
+recipe byte-identical to the one that just failed (e.g.
+set_overrides_build_serial=true on a recipe already serial, or an
+add_build_deps whose dep is present) used to re-dispatch the same
+inputs and fail the same way until the budget cap. Observed live on
+bzip2 (target 01KSDJMPYXKXWD18QR3FYYRYXB): ~20 consecutive fail_repro
+attempts, every candidate dir identical bar a fresh ULID, because the
+real fix (deterministic `ar`) is not expressible as the serial
+mutation. With explore_budget.default loosened to 1000 for bring-up,
+the loop ran effectively unbounded.
+
+Fix: try_apply_curated_rule now compares the mutated candidate against
+the recipe the just-failed attempt used via the new
+recipe_gen::recipe_contents_equal (mutation-agnostic byte compare of
+the recipe trees). On a no-op it drops the orphan candidate dir,
+records no rule_application, and opens a new BlockKind::MutationNoProgress
+block so the operator sees the dead-end at iteration 2 instead of N.
+The budget check still runs first, so genuine multi-attempt loops are
+unaffected.
+
+Doc: docs/components/designer.md blocks-table kind comment gains
+mutation_no_progress (maintainer-approved). Note: with this guard, a
+purely idempotent rule can no longer reach the per-class budget cap --
+it short-circuits first; budget exhaustion now guards genuinely-varying
+recipes and operator retries.
+
+Tests: recipe_gen::recipe_contents_equal_detects_identical_and_divergent_trees;
+runner::fail_with_noop_mutation_opens_mutation_no_progress_block. The
+former known_pattern_budget_caps_at_three_attempts (which relied on the
+now-stopped idempotent loop to reach the cap) was reworked to
+known_pattern_class_budget_cap_is_honored, driving a genuine mutation
+then a cap=1 class trip. Designer test count: 438. Full crate build +
+test + clippy green.
+
 2026-05-25: startup reconcile no longer blocks the parallel scheduler.
 
 `reconcile_inflight` used to wait synchronously on each reattached
