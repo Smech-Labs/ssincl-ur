@@ -88,7 +88,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes init import-stage0 mcp install-units enable restart build \
-        clean-work clean
+        web-auth-token clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -621,6 +621,35 @@ mcp: build
 	        echo "  designer.token: skip (no auth seed -- run 'make init' first)"
 	    fi
 	fi
+
+# --- web approval token ---------------------------------------------
+# Mint a per-user PASETO for the dispatch-web Designer approval surface
+# and print it on stdout (diagnostics go to stderr, so the token pipes
+# cleanly). Paste it into the Designer page's token bar. Overridable:
+#   make web-auth-token WEB_AUTH_ROLE=admin WEB_AUTH_SUB=alice WEB_AUTH_EXP=3600
+# Curator covers proposals / suggestions / blocks / curation; admin is
+# additionally needed for rule promote / graduate / retire. The seed
+# is the prod auth seed if present, else the dev seed -- matching how
+# designer-api resolves its verification key.
+WEB_AUTH_ROLE ?= curator
+WEB_AUTH_SUB  ?= $(USER)
+WEB_AUTH_EXP  ?= 86400
+
+web-auth-token: build
+	@seed=""
+	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
+	    [ -f "$$s" ] && { seed="$$s"; break; }
+	done
+	if [ -z "$$seed" ]; then
+	    echo "web-auth-token: no auth seed ($(KEYS)/auth.seed.hex or auth-dev.seed.hex) -- run 'make init' first" >&2
+	    exit 1
+	fi
+	sub="$(WEB_AUTH_SUB)"; [ -n "$$sub" ] || sub="$${USER:-dev}"
+	tok="$$("$(DISPATCH_BIN)" token-mint --auth-key-hex "$$(cat "$$seed")" \
+	    --role $(WEB_AUTH_ROLE) --sub "$$sub" --exp-secs $(WEB_AUTH_EXP))"
+	echo "  minted role=$(WEB_AUTH_ROLE) sub=$$sub exp=$(WEB_AUTH_EXP)s seed=$$(basename "$$seed")" >&2
+	echo "  paste into the dispatch-web Designer token bar (set token):" >&2
+	printf '%s\n' "$$tok"
 
 # --- systemd user units ---------------------------------------------
 
