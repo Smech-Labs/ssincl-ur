@@ -597,3 +597,18 @@ button.act.no { border-color: var(--fail); color: var(--fail); }
   border-radius: 3px;
 }
 table.designer-curation td.pattern { font-family: var(--mono); }
+
+/* Designer approval token bar. */
+.token-bar {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  margin-bottom: 1em;
+  padding: 0.4em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  font-size: 0.9em;
+}
+.token-bar .token-set { color: var(--ok); }
+.token-bar .token-unset { color: var(--fail); }

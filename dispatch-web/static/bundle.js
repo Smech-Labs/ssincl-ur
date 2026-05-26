@@ -58,15 +58,41 @@
     return r.json();
   }
 
-  // POST a JSON body to a /designer/v1 decision endpoint. dispatch-web
-  // forwards the operator's bearer token unchanged; designer-api
-  // enforces role + scope and stamps the actor from the token. A
-  // missing/insufficient token surfaces here as 401/403 with the
-  // server's reason in the JSON `error` field.
+  // The operator's per-user designer approval token (PASETO v4
+  // public), pasted into the SPA and kept in localStorage. Sent as
+  // the bearer on /designer/v1 requests; dispatch-web forwards it
+  // unchanged to designer-api, which stamps the decision actor from
+  // its `sub`. Read endpoints don't need it. See docs/design/rbac.md.
+  const DESIGNER_TOKEN_KEY = "urlinux.designer.token";
+  function getDesignerToken() {
+    try {
+      return window.localStorage.getItem(DESIGNER_TOKEN_KEY) || "";
+    } catch (_e) {
+      return "";
+    }
+  }
+  function setDesignerToken(t) {
+    try {
+      if (t) window.localStorage.setItem(DESIGNER_TOKEN_KEY, t);
+      else window.localStorage.removeItem(DESIGNER_TOKEN_KEY);
+    } catch (_e) {
+      /* localStorage unavailable (private mode) -- token just won't persist */
+    }
+  }
+
+  // POST a JSON body to a /designer/v1 decision endpoint. The pasted
+  // approval token (when set) rides as the bearer; dispatch-web
+  // forwards it unchanged, and designer-api enforces role + scope and
+  // stamps the actor from the token. A missing/insufficient token
+  // surfaces here as 401/403 with the server's reason in the JSON
+  // `error` field.
   async function apiPost(path, body) {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    const tok = getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
     const r = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers,
       body: JSON.stringify(body || {}),
     });
     const text = await r.text().catch(() => "");
@@ -2194,8 +2220,54 @@
     return root;
   }
 
+  // Token bar: paste / change / clear the per-user approval token.
+  // Without a token, every decision button reads back 401 -- so make
+  // its presence obvious at the top of the approval surface.
+  function renderTokenBar() {
+    const tok = getDesignerToken();
+    const status = tok
+      ? h("span", { class: "token-set" }, "approval token: set")
+      : h(
+          "span",
+          { class: "token-unset" },
+          "approval token: not set -- decisions will be rejected (401)",
+        );
+    const setBtn = h(
+      "button",
+      {
+        class: "act",
+        onclick: () => {
+          const v = window.prompt(
+            "Paste your designer approval token (PASETO, v4.public...):",
+            "",
+          );
+          if (v === null) return;
+          setDesignerToken(v.trim());
+          route();
+        },
+      },
+      tok ? "change" : "set token",
+    );
+    const clearBtn = tok
+      ? h(
+          "button",
+          {
+            class: "act",
+            onclick: () => {
+              setDesignerToken("");
+              route();
+            },
+          },
+          "clear",
+        )
+      : null;
+    return h("div", { class: "token-bar" }, status, setBtn, clearBtn);
+  }
+
   function renderDesigner(d) {
     const wrap = h("div", { class: "designer-detail" });
+
+    wrap.appendChild(renderTokenBar());
 
     wrap.appendChild(h("h2", null, "closures"));
     if (!d.closures.length) {
