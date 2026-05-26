@@ -14,6 +14,14 @@ Per-rule shape validation factored out of seed_corpus into shared
 validate_knowledge_rule_body. Tests 463 -> 472. Doc: designer.md
 "Sharing rules: export and import".
 
+Follow-up: removed the dead knowledge/{candidate,curated}/ mirror dirs
+from DataDirs/init (never read or written; contradicted journal-is-
+truth). Rules are journal-only now. Added a sibling data/knowledge/
+bundle exchange folder (default_bundle_dir = data dir's parent +
+knowledge): rule-export with no --out writes data/knowledge/rules.toml;
+rule-import with no path ingests every *.toml there (import_dir), file
+or dir path also accepted. Tests 472 -> 475.
+
 2026-05-26: probation_max_inflight is now ENFORCED (scheduler-level,
 no stranding). count_inflight_probationary_firings was retargeted to
 count `building` candidate-driven targets (live probationary builds);
