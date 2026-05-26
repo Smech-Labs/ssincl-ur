@@ -2478,6 +2478,16 @@
     return row.target_id ? `${row.target_id.slice(0, 10)}...` : "--";
   }
 
+  // Character-based truncation for free-text and slug cells. CSS
+  // ellipsis only fires on overflow against the column width, which
+  // designer's auto-layout makes unpredictable; a hard cap keeps the
+  // rendered cell bounded regardless. Full value stays in title.
+  function ellipsize(s, n) {
+    if (s == null || s === "") return s;
+    const str = String(s);
+    return str.length > n ? str.slice(0, n) + "..." : str;
+  }
+
   function renderProposalsTable(proposals) {
     return h(
       "table",
@@ -2488,10 +2498,10 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "when"),
           h("th", null, "target"),
           h("th", null, "rationale"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2507,11 +2517,6 @@
           return h(
             "tr",
             null,
-            h("td", null, fmtAgo(p.created_at)),
-            h("td", { title: targetTitle },
-              targetCellLink(p, designerTargetLabel(p)),
-            ),
-            h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
             h(
               "td",
               { class: "actions" },
@@ -2523,6 +2528,11 @@
               }),
               decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
             ),
+            h("td", null, fmtAgo(p.created_at)),
+            h("td", { title: targetTitle },
+              targetCellLink(p, designerTargetLabel(p)),
+            ),
+            h("td", { class: "rationale", title: p.rationale || "" }, ellipsize(p.rationale, 120)),
           );
         }),
       ),
@@ -2539,12 +2549,12 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "when"),
           h("th", null, "name"),
           h("th", null, "source"),
           h("th", null, "confidence"),
           h("th", null, "detail"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2556,11 +2566,6 @@
           return h(
             "tr",
             null,
-            h("td", null, fmtAgo(s.created_at)),
-            h("td", null, h("span", { class: "id-target" }, s.name)),
-            h("td", null, s.source_kind),
-            h("td", null, s.confidence),
-            h("td", { class: "detail", title: s.detail || "" }, s.detail),
             h(
               "td",
               { class: "actions" },
@@ -2571,6 +2576,11 @@
                 return apiPost(path("reject"), { note: note || null });
               }),
             ),
+            h("td", null, fmtAgo(s.created_at)),
+            h("td", { title: s.name || "" }, h("span", { class: "id-target" }, ellipsize(s.name, 24))),
+            h("td", null, s.source_kind),
+            h("td", null, s.confidence),
+            h("td", { class: "detail", title: s.detail || "" }, ellipsize(s.detail, 120)),
           );
         }),
       ),
@@ -2587,13 +2597,13 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "slug"),
           h("th", null, "description"),
           h("th", null, "S"),
           h("th", null, "F"),
           h("th", null, "promoted"),
           h("th", null, "by"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2603,16 +2613,6 @@
           h(
             "tr",
             null,
-            h("td", null, r.slug),
-            h("td", { class: "desc", title: r.description || "" }, r.description),
-            h("td", { class: stateClass("succeeded") }, String(r.successes)),
-            h(
-              "td",
-              { class: r.failures > 0 ? stateClass("failed") : null },
-              String(r.failures),
-            ),
-            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
-            h("td", null, r.promoted_by || "--"),
             h(
               "td",
               { class: "actions" },
@@ -2629,6 +2629,16 @@
                 );
               }),
             ),
+            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
+            h("td", { class: "desc", title: r.description || "" }, ellipsize(r.description, 120)),
+            h("td", { class: stateClass("succeeded") }, String(r.successes)),
+            h(
+              "td",
+              { class: r.failures > 0 ? stateClass("failed") : null },
+              String(r.failures),
+            ),
+            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
+            h("td", null, r.promoted_by || "--"),
           ),
         ),
       ),
@@ -2645,9 +2655,9 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "slug"),
           h("th", null, "description"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2657,8 +2667,6 @@
           h(
             "tr",
             null,
-            h("td", null, r.slug),
-            h("td", { class: "desc", title: r.description || "" }, r.description),
             h(
               "td",
               { class: "actions" },
@@ -2677,6 +2685,8 @@
                 );
               }),
             ),
+            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
+            h("td", { class: "desc", title: r.description || "" }, ellipsize(r.description, 120)),
           ),
         ),
       ),
@@ -2720,11 +2730,11 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "slug"),
           h("th", null, "match"),
           h("th", null, "pattern"),
           h("th", null, "reason"),
-          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2734,10 +2744,6 @@
           h(
             "tr",
             null,
-            h("td", null, r.slug),
-            h("td", null, r.match_type),
-            h("td", { class: "pattern" }, r.pattern),
-            h("td", { class: "desc", title: r.reason || "" }, r.reason),
             h(
               "td",
               { class: "actions" },
@@ -2750,6 +2756,10 @@
                 );
               }),
             ),
+            h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
+            h("td", null, r.match_type),
+            h("td", { class: "pattern" }, r.pattern),
+            h("td", { class: "desc", title: r.reason || "" }, ellipsize(r.reason, 120)),
           ),
         ),
       ),

@@ -522,12 +522,12 @@ table.packages td.subs {
 }
 .designer-detail td.rationale,
 .designer-detail td.summary,
-.designer-detail td.detail {
+.designer-detail td.detail,
+.designer-detail td.desc {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--fg-mute);
 }
 .designer-detail td.kind { font-weight: 600; }
-.designer-detail td.desc { color: var(--fg-mute); }
 
 /* Attempts table: the parent-id chip + a row-flash class wired by
    attemptParentChip's onclick scroll-to. Keeps the chip subdued so
