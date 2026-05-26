@@ -2,8 +2,30 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-22"
+last_updated = "2026-05-26"
 notes = """
+2026-05-26: directory ownership map (slice 1 of dir-ownership / derived requires).
+
+New src/ownership.rs: OwnershipMap, built from the build-closure
+manifests (each package's [[files]] Directory entries -> that package
+owns the dir). Queries: is_owned_dir, owners_of_dir, sole_owner_of_dir
+(None when contested), conflicts() (dirs >1 package claims). Decoupled
+from Manifest via from_packages((name, &[FileEntry])) so it tests
+without full manifests; from_manifests is the pipeline-facing wrapper.
+Policy-free: records ownership as declared, surfaces conflicts rather
+than collapsing them.
+
+This is the foundation for the durable fix in docs/design/autobuilder.md
+"Directory ownership and derived requires": next slices wire it into
+emit_manifests to (2) prune a directory from a package's own contents
+when a closure dep owns it -- so a normal package stops listing /usr --
+and (3) derive a requires on the owner of each external dir its files
+live under (/usr -> requires filesystem). Stage0 / filesystem-self
+exemptions apply at those consumers, not in the map.
+
+3 unit tests; marked #[allow(dead_code)] until emit_manifests calls it.
+No public API or output change yet.
+
 2026-05-22: probe-disable override mechanism landed.
 
 `OverridesToml` gains a `disabled_probes: BTreeSet<String>` field,

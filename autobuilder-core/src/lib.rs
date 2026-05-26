@@ -20,6 +20,12 @@ mod error;
 mod fetch;
 mod license_install;
 mod overrides;
+// Consumed by the pipeline's manifest-emit (contents pruning + derived
+// requires) in the next slices; see docs/design/autobuilder.md
+// "Directory ownership and derived requires". Drop the allow once
+// emit_manifests calls it.
+#[allow(dead_code)]
+mod ownership;
 mod pipeline;
 mod probe;
 mod result;
