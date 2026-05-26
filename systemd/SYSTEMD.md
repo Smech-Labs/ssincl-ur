@@ -1,6 +1,6 @@
 # SYSTEMD.md -- urlinux dev-loop user units
 
-Background processes for the urlinux dev loop run as systemd **user** units, not as ad-hoc shell scripts. Unit files live in this repo under [`systemd/`](systemd/) and are symlinked into `~/.local/share/systemd/user/` so `systemctl --user` finds them.
+Background processes for the urlinux dev loop run as systemd **user** units, not as ad-hoc shell scripts. The unit files live alongside this document in `systemd/` and are symlinked into `~/.local/share/systemd/user/` so `systemctl --user` finds them.
 
 ## Why systemd
 
