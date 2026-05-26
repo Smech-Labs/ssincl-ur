@@ -562,3 +562,21 @@ table.packages td.subs {
   color: var(--fg-mute);
   font-size: 0.9em;
 }
+
+/* Designer approval action buttons (proposals / suggestions). */
+td.actions { white-space: nowrap; }
+button.act {
+  font: inherit;
+  font-size: 0.85em;
+  padding: 0.15em 0.6em;
+  margin-right: 0.3em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+button.act:hover { border-color: var(--fg-mute); }
+button.act:disabled { opacity: 0.5; cursor: default; }
+button.act.ok { border-color: var(--ok); color: var(--ok); }
+button.act.no { border-color: var(--fail); color: var(--fail); }

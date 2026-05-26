@@ -58,6 +58,62 @@
     return r.json();
   }
 
+  // POST a JSON body to a /designer/v1 decision endpoint. dispatch-web
+  // forwards the operator's bearer token unchanged; designer-api
+  // enforces role + scope and stamps the actor from the token. A
+  // missing/insufficient token surfaces here as 401/403 with the
+  // server's reason in the JSON `error` field.
+  async function apiPost(path, body) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
+    }
+    if (!r.ok) {
+      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      throw new Error(`${r.status}: ${msg}`);
+    }
+    return json;
+  }
+
+  // A decision-action button. On click it runs `run()` (which POSTs
+  // to designer-api), then re-renders the current view. `run()` may
+  // resolve to the sentinel `false` to abort quietly (e.g. the
+  // operator cancelled a prompt). Errors are shown via alert with the
+  // server's message -- a viewer token hitting a curator endpoint
+  // reads back as a 403 here.
+  function decideBtn(label, cls, run) {
+    return h(
+      "button",
+      {
+        class: cls ? `act ${cls}` : "act",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            const did = await run();
+            if (did === false) {
+              btn.disabled = false;
+              return;
+            }
+            await route();
+          } catch (e) {
+            window.alert(String((e && e.message) || e));
+            btn.disabled = false;
+          }
+        },
+      },
+      label,
+    );
+  }
+
   // Open an SSE stream. Returns the EventSource so the caller can close it.
   function sse(path, onJson, onError) {
     const es = new EventSource(path);
@@ -2348,6 +2404,7 @@
           h("th", null, "when"),
           h("th", null, "target"),
           h("th", null, "rationale"),
+          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2358,6 +2415,8 @@
             p.target_name || null,
             p.target_id ? `id=${p.target_id}` : null,
           ].filter(Boolean).join(" ");
+          const decide = (body) =>
+            apiPost(`/designer/v1/proposals/${encodeURIComponent(p.id)}/decide`, body);
           return h(
             "tr",
             null,
@@ -2366,6 +2425,17 @@
               targetCellLink(p, designerTargetLabel(p)),
             ),
             h("td", { class: "rationale", title: p.rationale || "" }, p.rationale),
+            h(
+              "td",
+              { class: "actions" },
+              decideBtn("approve", "ok", () => decide({ decision: "approve" })),
+              decideBtn("reject", "no", () => {
+                const note = window.prompt("reject -- reason (optional):");
+                if (note === null) return false;
+                return decide({ decision: "reject", note: note || null });
+              }),
+              decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
+            ),
           );
         }),
       ),
@@ -2387,13 +2457,16 @@
           h("th", null, "source"),
           h("th", null, "confidence"),
           h("th", null, "detail"),
+          h("th", null, "actions"),
         ),
       ),
       h(
         "tbody",
         null,
-        suggestions.map((s) =>
-          h(
+        suggestions.map((s) => {
+          const path = (verb) =>
+            `/designer/v1/suggestions/${encodeURIComponent(s.id)}/${verb}`;
+          return h(
             "tr",
             null,
             h("td", null, fmtAgo(s.created_at)),
@@ -2401,8 +2474,18 @@
             h("td", null, s.source_kind),
             h("td", null, s.confidence),
             h("td", { class: "detail", title: s.detail || "" }, s.detail),
-          ),
-        ),
+            h(
+              "td",
+              { class: "actions" },
+              decideBtn("accept", "ok", () => apiPost(path("accept"), {})),
+              decideBtn("reject", "no", () => {
+                const note = window.prompt("reject -- reason (optional):");
+                if (note === null) return false;
+                return apiPost(path("reject"), { note: note || null });
+              }),
+            ),
+          );
+        }),
       ),
     );
   }
