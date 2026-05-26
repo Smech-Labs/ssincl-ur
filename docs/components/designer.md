@@ -68,7 +68,6 @@ human <-> Claude Code <-> designer-mcp ---read--> data/designer/journal.sqlite
                                                           v
                                                   data/designer/candidates/
                                                   data/designer/closures/
-                                                  data/designer/knowledge/
 ```
 
 Reads upstream sources, writes only inside `data/designer/`.
@@ -332,8 +331,6 @@ data/designer/
     closures/<name>/
         closure.toml           # goal spec
     proposals/<id>.toml        # recipe proposals awaiting review
-    knowledge/
-        curated/<slug>.toml    # matured rules (the shared "ruleset")
 ```
 
 Untracked (gitignored; per-clone working state):
@@ -348,17 +345,40 @@ data/designer/
         sources.toml
         overrides.toml
         patches/
-    knowledge/candidate/<slug>.toml   # probationary rules (still proving out)
     work/                      # transient; ULID-named scratch
     logs/                      # full build logs (the journal stores
                                # only excerpts; pointers to files here)
 ```
 
 The split mirrors the recipe model: proven intent is committed
-(closures, proposals, matured rules), iteration is not (attempts,
-candidates, logs, probationary rules). A probationary rule fires
-and accrues score per-clone; once it matures it joins the committed
-ruleset. Two `.gitignore` lines under `data/designer/`.
+(closures, proposals), iteration is not (attempts, candidates, logs).
+
+Rules are **not** mirrored to disk: the journal (`knowledge_rules` +
+`curation_rules` tables) is their sole store -- consistent with the
+crate invariant that the journal is the source of truth and filesystem
+contents follow from it, never the other way. Rules are inspected via
+`designer rule-export`, `rule_inspect`, or `journal_query`, not by
+reading per-rule files. Rule portability uses a separate exchange
+folder, below.
+
+### data/knowledge/ -- the rule exchange folder
+
+`designer rule-export` / `rule-import` move rules through a
+`data/knowledge/` directory that sits **beside** `data/designer/`, not
+inside it:
+
+```
+data/
+    designer/                  # per-machine working state (above)
+    knowledge/
+        rules.toml             # default `rule-export` snapshot
+        <community-bundle>.toml # bundles dropped in for adoption
+```
+
+It lives outside `data/designer/` on purpose: per-machine designer
+state (journal, candidates, logs) does not transfer between hosts, but
+rule bundles are meant to be committed and shared. See
+[Sharing rules](#sharing-rules-export-and-import).
 
 ## Design journal schema
 
@@ -598,10 +618,10 @@ removed 2026-05-26; full rationale and policy in
    `retired_by = "auto-retire"`. `rule_retire(id, reason)` is the
    manual kill switch on top of that.
 
-Rules live as TOML files in `data/designer/knowledge/candidate/`
-(probationary) or `data/designer/knowledge/curated/` (mature) so
-they're inspectable without an sqlite tool. The journal carries the
-canonical state + metrics; the TOML carries the rule body.
+The journal (`knowledge_rules` table) is the sole store for rules and
+their scores -- there is no per-rule file mirror. To inspect a rule
+without an sqlite tool, use `rule_inspect`, `journal_query`, or dump
+the whole set with `designer rule-export`.
 
 ### Sharing rules: export and import
 
@@ -613,9 +633,17 @@ file carrying both rule families (knowledge rules and curation rules).
 ```
 designer rule-export <data-dir> [--out PATH]
                      [--knowledge-only | --curation-only] [--include-retired]
-designer rule-import <data-dir> <bundle.toml>
+designer rule-import <data-dir> [bundle.toml | dir]
                      [--knowledge-only | --curation-only]
 ```
+
+Both default to the `data/knowledge/` exchange folder (sibling of the
+data dir; see [layout](#dataknowledge----the-rule-exchange-folder)).
+`rule-export` with no `--out` writes `data/knowledge/rules.toml` (use
+`--out /dev/stdout` to pipe instead). `rule-import` with no path
+ingests every `*.toml` in `data/knowledge/`, so adopting a set of
+community bundles is "drop the files in, run one import"; an explicit
+path may name a single bundle file or another directory of them.
 
 Bundle shape (`[meta].format = "designer-rule-bundle"`, `version = 1`):
 
