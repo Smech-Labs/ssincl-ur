@@ -645,6 +645,12 @@ ingests every `*.toml` in `data/knowledge/`, so adopting a set of
 community bundles is "drop the files in, run one import"; an explicit
 path may name a single bundle file or another directory of them.
 
+`rule-export` reports the exported counts (`N knowledge, M curation`)
+and treats an empty result as an error (exit 1), not a silent
+meta-only file: a missing journal, or a journal with zero rules,
+aborts with a wrong-data-dir hint. The usual cause is pointing at
+`data` instead of `data/designer`.
+
 Bundle shape (`[meta].format = "designer-rule-bundle"`, `version = 1`):
 
 ```toml
