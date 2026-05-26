@@ -56,20 +56,30 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     };
     let dirs = DataDirs::at(&data_dir);
 
-    // The verification key: explicit flag wins; otherwise read the
-    // conventional <data-dir>/keys/auth-verify.pub.hex. No key means
-    // no authenticated writes are possible, so refuse to start.
+    // The verification key (public counterpart of the auth seed
+    // dispatch-web mints tokens from). Explicit flag wins; otherwise
+    // read the conventional keys, prod before dev, matching
+    // dispatch-web's seed resolution order. No key means no
+    // authenticated writes are possible, so refuse to start.
     let verify_key_hex = match verify_key_hex {
         Some(k) => k,
         None => {
-            let path = Path::new(&data_dir).join("keys/auth-verify.pub.hex");
-            match std::fs::read_to_string(&path) {
-                Ok(s) => s.trim().to_string(),
-                Err(e) => {
+            let keys = Path::new(&data_dir).join("keys");
+            let candidates = [
+                keys.join("auth.pub.hex"),
+                keys.join("auth-dev.pub.hex"),
+                keys.join("auth-verify.pub.hex"),
+            ];
+            match candidates.iter().find_map(|p| {
+                std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+            }) {
+                Some(k) => k,
+                None => {
                     eprintln!(
                         "designer-api serve: no verification key: pass \
-                         --auth-verify-key-hex or place one at {} ({e})",
-                        path.display()
+                         --auth-verify-key-hex or place one at {}/auth.pub.hex \
+                         (or auth-dev.pub.hex)",
+                        keys.display()
                     );
                     return ExitCode::FAILURE;
                 }

@@ -1,0 +1,19 @@
+[Unit]
+Description=urlinux designer-api (RBAC-gated HTTP approval surface over the design journal)
+Documentation=file://%h/git/urlinux/docs/design/rbac.md
+Wants=designer-run.service
+After=designer-run.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/git/urlinux
+Environment=RUST_BACKTRACE=1
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer-api -- serve data
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

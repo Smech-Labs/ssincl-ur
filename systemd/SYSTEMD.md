@@ -16,8 +16,11 @@ Background processes for the urlinux dev loop run as systemd **user** units, not
 | `dispatcher.service`   | Scratch build orchestrator. Owns the UDS API.         | --                | UDS from `data/config/dispatch.toml`            |
 | `dispatch-web.service` | Read-only web UI over dispatcher + designer journals. | dispatcher (soft) | `192.168.1.200:8081`                            |
 | `designer-run.service` | Autonomous recipe-crafting runner loop.               | dispatcher (soft) | --                                              |
+| `designer-api.service` | RBAC-gated HTTP approval surface over the journal.    | designer-run (soft) | UDS `data/state/designer-api.sock`            |
 
 "Soft" dependency = `Wants=` + `After=` -- order is enforced at start, but restarting dispatcher does not cascade and tear down dispatch-web / designer-run.
+
+`designer-api` reads the journal it serves and verifies bearer tokens with the public key at `data/keys/auth.pub.hex` (prod) or `data/keys/auth-dev.pub.hex` (dev) -- the counterpart of the seed dispatch-web mints from. dispatch-web proxies `/designer/v1/*` to this socket. See [`../docs/design/rbac.md`](../docs/design/rbac.md).
 
 ## How they're wired
 
@@ -47,7 +50,7 @@ journalctl --user -u dispatch-web.service --since "10 min ago"
 To bring up the whole dev stack in one go:
 
 ```
-systemctl --user start dispatch-web.service designer-run.service
+systemctl --user start dispatch-web.service designer-run.service designer-api.service
 ```
 
 (dispatcher.service is pulled in by the `Wants=` lines.)
@@ -55,7 +58,7 @@ systemctl --user start dispatch-web.service designer-run.service
 To auto-start on login:
 
 ```
-systemctl --user enable dispatcher.service dispatch-web.service designer-run.service
+systemctl --user enable dispatcher.service dispatch-web.service designer-run.service designer-api.service
 loginctl enable-linger sofar    # only if you want them up before login (optional)
 ```
 
