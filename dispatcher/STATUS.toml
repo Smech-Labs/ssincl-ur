@@ -4,6 +4,32 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: directory-ownership worker wiring (activates autobuilder-core slices 2-3).
+
+assemble_sysroot_if_needed now returns the build closure's parsed
+manifests alongside the sysroot path, and the worker threads them into
+RunConfig.closure_manifests for both the first build and the repro
+rebuild. New collect_closure_manifests reads each installed package's
+pkg-meta (via repo-layout pkgs_path + pkg-format parse) from the
+stage-repo chain that supplied it -- best-effort: a pkg-meta that
+won't read/parse is skipped, never failing the build. Ownership is by
+package name, so collecting both assembly passes (a stage0 package and
+its same-named dev rebuild) is harmless.
+
+This activates the autobuilder-core mechanism end-to-end: builds now
+prune dep-owned directories from their contents (a package stops
+shipping /usr) and derive requires on the owning packages
+(requires: filesystem). Empty closure (no stage0 configured) stays a
+no-op. See docs/design/autobuilder.md "Directory ownership and derived
+requires".
+
+Tests: 2 worker unit tests (collect from a stage repo using a
+test-corpus directory-entry manifest; repo-chain priority + skip
+missing). Full dispatcher suite green; clippy clean on changed code.
+Reads every installed pkg-meta once per job -- bounded, fine for v0; a
+later refinement could have pkg-sysroot return the manifests it
+already parsed during assembly instead of re-reading.
+
 2026-05-26: convergence one-shot endpoint + CLI verb (slice 4).
 
 POST /api/v1/converge {registry?: name} runs one convergence pass and

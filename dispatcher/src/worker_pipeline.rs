@@ -489,7 +489,10 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
-    let sysroot = assemble_sysroot_if_needed(&job_work, recipe, stage_repos)?;
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos)? {
+        Some((dir, manifests)) => (Some(dir), manifests),
+        None => (None, Vec::new()),
+    };
 
     // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
     // keep the host bind-source path string stable across the
@@ -526,10 +529,7 @@ fn run_real_pipeline(
             cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
-            // TODO(dir-ownership): populate from the assembled sysroot's
-            // closure pkg-metas so emit prunes dep-owned dirs + derives
-            // the filesystem requires. Empty = no-op until wired.
-            closure_manifests: Vec::new(),
+            closure_manifests: closure_manifests.clone(),
         },
         Some(&privkey),
     )?;
@@ -587,10 +587,7 @@ fn run_real_pipeline(
             cache_root,
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
-            // TODO(dir-ownership): populate from the assembled sysroot's
-            // closure pkg-metas so emit prunes dep-owned dirs + derives
-            // the filesystem requires. Empty = no-op until wired.
-            closure_manifests: Vec::new(),
+            closure_manifests: closure_manifests.clone(),
         },
         Some(&privkey),
     )?;
@@ -698,7 +695,7 @@ fn assemble_sysroot_if_needed(
     job_work: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
-) -> Result<Option<PathBuf>, Error> {
+) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
     // stage0 is the buildroot: every stage1 build's sysroot starts
     // as the full seed (all bootstrap-assets contents). This matches
     // Fedora mock's @buildsys-build idiom and eliminates the
@@ -772,6 +769,13 @@ fn assemble_sysroot_if_needed(
     let mut total_pkgs = summary0.installed.len();
     let mut total_bytes = summary0.bytes_extracted;
 
+    // Closure manifests for the directory-ownership map (see
+    // docs/design/autobuilder.md). Ownership is by package name, so
+    // collecting both passes -- including a stage0 package later
+    // shadowed by its dev rebuild of the same name -- is harmless.
+    let mut closure_manifests =
+        collect_closure_manifests(&summary0.installed, &[stage0.root.as_path()]);
+
     if let Some(dev) = stage_dev {
         let cross_deps = collect_registry_closure(recipe);
         let mut dev_install: Vec<String> = Vec::new();
@@ -796,6 +800,7 @@ fn assemble_sysroot_if_needed(
             all_pending.extend(pending1);
             total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
+            closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain_dev));
         }
     }
 
@@ -812,7 +817,44 @@ fn assemble_sysroot_if_needed(
         sysroot_dir.display(),
         started.elapsed().as_millis()
     );
-    Ok(Some(sysroot_dir))
+    Ok(Some((sysroot_dir, closure_manifests)))
+}
+
+/// Read and parse the pkg-meta of each installed package, searching
+/// the given stage-repo roots in priority order. Powers the
+/// directory-ownership map: only package name + `[[files]]` Directory
+/// entries matter downstream, so a pkg-meta that fails to read or
+/// parse is skipped (best-effort -- a malformed dep manifest must not
+/// fail the build; at worst its directories aren't recognized as
+/// owned). See `docs/design/autobuilder.md` "Directory ownership and
+/// derived requires".
+fn collect_closure_manifests(
+    installed: &[pkg_sysroot::InstalledPackage],
+    repos: &[&Path],
+) -> Vec<pkg_format::Manifest> {
+    let mut out = Vec::with_capacity(installed.len());
+    for pkg in installed {
+        for repo in repos {
+            let meta = repo_layout::pkgs_path(
+                repo,
+                &pkg.name,
+                &pkg.subpkg,
+                &pkg.version,
+                pkg.release as u64,
+                &pkg.arch,
+            );
+            match std::fs::read(&meta) {
+                Ok(bytes) => {
+                    if let Ok(m) = pkg_format::parse(&bytes) {
+                        out.push(m);
+                    }
+                    break; // found in this (highest-priority) repo
+                }
+                Err(_) => continue, // try the next repo in the chain
+            }
+        }
+    }
+    out
 }
 
 /// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
@@ -1084,6 +1126,63 @@ mod tests {
             retention_days: 30,
             signing_key_seed_hex: Some(seed.to_string()),
         }
+    }
+
+    const DIR_META: &str =
+        include_str!("../../test-corpus/manifests/happy/04-directory-entry.toml");
+
+    fn installed(name: &str, subpkg: &str, version: &str, release: u32) -> pkg_sysroot::InstalledPackage {
+        pkg_sysroot::InstalledPackage {
+            name: name.to_string(),
+            subpkg: subpkg.to_string(),
+            version: version.to_string(),
+            release,
+            arch: "x86_64".to_string(),
+            file_count: 0,
+        }
+    }
+
+    #[test]
+    fn collect_closure_manifests_reads_and_parses_pkg_metas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Write the sample (owns /usr/share/tree-pkg) at its pkgs path.
+        let meta = repo_layout::pkgs_path(root, "tree-pkg", "main", "0.1.0", 1, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, DIR_META).unwrap();
+
+        let got = collect_closure_manifests(
+            &[
+                installed("tree-pkg", "main", "0.1.0", 1),
+                // Not on disk -> skipped, never aborts the collection.
+                installed("ghost", "main", "9.9", 1),
+            ],
+            &[root],
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].package.name, "tree-pkg");
+        assert!(got[0]
+            .files
+            .iter()
+            .any(|f| matches!(f, pkg_format::FileEntry::Directory(_)) && f.path() == "/usr/share/tree-pkg"));
+    }
+
+    #[test]
+    fn collect_closure_manifests_searches_repos_in_priority_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let primary = tmp.path().join("dev");
+        let fallback = tmp.path().join("stage0");
+        // Present only in the fallback repo; the chain must find it.
+        let meta = repo_layout::pkgs_path(&fallback, "tree-pkg", "main", "0.1.0", 1, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, DIR_META).unwrap();
+
+        let got = collect_closure_manifests(
+            &[installed("tree-pkg", "main", "0.1.0", 1)],
+            &[primary.as_path(), fallback.as_path()],
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].package.name, "tree-pkg");
     }
 
     #[test]
