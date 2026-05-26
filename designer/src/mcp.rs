@@ -117,6 +117,17 @@ impl<'a> Context<'a> {
         self.dispatcher = Some(d);
         self
     }
+
+    /// Project the decision-relevant fields into a [`DecisionCtx`]
+    /// for the shared decision core.
+    pub fn decision_ctx(&self) -> crate::decision::DecisionCtx<'_> {
+        crate::decision::DecisionCtx {
+            journal: self.journal,
+            pid_path: self.pid_path.clone(),
+            data_dirs: self.data_dirs.as_ref(),
+            canonical_recipes_root: self.canonical_recipes_root.clone(),
+        }
+    }
 }
 
 /// Read JSON-RPC messages from stdin, write responses to stdout,
@@ -1193,184 +1204,88 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let decided_by = arg_string(args, "decided_by")?;
     let note = opt_arg_string(args, "note");
     let id = ProposalId::from(id_str.as_str());
-    match decision.as_str() {
-        "approve" => {
-            // Mirror the TUI's approve contract (review.rs): the
-            // only safe approve is the full promote ceremony --
-            // canonical-tree copy + registry append + journal
-            // decide + target advance. A bare
-            // `decide_proposal(Approved)` without the rest is
-            // exactly the drift this fix eliminates, so refuse it.
-            let root = ctx.canonical_recipes_root.as_deref().ok_or_else(|| {
-                "approve refused: canonical_recipes_root not configured on this MCP server; \
-                 either set it in data/designer/config.toml and restart, or use \
-                 decision='reject' / 'withdraw' which don't write to the canonical tree"
-                    .to_string()
-            })?;
-            let outcome =
-                crate::promote::promote_proposal(ctx.journal, root, &id, &decided_by, note.as_deref())
-                    .map_err(|e| format!("promote: {e}"))?;
-            // Note: the TUI's approve flow also fires a *landing*
-            // dispatch (registry build that lands the promoted
-            // recipe's binary in the stage repo) and rebuilds every
-            // accepted-suggester via `submit_scratch`. The MCP path
-            // here reports `rebuild_requests` and the promoted name
-            // but does not dispatch -- callers of `proposal_decide`
-            // that approve via MCP must invoke the dispatcher
-            // separately (or use the TUI). Wiring an MCP-side
-            // dispatcher client is parallel work to this fix.
-            let woken = match &ctx.pid_path {
-                Some(p) => wake::wake_designer(p.as_path()),
-                None => false,
-            };
-            let after = ctx
-                .journal
-                .get_proposal(&id)
-                .map_err(|e| format!("sqlite: {e}"))?
-                .ok_or_else(|| "proposal disappeared after promote".to_string())?;
-            Ok(json!({
-                "id": after.id,
-                "state": after.state.as_str(),
-                "target_id": after.target_id,
-                "decided_at": after.decided_at,
-                "decided_by": after.decided_by,
-                "decision_note": after.decision_note,
-                "designer_woken": woken,
-                "promoted": {
-                    "name": outcome.promoted_name,
-                    "dest_dir": outcome.dest_dir.display().to_string(),
-                    "files_copied": outcome.files_copied,
-                    "registry_updated": outcome.registry_updated,
-                    "target_promoted": outcome.target_promoted,
-                    "rebuild_requests": outcome.rebuild_requests.len(),
-                },
-            }))
-        }
-        "reject" | "withdraw" => {
-            let state = if decision == "reject" {
-                ProposalState::Rejected
-            } else {
-                ProposalState::Withdrawn
-            };
-            let after = ctx
-                .journal
-                .decide_proposal(&id, state, &decided_by, note.as_deref())
-                .map_err(|e| format!("{e}"))?;
-            let woken = match &ctx.pid_path {
-                Some(p) => wake::wake_designer(p.as_path()),
-                None => false,
-            };
-            Ok(json!({
-                "id": after.id,
-                "state": after.state.as_str(),
-                "target_id": after.target_id,
-                "decided_at": after.decided_at,
-                "decided_by": after.decided_by,
-                "decision_note": after.decision_note,
-                "designer_woken": woken,
-            }))
-        }
-        other => Err(format!(
-            "decision must be one of 'approve' / 'reject' / 'withdraw'; got {other:?}"
-        )),
+    let verb = crate::decision::ProposalVerb::parse(&decision).map_err(|e| e.to_string())?;
+
+    // Note: the TUI's approve flow also fires a *landing* dispatch
+    // (registry build that publishes the promoted recipe's binary)
+    // and rebuilds every accepted-suggester. The MCP path reports
+    // `rebuild_requests` and the promoted name but does not
+    // dispatch -- approve-via-MCP callers invoke the dispatcher
+    // separately (or use the TUI / web). The decision core owns the
+    // promote ceremony; this handler only serializes.
+    let out = crate::decision::decide_proposal(&ctx.decision_ctx(), &id, verb, &decided_by, note.as_deref())
+        .map_err(|e| e.to_string())?;
+    let after = &out.proposal;
+    let mut resp = json!({
+        "id": after.id,
+        "state": after.state.as_str(),
+        "target_id": after.target_id,
+        "decided_at": after.decided_at,
+        "decided_by": after.decided_by,
+        "decision_note": after.decision_note,
+        "designer_woken": out.designer_woken,
+    });
+    if let Some(p) = &out.promote {
+        resp["promoted"] = json!({
+            "name": p.promoted_name,
+            "dest_dir": p.dest_dir.display().to_string(),
+            "files_copied": p.files_copied,
+            "registry_updated": p.registry_updated,
+            "target_promoted": p.target_promoted,
+            "rebuild_requests": p.rebuild_requests.len(),
+        });
     }
+    Ok(resp)
 }
 
 fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let instruction = arg_string(args, "instruction")?;
     let resolved_by = arg_string(args, "resolved_by")?;
-    let mutation = opt_arg_string(args, "mutation");
-    let reason = opt_arg_string(args, "reason");
     let id = BlockId::from(id_str.as_str());
-    let mut proposed_rule_id: Option<crate::id::RuleId> = None;
-    let after = match instruction.as_str() {
-        "retry" => ctx
-            .journal
-            .resolve_block(&id, &resolved_by, "retry")
-            .map_err(|e| format!("{e}"))?,
+
+    // Argument parsing (including the per-instruction required-arg
+    // errors) is the adapter's job; the typed instruction then drives
+    // the shared decision core.
+    let parsed = match instruction.as_str() {
+        "retry" => crate::decision::BlockInstruction::Retry,
         "try_mutation" => {
-            let mutation = mutation
+            let mutation = opt_arg_string(args, "mutation")
                 .ok_or_else(|| "instruction 'try_mutation' requires a `mutation` arg".to_string())?;
-            let resolution = format!("try_mutation: {mutation}");
-            ctx.journal
-                .resolve_block(&id, &resolved_by, &resolution)
-                .map_err(|e| format!("{e}"))?
+            crate::decision::BlockInstruction::TryMutation { mutation }
         }
         "abandon" => {
-            let reason = reason
+            let reason = opt_arg_string(args, "reason")
                 .ok_or_else(|| "instruction 'abandon' requires a `reason` arg".to_string())?;
-            ctx.journal
-                .abandon_target_for_block(&id, &resolved_by, &reason)
-                .map_err(|e| format!("{e}"))?
+            crate::decision::BlockInstruction::Abandon { reason }
         }
-        "propose_rule" => {
-            // Operator says: this pattern looks general -- record a
-            // candidate rule for future review, AND apply its
-            // mutation to this target so we don't lose the
-            // immediate benefit. Same target side effect as
-            // try_mutation: resolve the block, return target to
-            // Building, with the rule's mutation captured in the
-            // resolution text.
-            let rule_slug = arg_string(args, "rule_slug")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_slug`".to_string())?;
-            let rule_description = arg_string(args, "rule_description")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_description`".to_string())?;
-            let rule_condition = arg_string(args, "rule_condition")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_condition`".to_string())?;
-            let rule_mutation = arg_string(args, "rule_mutation")
-                .map_err(|_| "instruction 'propose_rule' requires `rule_mutation`".to_string())?;
-            let rule_budget_class = opt_arg_string(args, "rule_budget_class");
-            let new_rule_id = ctx
-                .journal
-                .insert_rule(&crate::rows::NewKnowledgeRule {
-                    slug: rule_slug.clone(),
-                    description: rule_description,
-                    condition: rule_condition,
-                    mutation: rule_mutation.clone(),
-                    budget_class: rule_budget_class,                    kind: None,
-
-                    derived_from_block_id: Some(id.clone()),
-                })
-                .map_err(|e| format!("insert candidate rule: {e}"))?;
-            proposed_rule_id = Some(new_rule_id.clone());
-            let resolution = format!(
-                "propose_rule: candidate {} ({slug:?}) -- mutation {mutation}",
-                new_rule_id.as_str(),
-                slug = rule_slug,
-                mutation = rule_mutation,
-            );
-            ctx.journal
-                .resolve_block(&id, &resolved_by, &resolution)
-                .map_err(|e| format!("{e}"))?
-        }
+        "propose_rule" => crate::decision::BlockInstruction::ProposeRule {
+            slug: arg_string(args, "rule_slug")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_slug`".to_string())?,
+            description: arg_string(args, "rule_description")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_description`".to_string())?,
+            condition: arg_string(args, "rule_condition")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_condition`".to_string())?,
+            mutation: arg_string(args, "rule_mutation")
+                .map_err(|_| "instruction 'propose_rule' requires `rule_mutation`".to_string())?,
+            budget_class: opt_arg_string(args, "rule_budget_class"),
+        },
         other => {
             return Err(format!(
                 "instruction must be one of 'retry' / 'try_mutation' / 'abandon' / 'propose_rule'; got {other:?}"
             ));
         }
     };
-    // Surface the parent target's post-resolve state so the
-    // operator can confirm at a glance which side designer will
-    // take next: building (retry / try_mutation) vs abandoned.
-    let target_after = match &after.target_id {
-        Some(tid) => ctx
-            .journal
-            .get_target(tid)
-            .map_err(|e| format!("sqlite: {e}"))?
-            .map(|t| {
-                json!({
-                    "id": t.id,
-                    "name": t.name,
-                    "state": t.state.as_str(),
-                })
-            }),
-        None => None,
-    };
-    let woken = match &ctx.pid_path {
-        Some(p) => wake::wake_designer(p.as_path()),
-        None => false,
-    };
+    let out = crate::decision::resolve_block(&ctx.decision_ctx(), &id, parsed, &resolved_by)
+        .map_err(|e| e.to_string())?;
+    let after = &out.block;
+    let target_after = out.target_snapshot.as_ref().map(|t| {
+        json!({
+            "id": t.id,
+            "name": t.name,
+            "state": t.state.as_str(),
+        })
+    });
     Ok(json!({
         "id": after.id,
         "state": after.state.as_str(),
@@ -1379,8 +1294,8 @@ fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> 
         "resolved_by": after.resolved_by,
         "resolution": after.resolution,
         "target_snapshot": target_after,
-        "proposed_rule_id": proposed_rule_id,
-        "designer_woken": woken,
+        "proposed_rule_id": out.proposed_rule_id,
+        "designer_woken": out.designer_woken,
     }))
 }
 

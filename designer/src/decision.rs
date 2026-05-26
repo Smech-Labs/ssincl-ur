@@ -1,0 +1,468 @@
+//! Shared decision core: the human-gated approval verbs, decoupled
+//! from any wire format.
+//!
+//! Both adapters call into here:
+//!
+//! - [`crate::mcp`] -- JSON-RPC over stdio (designer-mcp).
+//! - [`crate::http`] -- HTTP over a Unix socket (designer-api),
+//!   fronted by dispatch-web for the web approval SPA.
+//!
+//! Each verb takes already-parsed, typed arguments plus the actor
+//! string and returns a typed outcome; the adapters own argument
+//! parsing and response serialization. The orchestration that is
+//! more than a single journal call (promote-on-approve, the
+//! propose-rule-and-resolve sequence, the post-resolve target
+//! snapshot, designer wake) lives here once so the two adapters
+//! cannot drift. See `docs/design/rbac.md`.
+
+use std::path::PathBuf;
+
+use crate::error::Error;
+use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
+use crate::journal::Journal;
+use crate::layout::DataDirs;
+use crate::model::{ProposalState, RuleKind, RuleState};
+use crate::rows::{
+    Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, Proposal, SeedSuggestion,
+    Target,
+};
+use crate::wake;
+
+/// The decision-relevant subset of an adapter context: a journal
+/// handle, the optional designer pidfile to wake on a successful
+/// write, an optional [`DataDirs`] for verbs that materialize files
+/// (suggestion accept), and the canonical recipe root for the
+/// promote-on-approve ceremony.
+pub struct DecisionCtx<'a> {
+    pub journal: &'a Journal,
+    pub pid_path: Option<PathBuf>,
+    pub data_dirs: Option<&'a DataDirs>,
+    pub canonical_recipes_root: Option<PathBuf>,
+}
+
+impl DecisionCtx<'_> {
+    fn wake(&self) -> bool {
+        match &self.pid_path {
+            Some(p) => wake::wake_designer(p.as_path()),
+            None => false,
+        }
+    }
+}
+
+/// Wire-agnostic decision failure. The HTTP adapter maps the variant
+/// to a status code via [`DecisionError::http_status`]; the MCP
+/// adapter renders it as a tool-error string via `Display`, which
+/// preserves the historical messages verbatim.
+#[derive(Debug)]
+pub enum DecisionError {
+    /// Invalid argument, bad target state, or unmet precondition.
+    BadRequest(String),
+    /// The addressed row does not exist.
+    NotFound(String),
+    /// Journal / IO failure, or a multi-step ceremony that failed
+    /// partway.
+    Internal(String),
+}
+
+impl std::fmt::Display for DecisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecisionError::BadRequest(m)
+            | DecisionError::NotFound(m)
+            | DecisionError::Internal(m) => f.write_str(m),
+        }
+    }
+}
+
+impl DecisionError {
+    pub fn http_status(&self) -> u16 {
+        match self {
+            DecisionError::BadRequest(_) => 400,
+            DecisionError::NotFound(_) => 404,
+            DecisionError::Internal(_) => 500,
+        }
+    }
+}
+
+impl From<Error> for DecisionError {
+    fn from(e: Error) -> Self {
+        DecisionError::Internal(e.to_string())
+    }
+}
+
+// ---- proposals -----------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalVerb {
+    Approve,
+    Reject,
+    Withdraw,
+}
+
+impl ProposalVerb {
+    pub fn parse(s: &str) -> Result<Self, DecisionError> {
+        match s {
+            "approve" => Ok(ProposalVerb::Approve),
+            "reject" => Ok(ProposalVerb::Reject),
+            "withdraw" => Ok(ProposalVerb::Withdraw),
+            other => Err(DecisionError::BadRequest(format!(
+                "decision must be one of 'approve' / 'reject' / 'withdraw'; got {other:?}"
+            ))),
+        }
+    }
+}
+
+pub struct ProposalOutcome {
+    pub proposal: Proposal,
+    pub promote: Option<crate::promote::PromoteOutcome>,
+    pub designer_woken: bool,
+}
+
+pub fn decide_proposal(
+    ctx: &DecisionCtx<'_>,
+    id: &ProposalId,
+    verb: ProposalVerb,
+    actor: &str,
+    note: Option<&str>,
+) -> Result<ProposalOutcome, DecisionError> {
+    match verb {
+        ProposalVerb::Approve => {
+            // The only safe approve is the full promote ceremony
+            // (canonical-tree copy + registry append + journal decide
+            // + target advance); a bare decide_proposal(Approved)
+            // would drift from the canonical tree. Refuse when no
+            // canonical root is configured -- same contract as the TUI.
+            let root = ctx.canonical_recipes_root.as_deref().ok_or_else(|| {
+                DecisionError::BadRequest(
+                    "approve refused: canonical_recipes_root not configured on this server; \
+                     either set it in data/designer/config.toml and restart, or use \
+                     decision='reject' / 'withdraw' which don't write to the canonical tree"
+                        .to_string(),
+                )
+            })?;
+            let promote = crate::promote::promote_proposal(ctx.journal, root, id, actor, note)
+                .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
+            let designer_woken = ctx.wake();
+            let proposal = ctx
+                .journal
+                .get_proposal(id)?
+                .ok_or_else(|| DecisionError::Internal("proposal disappeared after promote".into()))?;
+            Ok(ProposalOutcome {
+                proposal,
+                promote: Some(promote),
+                designer_woken,
+            })
+        }
+        ProposalVerb::Reject | ProposalVerb::Withdraw => {
+            let state = if verb == ProposalVerb::Reject {
+                ProposalState::Rejected
+            } else {
+                ProposalState::Withdrawn
+            };
+            let proposal = ctx.journal.decide_proposal(id, state, actor, note)?;
+            let designer_woken = ctx.wake();
+            Ok(ProposalOutcome {
+                proposal,
+                promote: None,
+                designer_woken,
+            })
+        }
+    }
+}
+
+// ---- blocks --------------------------------------------------------
+
+pub enum BlockInstruction {
+    Retry,
+    TryMutation {
+        mutation: String,
+    },
+    Abandon {
+        reason: String,
+    },
+    ProposeRule {
+        slug: String,
+        description: String,
+        condition: String,
+        mutation: String,
+        budget_class: Option<String>,
+    },
+}
+
+pub struct BlockResolveOutcome {
+    pub block: Block,
+    pub target_snapshot: Option<Target>,
+    pub proposed_rule_id: Option<RuleId>,
+    pub designer_woken: bool,
+}
+
+pub fn resolve_block(
+    ctx: &DecisionCtx<'_>,
+    id: &BlockId,
+    instruction: BlockInstruction,
+    actor: &str,
+) -> Result<BlockResolveOutcome, DecisionError> {
+    let mut proposed_rule_id = None;
+    let block = match instruction {
+        BlockInstruction::Retry => ctx.journal.resolve_block(id, actor, "retry")?,
+        BlockInstruction::TryMutation { mutation } => {
+            let resolution = format!("try_mutation: {mutation}");
+            ctx.journal.resolve_block(id, actor, &resolution)?
+        }
+        BlockInstruction::Abandon { reason } => {
+            ctx.journal.abandon_target_for_block(id, actor, &reason)?
+        }
+        BlockInstruction::ProposeRule {
+            slug,
+            description,
+            condition,
+            mutation,
+            budget_class,
+        } => {
+            // Record a candidate rule for future review AND apply its
+            // mutation now so the immediate benefit isn't lost. Same
+            // target side effect as try_mutation.
+            let new_rule_id = ctx
+                .journal
+                .insert_rule(&NewKnowledgeRule {
+                    slug: slug.clone(),
+                    description,
+                    condition,
+                    mutation: mutation.clone(),
+                    budget_class,
+                    kind: None,
+                    derived_from_block_id: Some(id.clone()),
+                })
+                .map_err(|e| DecisionError::Internal(format!("insert candidate rule: {e}")))?;
+            proposed_rule_id = Some(new_rule_id.clone());
+            let resolution = format!(
+                "propose_rule: candidate {} ({slug:?}) -- mutation {mutation}",
+                new_rule_id.as_str(),
+            );
+            ctx.journal.resolve_block(id, actor, &resolution)?
+        }
+    };
+    let target_snapshot = match &block.target_id {
+        Some(tid) => ctx.journal.get_target(tid)?,
+        None => None,
+    };
+    let designer_woken = ctx.wake();
+    Ok(BlockResolveOutcome {
+        block,
+        target_snapshot,
+        proposed_rule_id,
+        designer_woken,
+    })
+}
+
+// ---- suggestions ---------------------------------------------------
+
+pub struct SuggestionAcceptOutcome {
+    pub accept: crate::flow::AcceptOutcome,
+    pub designer_woken: bool,
+}
+
+pub fn accept_suggestion(
+    ctx: &DecisionCtx<'_>,
+    id: &SuggestionId,
+    actor: &str,
+    note: Option<&str>,
+    force: bool,
+) -> Result<SuggestionAcceptOutcome, DecisionError> {
+    let accept = crate::flow::apply_accept(ctx.journal, ctx.data_dirs, id, actor, note, force)?;
+    let designer_woken = ctx.wake();
+    Ok(SuggestionAcceptOutcome {
+        accept,
+        designer_woken,
+    })
+}
+
+pub struct SuggestionRejectOutcome {
+    pub suggestion: SeedSuggestion,
+    pub designer_woken: bool,
+}
+
+pub fn reject_suggestion(
+    ctx: &DecisionCtx<'_>,
+    id: &SuggestionId,
+    actor: &str,
+    note: Option<&str>,
+) -> Result<SuggestionRejectOutcome, DecisionError> {
+    let suggestion = ctx.journal.reject_suggestion(id, actor, note)?;
+    let designer_woken = ctx.wake();
+    Ok(SuggestionRejectOutcome {
+        suggestion,
+        designer_woken,
+    })
+}
+
+// ---- knowledge rules ----------------------------------------------
+
+pub struct RuleOutcome {
+    pub rule: KnowledgeRule,
+    pub designer_woken: bool,
+}
+
+/// Author a candidate rule directly. Validates that the condition is
+/// JSON and the mutation body matches the declared kind, so a typo
+/// lands as an error instead of a rule that never fires. No wake
+/// (a candidate rule is inert until promoted).
+pub fn propose_rule(
+    ctx: &DecisionCtx<'_>,
+    slug: String,
+    description: String,
+    kind: RuleKind,
+    condition: String,
+    mutation: String,
+    budget_class: Option<String>,
+) -> Result<KnowledgeRule, DecisionError> {
+    serde_json::from_str::<serde_json::Value>(&condition)
+        .map_err(|e| DecisionError::BadRequest(format!("condition: parse: {e}")))?;
+    match kind {
+        RuleKind::Classification => {
+            crate::runner::parse_emit_suggestion(&mutation).map_err(|e| {
+                DecisionError::BadRequest(format!("classification mutation body: {e}"))
+            })?;
+        }
+        RuleKind::Mutation => {
+            let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
+            let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
+            if !deps_ok && !serial_ok {
+                return Err(DecisionError::BadRequest(
+                    "mutation body: unrecognized shape; expected \
+                     {add_build_deps: [...]} or {set_overrides_build_serial: bool}"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    let id = ctx
+        .journal
+        .insert_rule(&NewKnowledgeRule {
+            slug,
+            description,
+            condition,
+            mutation,
+            budget_class,
+            kind: Some(kind),
+            derived_from_block_id: None,
+        })
+        .map_err(|e| DecisionError::Internal(format!("insert: {e}")))?;
+    ctx.journal
+        .get_rule(&id)?
+        .ok_or_else(|| DecisionError::Internal("rule disappeared between insert and read".into()))
+}
+
+pub fn promote_rule(
+    ctx: &DecisionCtx<'_>,
+    id: &RuleId,
+    actor: &str,
+) -> Result<RuleOutcome, DecisionError> {
+    let rule = ctx.journal.promote_rule(id, actor)?;
+    let designer_woken = ctx.wake();
+    Ok(RuleOutcome {
+        rule,
+        designer_woken,
+    })
+}
+
+pub fn retire_rule(
+    ctx: &DecisionCtx<'_>,
+    id: &RuleId,
+    actor: &str,
+    reason: &str,
+) -> Result<RuleOutcome, DecisionError> {
+    let rule = ctx.journal.retire_rule(id, actor, reason)?;
+    let designer_woken = ctx.wake();
+    Ok(RuleOutcome {
+        rule,
+        designer_woken,
+    })
+}
+
+/// Graduate a curated classification rule into a mutation rule.
+/// Refuses non-classification or non-curated rules and validates the
+/// new mutation body before the journal write.
+pub fn graduate_rule(
+    ctx: &DecisionCtx<'_>,
+    id: &RuleId,
+    actor: &str,
+    new_mutation: &str,
+) -> Result<RuleOutcome, DecisionError> {
+    let row = ctx
+        .journal
+        .get_rule(id)?
+        .ok_or_else(|| DecisionError::NotFound(format!("rule {} not found", id.as_str())))?;
+    if row.kind != RuleKind::Classification {
+        return Err(DecisionError::BadRequest(format!(
+            "rule_graduate refuses non-classification rule {} (kind={})",
+            id.as_str(),
+            row.kind.as_str()
+        )));
+    }
+    if row.state != RuleState::Curated {
+        return Err(DecisionError::BadRequest(format!(
+            "rule_graduate refuses rule {} in state {} (only curated rules graduate)",
+            id.as_str(),
+            row.state.as_str()
+        )));
+    }
+    crate::runner::parse_rule_mutation_build_deps(new_mutation)
+        .map_err(|e| DecisionError::BadRequest(format!("new_mutation body: {e}")))?;
+    ctx.journal
+        .graduate_classification_rule(id, new_mutation, actor)
+        .map_err(|e| DecisionError::Internal(format!("graduate: {e}")))?;
+    let rule = ctx
+        .journal
+        .get_rule(id)?
+        .ok_or_else(|| DecisionError::Internal("rule disappeared between update and read".into()))?;
+    let designer_woken = ctx.wake();
+    Ok(RuleOutcome {
+        rule,
+        designer_woken,
+    })
+}
+
+// ---- curation (deny) rules ----------------------------------------
+
+pub struct CurationAddOutcome {
+    pub rule: CurationRule,
+    pub retroactive_rejected_count: u64,
+    pub designer_woken: bool,
+}
+
+pub fn add_curation_rule(
+    ctx: &DecisionCtx<'_>,
+    new: NewCurationRule,
+) -> Result<CurationAddOutcome, DecisionError> {
+    let (id, retroactive_rejected_count) = ctx.journal.insert_curation_rule(&new)?;
+    let rule = ctx
+        .journal
+        .get_curation_rule(&id)?
+        .ok_or_else(|| DecisionError::Internal("rule disappeared between insert and read".into()))?;
+    let designer_woken = ctx.wake();
+    Ok(CurationAddOutcome {
+        rule,
+        retroactive_rejected_count,
+        designer_woken,
+    })
+}
+
+pub struct CurationRetireOutcome {
+    pub rule: CurationRule,
+    pub designer_woken: bool,
+}
+
+pub fn retire_curation_rule(
+    ctx: &DecisionCtx<'_>,
+    id: &CurationRuleId,
+    actor: &str,
+    note: &str,
+) -> Result<CurationRetireOutcome, DecisionError> {
+    let rule = ctx.journal.retire_curation_rule(id, actor, note)?;
+    let designer_woken = ctx.wake();
+    Ok(CurationRetireOutcome {
+        rule,
+        designer_woken,
+    })
+}
