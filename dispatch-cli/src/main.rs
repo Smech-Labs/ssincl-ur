@@ -61,6 +61,7 @@ fn main() -> ExitCode {
         "submit" => submit(&args),
         "rebuild" => rebuild(&args),
         "rebuild-world" => rebuild_world(&args),
+        "converge" => converge(&args),
         "cancel" => cancel(&args),
         "runs" => runs(&args),
         "jobs" => jobs(&args),
@@ -113,7 +114,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|rebuild|rebuild-world|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|rebuild|rebuild-world|converge|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -229,6 +230,34 @@ fn rebuild_world(args: &[String]) -> Result<(), Error> {
         mode,
     };
     post_job_submit(&req)
+}
+
+/// Run one registry -> stage-repo convergence pass on demand. The
+/// autonomous daemon driver runs the same pass on a timer; this verb
+/// is for a manual kick or to observe the plan. `--registry NAME`
+/// scopes to one registry; omit it to converge every configured
+/// registry. Prints a one-line summary plus the full JSON report
+/// (dispatched runs + built/buildable/blocked counts).
+fn converge(args: &[String]) -> Result<(), Error> {
+    let registry = parse_flag(args, "--registry");
+    let body = serde_json::to_vec(&serde_json::json!({ "registry": registry }))?;
+    let (status, resp) = call("POST", "/api/v1/converge", Some(&body), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let count = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);
+    let dispatched = v
+        .get("dispatched")
+        .and_then(|d| d.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    println!(
+        "converge: dispatched {dispatched} recipe(s) ({} built, {} buildable, {} blocked)",
+        count("built"),
+        count("buildable"),
+        count("blocked"),
+    );
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
 }
 
 fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {

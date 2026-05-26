@@ -16,6 +16,29 @@ use std::path::Path;
 use autobuilder_api::JobState;
 use autobuilder_deps::{RecipeName, Registry};
 use repo_layout::pkgs_path;
+use serde::Serialize;
+
+/// One recipe a convergence pass dispatched, with the run it minted.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DispatchedRun {
+    pub registry: String,
+    pub recipe: String,
+    pub run_id: String,
+}
+
+/// Result of one convergence pass, returned by the `converge`
+/// endpoint and logged by the daemon driver. `dispatched` lists the
+/// runs minted this pass; the counts summarise the planner's view
+/// across the registries the pass covered (built / buildable-now /
+/// blocked-on-a-dep), so an operator can see why little or nothing
+/// got dispatched.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ConvergeReport {
+    pub dispatched: Vec<DispatchedRun>,
+    pub buildable: usize,
+    pub blocked: usize,
+    pub built: usize,
+}
 
 /// Minimal per-recipe input to [`plan`]: identity plus the deps that
 /// gate it. Decoupled from `RecipeRef` so the graph logic is testable

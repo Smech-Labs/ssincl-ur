@@ -3,8 +3,17 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 55
 last_invocation_works = true
-last_updated = "2026-05-21"
+last_updated = "2026-05-26"
 notes = """
+2026-05-26: `converge` subcommand.
+
+`dispatch-cli converge [--registry NAME]` POSTs /api/v1/converge to run
+one registry -> stage-repo convergence pass on demand (the autonomous
+daemon driver runs the same pass on a timer). Omitting --registry
+converges every configured registry. Prints a one-line summary
+(dispatched / built / buildable / blocked) plus the full JSON report.
+See docs/design/rebuilds.md "Convergence".
+
 2026-05-21: `rebuild` and `rebuild-world` subcommands.
 
 Two new operator-workflow subcommands wrapping POST /api/v1/jobs:

@@ -4,6 +4,30 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: convergence one-shot endpoint + CLI verb (slice 4).
+
+POST /api/v1/converge {registry?: name} runs one convergence pass and
+returns a ConvergeReport (dispatched runs + built/buildable/blocked
+counts). Operator role, scoped to the named registry (converge-all
+needs an unscoped operator); unknown registry -> 404. The daemon
+driver and the endpoint now share one async `converge_once(app,
+only_registry)`: the periodic loop calls it with None, the endpoint
+with the requested registry. AppState gained stage_repos + the
+converge config so the handler can plan. `dispatch-cli converge
+[--registry NAME]` posts to it and prints the summary + JSON.
+
+Tests: 3 endpoint tests in tests/api.rs -- viewer 403, unknown-registry
+404, and an end-to-end pass against the m4/make fixture with a
+configured-but-empty stage repo asserting m4 (leaf) is dispatched and
+make stays blocked. That closes the end-to-end driver-path gap noted in
+slices 2-3. Full dispatcher + dispatch-cli suites green; clippy clean
+on changed files.
+
+Convergence is now feature-complete for the first cut (slices 1-4).
+Deferred refinements remain (input-hash built-state check, N-V-R-keyed
+failure backoff, richer "why isn't X converging" visibility) per
+docs/design/rebuilds.md "Open items".
+
 2026-05-26: registry -> stage-repo convergence, driver (slices 2-3).
 
 ConvergeConfig (config.rs): enabled (default true), interval_secs

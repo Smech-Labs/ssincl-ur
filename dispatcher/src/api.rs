@@ -36,7 +36,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, Sse},
     },
-    routing::get,
+    routing::{get, post},
 };
 use std::convert::Infallible;
 use tokio_stream::{Stream, StreamExt as _};
@@ -45,7 +45,7 @@ use serde::Deserialize;
 
 use crate::Error;
 use crate::auth::{AuthorizationDecision, TokenVerifier};
-use crate::config::RegistryConfig;
+use crate::config::{ConvergeConfig, RegistryConfig, StageRepoConfig};
 use crate::executor::LayerExecutor;
 use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
@@ -59,6 +59,13 @@ pub struct AppState {
     pub verifier: Arc<dyn TokenVerifier>,
     pub executor: Arc<LayerExecutor>,
     pub registries: Arc<Vec<RegistryConfig>>,
+    /// Stage repos, by name, for the convergence built-state check
+    /// (resolving a registry's `default_stage_repo` to an on-disk
+    /// root).
+    pub stage_repos: Arc<Vec<StageRepoConfig>>,
+    /// Convergence policy (arch + concurrency cap) shared by the
+    /// daemon driver and the `POST /api/v1/converge` one-shot.
+    pub converge: ConvergeConfig,
     pub events: Arc<crate::event_bus::EventBus>,
     /// State directory root. The `/jobs/{id}/log` handler reads
     /// `<state_dir>/logs/<job-id>.log` from here -- the same path
@@ -70,6 +77,7 @@ pub struct AppState {
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
+        .route("/api/v1/converge", post(converge))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
@@ -474,6 +482,48 @@ async fn submit_job(
             )
         })?;
     Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConvergeRequest {
+    /// Converge a single registry. Omit to converge every configured
+    /// registry in one pass.
+    #[serde(default)]
+    registry: Option<String>,
+}
+
+/// POST /api/v1/converge -- run one convergence pass on demand and
+/// return what it dispatched plus the planner's built/buildable/
+/// blocked counts. The autonomous daemon driver runs the same pass on
+/// a timer; this is the operator/`dispatch-cli converge` entry for a
+/// manual kick or to observe the plan. Operator role; scoped to the
+/// named registry (or, for converge-all, an unscoped operator).
+async fn converge(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ConvergeRequest>,
+) -> Result<Json<crate::convergence::ConvergeReport>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    let audit_target = match req.registry.as_deref() {
+        Some(reg) => {
+            require_scope(&app, &claims, Some(reg), None)?;
+            if !app.registries.iter().any(|r| r.name == reg) {
+                return Err(ApiErr::new(
+                    StatusCode::NOT_FOUND,
+                    ERR_NOT_FOUND,
+                    format!("registry {reg}"),
+                ));
+            }
+            format!("converge/{reg}")
+        }
+        None => {
+            require_scope(&app, &claims, None, None)?;
+            "converge/*".to_string()
+        }
+    };
+    audit_action(&app, &claims, "converge", &audit_target);
+    let report = crate::daemon::converge_once(&app, req.registry.as_deref()).await;
+    Ok(Json(report))
 }
 
 #[derive(Debug, Default, Deserialize)]

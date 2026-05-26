@@ -20,8 +20,8 @@ use dispatcher::{
     AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
     LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
     RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
-    Scope, SqliteStateStore, StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger,
-    routes,
+    Scope, SqliteStateStore, StageRepoConfig, StageRepoName, StateStore, TOKEN_AUDIENCE,
+    TokenClaims, Trigger, routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -160,6 +160,8 @@ fn build_fixture() -> Fixture {
         executor,
         events: bus,
         registries: Arc::new(registries),
+        stage_repos: Arc::new(Vec::new()),
+        converge: Default::default(),
         state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
@@ -282,6 +284,104 @@ async fn submit_job_with_unknown_registry_returns_404() {
         .unwrap();
     let (status, _) = send(fx.router, req_http).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+fn converge_request(registry: Option<&str>) -> Request<Body> {
+    let (name, value) = auth_header(Role::Operator);
+    let body = serde_json::json!({ "registry": registry });
+    Request::builder()
+        .method("POST")
+        .uri("/api/v1/converge")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn converge_with_viewer_returns_403() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/converge")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"registry":"test"}"#))
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn converge_unknown_registry_returns_404() {
+    let fx = build_fixture();
+    let (status, _) = send(fx.router, converge_request(Some("ghost"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
+    // Custom fixture: the "test" registry (m4 leaf, make->m4) with a
+    // configured but empty stage repo. Nothing is built, so m4 (no
+    // deps) is buildable and dispatched; make stays blocked behind it.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let stage_root = tmp.path().join("stage");
+    fs::create_dir_all(&stage_root).unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_stage_repo: "test-stage".into(),
+        default_mode: BuildMode::Release,
+    }];
+    let scheduler =
+        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        registries: Arc::new(registries),
+        stage_repos: Arc::new(vec![StageRepoConfig {
+            name: "test-stage".into(),
+            root: stage_root,
+            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: None,
+        }]),
+        converge: Default::default(),
+        state_dir,
+    };
+    let router = routes(app_state);
+
+    let (status, body) = send(router, converge_request(Some("test"))).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let report: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["built"], 0);
+    assert_eq!(report["buildable"], 1);
+    assert_eq!(report["blocked"], 1);
+    let dispatched = report["dispatched"].as_array().unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0]["recipe"], "m4");
+    assert_eq!(dispatched[0]["registry"], "test");
 }
 
 #[tokio::test]
@@ -557,6 +657,8 @@ unpack_to = "."
         executor,
         events: bus,
         registries: Arc::new(registries),
+        stage_repos: Arc::new(Vec::new()),
+        converge: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
