@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-22"
+last_updated = "2026-05-26"
 notes = """
+
+2026-05-26: stopped exporting ARFLAGS/AR_FLAGS from
+canonical_base_env(). The pins broke ncurses: its CF_AR_FLAGS
+configure probe ("checking for options to update archives")
+rejects a pre-set ARFLAGS and bakes its `unknown` sentinel into
+the archive rule (`ar Dcr unknown ../lib/libncursesw.a ...` ->
+"No such file or directory", archive never created). As the
+2026-05-20 note already observed, the host binutils
+default-deterministic flag covers `ar`, so ARFLAGS=Dcr was
+redundant for `ar` determinism; only RANLIB="ranlib -D" is
+genuinely needed (ranlib stamps the symbol-table mtime
+otherwise). RANLIB stays pinned and reserved; ARFLAGS/AR_FLAGS
+are now un-reserved so a recipe may set them if a package needs
+custom archive flags. ar_ranlib_reproducibility_via_make_default_vars
+still passes: with ARFLAGS unset, $(ARFLAGS) expands to Make's
+built-in default `rv`, the archive builds as `ar rv ...` with no
+D modifier, and the 2s-gap rebuild stays byte-identical -- the
+test is now the canary for the binutils deterministic-archives
+default holding.
 2026-05-22: bash recipe install leaked to host /usr/bin/bash.
 
 Surfaced from a designer-mcp lane log scan. bash attempt

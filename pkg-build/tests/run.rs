@@ -1141,14 +1141,17 @@ fn cargo_build_install_pipeline() {
 /// Regression gate for the `libxcrypt/static` reproducibility failure
 /// observed via designer's scratch build on 2026-05-20: Fedora's
 /// `ranlib` stamps the symbol-table member of a multi-object archive
-/// with wall-clock mtime unless `-D` is passed explicitly, and
-/// libtool's link mode (plus Make's implicit `$(AR)/$(ARFLAGS)`)
-/// honours that variable verbatim. The canonical base env pins
-/// `ARFLAGS=Dcr` and `RANLIB="ranlib -D"`; this test builds the same
-/// archive twice with a wall-clock gap between the two `ranlib`
-/// invocations and asserts byte-equality. Without the canonical env
-/// pins, the symbol-table mtime drifts by ~2s and `cmp` fails the
-/// Build phase.
+/// with wall-clock mtime unless `-D` is passed explicitly. The
+/// canonical base env pins `RANLIB="ranlib -D"` for that; `ar` member
+/// determinism rides Fedora binutils' `--enable-deterministic-archives`
+/// default (the env no longer pins ARFLAGS, which broke ncurses'
+/// CF_AR_FLAGS probe). With ARFLAGS unset, `$(ARFLAGS)` here expands to
+/// Make's built-in default `rv`, so the archive command is `ar rv ...`
+/// with no `D` modifier -- exercising exactly that default. This test
+/// builds the same archive twice with a 2s gap and asserts byte-
+/// equality; if either the binutils default or the ranlib `-D` pin
+/// regressed, the mtime would drift and `cmp` would fail the Build
+/// phase.
 #[test]
 fn ar_ranlib_reproducibility_via_make_default_vars() {
     skip_unless_userns!();

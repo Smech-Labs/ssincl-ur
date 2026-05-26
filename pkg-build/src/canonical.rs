@@ -14,26 +14,32 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         ("TZ".into(), "UTC".into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         // Static-archive determinism. Fedora's binutils ships with
-        // --enable-deterministic-archives, but `ranlib` still stamps
-        // the symbol-table member's mtime to wall-clock unless `-D`
-        // is passed explicitly, and libtool's link mode invokes
-        // `ar cr` + `ranlib` literally without -D. Force the flag
-        // through every channel that the autotools/Make/libtool
-        // toolchain actually honours.
-        ("ARFLAGS".into(), "Dcr".into()),
-        ("AR_FLAGS".into(), "Dcr".into()),
+        // --enable-deterministic-archives, so `ar` zeroes member
+        // mtime/uid/gid/mode by default -- the `D` modifier is
+        // redundant for the `ar` side. `ranlib` is the part that
+        // still stamps the symbol-table member's mtime to wall-clock
+        // unless `-D` is passed, so force that one. We deliberately do
+        // NOT export ARFLAGS/AR_FLAGS: ncurses' CF_AR_FLAGS configure
+        // probe ("checking for options to update archives") rejects a
+        // pre-set ARFLAGS and bakes its `unknown` sentinel into the
+        // archive rule (`ar Dcr unknown <lib> ...`), which breaks the
+        // build. Determinism for `ar` rides the binutils default; the
+        // repro gate catches any package where that does not hold.
         ("RANLIB".into(), "ranlib -D".into()),
     ]
 }
 
 /// Env keys the runner owns. `plan.env` is rejected at validation time
-/// if it tries to set any of these. LANG / TZ / PATH and the ar/ranlib
-/// determinism trio are the canonical base env; DESTDIR is injected by
-/// `run` for the Install phase.
+/// if it tries to set any of these. LANG / TZ / PATH and RANLIB are the
+/// canonical base env; DESTDIR is injected by `run` for the Install
+/// phase. ARFLAGS / AR_FLAGS are intentionally NOT reserved -- the
+/// runner no longer sets them (see `canonical_base_env`), so a recipe
+/// is free to set them if a package genuinely needs custom archive
+/// flags.
 pub fn is_reserved_env_key(key: &str) -> bool {
     matches!(
         key,
-        "LC_ALL" | "LANG" | "TZ" | "PATH" | "DESTDIR" | "ARFLAGS" | "AR_FLAGS" | "RANLIB"
+        "LC_ALL" | "LANG" | "TZ" | "PATH" | "DESTDIR" | "RANLIB"
     )
 }
 
@@ -88,20 +94,22 @@ mod tests {
     }
 
     #[test]
-    fn canonical_base_env_pins_ar_ranlib_determinism() {
+    fn canonical_base_env_forces_ranlib_determinism_not_arflags() {
         let e = canonical_base_env();
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(by_key.get("ARFLAGS"), Some(&"Dcr"));
-        assert_eq!(by_key.get("AR_FLAGS"), Some(&"Dcr"));
         assert_eq!(by_key.get("RANLIB"), Some(&"ranlib -D"));
+        // ARFLAGS/AR_FLAGS are not exported: they trip ncurses'
+        // CF_AR_FLAGS probe. `ar` determinism rides the binutils default.
+        assert_eq!(by_key.get("ARFLAGS"), None);
+        assert_eq!(by_key.get("AR_FLAGS"), None);
     }
 
     #[test]
-    fn is_reserved_env_key_covers_ar_ranlib_determinism() {
-        assert!(is_reserved_env_key("ARFLAGS"));
-        assert!(is_reserved_env_key("AR_FLAGS"));
+    fn is_reserved_env_key_covers_ranlib_not_arflags() {
         assert!(is_reserved_env_key("RANLIB"));
+        assert!(!is_reserved_env_key("ARFLAGS"));
+        assert!(!is_reserved_env_key("AR_FLAGS"));
     }
 
     #[test]

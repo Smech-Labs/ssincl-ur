@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn reserved_env_keys_are_rejected() {
         for key in [
-            "LC_ALL", "LANG", "TZ", "PATH", "DESTDIR", "ARFLAGS", "AR_FLAGS", "RANLIB",
+            "LC_ALL", "LANG", "TZ", "PATH", "DESTDIR", "RANLIB",
         ] {
             let mut p = minimal_plan();
             p.env = vec![(key.into(), "x".into())];
@@ -297,6 +297,8 @@ mod tests {
             ("CFLAGS".into(), "-O2".into()),
             ("SOURCE_DATE_EPOCH".into(), "0".into()),
             ("CC".into(), "clang".into()),
+            ("ARFLAGS".into(), "cr".into()),
+            ("AR_FLAGS".into(), "cr".into()),
         ];
         p.validate().unwrap();
     }
