@@ -1,0 +1,269 @@
+# RBAC and web-based approvals
+
+All human approvals -- designer recipe promotions, suggestion
+triage, curation deny-rules, knowledge-rule lifecycle, and block
+resolution -- move from the MCP/TUI surfaces into a web SPA. The
+SPA carries far more context per decision than the TUI can, and a
+browser is reachable from any operator workstation. Moving
+approvals to the web requires role-based access control: a
+multi-operator, audit-trustworthy authorization layer.
+
+This document specifies that layer. It builds on the existing
+PASETO/role machinery in
+[`autobuilder-pipeline.md`](autobuilder-pipeline.md#auth-model) and
+the autonomy tiers in
+[`../components/designer.md`](../components/designer.md#autonomy-tiers).
+Implementing components: `autobuilder-api` (role/claims), `designer`
+(new HTTP API + enforcement), `dispatch-web` (proxy + SPA). No new
+crate.
+
+## Background -- what already exists
+
+The authorization primitives are already built, but for the
+dispatcher pipeline, not for designer approvals.
+
+- **`autobuilder-api/src/auth.rs`** defines `Role`
+  (`Viewer / Operator / Admin / Signer`, exactly one per token),
+  `Scope` (glob patterns over registries + stage-repos), and
+  `TokenClaims` (`sub`, `role`, `scope`, `iat`, `exp`, `aud`).
+- **Tokens are PASETO v4 public**, verified -- never minted -- by
+  the daemon. The admin signing key is offline. See
+  [`autobuilder-pipeline.md`](autobuilder-pipeline.md#auth-model)
+  for why PASETO over JWT and why no OAuth/OIDC.
+- **An audit-log spec** already exists: subject + action + target +
+  timestamp + SHA-256 of token claims, periodically signed by
+  `pkg-sign`.
+
+What is missing for web approvals:
+
+1. The 15 designer decision points (see
+   [`../components/designer.md`](../components/designer.md)) are
+   reachable only via designer-mcp and the ratatui TUI. There is no
+   HTTP front door.
+2. Decisions record a free-text `decided_by` / `resolved_by`
+   supplied by the caller. The TUI hardcodes `"tui"`. Audit
+   attribution is therefore unverifiable.
+3. `dispatch-web` is read-only: it auto-mints a Viewer token,
+   injects it on every proxied request, and has no per-user
+   identity and no role enforcement in any handler.
+
+The good news: items (1) and (2) reuse the existing role/scope/PASETO
+machinery almost verbatim. Only browser authentication is net-new,
+and it is deferred (see [Authentication](#authentication-phased)).
+
+## Role model
+
+One new role is added to the existing enum. Designer curation is a
+distinct competence from build-pipeline operation, so it gets a
+distinct role rather than overloading `Operator`.
+
+| Role     | Domain      | Capabilities                                              |
+| -------- | ----------- | --------------------------------------------------------- |
+| viewer   | both        | read everything; make no decisions                        |
+| operator | dispatcher  | viewer + submit/cancel jobs, refresh registries           |
+| curator  | designer    | viewer + recipe-level approvals + author candidate rules  |
+| admin    | both        | curator + operator + rule lifecycle + token/user mgmt     |
+| signer   | machine     | sign manifests (unchanged, machine-only)                  |
+
+The split between `curator` and `admin` for designer work follows
+**blast radius**, mirroring the autonomy tiers:
+
+- A **curator** decides recipe-level outcomes (which never change
+  autonomous behavior) and may *author* candidate rules. A
+  candidate rule is inert -- it never fires until promoted.
+- An **admin** controls what becomes **autonomous**: promoting a
+  candidate to curated, graduating a classification rule into a
+  mutation rule, or retiring a curated rule. These change how
+  designer behaves unsupervised, so they sit at the higher gate.
+
+`curator` is added to `Role` in `autobuilder-api`. Because token
+field names are wire-stable (long-lived offline-minted tokens must
+stay parseable), adding an enum variant is backward compatible:
+existing tokens never carry it, and old daemons would reject a
+`curator` token they do not understand -- acceptable, since the
+token and the daemon roll forward together.
+
+## Permission matrix
+
+Every designer decision point mapped to its minimum role. Operation
+names are the designer-mcp tool names; the new HTTP API exposes the
+same set (see [Topology](#topology)).
+
+| Operation                          | Min role | Rationale                                          |
+| ---------------------------------- | -------- | -------------------------------------------------- |
+| `*_list`, `*_inspect`, `journal_query` | viewer | read-only projections                          |
+| `proposal_decide` (approve/reject/withdraw) | curator | tier-2 promotion gate; recipe-level only  |
+| `suggestion_accept` / `suggestion_reject` | curator | dependency triage; recipe-level           |
+| `curation_rule_add` / `curation_rule_retire` | curator | deny-list curation policy              |
+| `block_resolve` retry / try_mutation / abandon | curator | recipe-level or give-up; no autonomy change |
+| `block_resolve` propose_rule       | curator  | creates a *candidate* rule (inert) + one mutation  |
+| `rule_propose`                     | curator  | creates a *candidate* rule (inert)                 |
+| `rule_promote`                     | admin    | candidate -> curated: rule now fires autonomously  |
+| `rule_graduate`                    | admin    | classification -> mutation: autonomous recipe edits |
+| `rule_retire`                      | admin    | changes curated autonomous behavior                |
+| token mint / user management / read audit | admin | privileged administration                     |
+
+The dividing line is crisp: **curators author and decide; admins
+control what runs unattended.** A curator can propose a rule and
+apply its mutation once to unblock a target, but only an admin can
+let that rule fire across the corpus.
+
+## Scope semantics
+
+The existing `Scope` (registry + stage-repo globs) extends to
+designer decisions with one rule:
+
+- **Proposals are registry-scoped.** A proposal promotes a candidate
+  into `data/recipes/<registry>/recipes/<name>/`. A curator scoped
+  to `registries = ["dev-*"]` may decide only proposals whose target
+  registry matches. This reuses `Scope::matches_registry` unchanged.
+- **Knowledge rules and curation deny-rules are global.** They are
+  not registry-bound; they affect the whole corpus. Operating on
+  them requires an unrestricted registry scope (`registries =
+  ["*"]`). Admins doing rule lifecycle hold unrestricted tokens
+  anyway.
+- **Suggestions and blocks** inherit the registry of their owning
+  closure/target where one exists; closure-level blocks with no
+  registry require unrestricted scope. (TODO: confirm the
+  closure -> registry linkage in `designer/src/rows.rs`; if a closure
+  is not registry-bound today, either add the linkage or treat all
+  suggestion/block decisions as global for v0.)
+
+No new scope dimension is introduced. If per-rule or per-closure
+scoping is needed later, it is an additive `Scope` field and a major
+`API_VERSION` bump, deferred until there is a real multi-operator
+need.
+
+## Topology
+
+Designer gains a thin HTTP API; `dispatch-web` proxies to it exactly
+as it proxies the dispatcher's UDS today.
+
+```
+browser SPA
+   |  (per-user PASETO in Authorization header)
+   v
+dispatch-web  --/api/v1/* ----------> dispatcher UDS   (jobs, registries)
+              --/designer/v1/* ------> designer UDS     (the 15 decisions)
+              --/local/* ------------> read-only journal/catalog projections
+```
+
+- **Designer's HTTP handlers are a second adapter** over the same
+  `designer/src/journal.rs` mutation functions the MCP tools already
+  call. The MCP path and the HTTP path are two thin front ends over
+  one core; no journal-mutation logic is duplicated, and designer
+  remains the **sole writer** of `journal.sqlite` (single-writer
+  discipline preserved). `dispatch-web` never writes the journal --
+  it only reads projections (`/local/*`) and proxies decisions
+  (`/designer/v1/*`).
+- The designer API binds a **Unix domain socket** under the data
+  tree (e.g. `<data-dir>/state/designer-api.sock`), matching the
+  dispatcher's UDS pattern, so it is not network-exposed and
+  `dispatch-web` is the only gateway.
+- **Verification key placement.** The designer API verifies PASETO
+  tokens with the same public verification key the dispatcher holds.
+  `dispatch-web` forwards the operator's bearer token unchanged; it
+  does not re-mint or downgrade it. (This differs from today's
+  Viewer auto-mint trust bridge -- see
+  [Authentication](#authentication-phased).)
+
+Rejected alternatives:
+
+- **dispatch-web writes `journal.sqlite` directly.** Breaks
+  single-writer discipline and duplicates the mutation logic in
+  `journal.rs`. Rejected.
+- **dispatcher absorbs the designer endpoints.** Couples two daemons
+  with different lifecycles and concerns (build jobs vs recipe
+  authoring). Rejected for now; could be revisited if the daemons
+  ever merge.
+
+## Enforcement and identity-bound audit
+
+Two enforcement points, both in designer's HTTP layer:
+
+1. **Authorization.** Each handler declares its minimum role (per
+   the [matrix](#permission-matrix)) and required scope. A request
+   is rejected `403` if the verified token's role is insufficient or
+   its scope does not match the target registry. Verification
+   (`aud == "autobuilder-pipeline"`, `exp` not past, signature) runs
+   before any role check.
+2. **Identity-bound audit -- the integrity win.** The HTTP handler
+   **ignores any client-supplied `decided_by` / `resolved_by` /
+   `created_by` / `promoted_by` / `retired_by`** and stamps it from
+   the **verified token `sub`**. A decision can no longer claim to be
+   from someone it is not. This is the single most important change:
+   it turns the existing free-text actor fields into a trustworthy
+   audit trail.
+
+The **MCP path** keeps accepting a caller-supplied actor for now --
+it is a trusted local maintainer session over stdio -- but should
+converge on token-derived identity once MCP sessions carry a token.
+The **TUI** continues to stamp `"tui"` until it is retired in favor
+of the SPA.
+
+The audit log specified in
+[`autobuilder-pipeline.md`](autobuilder-pipeline.md#auth-model)
+(subject + action + target + timestamp + claims hash, `pkg-sign`-signed)
+extends to cover designer decisions: every `/designer/v1/*` mutation
+writes an audit row. The `subject` is the token `sub`, identical to
+the value now stamped into the decision's `decided_by`, so the audit
+log and the journal agree by construction.
+
+## Authentication (phased)
+
+Authorization (roles, scope, enforcement, identity-bound audit) is
+independent of *how* the operator's token reaches the browser. That
+lets us ship RBAC now and build a login system later without
+touching the authorization layer.
+
+**Phase 0 -- per-user PASETO tokens (now).** Each operator holds a
+personal PASETO token whose `sub` is their real identity and whose
+`role` is `curator` or `admin`. Tokens are minted offline by the
+maintainer (the existing out-of-band mint flow) and configured into
+the SPA (token file or paste into browser storage). This delivers
+the full authorization + audit story end to end with zero login UI.
+The current `dispatch-web` Viewer auto-mint stays as the
+unauthenticated read-only fallback; a request carrying a real
+per-user token is proxied with that token instead of the auto-minted
+Viewer one.
+
+**Phase 1 -- WebAuthn/passkey login (when operator count grows).** A
+self-contained Rust login (`webauthn-rs`): a users table, passkey
+registration, a session cookie, and a server-side endpoint that
+mints the *same* per-user PASETO after authentication. Phishing-
+resistant, passwordless, no external IdP, no non-Rust dependency. The
+token model, roles, scopes, enforcement, and audit are all unchanged
+-- only the front door that issues tokens is new.
+
+**Not chosen: external IdP / OIDC proxy.** Zero benefit for a
+single-maintainer system and it adds external infra plus a non-Rust
+dependency surface. Consistent with the existing "why not OAuth/OIDC"
+rationale. Can be added as an additional backend later if a
+deployment already runs SSO; PASETO tokens remain the internal
+currency.
+
+## Phasing summary
+
+1. Add `curator` to `Role` in `autobuilder-api` (isolated change).
+2. Add the designer HTTP API (UDS) as a second adapter over
+   `journal.rs`; enforce role/scope; stamp actor from token `sub`.
+3. Proxy `/designer/v1/*` through `dispatch-web`, forwarding the
+   operator's token unchanged.
+4. Extend the audit log to cover designer decisions.
+5. Build the SPA approval views (proposals, suggestions, blocks,
+   rules, curation rules) against the new API.
+6. Phase 1: WebAuthn login that mints per-user tokens.
+
+## Open questions
+
+- **Closure -> registry linkage** for scoping suggestion/block
+  decisions (see [Scope semantics](#scope-semantics)). Confirm in
+  `designer/src/rows.rs` before wiring scope on those handlers; v0
+  may treat them as global.
+- **TUI retirement.** Once the SPA covers every decision the TUI
+  does, the `"tui"` actor and the ratatui surface can be retired.
+  Until then both write the same journal; the SPA's token-stamped
+  decisions and the TUI's `"tui"` decisions coexist.
+- **MCP identity convergence.** When should the MCP path stop
+  accepting a caller-supplied actor and require a token like the
+  HTTP path? Deferred until MCP sessions routinely carry a token.
