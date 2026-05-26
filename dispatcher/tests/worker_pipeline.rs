@@ -586,9 +586,12 @@ fn default_probes_have_no_duplicate_names() {
 
 /// End-to-end: real pipeline + every probe wired, but the recipe
 /// tarball has no buildable shape (a README only, no `configure`,
-/// no `Makefile`, no `CMakeLists.txt`, ...). pipeline::run returns
-/// zero manifests; the worker now hard-errors with a "no probe
-/// applied" message rather than falling back to demo synthesis.
+/// no `Makefile`, no `CMakeLists.txt`, ...). No probe applies, so
+/// autobuilder-core's install phase produces nothing and `run`
+/// returns `Error::EmptyInstall { probes: [] }`; the worker
+/// hard-errors with that diagnostic rather than falling back to
+/// demo synthesis. (The empty-`probes` list distinguishes "no
+/// probe matched" from "a probe ran but installed nothing".)
 ///
 /// This was previously a "falls through to synthesis" test that
 /// silently masked recipes producing empty pkg-meta. Removing the
@@ -711,12 +714,18 @@ unpack_to = "."
     .expect_err("no probe applies -- worker must hard-error");
     let msg = err.to_string();
     assert!(
-        msg.contains("no probe applied"),
-        "expected 'no probe applied' diagnostic, got: {msg}"
+        msg.contains("empty install"),
+        "expected 'empty install' diagnostic, got: {msg}"
     );
     assert!(
-        msg.contains("nothing"),
-        "expected the recipe name in the diagnostic, got: {msg}"
+        msg.contains("no build-system probe matched"),
+        "expected the no-probe-matched explanation, got: {msg}"
+    );
+    // probes that ran: [] -- empty list is what makes this a
+    // no-probe-applied failure rather than an install no-op.
+    assert!(
+        msg.contains("probes that ran: []"),
+        "expected an empty probe list in the diagnostic, got: {msg}"
     );
 }
 
