@@ -13,12 +13,15 @@
 //! when src and dst share a filesystem and saves a couple hundred MB
 //! of disk on the fc43-derived stage0 set.
 //!
-//! Existing files at the destination are *not* overwritten: the
-//! content-addressed payload path is idempotent (same bytes -> same
-//! path), and pkg-meta files would be name-addressed against an
-//! identity tuple, so a stale prior entry at the same (name, subpkg,
-//! version, release, arch) is a signal worth aborting on rather than
-//! clobbering.
+//! Payloads are content-addressed, so the path is idempotent (same
+//! bytes -> same path) and an existing blob is left as-is. pkg-meta
+//! is name-addressed against an identity tuple; when an entry already
+//! exists at the same (name, subpkg, version, release, arch) it is
+//! overwritten iff the incoming manifest differs byte-for-byte --
+//! a rebuilt payload at the same NVRA (e.g. a stage0 fixup that
+//! changed the payload sha) re-pins the entry, while a byte-identical
+//! re-import is a no-op. The orphaned prior payload blob is left for
+//! the repo GC to reap.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -69,6 +72,7 @@ fn main() -> ExitCode {
 
     let mut imported = 0;
     let mut skipped_existing = 0;
+    let mut updated = 0;
     let mut errors: Vec<String> = Vec::new();
 
     for manifest_path in &entries {
@@ -134,14 +138,34 @@ fn main() -> ExitCode {
             }
         }
 
-        // pkg-meta: refuse to clobber. A stale entry at the same
-        // identity tuple is worth surfacing.
-        if pkg_meta_dst.is_file() {
-            skipped_existing += 1;
+        // pkg-meta: write if absent, overwrite if the incoming
+        // manifest differs (rebuilt payload at the same NVRA), skip
+        // if byte-identical (idempotent re-import).
+        let existing = if pkg_meta_dst.is_file() {
+            match fs::read(&pkg_meta_dst) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    errors.push(format!("{name}: read existing pkg-meta {pkg_meta_dst:?}: {e}"));
+                    continue;
+                }
+            }
         } else {
-            if let Err(e) = fs::copy(manifest_path, &pkg_meta_dst) {
-                errors.push(format!("{name}: place pkg-meta {pkg_meta_dst:?}: {e}"));
-                continue;
+            None
+        };
+        match existing {
+            Some(cur) if cur == bytes => skipped_existing += 1,
+            Some(_) => {
+                if let Err(e) = fs::write(&pkg_meta_dst, &bytes) {
+                    errors.push(format!("{name}: overwrite pkg-meta {pkg_meta_dst:?}: {e}"));
+                    continue;
+                }
+                updated += 1;
+            }
+            None => {
+                if let Err(e) = fs::write(&pkg_meta_dst, &bytes) {
+                    errors.push(format!("{name}: place pkg-meta {pkg_meta_dst:?}: {e}"));
+                    continue;
+                }
             }
         }
 
@@ -150,7 +174,8 @@ fn main() -> ExitCode {
 
     println!("manifests found:           {}", entries.len());
     println!("imported (or already there): {imported}");
-    println!("pkg-meta paths already present: {skipped_existing}");
+    println!("pkg-meta unchanged:        {skipped_existing}");
+    println!("pkg-meta overwritten:      {updated}");
     println!("errors:                    {}", errors.len());
     for e in errors.iter().take(20) {
         println!("  {e}");
