@@ -101,8 +101,8 @@ help:
 	@echo "                         so init can import stage0)"
 	@echo "  2. make init          initialize data/ (keys, catalog, config, token, designer,"
 	@echo "                         and import the stage0 pkgs that step 1 produced)"
-	@echo "  3. make seed-recipes  install base recipes (filesystem/os-release/sysusers) and"
-	@echo "                         load the designer build closure"
+	@echo "  3. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
+	@echo "                         sysusers) and load the 'stage1' designer closure"
 	@echo "  4. make install-units install the systemd user units"
 	@echo "  5. make enable        enable + start dispatcher, designer-run, dispatch-web"
 	@echo "                        (designer-run then builds the closure from step 3)"
@@ -388,9 +388,10 @@ prime-recipes:
 # (SEED_RECIPE_BLOB, foot of this file) and unpacked into the dev
 # registry with --skip-old-files, so a locally edited recipe is never
 # clobbered. Then prime-recipes registers them (cache + sources.toml +
-# registry.toml) and a designer closure is loaded so the autonomous
-# designer-run loop builds them. Idempotent: re-running keeps existing
-# recipes and tolerates an already-loaded closure.
+# registry.toml) and the `stage1` designer closure is loaded (these
+# recipes are the stage1 floor, rebuilt on the stage0 sysroot) so the
+# autonomous designer-run loop builds them. Idempotent: re-running
+# keeps existing recipes and tolerates an already-loaded closure.
 
 seed-recipes: designer-init
 	mkdir -p "$(RECIPES)/recipes"
@@ -400,8 +401,8 @@ seed-recipes: designer-init
 	mkdir -p "$(DATA_ROOT)/closures"
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
 	atomic_write '[closure]
-	name = "base"
-	description = "urlinux bootstrap floor: filesystem + os-release + sysusers"
+	name = "stage1"
+	description = "stage1 floor rebuilt on the stage0 sysroot: filesystem + os-release + sysusers"
 	base_stage = "stage0"
 	[[seeds]]
 	name = "filesystem"
@@ -415,11 +416,11 @@ seed-recipes: designer-init
 	name = "sysusers"
 	upstream = "https://example.invalid/sysusers-0.1.0.tar.zst"
 	recipe_path = "$(RECIPES)/recipes/sysusers"
-	' "$(DATA_ROOT)/closures/base.toml"
-	out="$$("$(REPO)/target/debug/designer" load-closure "$(DESIGNER)" "$(DATA_ROOT)/closures/base.toml" 2>&1)" || true
+	' "$(DATA_ROOT)/closures/stage1.toml"
+	out="$$("$(REPO)/target/debug/designer" load-closure "$(DESIGNER)" "$(DATA_ROOT)/closures/stage1.toml" 2>&1)" || true
 	printf '%s\n' "$$out" | sed 's/^/  /'
 	if printf '%s' "$$out" | grep -q "already exists"; then
-	    echo "  closure 'base' already loaded -- left as-is"
+	    echo "  closure 'stage1' already loaded -- left as-is"
 	elif ! printf '%s' "$$out" | grep -q "load-closure: ok"; then
 	    exit 1
 	fi
