@@ -4,12 +4,13 @@ Designer learns to spot dependency-relevant signals in build logs.
 The mechanism is an extension of the existing `knowledge_rules`
 table: a new rule **kind** that, when matched, emits a
 `seed_suggestion` instead of mutating the recipe in place. Over
-time, an operator-curated corpus of these rules accumulates -- the
-urlinux equivalent of Clear Linux autospec's
-`failed_commands` / `configure_whitelist` data files -- but
-authored organically by Claude during MCP review sessions, gated
-through the same propose -> promote -> retire lifecycle that
-covers every other rule today.
+time, a corpus of these rules accumulates -- the urlinux
+equivalent of Clear Linux autospec's
+`failed_commands` / `configure_whitelist` data files -- authored
+organically by Claude during MCP review sessions. Rules prove
+themselves automatically: they fire from birth on probation and
+mature by score, the same probation/maturity lifecycle that covers
+every knowledge rule (see "Rule lifecycle" below).
 
 This document specifies the policy. The implementing component is
 [`designer`](../components/designer.md); no new crate.
@@ -28,13 +29,14 @@ condition = {"verdict": "fail_compile", "log_match": "readline/readline.h"}
 mutation  = {"add_build_deps": ["readline"]}
 ```
 
-The runner walks active rules on every failed attempt. The first
+The runner walks firing rules on every failed attempt. The first
 rule whose condition matches the attempt's verdict + log excerpt
 fires; its mutation is applied (build_deps added) and a fresh
-attempt is dispatched. Successful application increments
-`successes`; reversals increment `failures`. An operator promotes
-a candidate rule to `curated` once they're confident in it; the
-`retire` path covers rules that stop helping.
+attempt is dispatched. A helpful application increments
+`successes`; a harmful one increments `failures`. Rules earn trust
+by score and are culled automatically when their failures outweigh
+their successes (see the lifecycle section below); the `retire`
+path is the manual kill switch on top of that.
 
 The data is in place. The mechanism is in place. What is missing
 is a second **rule kind** that surfaces matches as suggestions
@@ -45,23 +47,172 @@ for human review instead of acting autonomously.
 A new column `knowledge_rules.kind` distinguishes the two
 behaviors:
 
-| `kind` | Trigger | Mutation effect |
+| `kind` | Trigger | Effect on match |
 |--|--|--|
 | `mutation` (today's default) | runner loop | recipe edit + retry |
-| `classification` (new) | post-failure scan | emits one `seed_suggestion` |
+| `classification` | post-failure scan | emits a `seed_suggestion` (`emit_suggestion` body) or opens a `patch_hint` block (`emit_patch_hint` body) |
 
-The same row schema otherwise. The same lifecycle. The same
-success/failure counters (a classification rule "succeeds" when
-its emitted suggestion is accepted; "fails" when rejected). The
-same MCP propose/promote/retire surface.
+The same row schema otherwise, the same scoring counters, and --
+since the 2026-05-26 lifecycle revision below -- the same
+automatic probation-to-maturity path for both kinds.
 
-The two kinds are complementary, not exclusive. A rule typically
-starts life as `classification` -- it surfaces the pattern, the
-operator confirms, the suggestion flows through the existing
-review loop. Once the operator has accepted the rule's
-suggestions enough times to trust them, the rule **graduates** to
-`mutation` and fires autonomously thereafter. Graduation is
-operator-driven, not automatic.
+The two kinds are complementary, not exclusive. A pattern often
+starts life as `classification` -- it surfaces the finding for a
+human to confirm. Once it has proven reliable, an operator may
+**graduate** it to `mutation` so it acts autonomously instead of
+asking. Graduation is a *behavior* change (ask -> act), distinct
+from trust, and stays an explicit operator decision; the trust
+question (is this rule any good?) is answered automatically by the
+scoring below.
+
+## Rule lifecycle: probation and maturity (2026-05-26 revision)
+
+**Earlier drafts of this document gated every rule behind a manual
+`candidate -> curated` promote: a rule did nothing until an
+operator approved it. That gate is removed.** It was redundant.
+A knowledge rule cannot produce an un-reviewed result:
+
+- a `mutation` rule only produces an *attempt*; if it passes, that
+  becomes a *proposal*, and proposals are human-reviewed before
+  anything lands in the canonical recipe tree;
+- an `emit_suggestion` rule emits a *seed_suggestion* the operator
+  accepts or rejects;
+- an `emit_patch_hint` rule opens a *block* the operator sees by
+  construction.
+
+Every path a rule can affect is already gated downstream. The
+human-gated-promotion invariant -- *recipes landing in the
+canonical tree always require human review* -- is untouched by
+this change; it lives at proposal review, not at the rule.
+
+So rules fire from birth, **on probation**, and earn trust by
+score rather than by an approval click.
+
+### The three states
+
+The stored `knowledge_rules.state` values are unchanged
+(`candidate | curated | retired`) -- no migration -- but their
+semantics are redefined:
+
+| stored value | concept | fires? | budget |
+|--|--|--|--|
+| `candidate` | **probationary** | yes | restricted (see guardrail) |
+| `curated`   | **mature** | yes | full |
+| `retired`   | retired | no | -- |
+
+Maturity is therefore not a gate on *whether* a rule fires -- both
+probationary and mature rules fire -- it gates *how much budget*
+the rule may spend. A probationary rule proves itself cheaply
+before it is trusted with expensive builds.
+
+(The stored value names are now slightly misleading -- `candidate`
+fires, `curated` is reached automatically. A cosmetic rename to
+`probationary | mature | retired` is a later, optional migration;
+the concepts, not the column strings, are authoritative here.)
+
+### Scoring
+
+Every firing contributes to the rule's score. The signal differs
+by kind but all three already exist (or are cheap to add):
+
+- **mutation:** objective and automatic. The
+  `neutral -> helped/harmful` refinement pass already attributes
+  the *next* attempt's verdict to the rule that fired:
+  - the next attempt passes -> **helped** (`+1.0`);
+  - the mutation produced no recipe change (the idempotent no-op
+    that today opens a `mutation_no_progress` block) -> **neutral**
+    (`-0.25`): a mild penalty, and the attempt falls through to the
+    next rule rather than blocking;
+  - the next attempt fails the same way -> **harmful** (`-1.0`).
+- **classification / `emit_suggestion`:** the operator's
+  accept/reject of the emitted suggestion -- accept -> helped,
+  reject -> harmful. This is the review the operator performs
+  anyway.
+- **classification / `emit_patch_hint`:** the block's resolution
+  -- resolved with `Retry` and the following attempt passes ->
+  helped; abandoned -> harmful; resolved but still failing ->
+  neutral.
+
+The score is aggregated from the rule's recorded outcomes (the
+`rule_applications` rows for mutation rules; suggestion
+accept/reject for `emit_suggestion`; block resolution for
+`emit_patch_hint`), so the three-way weighting needs no new
+column.
+
+### Transitions, automatic and manual
+
+```
+rule_propose
+     |
+     v
+candidate (probationary) --[ score >= maturity_score ]--> curated (mature)
+     |       ^                                                  |
+     |       +---- rule_promote (manual fast-track) ------------+
+     |                                                          |
+     +--------------------------+        +--------------------- +
+                                |        |
+              auto-retire (failures outweigh successes past
+              failure_ratio, after min_evaluations firings)
+                    or rule_retire (manual kill switch)
+                                |
+                                v
+                             retired
+```
+
+Both probationary and mature rules retire by the same path; there
+is no demotion from mature back to probationary.
+
+- **Maturity (automatic):** a probationary rule becomes mature
+  once its accumulated score reaches `maturity_score`. Symmetric
+  with auto-retirement, which already runs once per `run_once`
+  iteration.
+- **Auto-retirement (automatic, exists):** retire when the rule
+  has fired at least `min_evaluations` times and its failures
+  outweigh its successes past `failure_ratio`. Applies to
+  probationary and mature rules alike, so a bad probationary rule
+  is culled before it does much damage. (See `RuleRetirement` in
+  `designer/src/config.rs`.)
+- **`rule_promote` (manual, now optional):** a fast-track -- an
+  operator who already trusts a freshly-authored rule can lift it
+  to mature immediately, skipping probation. No longer *required*
+  for a rule to fire.
+- **`rule_retire` (manual):** the kill switch. Unchanged.
+- **`rule_graduate` (manual):** classification -> mutation kind
+  flip. Orthogonal to the trust state above; a rule of either
+  maturity can be graduated.
+
+### Budget guardrail for probationary rules
+
+Probationary rules fire, so an over-broad or wrong one can burn
+real build cycles before auto-retirement culls it -- and a
+`mutation` rule fires on *every* matching failed attempt across
+all targets. The guardrail bounds that blast radius:
+
+- probationary rules fire **only in cheap budget classes**
+  (`probation_budget_classes`, default `known_pattern` /
+  `known_pattern_2x`); they never trigger an `expensive_build`
+  retry while unproven;
+- at most `probation_max_inflight` probationary firings run
+  concurrently (default 1), so a bad rule cannot fan out across
+  the whole closure in a single sweep;
+- a mature rule, having earned trust, fires under the recipe's
+  normal budget class with no concurrency cap.
+
+This is the cost of removing the manual gate: probationary
+mutation rules spend some compute proving themselves. Disk
+headroom mitigates the storage side; the budget classes and the
+in-flight cap mitigate the runaway side. Illustrative policy
+(exact knob names settle in the implementing phase):
+
+```toml
+[rule_lifecycle]
+maturity_score           = 3.0           # ~3 clean fixes, net
+probation_budget_classes = ["known_pattern", "known_pattern_2x"]
+probation_max_inflight   = 1
+# auto-retirement (already shipped):
+min_evaluations          = 5
+failure_ratio            = 2.0
+```
 
 ## Condition language
 
@@ -119,11 +270,12 @@ The emitted `seed_suggestion` carries:
 - `confidence` -- as specified
 - (new field) `derived_from_rule_id` -- the rule that fired
 
-`derived_from_rule_id` closes the success/failure feedback loop:
-when the operator accepts the suggestion, the rule's `successes`
-counter bumps; on reject, `failures`. The counters drive
-graduation decisions and dead-rule retirement, mirroring how
-mutation rules already work today.
+`derived_from_rule_id` closes the scoring feedback loop: when the
+operator accepts the suggestion, the rule scores **helped**; on
+reject, **harmful**. That score drives the rule's probation ->
+maturity transition and its auto-retirement, exactly as the
+`helped/harmful` refinement does for mutation rules (see the
+lifecycle section above).
 
 ## Patch hints -- the second classification emission (2026-05-26)
 
@@ -186,7 +338,8 @@ classification step inserts cleanly:
 1. Attempt finishes with a `Fail*` verdict.
 2. Runner reads the attempt's log file (the same one already
    captured via `attempts.log_path`).
-3. For each active rule with `kind = classification`:
+3. For each firing rule (probationary or mature) with
+   `kind = classification`:
    - extract the log slice matching the rule's `log_scope`;
    - test the rule's `pattern` against the slice;
    - if matched, expand the `emit_suggestion` template and
@@ -203,7 +356,12 @@ classification step inserts cleanly:
 5. Mutation rules continue to run in the existing autonomous
    path (after classification, before the recipe-mutation retry
    step). This ordering means a graduated rule no longer emits
-   a suggestion -- it just acts.
+   a suggestion -- it just acts. A *probationary* mutation rule
+   fires here only if the attempt's budget class is in
+   `probation_budget_classes`; otherwise it is skipped and the
+   attempt falls through (the rule stays unproven rather than
+   spending an expensive build). Mature mutation rules fire under
+   the normal budget.
 
 A single failed attempt may emit multiple suggestions if multiple
 rules match different signatures in the same log. The existing
@@ -223,28 +381,24 @@ Claude's primary involvement is during failure review:
   the new condition/emit fields. The emission body is either
   `emit_suggestion` (proposes a dependency) or `emit_patch_hint`
   (opens a `patch_hint` block); the tool accepts either and rejects
-  a body that is neither. Claude composes a candidate rule after
-  inspecting one or more failed attempts; the rule lands as
-  `state = candidate` for operator review.
-- `rule_promote` (exists) -- operator approves a candidate rule.
-  No code change needed; the existing path already accepts both
-  kinds.
-- `rule_retire` (exists) -- operator retires a rule that has
-  stopped helping. Same lifecycle.
-- `rule_graduate` (new) -- operator promotes a curated
-  classification rule to mutation. The body conversion (`emit_suggestion`
-  -> `add_build_deps`) is automatic for the common shape;
-  ambiguous bodies require operator confirmation in the MCP call.
+  a body that is neither. Claude composes a rule after inspecting
+  one or more failed attempts; it lands `state = candidate`
+  (probationary) and **begins firing immediately** under the
+  probation budget guardrail -- no approval step gates it.
+- `rule_promote` (exists, now optional) -- a manual fast-track to
+  mature for a rule an operator already trusts, skipping probation.
+  Not required; rules mature automatically on score.
+- `rule_retire` (exists) -- the manual kill switch, on top of
+  automatic retirement.
+- `rule_graduate` (exists) -- flips a `classification` rule to
+  `mutation` (ask -> act). Orthogonal to the maturity state; the
+  body conversion (`emit_suggestion` -> `add_build_deps`) is
+  supplied by the operator in the call.
 
-The rule lifecycle for classification:
-
-```
-proposed (kind=classification)
-  -> candidate (operator promote)
-  -> curated   (operator graduate -> kind=mutation)
-                 OR
-                 retired (operator retire)
-```
+The lifecycle is the probation/maturity state machine defined under
+"Rule lifecycle" above; promote/graduate/retire are operator
+overrides on top of the automatic score-driven path, not required
+steps.
 
 ## How the corpus accrues
 
@@ -257,16 +411,20 @@ autotools-heavy recipes encounters:
    proposes a rule:
    - `condition`: `log_scope=configure, match_kind=literal, pattern="GNU M4 1.4.6"`.
    - `emit_suggestion`: `name_template="m4-bootstrap", confidence=high`.
-3. Operator promotes the candidate rule. The pending suggestion
-   it just emitted is now linked to a curated rule.
-4. Operator accepts the suggestion. The existing accept flow
-   seeds `m4-bootstrap` as a target. The rule's `successes`
-   counter bumps to 1.
+   The rule lands probationary and is live at once -- no approval
+   click.
+3. The operator accepts the suggestion it emitted. The existing
+   accept flow seeds `m4-bootstrap` as a target; the rule scores
+   helped.
+4. Each subsequent recipe that hits the same configure error fires
+   the rule again; each accepted suggestion is another helped. Once
+   the score crosses `maturity_score` the rule is mature and fires
+   under the full budget.
 5. Six months later, a fresh `flex` recipe hits the same configure
-   error. The classification rule fires automatically; a
-   suggestion appears in review without Claude needing to look at
-   the log. Operator accepts (or rejects -- the rule's counters
-   track both).
+   error. The mature rule fires; a suggestion appears in review
+   without Claude needing to look at the log. The operator accepts
+   (or rejects -- a reject scores harmful, and a rule that
+   accumulates enough rejects auto-retires).
 
 After a few hundred recipes the corpus is broad enough that most
 common dependency signals are auto-classified; novel patterns
@@ -296,12 +454,23 @@ The migration carries a new `schema_version` bump; see
 [`docs/design/status.md`](status.md) for the journal schema
 discipline.
 
+**The 2026-05-26 probation/maturity revision needs no schema
+migration.** It reuses the existing `state` values
+(`candidate`/`curated`/`retired`) with redefined semantics, and the
+three-way score is aggregated from the `rule_applications` rows
+(and suggestion accept/reject) already recorded, so no new column
+is required. The maturity threshold and probation budget knobs are
+runtime config (`[rule_lifecycle]`), not schema. A later cosmetic
+rename of the stored `state` values to `probationary`/`mature`
+would be the only migration this revision could motivate, and it is
+optional.
+
 ## Worked examples
 
-Each rule below is the candidate body shape, in TOML. The journal
-stores them as JSON inside the existing `condition` / `mutation`
-columns; the TOML form is what Claude composes during a review
-session and what an operator reads in the MCP.
+Each rule below is the proposed rule's body shape, in TOML. The
+journal stores them as JSON inside the existing `condition` /
+`mutation` columns; the TOML form is what Claude composes during a
+review session and what an operator reads in the MCP.
 
 ### 1. Missing standard library link
 
@@ -504,6 +673,41 @@ fires ahead of the mutation path. No schema migration -- the body
 lives in the existing `mutation` column and the block kind is a new
 string value. See [`../components/designer.md`](../components/designer.md)
 blocks-table kinds.
+
+2026-05-26 lifecycle revision (design; NOT yet implemented). The
+codebase still gates `candidate -> curated` behind manual
+`rule_promote`; this section is the doc-first target. Implementing
+checklist:
+
+- [ ] Probationary firing: the runner fires `candidate`-state
+      rules, not just `curated`. `select_matching_rule` and
+      `try_emit_classification_suggestions` / `try_emit_patch_hint`
+      switch from "curated only" to "candidate or curated".
+- [ ] Probation budget guard: a probationary `mutation` rule fires
+      only when the attempt's budget class is in
+      `probation_budget_classes`; cap probationary firings at
+      `probation_max_inflight`.
+- [ ] Three-way scoring: weight `helped/neutral/harmful`
+      (`+1 / -0.25 / -1`) instead of routing only helped/harmful to
+      the `successes`/`failures` columns; the idempotent no-op that
+      currently opens a `mutation_no_progress` block instead scores
+      neutral and falls through.
+- [ ] Auto-maturity pass: alongside the existing auto-retire pass,
+      promote a `candidate` rule to `curated` when its score
+      reaches `maturity_score`.
+- [ ] Patch-hint scoring signal: wire block resolution
+      (Retry-then-pass / abandon / Retry-then-fail) back to the
+      emitting rule's score.
+- [ ] `rule_promote` becomes an optional fast-track, not a
+      precondition for firing. `rule_retire` / `rule_graduate`
+      unchanged.
+- [ ] Config: `[rule_lifecycle]` block (`maturity_score`,
+      `probation_budget_classes`, `probation_max_inflight`)
+      alongside the existing `[rule_retirement]`.
+- [ ] Tests: a probationary rule fires under the budget guard and
+      is skipped outside it; a rule matures at the score threshold;
+      a bad probationary rule auto-retires before maturity; the
+      neutral no-op scores without blocking.
 
 ## See also
 

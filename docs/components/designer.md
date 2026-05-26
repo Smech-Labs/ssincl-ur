@@ -297,8 +297,9 @@ hardcoded constant. Lives in `data/designer/config.toml`:
 # autoconf/cmake/meson knobs before surfacing.
 default          = 20
 
-# A known curated rule already says what to try; if the rule
-# fires the build still has a few rounds to make it stick.
+# A known rule already says what to try; if the rule fires the
+# build still has a few rounds to make it stick. This is also the
+# default budget class a probationary rule is allowed to spend.
 known_pattern    = 3
 
 # Rule applied but didn't help on first try -- try variations
@@ -330,9 +331,9 @@ data/designer/
                                # closure parallelism limit
     closures/<name>/
         closure.toml           # goal spec
-    proposals/<id>.toml        # recipe + rule promotions awaiting review
+    proposals/<id>.toml        # recipe proposals awaiting review
     knowledge/
-        curated/<slug>.toml    # promoted rules (the "ruleset")
+        curated/<slug>.toml    # matured rules (the shared "ruleset")
 ```
 
 Untracked (gitignored; per-clone working state):
@@ -347,16 +348,17 @@ data/designer/
         sources.toml
         overrides.toml
         patches/
-    knowledge/candidate/<slug>.toml
+    knowledge/candidate/<slug>.toml   # probationary rules (still proving out)
     work/                      # transient; ULID-named scratch
     logs/                      # full build logs (the journal stores
                                # only excerpts; pointers to files here)
 ```
 
-The split mirrors the recipe model: intent is committed
-(closures, proposals, curated rules), iteration is not (attempts,
-candidates, logs, candidate rules). Two `.gitignore` lines under
-`data/designer/`.
+The split mirrors the recipe model: proven intent is committed
+(closures, proposals, matured rules), iteration is not (attempts,
+candidates, logs, probationary rules). A probationary rule fires
+and accrues score per-clone; once it matures it joins the committed
+ruleset. Two `.gitignore` lines under `data/designer/`.
 
 ## Design journal schema
 
@@ -462,6 +464,10 @@ CREATE TABLE knowledge_rules (
     id                    TEXT PRIMARY KEY,
     slug                  TEXT NOT NULL UNIQUE,   -- "autoreconf-stale-config-guess"
     state                 TEXT NOT NULL,          -- candidate | curated | retired
+                                                  --   (read as probationary | mature | retired;
+                                                  --   both candidate and curated rules fire --
+                                                  --   maturity gates budget, not firing. See
+                                                  --   docs/design/classification-rules.md)
     description           TEXT NOT NULL,
     condition             TEXT NOT NULL,          -- JSON pattern (verdict + log_scope + regex)
     mutation              TEXT NOT NULL,          -- JSON action; shape depends on kind:
@@ -555,33 +561,47 @@ Two intentional design choices:
 
 ## Knowledge base lifecycle
 
-Rules accumulate from human-resolved blocks and prove themselves
-through successful applications. The lifecycle mirrors the recipe
-lifecycle: candidate -> proposal -> curated.
+Rules accumulate from human-resolved blocks (and direct
+`rule_propose`) and prove themselves through scored applications.
+**Rules fire from birth, on probation, and mature by score -- there
+is no manual approval gate** (the `candidate -> curated` promote was
+removed 2026-05-26; full rationale and policy in
+[`../design/classification-rules.md`](../design/classification-rules.md)
+"Rule lifecycle"). The stored `state` values stay
+`candidate / curated / retired` but read as
+*probationary / mature / retired*.
 
-1. A `block` is resolved by a human with `ProposeRule(spec)`. The
-   resolution writes a new `knowledge_rules` row with `state =
-   candidate` and `derived_from_block_id = <block.id>`. The rule's
-   condition + mutation are spelled out in the resolution.
-2. Designer's loop checks every new attempt against the candidate
-   rule set first, then the curated set. When a candidate rule's
-   condition matches, designer fires it and records a
-   `rule_applications` row.
-3. On success the rule's `successes` counter increments; on
-   failure, `failures`. Outcomes "helped" / "harmful" feed
-   confidence ratios.
-4. After N successful applications without offsetting failures
-   (initial N = 5, tunable via `config.toml`), designer creates a
-   `proposals`-like entry for the rule itself -- it shows up in
-   the dispatch UI alongside recipe proposals. A human reviews and
-   `rule_promote(id)` moves the rule to `curated`.
-5. Curated rules apply silently. They can be retired via
-   `rule_retire(id, reason)` if they later cause regressions.
+1. A rule is born `state = candidate` (probationary) -- from a
+   `block` resolved with `ProposeRule(spec)` (carrying
+   `derived_from_block_id`) or directly via `rule_propose`. It
+   begins firing immediately.
+2. Designer's loop checks every new attempt against probationary
+   and mature rules alike. A probationary `mutation` rule fires
+   only when the attempt's budget class is cheap
+   (`probation_budget_classes`), and at most
+   `probation_max_inflight` probationary firings run concurrently
+   -- this bounds the compute a wrong rule can spend before it is
+   culled. Each firing records a `rule_applications` row.
+3. Outcomes score the rule: helped (`+1`), neutral / no-op
+   (`-0.25`), harmful (`-1`). For classification rules the signal
+   is the operator's suggestion accept/reject; for patch hints, the
+   block's resolution.
+4. When the accumulated score reaches `maturity_score` designer
+   moves the rule to `curated` (mature) automatically; mature rules
+   fire under the recipe's full budget. `rule_promote(id)` is an
+   optional manual fast-track to mature, not a precondition.
+   `rule_graduate(id)` is the separate `classification -> mutation`
+   behavior flip (ask -> act).
+5. Auto-retirement runs every loop iteration: a rule whose failures
+   outweigh its successes past the configured ratio (after
+   `min_evaluations` firings) is retired with
+   `retired_by = "auto-retire"`. `rule_retire(id, reason)` is the
+   manual kill switch on top of that.
 
 Rules live as TOML files in `data/designer/knowledge/candidate/`
-or `data/designer/knowledge/curated/` so they're inspectable
-without an sqlite tool. The journal carries the canonical state +
-metrics; the TOML carries the rule body.
+(probationary) or `data/designer/knowledge/curated/` (mature) so
+they're inspectable without an sqlite tool. The journal carries the
+canonical state + metrics; the TOML carries the rule body.
 
 ## MCP tool surface
 
