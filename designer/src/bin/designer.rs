@@ -8,7 +8,7 @@
 
 use std::process::ExitCode;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use designer::{
     Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner, RebuildDispatcher,
@@ -100,18 +100,24 @@ usage:
                                                       Idempotent over rule slug.
     designer rule-export  <data-dir> [--out PATH]
                           [--knowledge-only | --curation-only] [--include-retired]
-                                                      write a portable TOML rule bundle to
-                                                      stdout (or --out PATH). Carries knowledge
-                                                      rules + curation rules; drops ids, scores,
+                                                      write a portable TOML rule bundle. Default
+                                                      destination is the shared exchange folder
+                                                      data/knowledge/rules.toml (sibling of the
+                                                      data dir); --out overrides (use
+                                                      /dev/stdout to pipe). Carries knowledge +
+                                                      curation rules; drops ids, scores,
                                                       lifecycle state, timestamps. Deterministic
                                                       (sorted by slug) modulo the meta timestamp.
-    designer rule-import  <data-dir> <bundle.toml>
+    designer rule-import  <data-dir> [bundle.toml | dir]
                           [--knowledge-only | --curation-only]
-                                                      load a rule bundle into the journal.
-                                                      Knowledge rules land as fresh candidates
-                                                      with zeroed scores (trust is re-earned
-                                                      locally); curation rules land active.
-                                                      Idempotent over slug.
+                                                      load rule bundle(s) into the journal. With
+                                                      no path, ingests every *.toml in the shared
+                                                      exchange folder data/knowledge/; a path may
+                                                      be a single bundle file or a directory of
+                                                      them. Knowledge rules land as fresh
+                                                      candidates with zeroed scores (trust is
+                                                      re-earned locally); curation rules land
+                                                      active. Idempotent over slug.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -911,37 +917,55 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match out_path.as_deref() {
-        Some(p) => {
-            if let Err(e) = std::fs::write(p, &text) {
-                eprintln!("designer rule-export: write {p}: {e}");
-                return ExitCode::FAILURE;
-            }
-            eprintln!("designer rule-export: wrote {p}");
+    // Default destination is the shared exchange folder's snapshot
+    // file (data/knowledge/rules.toml). --out overrides with an
+    // explicit path; use `--out /dev/stdout` to pipe.
+    let out_file = match out_path {
+        Some(p) => PathBuf::from(p),
+        None => designer::default_bundle_dir(&dirs.root).join(designer::SNAPSHOT_FILE),
+    };
+    if let Some(parent) = out_file.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            eprintln!("designer rule-export: create {}: {e}", parent.display());
+            return ExitCode::FAILURE;
         }
-        None => print!("{text}"),
     }
+    if let Err(e) = std::fs::write(&out_file, &text) {
+        eprintln!("designer rule-export: write {}: {e}", out_file.display());
+        return ExitCode::FAILURE;
+    }
+    eprintln!("designer rule-export: wrote {}", out_file.display());
     ExitCode::SUCCESS
 }
 
 fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
-    if args.len() < 2 {
-        eprintln!("designer rule-import: needs <data-dir> <bundle.toml>");
-        return ExitCode::from(2);
-    }
-    let data_dir = &args[0];
-    let bundle_path = &args[1];
+    let data_dir = match args.first() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer rule-import: needs <data-dir> [bundle.toml | dir]");
+            return ExitCode::from(2);
+        }
+    };
+    let mut explicit: Option<String> = None;
     let mut knowledge = true;
     let mut curation = true;
-    let mut i = 2;
+    let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
+        let a = args[i].as_str();
+        match a {
             "--knowledge-only" => curation = false,
             "--curation-only" => knowledge = false,
-            other => {
-                eprintln!("designer rule-import: unknown flag {other:?}");
+            flag if flag.starts_with("--") => {
+                eprintln!("designer rule-import: unknown flag {flag:?}");
                 return ExitCode::from(2);
+            }
+            positional => {
+                if explicit.is_some() {
+                    eprintln!("designer rule-import: unexpected extra argument {positional:?}");
+                    return ExitCode::from(2);
+                }
+                explicit = Some(positional.to_string());
             }
         }
         i += 1;
@@ -950,13 +974,6 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
         eprintln!("designer rule-import: --knowledge-only and --curation-only are mutually exclusive");
         return ExitCode::from(2);
     }
-    let text = match std::fs::read_to_string(bundle_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("designer rule-import: read {bundle_path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let dirs = DataDirs::at(data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
@@ -965,7 +982,28 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match designer::import_rules(&journal, &text, designer::ImportOptions { knowledge, curation }) {
+    let opts = designer::ImportOptions { knowledge, curation };
+    // No path -> ingest every *.toml in the shared exchange folder
+    // (data/knowledge). An explicit path may be a single bundle file
+    // or a directory of them.
+    let result = match explicit {
+        None => designer::import_dir(&journal, &designer::default_bundle_dir(&dirs.root), opts),
+        Some(p) => {
+            let path = PathBuf::from(&p);
+            if path.is_dir() {
+                designer::import_dir(&journal, &path, opts)
+            } else {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => designer::import_rules(&journal, &text, opts),
+                    Err(e) => {
+                        eprintln!("designer rule-import: read {p}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+        }
+    };
+    match result {
         Ok(out) => {
             for (slug, id) in &out.knowledge_inserted {
                 println!("knowledge inserted: {slug} -> {}", id.as_str());

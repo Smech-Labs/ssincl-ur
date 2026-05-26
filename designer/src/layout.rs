@@ -19,10 +19,6 @@ pub struct DataDirs {
     pub closures: PathBuf,
     /// `data/designer/proposals/`
     pub proposals: PathBuf,
-    /// `data/designer/knowledge/curated/`
-    pub knowledge_curated: PathBuf,
-    /// `data/designer/knowledge/candidate/`
-    pub knowledge_candidate: PathBuf,
     /// `data/designer/candidates/`
     pub candidates: PathBuf,
     /// `data/designer/work/`
@@ -44,8 +40,6 @@ impl DataDirs {
             config_path: root.join("config.toml"),
             closures: root.join("closures"),
             proposals: root.join("proposals"),
-            knowledge_curated: root.join("knowledge/curated"),
-            knowledge_candidate: root.join("knowledge/candidate"),
             candidates: root.join("candidates"),
             work: root.join("work"),
             logs: root.join("logs"),
@@ -57,12 +51,10 @@ impl DataDirs {
 
     /// All subdirectories that must exist after `init`. The journal
     /// file is created separately by `Journal::open_or_init`.
-    pub fn required_dirs(&self) -> [&Path; 7] {
+    pub fn required_dirs(&self) -> [&Path; 5] {
         [
             &self.closures,
             &self.proposals,
-            &self.knowledge_curated,
-            &self.knowledge_candidate,
             &self.candidates,
             &self.work,
             &self.logs,
@@ -93,7 +85,6 @@ mod tests {
         let dirs = DataDirs::at("/tmp/designer-x");
         assert_eq!(dirs.root, Path::new("/tmp/designer-x"));
         assert_eq!(dirs.closures, Path::new("/tmp/designer-x/closures"));
-        assert_eq!(dirs.knowledge_curated, Path::new("/tmp/designer-x/knowledge/curated"));
         assert_eq!(dirs.journal_path, Path::new("/tmp/designer-x/journal.sqlite"));
     }
 

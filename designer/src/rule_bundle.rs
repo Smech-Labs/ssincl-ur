@@ -16,6 +16,8 @@
 //! Import is idempotent over slug, matching `seed_classification_corpus`:
 //! a rule whose slug already exists is skipped, not overwritten.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
@@ -37,6 +39,21 @@ pub const FORMAT_TAG: &str = "designer-rule-bundle";
 /// version; a newer version is rejected (the reader can't be sure it
 /// understands later additions).
 pub const FORMAT_VERSION: u32 = 1;
+
+/// Filename for a full-journal export snapshot inside the bundle dir.
+pub const SNAPSHOT_FILE: &str = "rules.toml";
+
+/// The rule-exchange folder: a sibling `knowledge/` directory next to
+/// the designer data dir (so `data/designer` yields `data/knowledge`).
+/// Kept outside the per-machine data dir on purpose -- bundles there
+/// are meant to be committed and shared. Falls back to a bare
+/// `knowledge/` when the data dir has no parent component.
+pub fn default_bundle_dir(data_dir: &Path) -> PathBuf {
+    match data_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join("knowledge"),
+        _ => PathBuf::from("knowledge"),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleBundle {
@@ -329,6 +346,46 @@ pub fn import_rules(
     Ok(outcome)
 }
 
+/// Import every `*.toml` file in `dir` (sorted by filename) into the
+/// journal, accumulating one outcome. This is what `rule-import` runs
+/// when handed a directory (or no path at all): drop community bundles
+/// into the exchange folder and adopt them in a single call. A parse
+/// or validation error names the offending file. A missing directory
+/// yields an empty outcome -- the caller reports "nothing to import".
+pub fn import_dir(
+    journal: &Journal,
+    dir: &Path,
+    opts: ImportOptions,
+) -> Result<ImportOutcome, Error> {
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ImportOutcome::default());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    files.sort();
+    let mut acc = ImportOutcome::default();
+    for f in &files {
+        let text = std::fs::read_to_string(f)?;
+        let out = import_rules(journal, &text, opts).map_err(|e| match e {
+            Error::ConfigInvalid { field, reason } => Error::ConfigInvalid {
+                field,
+                reason: format!("{}: {reason}", f.display()),
+            },
+            other => other,
+        })?;
+        acc.knowledge_inserted.extend(out.knowledge_inserted);
+        acc.knowledge_skipped.extend(out.knowledge_skipped);
+        acc.curation_inserted.extend(out.curation_inserted);
+        acc.curation_skipped.extend(out.curation_skipped);
+    }
+    Ok(acc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +563,63 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn default_bundle_dir_is_sibling_of_data_dir() {
+        assert_eq!(
+            default_bundle_dir(Path::new("data/designer")),
+            Path::new("data/knowledge")
+        );
+        assert_eq!(
+            default_bundle_dir(Path::new("/srv/urlinux/data/designer")),
+            Path::new("/srv/urlinux/data/knowledge")
+        );
+        // No parent component -> bare knowledge/.
+        assert_eq!(default_bundle_dir(Path::new("designer")), Path::new("knowledge"));
+    }
+
+    #[test]
+    fn import_dir_ingests_every_toml_and_ignores_others() {
+        let src = Journal::open_in_memory().unwrap();
+        seed_one_of_each(&src);
+        let bundle = export_rules(&src, ExportOptions::default()).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a-rules.toml"), &bundle).unwrap();
+        // A second bundle with a distinct slug.
+        let other = src
+            .insert_rule(&NewKnowledgeRule {
+                slug: "second".into(),
+                description: "x".into(),
+                condition: r#"{"verdict":"fail_build"}"#.into(),
+                mutation: r#"{"add_build_deps":["bar"]}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Mutation),
+                derived_from_block_id: None,
+            })
+            .map(|_| export_rules(&src, ExportOptions::default()).unwrap())
+            .unwrap();
+        std::fs::write(tmp.path().join("b-rules.toml"), other).unwrap();
+        // A non-bundle file that must be ignored.
+        std::fs::write(tmp.path().join("notes.md"), "ignore me").unwrap();
+
+        let dst = Journal::open_in_memory().unwrap();
+        let out = import_dir(&dst, tmp.path(), ImportOptions::default()).unwrap();
+        // a-rules has add-readline + (no second); b-rules has both +
+        // second. Idempotency dedupes the shared slugs across files.
+        assert!(dst.rule_by_slug("add-readline").unwrap().is_some());
+        assert!(dst.rule_by_slug("second").unwrap().is_some());
+        assert!(out.knowledge_inserted.iter().any(|(s, _)| s == "second"));
+    }
+
+    #[test]
+    fn import_dir_missing_dir_is_empty_outcome() {
+        let dst = Journal::open_in_memory().unwrap();
+        let out =
+            import_dir(&dst, Path::new("/nonexistent/knowledge"), ImportOptions::default())
+                .unwrap();
+        assert_eq!(out, ImportOutcome::default());
     }
 
     #[test]
