@@ -1,0 +1,377 @@
+//! PASETO v4 public token verification and role/scope authorization.
+//!
+//! Verifies bearer tokens signed by the offline issuer's Ed25519
+//! secret key. A verifier holds only the 32-byte public key. There is
+//! no negotiation: V4 public, fixed.
+//!
+//! Verification steps, in order:
+//!
+//! 1. Strip an optional `"Bearer "` prefix.
+//! 2. Verify the PASETO v4 public signature.
+//! 3. Deserialise the payload as [`TokenClaims`].
+//! 4. Check `aud == TOKEN_AUDIENCE`.
+//! 5. Check `exp` is in the future (strict) and `iat` is not far in
+//!    the future (small skew tolerance).
+//!
+//! Authorization layers a role hierarchy plus a scope (registry /
+//! stage-repo glob) check on top of a verified claim set. The
+//! hierarchy (see [`role_satisfies`]):
+//!
+//! - `admin`    -> admin | curator | operator | viewer
+//! - `operator` -> operator | viewer
+//! - `curator`  -> curator | viewer   (designer-domain approvals)
+//! - `viewer`   -> viewer
+//! - `signer`   -> signer  (orthogonal; not implied by admin)
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use autobuilder_api::{Role, TOKEN_AUDIENCE, TokenClaims};
+use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPublicKey, Public, V4};
+
+use crate::Error;
+
+/// Allow this many seconds of clock skew for `iat` (issued-at) being
+/// slightly in the future. Token expiry (`exp`) is checked strictly.
+const IAT_SKEW_TOLERANCE_SECS: i64 = 60;
+
+/// Authorization decision: granted, or denied with a human-readable
+/// reason suitable for an error body.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum AuthorizationDecision {
+    Granted,
+    Denied { reason: String },
+}
+
+/// Verifier holding the issuer's PASETO v4 public verification key.
+pub struct PasetoVerifier {
+    public_key_bytes: [u8; 32],
+}
+
+impl std::fmt::Debug for PasetoVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasetoVerifier")
+            .field("public_key_fingerprint", &short_hex(&self.public_key_bytes))
+            .finish()
+    }
+}
+
+fn short_hex(bytes: &[u8; 32]) -> String {
+    let full = hex::encode(bytes);
+    format!("{}...", &full[..16])
+}
+
+impl PasetoVerifier {
+    /// Construct a verifier from a 64-character hex string (32 bytes
+    /// decoded).
+    pub fn from_hex_key(hex_str: &str) -> Result<Self, Error> {
+        let bytes = hex::decode(hex_str.trim()).map_err(Error::VerifyKeyHex)?;
+        let got = bytes.len();
+        let arr: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| Error::VerifyKeyLength { got })?;
+        Ok(PasetoVerifier {
+            public_key_bytes: arr,
+        })
+    }
+
+    /// Construct a verifier directly from 32 raw public-key bytes.
+    pub fn from_bytes(public_key_bytes: [u8; 32]) -> Self {
+        PasetoVerifier { public_key_bytes }
+    }
+
+    /// Return the public key as a fresh 32-byte array.
+    pub fn public_key_bytes(&self) -> [u8; 32] {
+        self.public_key_bytes
+    }
+
+    /// Verify a bearer token's signature and standard claims. On
+    /// success, return the parsed claim set.
+    pub fn verify(&self, bearer: &str) -> Result<TokenClaims, Error> {
+        let token_str = bearer.strip_prefix("Bearer ").unwrap_or(bearer);
+
+        let key = Key::<32>::from(self.public_key_bytes);
+        let public_key = PasetoAsymmetricPublicKey::<V4, Public>::from(&key);
+
+        let payload = Paseto::<V4, Public>::try_verify(token_str, &public_key, None, None)
+            .map_err(|e| Error::Verify {
+                reason: format!("paseto verify: {e}"),
+            })?;
+
+        let claims: TokenClaims = serde_json::from_str(&payload).map_err(|e| Error::Verify {
+            reason: format!("token payload not deserializable as claims: {e}"),
+        })?;
+
+        if claims.aud != TOKEN_AUDIENCE {
+            return Err(Error::Verify {
+                reason: format!(
+                    "audience '{}' does not match expected '{}'",
+                    claims.aud, TOKEN_AUDIENCE
+                ),
+            });
+        }
+
+        let now = unix_seconds_now();
+        if claims.exp <= now {
+            return Err(Error::Verify {
+                reason: format!("token expired ({} <= {})", claims.exp, now),
+            });
+        }
+        if claims.iat > now + IAT_SKEW_TOLERANCE_SECS {
+            return Err(Error::Verify {
+                reason: format!(
+                    "token issued in the future ({} > {} + {})",
+                    claims.iat, now, IAT_SKEW_TOLERANCE_SECS
+                ),
+            });
+        }
+
+        Ok(claims)
+    }
+}
+
+/// Whether a token carrying role `have` satisfies a requirement for
+/// role `want`. See the module-level hierarchy.
+pub fn role_satisfies(have: Role, want: Role) -> bool {
+    use Role::*;
+    match (have, want) {
+        (Admin, Admin) | (Admin, Curator) | (Admin, Operator) | (Admin, Viewer) => true,
+        (Operator, Operator) | (Operator, Viewer) => true,
+        (Curator, Curator) | (Curator, Viewer) => true,
+        (Viewer, Viewer) => true,
+        (Signer, Signer) => true,
+        _ => false,
+    }
+}
+
+/// Authorize a verified claim set against a required role and optional
+/// scope targets. `target_registry` / `target_stage_repo` are checked
+/// against the token's scope globs when present.
+pub fn authorize(
+    claims: &TokenClaims,
+    required_role: Role,
+    target_registry: Option<&str>,
+    target_stage_repo: Option<&str>,
+) -> AuthorizationDecision {
+    if !role_satisfies(claims.role, required_role) {
+        return AuthorizationDecision::Denied {
+            reason: format!(
+                "token role {:?} does not satisfy required {:?}",
+                claims.role, required_role
+            ),
+        };
+    }
+    if let Some(reg) = target_registry {
+        if !claims.scope.matches_registry(reg) {
+            return AuthorizationDecision::Denied {
+                reason: format!("token scope does not include registry '{reg}'"),
+            };
+        }
+    }
+    if let Some(repo) = target_stage_repo {
+        if !claims.scope.matches_stage_repo(repo) {
+            return AuthorizationDecision::Denied {
+                reason: format!("token scope does not include stage repo '{repo}'"),
+            };
+        }
+    }
+    AuthorizationDecision::Granted
+}
+
+fn unix_seconds_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{mint_token, mint_with_claims};
+    use autobuilder_api::Scope;
+    use ed25519_dalek::SigningKey;
+
+    const TEST_SEED_HEX: &str =
+        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+
+    fn verifier_for_seed(seed_hex: &str) -> PasetoVerifier {
+        let seed: [u8; 32] = hex::decode(seed_hex).unwrap().try_into().unwrap();
+        let vk = SigningKey::from_bytes(&seed).verifying_key();
+        PasetoVerifier::from_bytes(vk.to_bytes())
+    }
+
+    fn now() -> i64 {
+        unix_seconds_now()
+    }
+
+    #[test]
+    fn mint_then_verify_round_trips_claims() {
+        let token = mint_token(TEST_SEED_HEX, Role::Curator, "auke", 3600).unwrap();
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let claims = v.verify(&token).unwrap();
+        assert_eq!(claims.sub, "auke");
+        assert_eq!(claims.role, Role::Curator);
+        assert_eq!(claims.aud, TOKEN_AUDIENCE);
+    }
+
+    #[test]
+    fn verify_strips_bearer_prefix() {
+        let token = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let bearer = format!("Bearer {token}");
+        assert!(v.verify(&bearer).is_ok());
+    }
+
+    #[test]
+    fn verify_rejects_wrong_key() {
+        let token = mint_token(TEST_SEED_HEX, Role::Viewer, "x", 3600).unwrap();
+        let other = verifier_for_seed(
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        );
+        assert!(matches!(other.verify(&token), Err(Error::Verify { .. })));
+    }
+
+    #[test]
+    fn verify_rejects_expired() {
+        let claims = TokenClaims {
+            sub: "x".into(),
+            role: Role::Viewer,
+            scope: Scope::unrestricted(),
+            iat: now() - 7200,
+            exp: now() - 3600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let err = v.verify(&token).unwrap_err();
+        assert!(matches!(err, Error::Verify { ref reason } if reason.contains("expired")));
+    }
+
+    #[test]
+    fn verify_rejects_future_iat() {
+        let claims = TokenClaims {
+            sub: "x".into(),
+            role: Role::Viewer,
+            scope: Scope::unrestricted(),
+            iat: now() + 3600,
+            exp: now() + 7200,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let err = v.verify(&token).unwrap_err();
+        assert!(matches!(err, Error::Verify { ref reason } if reason.contains("future")));
+    }
+
+    #[test]
+    fn verify_rejects_bad_audience() {
+        let claims = TokenClaims {
+            sub: "x".into(),
+            role: Role::Viewer,
+            scope: Scope::unrestricted(),
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: "some-other-audience".into(),
+        };
+        let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
+        let v = verifier_for_seed(TEST_SEED_HEX);
+        let err = v.verify(&token).unwrap_err();
+        assert!(matches!(err, Error::Verify { ref reason } if reason.contains("audience")));
+    }
+
+    #[test]
+    fn from_hex_key_rejects_invalid_hex() {
+        assert!(matches!(
+            PasetoVerifier::from_hex_key("not-hex"),
+            Err(Error::VerifyKeyHex(_))
+        ));
+    }
+
+    #[test]
+    fn from_hex_key_rejects_wrong_length() {
+        assert!(matches!(
+            PasetoVerifier::from_hex_key(&"ab".repeat(16)),
+            Err(Error::VerifyKeyLength { got: 16 })
+        ));
+    }
+
+    #[test]
+    fn role_hierarchy_admin_satisfies_all_but_signer() {
+        for want in [Role::Admin, Role::Curator, Role::Operator, Role::Viewer] {
+            assert!(role_satisfies(Role::Admin, want), "admin !>= {want:?}");
+        }
+        assert!(!role_satisfies(Role::Admin, Role::Signer));
+    }
+
+    #[test]
+    fn role_hierarchy_curator_satisfies_curator_and_viewer_only() {
+        assert!(role_satisfies(Role::Curator, Role::Curator));
+        assert!(role_satisfies(Role::Curator, Role::Viewer));
+        assert!(!role_satisfies(Role::Curator, Role::Operator));
+        assert!(!role_satisfies(Role::Curator, Role::Admin));
+        assert!(!role_satisfies(Role::Curator, Role::Signer));
+    }
+
+    #[test]
+    fn role_hierarchy_operator_does_not_satisfy_curator() {
+        assert!(role_satisfies(Role::Operator, Role::Operator));
+        assert!(role_satisfies(Role::Operator, Role::Viewer));
+        assert!(!role_satisfies(Role::Operator, Role::Curator));
+        assert!(!role_satisfies(Role::Operator, Role::Admin));
+    }
+
+    #[test]
+    fn role_hierarchy_signer_is_orthogonal() {
+        assert!(role_satisfies(Role::Signer, Role::Signer));
+        for want in [Role::Admin, Role::Curator, Role::Operator, Role::Viewer] {
+            assert!(!role_satisfies(Role::Signer, want));
+        }
+    }
+
+    #[test]
+    fn authorize_grants_curator_for_curator_role() {
+        let claims = TokenClaims {
+            sub: "auke".into(),
+            role: Role::Curator,
+            scope: Scope::unrestricted(),
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        assert_eq!(
+            authorize(&claims, Role::Curator, None, None),
+            AuthorizationDecision::Granted
+        );
+        assert_eq!(
+            authorize(&claims, Role::Viewer, None, None),
+            AuthorizationDecision::Granted
+        );
+        assert!(matches!(
+            authorize(&claims, Role::Admin, None, None),
+            AuthorizationDecision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn authorize_denies_out_of_scope_registry() {
+        let claims = TokenClaims {
+            sub: "auke".into(),
+            role: Role::Curator,
+            scope: Scope {
+                registries: vec!["dev-*".into()],
+                stage_repos: vec!["*".into()],
+            },
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        assert_eq!(
+            authorize(&claims, Role::Curator, Some("dev-core"), None),
+            AuthorizationDecision::Granted
+        );
+        assert!(matches!(
+            authorize(&claims, Role::Curator, Some("release"), None),
+            AuthorizationDecision::Denied { .. }
+        ));
+    }
+}

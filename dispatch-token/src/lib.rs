@@ -10,12 +10,20 @@
 //!   short-lived Viewer-role token when the data tree carries an
 //!   auth seed and no pre-minted token is on disk).
 //!
-//! This crate intentionally holds *only* the signing path. Token
-//! verification lives in `dispatcher::auth_paseto` (the daemon is
-//! the only verifier in v0). Claim types live in `autobuilder-api`.
+//! This crate holds both the signing path (mint) and the
+//! verification + authorization path ([`verify`]). Both the daemon
+//! (`dispatcher`) and the designer HTTP API verify the same tokens
+//! against the same public key, so the verify/authorize logic lives
+//! here once rather than being duplicated per consumer. Claim types
+//! live in `autobuilder-api` (types only, no crypto).
 //!
 //! Authoritative spec for the auth model:
-//! `docs/design/autobuilder-pipeline.md#auth-model`.
+//! `docs/design/autobuilder-pipeline.md#auth-model` and
+//! `docs/design/rbac.md`.
+
+pub mod verify;
+
+pub use verify::{AuthorizationDecision, PasetoVerifier, authorize, role_satisfies};
 
 use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
@@ -42,6 +50,15 @@ pub enum Error {
 
     #[error("paseto sign: {0}")]
     Sign(#[from] PasetoError),
+
+    #[error("verify key: not valid hex: {0}")]
+    VerifyKeyHex(hex::FromHexError),
+
+    #[error("verify key: must decode to exactly 32 bytes, got {got}")]
+    VerifyKeyLength { got: usize },
+
+    #[error("token verification failed: {reason}")]
+    Verify { reason: String },
 }
 
 /// Mint a PASETO v4 public token signed by the 32-byte Ed25519 seed
