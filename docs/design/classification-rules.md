@@ -200,14 +200,16 @@ all targets. The guardrail bounds that blast radius:
   (`probation_budget_classes`, default `known_pattern` /
   `known_pattern_2x`); they never trigger an `expensive_build`
   retry while unproven;
-- at most `probation_max_inflight` probationary firings run
-  concurrently (default 1), so a bad rule cannot fan out across
-  the whole closure in a single sweep (NOTE: this cap is specified
-  and the journal accounting exists, but enforcement at firing time
-  is deferred -- see the checklist -- because a naive gate would
-  strand a fixable target as a `novel_failure` under load; in the
-  meantime `max_parallel_targets` plus the budget clamp bound total
-  probationary compute);
+- at most `probation_max_inflight` probationary *builds* run
+  concurrently (default 1), so a bad rule cannot fan out across the
+  whole closure in a single sweep. Enforced in the scheduler, not at
+  firing time: when that many probationary builds are already in
+  flight, `pick_next_target` skips probationary-retry targets (a
+  pending target carrying an unsettled `neutral` application from a
+  `candidate` rule) and picks proven work instead. The skipped retry
+  stays `pending` and is picked on a later tick once a slot frees --
+  never stranded as a `novel_failure`. The cap floors at 1 (a
+  probationary firing always earns a build slot eventually);
 - a mature rule, having earned trust, fires under the recipe's
   normal budget class with no concurrency cap.
 
@@ -698,12 +700,12 @@ core; three items deferred, marked below). Implementing checklist:
 - [x] Probation budget guard (clamp): `derive_next_budget_class`
       clamps a candidate rule's effective class down to the costliest
       class in `probation_budget_classes`. Mature rules unchanged.
-- [ ] Probation budget guard (in-flight cap): enforce
-      `probation_max_inflight` at firing time.
-      `count_inflight_probationary_firings` exists, but gating on it
-      there strands fixable targets as `novel_failure` under load.
-      Needs a scheduler-level deferral. `max_parallel_targets` + the
-      clamp bound compute meanwhile.
+- [x] Probation budget guard (in-flight cap): enforced in the
+      scheduler. `count_inflight_probationary_firings` counts
+      `building` candidate-driven targets;
+      `pick_next_target` uses `next_pending_target_excluding_probationary`
+      when that reaches `probation_max_inflight`, so skipped retries
+      wait (pending) rather than stranding as `novel_failure`.
 - [x] Three-way scoring: `RuleLifecycle::score` weights
       `helped/neutral/harmful` (`+1 / -0.25 / -1`); neutral counted
       from `rule_applications` via `count_neutral_applications`.
