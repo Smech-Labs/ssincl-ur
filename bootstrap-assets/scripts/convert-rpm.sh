@@ -114,10 +114,11 @@ manifest_path="${out_dir}/${artifact_base}.manifest"
 
 stage_dir=$(mktemp -d -p "${out_dir}" ".stage-${urlinux_name}.XXXXXX")
 manifest_files=$(mktemp)
+fixup_override=$(mktemp)
 trap '
     chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
     rm -rf "${stage_dir}"
-    rm -f "${manifest_files}" "${manifest_files}.paths"
+    rm -f "${manifest_files}" "${manifest_files}.paths" "${fixup_override}"
 ' EXIT
 
 # Confirm the RPM uses sha256 digests. rpm digest algos: 1=md5,
@@ -138,6 +139,52 @@ echo "==> rpm2cpio -> ${stage_dir}"
 # archive it. Does NOT affect the manifest -- manifest modes come
 # from the RPM header below.
 chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
+
+# Stage0 fixups. A few Fedora runtime helpers assume a package
+# stage0 deliberately omits is co-installed and break otherwise.
+# Each fixup is content-pattern driven (not pinned to a release or
+# arch), so a fedora_release bump does not silently reintroduce the
+# breakage. A modified file's path -> "sha256 size" is appended to
+# fixup_override; the manifest awk below prefers those over the
+# RPM-header digest so the [[files]] entry matches the rewritten
+# payload byte-for-byte.
+: > "${fixup_override}"
+note_fixup() {
+    local rel="$1" abs="/$1"
+    printf '%s\t%s\t%s\n' \
+        "${abs}" \
+        "$(sha256sum "${stage_dir}/${rel}" | awk '{print $1}')" \
+        "$(stat -c '%s' "${stage_dir}/${rel}")" \
+        >> "${fixup_override}"
+    echo "==> stage0 fixup: rewrote ${abs}"
+}
+
+# pkgconf-pkg-config ships /usr/bin/pkg-config as a multilib wrapper
+# that derives the target triple via `rpm --eval` and execs
+# /usr/bin/<triple>-pkg-config. stage0 has no rpm, so the triple
+# comes out empty and the exec fails. The per-triple wrapper it
+# dispatches to is shipped in the same package and needs no rpm, so
+# bake the triple in. Derive it from the <triple>-pkg-config sibling
+# actually present rather than hardcoding -- keeps the fixup arch-
+# and release-independent.
+pc_wrapper="${stage_dir}/usr/bin/pkg-config"
+if [[ -f "${pc_wrapper}" ]] && grep -q 'rpm --eval' "${pc_wrapper}"; then
+    triple=""
+    for sib in "${stage_dir}"/usr/bin/*-pkg-config; do
+        base=$(basename "${sib}")
+        [[ "${base}" == "pkg-config" ]] && continue
+        triple="${base%-pkg-config}"
+        break
+    done
+    if [[ -z "${triple}" ]]; then
+        echo "error: pkg-config wrapper calls 'rpm --eval' but no <triple>-pkg-config sibling exists to derive the platform from" >&2
+        exit 1
+    fi
+    # `c\` swaps the whole matched line, so reflowed whitespace in a
+    # future Fedora release still matches the 'rpm --eval' address.
+    sed -i "/rpm --eval/c\\TARGET_PLATFORM=\"${triple}\"" "${pc_wrapper}"
+    note_fixup "usr/bin/pkg-config"
+fi
 
 # License pulled from RPM header. Most fc43 packages already use
 # uppercase SPDX boolean keywords (AND/OR/WITH); a handful (the
@@ -167,7 +214,16 @@ fi
 : > "${manifest_files}.paths"
 
 rpm -qp --qf '[%{FILENAMES}\t%{FILEMODES}\t%{FILESIZES}\t%{FILELINKTOS}\t%{FILEDIGESTS}\t%{FILEFLAGS}\n]' "${rpm_path}" \
-    | LC_ALL=C awk -F'\t' -v manifest="${manifest_files}" -v paths="${manifest_files}.paths" '
+    | LC_ALL=C awk -F'\t' -v manifest="${manifest_files}" -v paths="${manifest_files}.paths" -v override="${fixup_override}" '
+        BEGIN {
+            while ((getline line < override) > 0) {
+                if (split(line, o, "\t") >= 3) {
+                    ov_sha[o[1]]  = o[2]
+                    ov_size[o[1]] = o[3]
+                }
+            }
+            close(override)
+        }
         function fail(msg) {
             printf("error: %s\n", msg) > "/dev/stderr"
             exit_code = 1
@@ -222,8 +278,10 @@ rpm -qp --qf '[%{FILENAMES}\t%{FILEMODES}\t%{FILESIZES}\t%{FILELINKTOS}\t%{FILED
                 } else {
                     printf("mode   = \"%04o\"\n", perms) >> manifest
                     if (kind == "regular") {
-                        printf("sha256 = \"%s\"\n", sha) >> manifest
-                        printf("size   = %d\n", size) >> manifest
+                        out_sha  = (path in ov_sha)  ? ov_sha[path]  : sha
+                        out_size = (path in ov_size) ? ov_size[path] : size
+                        printf("sha256 = \"%s\"\n", out_sha) >> manifest
+                        printf("size   = %d\n", out_size) >> manifest
                     }
                 }
                 printf("\n") >> manifest
