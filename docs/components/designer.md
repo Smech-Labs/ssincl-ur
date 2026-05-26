@@ -603,6 +603,55 @@ Rules live as TOML files in `data/designer/knowledge/candidate/`
 they're inspectable without an sqlite tool. The journal carries the
 canonical state + metrics; the TOML carries the rule body.
 
+### Sharing rules: export and import
+
+Rules are portable across installations. A downstream user adopts an
+upstream installation's accumulated knowledge, and the project adopts
+community-contributed rules, by moving a **rule bundle** -- one TOML
+file carrying both rule families (knowledge rules and curation rules).
+
+```
+designer rule-export <data-dir> [--out PATH]
+                     [--knowledge-only | --curation-only] [--include-retired]
+designer rule-import <data-dir> <bundle.toml>
+                     [--knowledge-only | --curation-only]
+```
+
+Bundle shape (`[meta].format = "designer-rule-bundle"`, `version = 1`):
+
+```toml
+[meta]
+format = "designer-rule-bundle"
+version = 1
+exported_at = "2026-05-26T22:46:17Z"
+
+[[knowledge_rules]]
+slug = "configure-ac-prog-yacc-missing"
+description = "AC_PROG_YACC found no yacc; bison/byacc/yacc missing"
+kind = "classification"            # or "mutation"
+condition = "{ ... }"              # JSON, opaque to the journal
+mutation = "{ ... }"               # JSON, opaque to the journal
+# budget_class omitted at the implicit "default" class
+
+[[curation_rules]]
+slug = "deny-python"
+kind = "deny"
+match_type = "substring"           # exact | prefix | substring
+pattern = "python"
+reason = "no python anywhere"
+```
+
+**Trust is local and never travels.** Export carries only the rule
+itself -- ids, scores, lifecycle state, timestamps, and
+`derived_from_block_id` are dropped. On import every knowledge rule
+lands as a fresh `candidate` with zeroed scores, so an adopted rule
+re-enters probation and re-earns its keep in the importing
+environment exactly like a freshly proposed one. Curation rules land
+active with `created_by = "rule-import"`. Import is idempotent over
+slug (a slug already present is skipped, never overwritten), matching
+`seed-classification-corpus`. Export is deterministic (rules sorted by
+slug) modulo the `exported_at` timestamp.
+
 ## MCP tool surface
 
 `designer-mcp` is a separate binary, started independently from
