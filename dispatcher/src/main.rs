@@ -193,6 +193,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
     let role = match role_str.as_str() {
         "admin" => Role::Admin,
         "operator" => Role::Operator,
+        "curator" => Role::Curator,
         "viewer" => Role::Viewer,
         "signer" => Role::Signer,
         other => {

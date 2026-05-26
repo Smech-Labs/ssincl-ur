@@ -25,7 +25,6 @@ thiserror = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ulid = "1"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
-rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
 hex = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
@@ -55,6 +54,10 @@ autobuilder-patch = { path = "../autobuilder-patch" }
 
 [dev-dependencies]
 tempfile = "3"
+# Test-only: forge PASETO tokens (including deliberately invalid ones)
+# to exercise the verifier wrapper. Production verification goes
+# through dispatch-token.
+rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
