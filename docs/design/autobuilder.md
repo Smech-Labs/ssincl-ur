@@ -111,6 +111,66 @@ Per-file SPDX matching via askalono. Aggregated to package-level SPDX expression
 
 A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: open a PR against the per-upstream git tree bumping `sources.toml`. CI runs the autobuilder; the manifest-diff UI shows what would change. Maintainer reviews, merges, signing farm publishes.
 
+## Directory ownership and derived requires
+
+Every path published into a stage repo is owned by exactly one
+package. The `filesystem` recipe owns the FHS skeleton (`/usr`,
+`/usr/bin`, `/etc`, the usrmerge symlinks, the special-mode dirs); see
+[`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md). A package
+that merely installs *into* those directories does not own them -- it
+references them, and that reference is a runtime dependency on their
+owner. This is the runtime-side counterpart to the build-side
+`required_in_closure` gate, and like it, the edge is *derived from a
+real relationship*, never injected by decree (the dep graph stays
+honest -- see DESIGN.md "Mechanism vs policy").
+
+The failure mode this closes: a package's pkg-meta lists `/usr` (a dir
+`filesystem` owns) as its own content. At compose time two packages
+then claim the same directory; worse, the package carries no
+dependency recording that it needs `filesystem` installed at all. Both
+are symptoms of the same missing ownership relationship.
+
+The pipeline's manifest-emit step (`autobuilder-core`) has the
+assembled build-closure sysroot to hand (`PipelineConfig::sysroot`),
+so it can read the closure packages' pkg-metas and build an ownership
+map of every directory the closure already owns. Two derivations
+follow, both keyed off that map:
+
+1. **Contents pruning.** A directory in this build's staging tree that
+   is already owned by a build-closure dependency is dropped from this
+   package's pkg-meta contents. The package keeps only the paths it
+   genuinely introduces. `filesystem` owns `/usr`; a normal package's
+   pkg-meta therefore never lists `/usr`, only the files it adds under
+   it (e.g. `/usr/bin/bzip2`).
+
+2. **Derived runtime requires.** For each externally-owned directory
+   this package's files live under, emit `requires: <owner>` (deduped,
+   merged with the operator's `overrides.extra_requires` and any other
+   derived requires). Files under `/usr/bin` -> `requires: filesystem`.
+
+Exemptions match `required_in_closure`: stage-0 / bootstrap recipes
+build against the seed sysroot rather than the prior-built closure, and
+`filesystem` itself owns the skeleton and so derives no requires on
+itself.
+
+The build-side gate and this runtime derivation are complementary. The
+gate (`required_in_closure`, asserted at registry load) guarantees
+`filesystem` is in the *build* closure, so its directories are present
+in the sysroot to be referenced; the derivation turns that presence
+into the matching *runtime* `requires` and keeps the package from
+re-owning the referenced dirs. A promotion guard (designer / dispatch
+review) moves the gate earlier still: a non-stage-0 recipe whose
+`build_deps` don't reach `required_in_closure` is refused at promotion,
+so an empty-`needed` stub never enters the canonical tree (the
+registry-load assertion remains the backstop).
+
+Implementation surfaces (follow-up, tracked here): `pkg-build/staging`
+already walks directory entries; `autobuilder-core` manifest-emit gains
+the closure ownership map + the two derivations; `pkg-format` carries
+the merged `requires` and the pruned contents. The ownership map is a
+mechanism reading recipe-declared pkg-metas -- it hardcodes no path and
+no package name (policy stays in the recipe tree, per DESIGN.md).
+
 ## Anti-patterns to avoid
 
 - Lua scripts that grow into per-package mini-DSLs. Rust owns the pipeline; Lua only declares facts.
