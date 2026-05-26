@@ -2506,6 +2506,7 @@
           h("th", null, "F"),
           h("th", null, "promoted"),
           h("th", null, "by"),
+          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2525,6 +2526,22 @@
             ),
             h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
             h("td", null, r.promoted_by || "--"),
+            h(
+              "td",
+              { class: "actions" },
+              // retire is admin-gated server-side; a curator token
+              // reads back 403 here. graduate (classification ->
+              // mutation) is also admin but needs the rule kind +
+              // a new mutation body -- left to a richer form / MCP.
+              decideBtn("retire", "no", () => {
+                const reason = window.prompt("retire rule -- reason (required):");
+                if (reason === null || reason.trim() === "") return false;
+                return apiPost(
+                  `/designer/v1/rules/${encodeURIComponent(r.id)}/retire`,
+                  { reason },
+                );
+              }),
+            ),
           ),
         ),
       ),
@@ -2545,6 +2562,7 @@
           h("th", null, "kind"),
           h("th", null, "target"),
           h("th", null, "summary"),
+          h("th", null, "actions"),
         ),
       ),
       h(
@@ -2557,6 +2575,8 @@
             b.target_name || null,
             b.target_id ? `id=${b.target_id}` : null,
           ].filter(Boolean).join(" ");
+          const resolve = (body) =>
+            apiPost(`/designer/v1/blocks/${encodeURIComponent(b.id)}/resolve`, body);
           return h(
             "tr",
             null,
@@ -2566,6 +2586,40 @@
               targetCellLink(b, designerTargetLabel(b)),
             ),
             h("td", { class: "summary", title: b.summary || "" }, b.summary),
+            h(
+              "td",
+              { class: "actions" },
+              decideBtn("retry", "ok", () => resolve({ instruction: "retry" })),
+              decideBtn("mutate", null, () => {
+                const mutation = window.prompt("try_mutation -- TOML mutation body:");
+                if (mutation === null || mutation.trim() === "") return false;
+                return resolve({ instruction: "try_mutation", mutation });
+              }),
+              decideBtn("abandon", "no", () => {
+                const reason = window.prompt("abandon -- reason (required):");
+                if (reason === null || reason.trim() === "") return false;
+                return resolve({ instruction: "abandon", reason });
+              }),
+              decideBtn("rule", null, () => {
+                // propose_rule needs four fields; collect them in
+                // sequence. Any cancel aborts the whole action.
+                const slug = window.prompt("propose_rule -- slug:");
+                if (slug === null || slug.trim() === "") return false;
+                const description = window.prompt("propose_rule -- description:");
+                if (description === null) return false;
+                const condition = window.prompt("propose_rule -- condition (JSON):");
+                if (condition === null || condition.trim() === "") return false;
+                const mutation = window.prompt("propose_rule -- mutation:");
+                if (mutation === null || mutation.trim() === "") return false;
+                return resolve({
+                  instruction: "propose_rule",
+                  rule_slug: slug,
+                  rule_description: description,
+                  rule_condition: condition,
+                  rule_mutation: mutation,
+                });
+              }),
+            ),
           );
         }),
       ),
