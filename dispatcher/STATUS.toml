@@ -2,7 +2,7 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-25"
+last_updated = "2026-05-26"
 notes = """
 2026-05-25: builder GC lands -- reclaims <state_dir>/work/ and
 <state_dir>/logs/ so completed build trees stop filling the disk.
@@ -461,6 +461,18 @@ addition, may be future work):
 Test totals: worker_pipeline 14 (was 13, the new test is
 #[ignore]'d so default run still reports 13). cargo build
 --workspace clean.
+
+Deferred (config schema not finalized): the daemon forwards the
+`--config` path to the subprocess worker verbatim (relative, e.g.
+`data/config/dispatch.toml`). It resolves correctly only because the
+worker inherits the daemon`s cwd. Once the config schema settles,
+canonicalize it to absolute in `worker_subprocess::for_daemon` so the
+daemon and the spawned worker can never disagree on which
+`orchestrator.db` they open. Diagnosed 2026-05-26 while chasing a
+worker `job ... not found` failure on a second host; root cause there
+was a stale long-lived daemon process out of sync with the rebuilt
+binary it spawned, not this coupling -- but the implicit cwd
+dependency is worth removing.
 """
 
 [blockers]
