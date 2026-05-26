@@ -21,7 +21,8 @@ use crate::journal::Journal;
 use crate::model::RuleKind;
 use crate::rows::NewKnowledgeRule;
 use crate::runner::{
-    parse_emit_suggestion, parse_rule_mutation_build_deps, parse_rule_mutation_set_serial,
+    parse_emit_patch_hint, parse_emit_suggestion, parse_rule_mutation_build_deps,
+    parse_rule_mutation_set_serial,
 };
 
 /// Bundled corpus text. Shipped in the binary so a fresh
@@ -95,10 +96,21 @@ pub fn seed_classification_corpus(
         })?;
         match kind {
             RuleKind::Classification => {
-                parse_emit_suggestion(&entry.mutation).map_err(|e| Error::ConfigInvalid {
-                    field: "classification-corpus.toml [rule].mutation",
-                    reason: format!("{}: {e}", entry.slug),
-                })?;
+                // Accept either classification body shape:
+                //   {emit_suggestion: {...}} -> dependency proposal
+                //   {emit_patch_hint: {...}} -> PatchHint block
+                let suggestion_ok = parse_emit_suggestion(&entry.mutation).is_ok();
+                let patch_hint_ok = parse_emit_patch_hint(&entry.mutation).is_ok();
+                if !suggestion_ok && !patch_hint_ok {
+                    return Err(Error::ConfigInvalid {
+                        field: "classification-corpus.toml [rule].mutation",
+                        reason: format!(
+                            "{}: unrecognized classification body shape; expected \
+                             {{emit_suggestion: {{...}}}} or {{emit_patch_hint: {{...}}}}",
+                            entry.slug
+                        ),
+                    });
+                }
             }
             RuleKind::Mutation => {
                 // Accept either recognized mutation body shape:
@@ -147,8 +159,9 @@ mod tests {
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
         // Seven worked-example rules from the design doc, the
         // libNAME-not-found catch added after the mpc / mpfr
-        // surfacing, and `repro-retry-serial` (kind=mutation).
-        assert_eq!(outcome.inserted.len(), 8);
+        // surfacing, `repro-retry-serial` (kind=mutation), and
+        // `repro-ar-nondeterministic` (classification, emit_patch_hint).
+        assert_eq!(outcome.inserted.len(), 9);
         assert!(outcome.skipped.is_empty());
         // All landed as candidate state. Most are Classification;
         // `repro-retry-serial` is the lone Mutation.
@@ -169,10 +182,10 @@ mod tests {
     fn seed_is_idempotent() {
         let j = Journal::open_in_memory().unwrap();
         let first = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(first.inserted.len(), 8);
+        assert_eq!(first.inserted.len(), 9);
         let second = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
         assert!(second.inserted.is_empty());
-        assert_eq!(second.skipped.len(), 8);
+        assert_eq!(second.skipped.len(), 9);
     }
 
     #[test]
@@ -190,7 +203,7 @@ mod tests {
         })
         .unwrap();
         let outcome = seed_classification_corpus(&j, BUNDLED_CORPUS).unwrap();
-        assert_eq!(outcome.inserted.len(), 7);
+        assert_eq!(outcome.inserted.len(), 8);
         assert_eq!(outcome.skipped, vec!["link-error-lreadline".to_string()]);
     }
 
@@ -281,6 +294,13 @@ mutation = '{"emit_suggestion":{"name_template":"x"}}'
                 "configure-libname-not-found",
                 AttemptVerdict::FailConfigure,
                 "configure: error: libmpfr not found or uses a different ABI",
+            ),
+            (
+                // bzip2-class repro failure: archive created with a
+                // non-deterministic ar flag cluster.
+                "repro-ar-nondeterministic",
+                AttemptVerdict::FailRepro,
+                "ar cru libbz2.a blocksort.o huffman.o ",
             ),
         ];
         for (slug, verdict, log) in pairs {

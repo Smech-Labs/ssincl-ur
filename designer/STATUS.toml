@@ -4,6 +4,52 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: emit_patch_hint -- a third classification-rule body that
+points a Claude session straight at a source-level fix.
+
+Some detectable compile/repro events have a specific, actionable
+source remedy that no recipe-field mutation can express (the bzip2
+repro failure: a Makefile calling `ar` without the deterministic `D`
+modifier needs a patch, not add_build_deps and not serial=true).
+Until now such a failure either looped on the catch-all
+repro-retry-serial mutation (caught at iteration 2 by the no-progress
+guard) or fell through to a generic NovelFailure block with no
+diagnosis.
+
+New body shape for kind=classification rules:
+  {"emit_patch_hint": {"summary": "...", "detail": "..."}}
+Both fields are ${capN}/${name} templated against the condition's
+match captures. When a curated patch-hint rule's condition matches a
+failed attempt, the runner opens a BlockKind::PatchHint (new variant)
+carrying the templated diagnosis + remedy. block_inspect surfaces it
+to the MCP session; the operator writes the patch under patches/ and
+resolves the block with Retry.
+
+Placement: try_emit_patch_hint runs in the failure path AHEAD of
+try_apply_curated_rule, so a specific pattern-matched hint pre-empts
+both the catch-all autonomous mutation rules and the NovelFailure
+fallback. First match wins (a patch hint is a terminal escalation).
+Robustness mirrors the suggestion path -- a malformed rule is silently
+skipped, never breaks the loop.
+
+Seed corpus gains repro-ar-nondeterministic (the bzip2 signature). Its
+flag regex `[a-zA-CE-Z]*c[a-zA-CE-Z]*` deliberately excludes an
+uppercase D, so an already-deterministic `ar Dcr ...` invocation does
+not match (verified by test). rule_propose + seed-corpus loader now
+accept either emit_suggestion or emit_patch_hint under kind=
+classification.
+
+NOTE (maintainer): docs/components/designer.md and
+docs/design/classification-rules.md describe the classification body
+shapes and the blocks-table kinds; they want the emit_patch_hint shape
++ patch_hint block kind documented. Left untouched this session (docs/
+is shared-lane); flagging for your edit.
+
+Tests: 10 new (4 parse_emit_patch_hint, 1 ar-regex discrimination, 3
+try_emit_patch_hint firing, 2 MCP rule_propose). Designer test count:
+438 -> 448. Full crate build + test green; clippy clean on touched
+files.
+
 2026-05-26: no-progress guard stops the idempotent-mutation retry loop.
 
 A curated mutation rule that fires every iteration but produces a

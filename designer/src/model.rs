@@ -123,6 +123,14 @@ string_enum!(
         /// would loop forever. The fix is not expressible as the
         /// rule's mutation; an operator must author it.
         MutationNoProgress   = "mutation_no_progress",
+        /// A curated classification rule with an `emit_patch_hint`
+        /// body matched the failed attempt. The block's `summary`
+        /// and `detail` carry the diagnosis + remedy templated from
+        /// the rule's match captures, pointing the Claude session
+        /// straight at the source/Makefile fix (typically a patch
+        /// under `patches/`) and bypassing the usual troubleshooting.
+        /// Resolved with `Retry` once the patch is in place.
+        PatchHint            = "patch_hint",
     }
 );
 

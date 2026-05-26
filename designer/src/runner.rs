@@ -837,6 +837,23 @@ impl Runner {
                 error_excerpt.as_deref(),
                 log_path.as_deref(),
             )?;
+            // A pattern-matched patch hint is the most specific
+            // response available: it names the source-level fix and
+            // blocks for human review, pre-empting the catch-all
+            // autonomous mutation rules below and the generic
+            // NovelFailure fallback.
+            if let Some(block_id) = self.try_emit_patch_hint(
+                &fresh_target,
+                &attempt_id,
+                verdict,
+                error_excerpt.as_deref(),
+                log_path.as_deref(),
+            )? {
+                return Ok(Step::Failed {
+                    target_id: target.id.clone(),
+                    block_id,
+                });
+            }
             if let Some(applied) = self.try_apply_curated_rule(
                 &fresh_target,
                 &attempt_id,
@@ -1075,6 +1092,81 @@ impl Runner {
             emitted.push(sid);
         }
         Ok(emitted)
+    }
+
+    /// Walk curated `classification` rules and, for the first whose
+    /// `emit_patch_hint` body and `condition` both match this just-
+    /// failed attempt, open a `PatchHint` block pointing the Claude
+    /// session straight at the source-level fix. Returns the opened
+    /// block's id, or `None` when no patch-hint rule matches.
+    ///
+    /// First match wins: a patch hint is a terminal escalation (the
+    /// target blocks for human review), so unlike suggestion fan-out
+    /// there's no value in opening several at once.
+    ///
+    /// Called ahead of `try_apply_curated_rule` in the failure path:
+    /// a specific, pattern-matched hint pre-empts both the catch-all
+    /// autonomous mutation rules (e.g. `repro-retry-serial`) and the
+    /// generic NovelFailure block. Robustness mirrors the suggestion
+    /// path: a malformed rule (bad condition JSON, non-patch-hint
+    /// body, empty summary after templating) is silently skipped.
+    fn try_emit_patch_hint(
+        &self,
+        target: &Target,
+        attempt_id: &AttemptId,
+        verdict: AttemptVerdict,
+        error_excerpt: Option<&str>,
+        log_path: Option<&str>,
+    ) -> Result<Option<BlockId>, Error> {
+        let curated = self.journal.list_rules_by_state(RuleState::Curated)?;
+        let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
+        for rule in curated {
+            if rule.kind != RuleKind::Classification {
+                continue;
+            }
+            let Ok(emit) = parse_emit_patch_hint(&rule.mutation) else {
+                continue;
+            };
+            let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
+                continue;
+            };
+            let scope = cond.get("log_scope").and_then(|v| v.as_str());
+            let slice: Option<&str> = match log_full.as_deref() {
+                Some(full) => phase_slice(full, scope),
+                None => match scope.unwrap_or("any") {
+                    "any" => error_excerpt,
+                    _ => None,
+                },
+            };
+            let Some(m) = rule_condition_matches(&cond, verdict, slice) else {
+                continue;
+            };
+            let summary = expand_template(&emit.summary_template, &m);
+            if summary.is_empty() {
+                continue;
+            }
+            let detail = if emit.detail_template.is_empty() {
+                format!(
+                    "patch-hint rule {:?} matched on {} (attempt {}); no detail authored",
+                    rule.slug,
+                    verdict.as_str(),
+                    attempt_id.as_str(),
+                )
+            } else {
+                expand_template(&emit.detail_template, &m)
+            };
+            let block_id = self.journal.open_block(&NewBlock {
+                target_id: Some(target.id.clone()),
+                closure_id: None,
+                kind: BlockKind::PatchHint,
+                summary,
+                detail,
+                attempts_ladder: json!([attempt_id.as_str()]).to_string(),
+                waiting_for_target_id: None,
+            })?;
+            return Ok(Some(block_id));
+        }
+        Ok(None)
     }
 
     /// On a matching curated rule, clone the recipe with the
@@ -1534,6 +1626,68 @@ pub(crate) fn parse_emit_suggestion(mutation_json: &str) -> Result<EmitSuggestio
         detail,
         confidence,
         source_kind,
+    })
+}
+
+/// Parsed shape of a classification rule's `emit_patch_hint`
+/// mutation body. Unlike `emit_suggestion` (which proposes a
+/// dependency to add), a patch hint opens a `PatchHint` block:
+/// the rule has recognized a failure with a known source-level
+/// remedy (e.g. a Makefile that calls `ar` without the
+/// deterministic modifier) and points the Claude session straight
+/// at the fix. Both fields are `${capN}` / `${name}` templated
+/// against the condition's match captures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmitPatchHint {
+    /// One-liner for the block's `summary`. Required.
+    pub summary_template: String,
+    /// Full diagnosis + remedy for the block's `detail`. Optional;
+    /// the caller synthesizes a line citing the rule + verdict when
+    /// empty.
+    pub detail_template: String,
+}
+
+/// Parse a classification rule's `emit_patch_hint` mutation JSON.
+/// Shape:
+///
+/// ```json
+/// {
+///   "emit_patch_hint": {
+///     "summary": "'${ar}' called with '${flags}' (no 'D' modifier)",
+///     "detail":  "non-reproducible archive; patch the Makefile ..."
+///   }
+/// }
+/// ```
+///
+/// `summary` is required; `detail` defaults to empty. A body
+/// missing the `emit_patch_hint` key is an error -- the caller
+/// uses that to distinguish `emit_suggestion` bodies from
+/// `emit_patch_hint` bodies.
+pub(crate) fn parse_emit_patch_hint(mutation_json: &str) -> Result<EmitPatchHint, Error> {
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    let body = v.get("emit_patch_hint").ok_or_else(|| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: "classification rule mutation missing 'emit_patch_hint'".into(),
+    })?;
+    let summary_template = body
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "rule.mutation.emit_patch_hint.summary",
+            reason: "missing or not a string".into(),
+        })?
+        .to_string();
+    let detail_template = body
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(EmitPatchHint {
+        summary_template,
+        detail_template,
     })
 }
 
@@ -2535,6 +2689,73 @@ done.
         // A mutation-rule body shape -- no emit_suggestion key.
         let body = r#"{"add_build_deps": ["readline"]}"#;
         assert!(parse_emit_suggestion(body).is_err());
+    }
+
+    #[test]
+    fn parse_emit_patch_hint_minimal_defaults_detail_empty() {
+        let body = r#"{"emit_patch_hint": {"summary": "fix the Makefile"}}"#;
+        let e = parse_emit_patch_hint(body).unwrap();
+        assert_eq!(e.summary_template, "fix the Makefile");
+        assert_eq!(e.detail_template, "");
+    }
+
+    #[test]
+    fn parse_emit_patch_hint_full_shape() {
+        let body = r#"{"emit_patch_hint": {"summary": "${ar} flags ${flags}", "detail": "patch it"}}"#;
+        let e = parse_emit_patch_hint(body).unwrap();
+        assert_eq!(e.summary_template, "${ar} flags ${flags}");
+        assert_eq!(e.detail_template, "patch it");
+    }
+
+    #[test]
+    fn parse_emit_patch_hint_rejects_missing_summary() {
+        let body = r#"{"emit_patch_hint": {"detail": "no summary here"}}"#;
+        assert!(parse_emit_patch_hint(body).is_err());
+    }
+
+    #[test]
+    fn parse_emit_patch_hint_rejects_suggestion_body() {
+        // An emit_suggestion body has no emit_patch_hint key; the two
+        // parsers are mutually exclusive, which is how the propose /
+        // seed paths tell the shapes apart.
+        let body = r#"{"emit_suggestion": {"name_template": "x"}}"#;
+        assert!(parse_emit_patch_hint(body).is_err());
+        let body = r#"{"emit_patch_hint": {"summary": "y"}}"#;
+        assert!(parse_emit_suggestion(body).is_err());
+    }
+
+    #[test]
+    fn ar_pattern_matches_nondeterministic_but_skips_deterministic() {
+        // The fixture regex captures an ar archive-creation flag
+        // cluster only when it lacks an uppercase 'D'. This is the
+        // load-bearing discrimination -- without it the hint would
+        // misfire on builds that already pass 'D'.
+        let cond = json!({
+            "match_kind": "regex",
+            "pattern": r"(?P<ar>\b[\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) ",
+        });
+        let m = rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailRepro,
+            Some("ar cru libbz2.a blocksort.o "),
+        )
+        .expect("non-deterministic ar should match");
+        assert_eq!(m.named.get("ar").map(String::as_str), Some("ar"));
+        assert_eq!(m.named.get("flags").map(String::as_str), Some("cru"));
+        // gcc-ar prefix still matches the program-name capture.
+        assert!(rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailRepro,
+            Some("x86_64-pc-linux-gnu-ar crs libfoo.a a.o "),
+        )
+        .is_some());
+        // Deterministic 'Dcr' must NOT match.
+        assert!(rule_condition_matches(
+            &cond,
+            AttemptVerdict::FailRepro,
+            Some("ar Dcru libbz2.a blocksort.o "),
+        )
+        .is_none());
     }
 
     #[test]
@@ -3999,6 +4220,89 @@ ld: error: cannot find -lreadline
             )
             .unwrap();
         assert!(sugs.is_empty());
+    }
+
+    // ---- patch-hint firing ----
+
+    const REPRO_AR_LOG: &str = "\
+=== phase: configure ===
++ /abs/configure --prefix=/usr
+=== phase: build ===
++ /usr/bin/make
+ar cru libbz2.a blocksort.o huffman.o
+";
+
+    #[test]
+    fn patch_hint_firing_opens_block_with_templated_summary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "repro-ar",
+            r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "}"#,
+            r#"{"emit_patch_hint":{"summary":"'${ar}' uses '${flags}' without D","detail":"patch the Makefile; flags ${flags} -> D${flags}"}}"#,
+        );
+        let block_id = runner
+            .try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailRepro,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap()
+            .expect("patch-hint rule should fire");
+        let b = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(b.kind, BlockKind::PatchHint);
+        assert_eq!(b.summary, "'ar' uses 'cru' without D");
+        assert_eq!(b.detail, "patch the Makefile; flags cru -> Dcru");
+        assert_eq!(b.target_id.as_ref(), Some(&target.id));
+    }
+
+    #[test]
+    fn patch_hint_firing_skips_emit_suggestion_rules() {
+        // A classification rule with an emit_suggestion body must not
+        // open a patch-hint block.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "sugg-only",
+            r#"{"verdict":"fail_repro","log_scope":"build","pattern":"ar cru"}"#,
+            r#"{"emit_suggestion":{"name_template":"x"}}"#,
+        );
+        let got = runner
+            .try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailRepro,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn patch_hint_firing_ignores_malformed_rule() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "bad-hint-cond",
+            "not json",
+            r#"{"emit_patch_hint":{"summary":"x"}}"#,
+        );
+        let got = runner
+            .try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailRepro,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(got.is_none());
     }
 
     // ---- concurrency harness ----

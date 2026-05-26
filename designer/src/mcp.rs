@@ -500,7 +500,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "rule_propose",
                 "description":
-                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (emits a seed_suggestion for review). Body shape:\n - mutation: `mutation` is `{\"add_build_deps\": [\"name\"]}`.\n - classification: `mutation` is `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}`.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
+                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation: `mutation` is `{\"add_build_deps\": [\"name\"]}`.\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1488,8 +1488,19 @@ fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     serde_json::from_str::<Value>(&condition).map_err(|e| format!("condition: parse: {e}"))?;
     match kind {
         crate::model::RuleKind::Classification => {
-            crate::runner::parse_emit_suggestion(&mutation)
-                .map_err(|e| format!("classification mutation body: {e}"))?;
+            // Two recognized classification body shapes:
+            //   {emit_suggestion: {...}}  -> proposes a dependency
+            //   {emit_patch_hint: {...}}  -> opens a PatchHint block
+            let suggestion_ok = crate::runner::parse_emit_suggestion(&mutation).is_ok();
+            let patch_hint_ok = crate::runner::parse_emit_patch_hint(&mutation).is_ok();
+            if !suggestion_ok && !patch_hint_ok {
+                return Err(
+                    "classification mutation body: unrecognized shape; expected \
+                     {emit_suggestion: {name_template: ...}} or \
+                     {emit_patch_hint: {summary: ...}}"
+                        .to_string(),
+                );
+            }
         }
         crate::model::RuleKind::Mutation => {
             // Accept either recognized mutation body shape:
@@ -4238,6 +4249,34 @@ host_only = []
         assert_eq!(body["rule"]["state"], "candidate");
         assert_eq!(body["rule"]["kind"], "classification");
         assert_eq!(body["rule"]["slug"], "link-error-readline");
+    }
+
+    #[test]
+    fn rule_propose_accepts_emit_patch_hint_body() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "repro-ar",
+            "description": "non-deterministic ar archive",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>ar) (?P<flags>cru) "}"#,
+            "mutation": r#"{"emit_patch_hint":{"summary":"'${ar}' uses '${flags}' without D","detail":"patch the Makefile"}}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["state"], "candidate");
+        assert_eq!(body["rule"]["kind"], "classification");
+    }
+
+    #[test]
+    fn rule_propose_rejects_classification_with_neither_body() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "no-body",
+            "description": "neither emit shape",
+            "kind": "classification",
+            "condition": r#"{"verdict":"fail_repro"}"#,
+            "mutation": r#"{"add_build_deps":["readline"]}"#,
+        }));
+        assert_eq!(v["result"]["isError"], true);
     }
 
     #[test]
