@@ -1193,6 +1193,22 @@ impl Runner {
                 attempts_ladder: json!([attempt_id.as_str()]).to_string(),
                 waiting_for_target_id: None,
             })?;
+            // Record the firing as a neutral rule_application so the
+            // patch hint is scored like any other rule. The block
+            // parks the target, so no attempt runs until a human
+            // resolves it:
+            //   - resolve with Retry -> the next attempt's verdict
+            //     refines this row (pass -> helped, fail -> harmful)
+            //     via the normal refine_pending_rule_application path;
+            //   - resolve with Abandon -> decision::resolve_block
+            //     settles this row to harmful directly.
+            // Until then it sits neutral (a mild -0.25), matching the
+            // emit_suggestion scoring loop.
+            let _ = self.journal.insert_rule_application(
+                &rule.id,
+                attempt_id,
+                RuleApplicationOutcome::Neutral,
+            )?;
             return Ok(Some(block_id));
         }
         Ok(None)
@@ -4554,6 +4570,76 @@ ar cru libbz2.a blocksort.o huffman.o
             )
             .unwrap();
         assert!(got.is_none());
+    }
+
+    const REPRO_AR_PATTERN: &str = r#"{"verdict":"fail_repro","log_scope":"build","match_kind":"regex","pattern":"(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "}"#;
+
+    #[test]
+    fn patch_hint_firing_records_neutral_application() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
+        let rid = seed_curated_classification_rule(
+            &runner.journal,
+            "repro-ar",
+            REPRO_AR_PATTERN,
+            r#"{"emit_patch_hint":{"summary":"ar ${flags}"}}"#,
+        );
+        let _ = runner
+            .try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailRepro,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap()
+            .expect("patch-hint rule should fire");
+        // The firing is recorded as a neutral application so the rule
+        // is scored like any other -- a mild -0.25 until resolved.
+        assert_eq!(runner.journal.count_neutral_applications(&rid).unwrap(), 1);
+    }
+
+    #[test]
+    fn abandon_patch_hint_block_scores_rule_harmful() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) = classification_fixture(&tmp, REPRO_AR_LOG);
+        let rid = seed_curated_classification_rule(
+            &runner.journal,
+            "repro-ar",
+            REPRO_AR_PATTERN,
+            r#"{"emit_patch_hint":{"summary":"ar ${flags}"}}"#,
+        );
+        let block_id = runner
+            .try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailRepro,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap()
+            .unwrap();
+        let _ = &target; // target now blocked on the patch-hint
+        let ctx = crate::decision::DecisionCtx {
+            journal: &runner.journal,
+            pid_path: None,
+            data_dirs: None,
+            canonical_recipes_root: None,
+        };
+        crate::decision::resolve_block(
+            &ctx,
+            &block_id,
+            crate::decision::BlockInstruction::Abandon {
+                reason: "flags already include D; non-determinism is elsewhere".into(),
+            },
+            "test",
+        )
+        .unwrap();
+        let r = runner.journal.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(r.failures, 1, "abandon should score the patch-hint rule harmful");
+        assert_eq!(r.successes, 0);
+        // The neutral application is settled, not dangling.
+        assert_eq!(runner.journal.count_neutral_applications(&rid).unwrap(), 0);
     }
 
     #[test]

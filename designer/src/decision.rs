@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{ProposalState, RuleKind, RuleState};
+use crate::model::{BlockKind, ProposalState, RuleApplicationOutcome, RuleKind, RuleState};
 use crate::rows::{
     Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, Proposal, SeedSuggestion,
     Target,
@@ -218,7 +218,28 @@ pub fn resolve_block(
             ctx.journal.resolve_block(id, actor, &resolution)?
         }
         BlockInstruction::Abandon { reason } => {
-            ctx.journal.abandon_target_for_block(id, actor, &reason)?
+            let block = ctx.journal.abandon_target_for_block(id, actor, &reason)?;
+            // Abandoning a patch_hint block scores its emitting rule
+            // harmful: the diagnosis didn't lead anywhere. (A Retry
+            // instead leaves the neutral rule_application for the
+            // next attempt's verdict to refine -- pass -> helped,
+            // fail -> harmful.) The target is parked while blocked,
+            // so its only unsettled application is the one the hint
+            // recorded when it fired.
+            if block.kind == BlockKind::PatchHint {
+                if let Some(tid) = block.target_id.as_ref() {
+                    if let Some((app_id, rule_id)) =
+                        ctx.journal.find_unsettled_rule_application_for_target(tid)?
+                    {
+                        let _ = ctx.journal.refine_rule_application(
+                            &app_id,
+                            &rule_id,
+                            RuleApplicationOutcome::Harmful,
+                        );
+                    }
+                }
+            }
+            block
         }
         BlockInstruction::ProposeRule {
             slug,
