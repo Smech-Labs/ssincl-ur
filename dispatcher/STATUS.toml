@@ -4,6 +4,44 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-26: registry -> stage-repo convergence, driver (slices 2-3).
+
+ConvergeConfig (config.rs): enabled (default true), interval_secs
+(120), max_in_flight (4), arch ("x86_64"). Section omittable; disable
+via `[converge] enabled = false`. Default-on, so a daemon restart
+starts converging every configured registry.
+
+Daemon driver (daemon.rs converge_loop / converge_pass /
+compute_dispatch_set), spawned from run_async when enabled, mirroring
+gc_sweep_loop. Each pass: derive recipe-name job guards once
+(partition_jobs), then per registry run plan_registry + select_dispatch
+up to the remaining concurrency budget, and for each selected recipe
+dispatch a single-recipe run + spawn execute_run (the same path
+submit_job uses). A registry that won't load or whose
+default_stage_repo is unconfigured is logged and skipped, never
+stalling the others.
+
+Guards (convergence.rs partition_jobs / select_dispatch, both pure +
+tested): in-flight (recipe has a Pending/Running job -- don't dispatch
+a duplicate; its N-V-R isn't on disk yet so the built-state check
+alone wouldn't stop it) and failure backoff (recipe whose latest
+terminal job Failed -- kept out so a broken recipe doesn't re-dispatch
+every tick; an operator rebuild or a later Succeeded clears it). Job
+rows carry recipe name but not N-V-R, so guards are per-recipe;
+keying backoff on N-V-R is the same deferred refinement as the
+input-hash built-state check.
+
+Tests: convergence unit tests now 9 (added partition_jobs split,
+select_dispatch filter+budget). Full dispatcher suite green; clippy
+clean on changed files. API surface still unchanged.
+
+Remaining: (4) `dispatch-cli converge --registry NAME` one-shot +
+its POST /api/v1/converge endpoint (observability / manual trigger);
+the autonomous driver above does not depend on it. Also pending: an
+end-to-end driver test (registry-on-disk + stage repo + Noop harness)
+-- the pure planner/guard logic is unit-tested, the orchestration glue
+mirrors the proven submit_job dispatch path.
+
 2026-05-26: registry -> stage-repo convergence, planner core (slice 1).
 
 New src/convergence.rs: the pure planning core for the autonomous

@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use tokio::net::UnixListener;
 
-use autobuilder_api::{JobFailureKind, JobState, RunId};
+use autobuilder_api::{BuildMode, JobFailureKind, JobState, RecipeName, RegistryName, RunId, Trigger};
 
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
-use crate::config::{GcConfig, WorkerMode};
+use crate::config::{ConvergeConfig, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode};
+use crate::scheduler::{DispatchKind, DispatchRequest};
 use crate::state::JobFilter;
 use crate::event_bus::EventBus;
 use crate::executor::LayerExecutor;
@@ -173,6 +174,22 @@ impl Daemon {
             ));
         }
 
+        // Background registry -> stage-repo convergence. Drives each
+        // registry toward its stage repo on an interval, building
+        // recipes missing at their current N-V-R whose build-deps are
+        // present. Enabled by default; see docs/design/rebuilds.md
+        // "Convergence".
+        if self.config.converge.enabled {
+            tokio::spawn(converge_loop(
+                self.app_state.store.clone(),
+                self.app_state.scheduler.clone(),
+                self.app_state.executor.clone(),
+                self.config.registries.clone(),
+                self.config.stage_repos.clone(),
+                self.config.converge.clone(),
+            ));
+        }
+
         // Authoritative restart recovery: reconcile jobs the previous
         // process left non-terminal and re-spawn the runs that still
         // have pending work. Runs before we accept any request. See
@@ -275,6 +292,149 @@ async fn gc_sweep_loop(
 
 fn now_utc() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
+}
+
+/// Periodic registry -> stage-repo convergence. Ticks every
+/// `converge.interval_secs` (first tick fires immediately so a
+/// freshly-started daemon fills any backlog). Each pass plans on a
+/// blocking thread (registry load + stage-repo scan + job query are
+/// all I/O), then dispatches the selected recipes. Never aborts the
+/// loop on error. See `docs/design/rebuilds.md` "Convergence".
+async fn converge_loop(
+    store: Arc<dyn StateStore>,
+    scheduler: Arc<dyn Scheduler>,
+    executor: Arc<LayerExecutor>,
+    registries: Vec<RegistryConfig>,
+    stage_repos: Vec<StageRepoConfig>,
+    cfg: ConvergeConfig,
+) {
+    let period = std::time::Duration::from_secs(cfg.interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        converge_pass(&store, &scheduler, &executor, &registries, &stage_repos, &cfg).await;
+    }
+}
+
+/// One convergence pass: compute the dispatch set (blocking), then for
+/// each selected recipe mint a single-recipe run and spawn its
+/// executor -- the same dispatch + fire-and-forget execute the API's
+/// `submit_job` does.
+async fn converge_pass(
+    store: &Arc<dyn StateStore>,
+    scheduler: &Arc<dyn Scheduler>,
+    executor: &Arc<LayerExecutor>,
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+    cfg: &ConvergeConfig,
+) {
+    let store2 = store.clone();
+    let registries2 = registries.to_vec();
+    let stage_repos2 = stage_repos.to_vec();
+    let cfg2 = cfg.clone();
+    let to_dispatch = match tokio::task::spawn_blocking(move || {
+        compute_dispatch_set(&*store2, &registries2, &stage_repos2, &cfg2)
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("converge: plan task join error: {e}");
+            return;
+        }
+    };
+    for (registry, recipe, mode) in to_dispatch {
+        let req = DispatchRequest {
+            kind: DispatchKind::Registry {
+                registry: registry.clone(),
+                recipe: Some(recipe.clone()),
+            },
+            mode,
+            trigger: Trigger::Scheduled,
+        };
+        match scheduler.dispatch_run(req) {
+            Ok(run_id) => {
+                eprintln!(
+                    "converge: dispatched {} ({}) as run {}",
+                    recipe.as_str(),
+                    registry.as_str(),
+                    run_id.as_str()
+                );
+                let exec = executor.clone();
+                let id = run_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = exec.execute_run(&id) {
+                        eprintln!("converge: execute_run({}) failed: {e}", id.as_str());
+                    }
+                });
+            }
+            Err(e) => eprintln!("converge: dispatch {} failed: {e}", recipe.as_str()),
+        }
+    }
+}
+
+/// Plan one convergence pass across every registry: derive the job
+/// guards once (recipe-name keyed, store-wide), then for each registry
+/// run the planner and select buildable recipes up to the remaining
+/// concurrency budget. A registry whose recipes won't load, or whose
+/// `default_stage_repo` isn't configured, is logged and skipped --
+/// one bad registry never stalls the others. Returns
+/// `(registry, recipe, mode)` triples ready to dispatch.
+fn compute_dispatch_set(
+    store: &dyn StateStore,
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+    cfg: &ConvergeConfig,
+) -> Vec<(RegistryName, RecipeName, BuildMode)> {
+    let jobs = match store.list_jobs(&JobFilter::default()) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("converge: list_jobs failed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut guards = crate::convergence::partition_jobs(
+        jobs.iter()
+            .map(|j| (j.recipe.as_str(), j.state, j.finished_at.as_deref())),
+    );
+    let mut budget = cfg.max_in_flight.saturating_sub(guards.in_flight.len());
+    let mut out = Vec::new();
+    for reg in registries {
+        if budget == 0 {
+            break;
+        }
+        let Some(stage) = stage_repos.iter().find(|s| s.name == reg.default_stage_repo) else {
+            eprintln!(
+                "converge: registry {} default_stage_repo {} is not configured",
+                reg.name, reg.default_stage_repo
+            );
+            continue;
+        };
+        let registry = match autobuilder_deps::load(&reg.local_path) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("converge: load registry {} failed: {e}", reg.name);
+                continue;
+            }
+        };
+        let plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
+        for recipe in crate::convergence::select_dispatch(&plan, &guards, budget) {
+            // Reserve against the budget so a recipe isn't selected
+            // twice across registries and the cap holds this pass.
+            guards.in_flight.insert(recipe.as_str().to_string());
+            out.push((
+                RegistryName::from(reg.name.as_str()),
+                RecipeName::from(recipe.as_str()),
+                reg.default_mode,
+            ));
+            budget -= 1;
+            if budget == 0 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Reconcile jobs a previous daemon process left non-terminal, then

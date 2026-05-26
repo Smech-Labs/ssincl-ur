@@ -9,16 +9,11 @@
 //! Both are decoupled from the heavy `Registry`/`RecipeRef` types so
 //! they test without a loaded registry; [`plan_registry`] is the thin
 //! adapter the daemon driver and `dispatch-cli converge` actually call.
-//!
-// The driver that consumes `plan_registry` is the next slice (see
-// rebuilds.md "Convergence" -> "The driver"); until it lands these
-// items have no in-crate caller. Drop this allow when the daemon
-// background task + the converge endpoint are wired.
-#![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use autobuilder_api::JobState;
 use autobuilder_deps::{RecipeName, Registry};
 use repo_layout::pkgs_path;
 
@@ -149,6 +144,86 @@ pub fn plan_registry(registry: &Registry, stage_root: &Path, arch: &str) -> Conv
     plan(&inputs, |n| built.contains(n))
 }
 
+/// Recipe-name guard sets derived from the job store, keyed by name
+/// (job rows carry the recipe name but not its N-V-R, so the guards
+/// are per-recipe). String-keyed so they bridge the two `RecipeName`
+/// newtypes (`autobuilder_api` on jobs, `autobuilder_deps` on the
+/// plan) without a conversion dance at the call site.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct JobGuards {
+    /// Recipes with a Pending or Running job -- a build is in flight,
+    /// so convergence must not dispatch a duplicate (its N-V-R isn't
+    /// on disk yet, so the built-state check alone wouldn't stop it).
+    pub in_flight: BTreeSet<String>,
+    /// Recipes whose most-recent terminal job Failed -- left out of
+    /// the dispatch set so a permanently-broken recipe doesn't get
+    /// re-dispatched every tick. An operator `rebuild` (a new job) or
+    /// a later Succeeded job clears it.
+    pub failed: BTreeSet<String>,
+}
+
+/// Partition jobs into the convergence guard sets. Takes
+/// `(recipe, state, finished_at)` triples rather than `Job` so it
+/// tests without constructing the full job row. `finished_at` is the
+/// RFC3339 timestamp (lexicographically ordered == chronological);
+/// for each recipe the latest terminal job decides `failed`.
+pub fn partition_jobs<'a, I>(jobs: I) -> JobGuards
+where
+    I: IntoIterator<Item = (&'a str, JobState, Option<&'a str>)>,
+{
+    let mut in_flight = BTreeSet::new();
+    // recipe -> (latest finished_at seen, that job failed)
+    let mut latest: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    for (recipe, state, finished_at) in jobs {
+        match state {
+            JobState::Pending | JobState::Running => {
+                in_flight.insert(recipe.to_string());
+            }
+            JobState::Succeeded | JobState::Failed => {
+                let fa = finished_at.unwrap_or_default().to_string();
+                let failed = matches!(state, JobState::Failed);
+                latest
+                    .entry(recipe.to_string())
+                    .and_modify(|(prev_fa, prev_failed)| {
+                        if fa >= *prev_fa {
+                            *prev_fa = fa.clone();
+                            *prev_failed = failed;
+                        }
+                    })
+                    .or_insert((fa, failed));
+            }
+            // Cancelled / Interrupted / Skipped: not a verdict on the
+            // recipe; ignore for backoff.
+            _ => {}
+        }
+    }
+    let failed = latest
+        .into_iter()
+        .filter(|(_, (_, failed))| *failed)
+        .map(|(name, _)| name)
+        .collect();
+    JobGuards { in_flight, failed }
+}
+
+/// From a plan + the job guards, pick the recipes to dispatch this
+/// pass: buildable, not already in flight, not in failure backoff,
+/// capped at `budget`. Preserves the plan's (name-sorted) order so
+/// dispatch is deterministic.
+pub fn select_dispatch(
+    plan: &ConvergencePlan,
+    guards: &JobGuards,
+    budget: usize,
+) -> Vec<RecipeName> {
+    plan.buildable
+        .iter()
+        .filter(|r| {
+            !guards.in_flight.contains(r.as_str()) && !guards.failed.contains(r.as_str())
+        })
+        .take(budget)
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +320,47 @@ mod tests {
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"name = \"bzip2\"\n").unwrap();
         assert!(recipe_built_at_nvr(root, "bzip2", "1.0.8", 1, "x86_64"));
+    }
+
+    #[test]
+    fn partition_jobs_splits_in_flight_and_latest_failed() {
+        let guards = partition_jobs([
+            ("a", JobState::Running, None),
+            ("b", JobState::Pending, None),
+            // c failed, then later succeeded -> not in failure backoff.
+            ("c", JobState::Failed, Some("2026-05-26T01:00:00Z")),
+            ("c", JobState::Succeeded, Some("2026-05-26T02:00:00Z")),
+            // d succeeded, then later failed -> in backoff.
+            ("d", JobState::Succeeded, Some("2026-05-26T01:00:00Z")),
+            ("d", JobState::Failed, Some("2026-05-26T02:00:00Z")),
+            // e was cancelled -> ignored entirely.
+            ("e", JobState::Cancelled, Some("2026-05-26T03:00:00Z")),
+        ]);
+        assert_eq!(
+            guards.in_flight,
+            ["a", "b"].iter().map(|s| s.to_string()).collect()
+        );
+        assert_eq!(
+            guards.failed,
+            ["d"].iter().map(|s| s.to_string()).collect()
+        );
+    }
+
+    #[test]
+    fn select_dispatch_filters_guards_and_caps_budget() {
+        let plan = ConvergencePlan {
+            buildable: names(&["a", "b", "c", "d"]),
+            ..Default::default()
+        };
+        let guards = JobGuards {
+            in_flight: ["b"].iter().map(|s| s.to_string()).collect(),
+            failed: ["c"].iter().map(|s| s.to_string()).collect(),
+        };
+        // a and d are eligible; budget 1 takes only the first (sorted).
+        assert_eq!(select_dispatch(&plan, &guards, 1), names(&["a"]));
+        assert_eq!(select_dispatch(&plan, &guards, 9), names(&["a", "d"]));
+        // Zero budget dispatches nothing.
+        assert!(select_dispatch(&plan, &guards, 0).is_empty());
     }
 
     #[test]

@@ -109,6 +109,66 @@ pub struct Config {
     /// recovery".
     #[serde(default = "default_interrupt_retry_cap")]
     pub interrupt_retry_cap: u32,
+    /// Registry -> stage-repo convergence policy. The daemon drives
+    /// each registry toward its stage repo, building recipes missing
+    /// at their current N-V-R whose build-deps are present. Enabled by
+    /// default; the section may be omitted entirely. See
+    /// `docs/design/rebuilds.md` "Convergence".
+    #[serde(default)]
+    pub converge: ConvergeConfig,
+}
+
+/// Autonomous registry -> stage-repo convergence policy. See
+/// `docs/design/rebuilds.md` "Convergence". The driver runs a planner
+/// pass per registry on `interval_secs`, dispatching buildable recipes
+/// up to `max_in_flight` concurrent builds.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConvergeConfig {
+    /// Master switch. Enabled by default; set false to disable the
+    /// background driver entirely (the `dispatch-cli converge` verb
+    /// still works as a one-shot).
+    #[serde(default = "default_converge_enabled")]
+    pub enabled: bool,
+    /// How often, in seconds, the driver runs a convergence pass.
+    #[serde(default = "default_converge_interval_secs")]
+    pub interval_secs: u64,
+    /// Cap on convergence-driven builds in flight at once. A pass
+    /// dispatches at most `max_in_flight - (current in-flight jobs)`
+    /// recipes, so the loop fills toward the cap rather than firing
+    /// the whole buildable frontier at once.
+    #[serde(default = "default_converge_max_in_flight")]
+    pub max_in_flight: usize,
+    /// Target architecture the built-state check matches against
+    /// (`pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`).
+    #[serde(default = "default_converge_arch")]
+    pub arch: String,
+}
+
+impl Default for ConvergeConfig {
+    fn default() -> Self {
+        ConvergeConfig {
+            enabled: default_converge_enabled(),
+            interval_secs: default_converge_interval_secs(),
+            max_in_flight: default_converge_max_in_flight(),
+            arch: default_converge_arch(),
+        }
+    }
+}
+
+fn default_converge_enabled() -> bool {
+    true
+}
+
+fn default_converge_interval_secs() -> u64 {
+    120
+}
+
+fn default_converge_max_in_flight() -> usize {
+    4
+}
+
+fn default_converge_arch() -> String {
+    "x86_64".to_string()
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -293,6 +353,7 @@ mod tests {
             scratch_repo_root: scratch,
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
+            converge: ConvergeConfig::default(),
         }
     }
 
