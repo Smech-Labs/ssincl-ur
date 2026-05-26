@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 
 /// Read-side handle threaded into the server. `journal_path` is
@@ -49,6 +49,12 @@ pub struct DesignerView {
     /// `recent_proposal_decisions`.
     pub recent_suggestion_decisions: Vec<SuggestionView>,
     pub curated_rules: Vec<RuleView>,
+    /// Candidate (not-yet-promoted) knowledge rules. Surfaced so the
+    /// web approval SPA can offer admin promote / graduate.
+    pub candidate_rules: Vec<RuleView>,
+    /// Active curation (deny) rules. Surfaced so the SPA can offer
+    /// curator retire and show what is auto-rejecting suggestions.
+    pub curation_rules: Vec<CurationRuleView>,
     pub open_blocks: Vec<BlockView>,
     pub recent_attempts: Vec<AttemptView>,
     pub totals: Totals,
@@ -164,6 +170,18 @@ pub struct RuleView {
     pub failures: i64,
     pub promoted_at: Option<String>,
     pub promoted_by: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CurationRuleView {
+    pub id: String,
+    pub slug: String,
+    pub kind: String,
+    pub match_type: String,
+    pub pattern: String,
+    pub reason: String,
+    pub created_at: String,
+    pub created_by: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -299,6 +317,10 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
     let recent_suggestion_decisions = load_recent_suggestion_decisions(&conn)
         .map_err(|e| format!("decided suggestions: {e}"))?;
     let curated_rules = load_curated_rules(&conn).map_err(|e| format!("rules: {e}"))?;
+    let candidate_rules =
+        load_candidate_rules(&conn).map_err(|e| format!("candidate rules: {e}"))?;
+    let curation_rules =
+        load_curation_rules(&conn).map_err(|e| format!("curation rules: {e}"))?;
     let open_blocks = load_open_blocks(&conn).map_err(|e| format!("blocks: {e}"))?;
     let recent_attempts =
         load_recent_attempts(&conn).map_err(|e| format!("attempts: {e}"))?;
@@ -321,6 +343,8 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         recent_proposal_decisions,
         recent_suggestion_decisions,
         curated_rules,
+        candidate_rules,
+        curation_rules,
         open_blocks,
         recent_attempts,
         totals,
@@ -823,6 +847,63 @@ fn load_curated_rules(conn: &Connection) -> rusqlite::Result<Vec<RuleView>> {
             failures: row.get(5)?,
             promoted_at: row.get(6)?,
             promoted_by: row.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_candidate_rules(conn: &Connection) -> rusqlite::Result<Vec<RuleView>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, state, description, successes, failures, promoted_at, promoted_by
+         FROM knowledge_rules
+         WHERE state = 'candidate'
+         ORDER BY slug ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(RuleView {
+            id: row.get(0)?,
+            slug: row.get(1)?,
+            state: row.get(2)?,
+            description: row.get(3)?,
+            successes: row.get(4)?,
+            failures: row.get(5)?,
+            promoted_at: row.get(6)?,
+            promoted_by: row.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn load_curation_rules(conn: &Connection) -> rusqlite::Result<Vec<CurationRuleView>> {
+    // dispatch-web reads a journal it does not own; an older designer
+    // schema (pre-migration-0008) has no curation_rules table. Treat
+    // that as "no curation rules" rather than failing the whole view.
+    let has_table: bool = conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='curation_rules'",
+        [],
+        |_| Ok(true),
+    )
+    .optional()?
+    .unwrap_or(false);
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, kind, match_type, pattern, reason, created_at, created_by
+         FROM curation_rules
+         WHERE state = 'active'
+         ORDER BY slug ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(CurationRuleView {
+            id: row.get(0)?,
+            slug: row.get(1)?,
+            kind: row.get(2)?,
+            match_type: row.get(3)?,
+            pattern: row.get(4)?,
+            reason: row.get(5)?,
+            created_at: row.get(6)?,
+            created_by: row.get(7)?,
         })
     })?;
     rows.collect()

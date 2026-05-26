@@ -580,3 +580,20 @@ button.act:hover { border-color: var(--fg-mute); }
 button.act:disabled { opacity: 0.5; cursor: default; }
 button.act.ok { border-color: var(--ok); color: var(--ok); }
 button.act.no { border-color: var(--fail); color: var(--fail); }
+
+/* Curation deny-rule inline add form. */
+.curation-add {
+  display: flex;
+  gap: 0.4em;
+  align-items: center;
+  margin: 0.5em 0;
+  flex-wrap: wrap;
+}
+.curation-add input, .curation-add select {
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0.15em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+table.designer-curation td.pattern { font-family: var(--mono); }

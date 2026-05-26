@@ -2238,6 +2238,21 @@
       wrap.appendChild(renderRulesTable(d.curated_rules));
     }
 
+    const candidates = d.candidate_rules || [];
+    wrap.appendChild(h("h2", null, `candidate rules (${candidates.length})`));
+    if (!candidates.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(none)"));
+    } else {
+      wrap.appendChild(renderCandidateRulesTable(candidates));
+    }
+
+    const curation = d.curation_rules || [];
+    wrap.appendChild(h("h2", null, `curation deny-rules (${curation.length})`));
+    wrap.appendChild(renderCurationAddForm());
+    if (curation.length) {
+      wrap.appendChild(renderCurationRulesTable(curation));
+    }
+
     wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
     if (!d.open_blocks.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
@@ -2539,6 +2554,127 @@
                 return apiPost(
                   `/designer/v1/rules/${encodeURIComponent(r.id)}/retire`,
                   { reason },
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderCandidateRulesTable(rules) {
+    return h(
+      "table",
+      { class: "designer-rules" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "slug"),
+          h("th", null, "description"),
+          h("th", null, "actions"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rules.map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", null, r.slug),
+            h("td", { class: "desc", title: r.description || "" }, r.description),
+            h(
+              "td",
+              { class: "actions" },
+              // promote + graduate are admin-gated server-side.
+              decideBtn("promote", "ok", () =>
+                apiPost(`/designer/v1/rules/${encodeURIComponent(r.id)}/promote`, {}),
+              ),
+              decideBtn("graduate", null, () => {
+                const m = window.prompt(
+                  "graduate (classification -> mutation) -- new mutation body:",
+                );
+                if (m === null || m.trim() === "") return false;
+                return apiPost(
+                  `/designer/v1/rules/${encodeURIComponent(r.id)}/graduate`,
+                  { new_mutation: m },
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Inline create form for a curation deny-rule. Curator-gated
+  // server-side; on success the view re-renders showing the new row.
+  function renderCurationAddForm() {
+    const slug = h("input", { type: "text", placeholder: "slug" });
+    const matchType = h(
+      "select",
+      null,
+      h("option", { value: "exact" }, "exact"),
+      h("option", { value: "prefix" }, "prefix"),
+      h("option", { value: "substring" }, "substring"),
+    );
+    const pattern = h("input", { type: "text", placeholder: "pattern" });
+    const reason = h("input", { type: "text", placeholder: "reason" });
+    const add = decideBtn("add deny-rule", "ok", () => {
+      if (!slug.value.trim() || !pattern.value.trim() || !reason.value.trim()) {
+        return Promise.reject(new Error("slug, pattern and reason are required"));
+      }
+      return apiPost("/designer/v1/curation-rules", {
+        slug: slug.value.trim(),
+        match_type: matchType.value,
+        pattern: pattern.value,
+        reason: reason.value,
+      });
+    });
+    return h("div", { class: "curation-add" }, slug, matchType, pattern, reason, add);
+  }
+
+  function renderCurationRulesTable(rules) {
+    return h(
+      "table",
+      { class: "designer-curation" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "slug"),
+          h("th", null, "match"),
+          h("th", null, "pattern"),
+          h("th", null, "reason"),
+          h("th", null, "actions"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rules.map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", null, r.slug),
+            h("td", null, r.match_type),
+            h("td", { class: "pattern" }, r.pattern),
+            h("td", { class: "desc", title: r.reason || "" }, r.reason),
+            h(
+              "td",
+              { class: "actions" },
+              decideBtn("retire", "no", () => {
+                const note = window.prompt("retire deny-rule -- note (required):");
+                if (note === null || note.trim() === "") return false;
+                return apiPost(
+                  `/designer/v1/curation-rules/${encodeURIComponent(r.id)}/retire`,
+                  { note },
                 );
               }),
             ),
