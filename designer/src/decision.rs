@@ -86,7 +86,15 @@ impl DecisionError {
 
 impl From<Error> for DecisionError {
     fn from(e: Error) -> Self {
-        DecisionError::Internal(e.to_string())
+        match e {
+            // The journal raises ConfigInvalid for caller-side
+            // conditions like an unknown id or a row that is no longer
+            // in the expected state (e.g. a block already resolved by
+            // the runner, or a stale double-click). That is a 400, not
+            // a server fault.
+            Error::ConfigInvalid { .. } => DecisionError::BadRequest(e.to_string()),
+            other => DecisionError::Internal(other.to_string()),
+        }
     }
 }
 

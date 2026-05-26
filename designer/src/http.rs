@@ -761,8 +761,8 @@ mod tests {
         assert_ne!(r.status, 401);
         assert_ne!(r.status, 403);
         assert!(
-            r.status == 404 || r.status == 500,
-            "expected a journal-level error, got {} ({})",
+            r.status == 400 || r.status == 404 || r.status == 500,
+            "expected a journal-level error past the authz gate, got {} ({})",
             r.status,
             r.body
         );

@@ -36,10 +36,12 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let mut data_dir: Option<String> = None;
     let mut socket_override: Option<String> = None;
     let mut verify_key_hex: Option<String> = None;
+    let mut verify_key_file: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--socket" => socket_override = args.next(),
             "--auth-verify-key-hex" => verify_key_hex = args.next(),
+            "--auth-verify-key-file" => verify_key_file = args.next(),
             other if other.starts_with("--") => {
                 eprintln!("designer-api serve: unknown flag {other:?}\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -57,19 +59,23 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let dirs = DataDirs::at(&data_dir);
 
     // The verification key (public counterpart of the auth seed
-    // dispatch-web mints tokens from). Explicit flag wins; otherwise
-    // read the conventional keys, prod before dev, matching
-    // dispatch-web's seed resolution order. No key means no
+    // dispatch-web mints tokens from). Precedence: explicit hex, then
+    // an explicit key file, then the conventional keys under
+    // <data-dir>/keys (prod before dev). Note the keys often live in
+    // the dispatcher tree (data/keys), not the designer subtree, so
+    // deployments pass --auth-verify-key-file. No key means no
     // authenticated writes are possible, so refuse to start.
     let verify_key_hex = match verify_key_hex {
         Some(k) => k,
         None => {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Some(f) = verify_key_file.as_ref() {
+                candidates.push(PathBuf::from(f));
+            }
             let keys = Path::new(&data_dir).join("keys");
-            let candidates = [
-                keys.join("auth.pub.hex"),
-                keys.join("auth-dev.pub.hex"),
-                keys.join("auth-verify.pub.hex"),
-            ];
+            candidates.push(keys.join("auth.pub.hex"));
+            candidates.push(keys.join("auth-dev.pub.hex"));
+            candidates.push(keys.join("auth-verify.pub.hex"));
             match candidates.iter().find_map(|p| {
                 std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
             }) {
@@ -77,8 +83,8 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
                 None => {
                     eprintln!(
                         "designer-api serve: no verification key: pass \
-                         --auth-verify-key-hex or place one at {}/auth.pub.hex \
-                         (or auth-dev.pub.hex)",
+                         --auth-verify-key-hex / --auth-verify-key-file, or place one \
+                         at {}/auth.pub.hex (or auth-dev.pub.hex)",
                         keys.display()
                     );
                     return ExitCode::FAILURE;
@@ -143,11 +149,16 @@ const USAGE: &str = "\
 designer-api -- HTTP approval surface over the design journal
 
 usage:
-    designer-api serve <data-dir> [--socket PATH] [--auth-verify-key-hex HEX]
+    designer-api serve <data-dir> [--socket PATH]
+                                  [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /designer/v1/* on a Unix socket (default
         <data-dir>/state/designer-api.sock). The verification key is
-        read from --auth-verify-key-hex or, failing that,
-        <data-dir>/keys/auth-verify.pub.hex.
+        resolved as: --auth-verify-key-hex, else --auth-verify-key-file,
+        else <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. Note
+        the journal + config come from <data-dir>, but the socket and
+        keys often belong to the dispatcher tree -- pass --socket and
+        --auth-verify-key-file when they differ (see
+        systemd/designer-api.service).
     designer-api version
 
 Endpoints (all POST, RBAC-gated; actor = token sub):
