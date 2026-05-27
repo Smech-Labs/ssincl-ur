@@ -305,7 +305,7 @@ impl Config {
             dispatcher_socket: "data/state/api.sock".to_string(),
             scratch_stage_repo: "stage-dev".to_string(),
             scratch_stage_repo_root: None,
-            canonical_recipes_root: None,
+            canonical_recipes_root: Some("data/recipes/dev".to_string()),
             canonical_registry_name: None,
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
@@ -394,14 +394,15 @@ scratch_stage_repo = "stage-dev"
 # recipes' target rows. The directory must contain a
 # `registry.toml` and a `recipes/` subdirectory; promotion writes
 # `<root>/recipes/<target.name>/` and appends a `[[recipe]]` entry
-# to `<root>/registry.toml` if missing. Leave commented out and
-# both the TUI's approve action and the MCP `proposal_decide`
-# tool with decision="approve" refuse to run -- approve is
-# all-or-nothing (the previous bare-fallback silently desynced
-# the journal from reality). Reject / withdraw work either way.
-# No `git` calls; staging / committing the canonical tree remains
-# the operator's job.
-# canonical_recipes_root = "data/recipes/dev"
+# to `<root>/registry.toml` if missing. Comment this out (or set
+# it empty) and both the TUI's approve action and the MCP
+# `proposal_decide` tool with decision="approve" refuse to run --
+# approve is all-or-nothing (the previous bare-fallback silently
+# desynced the journal from reality). Reject / withdraw work
+# either way. No `git` calls; staging / committing the canonical
+# tree remains the operator's job. The default below matches the
+# tree the Makefile lays out and primes.
+canonical_recipes_root = "data/recipes/dev"
 
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer
@@ -671,8 +672,9 @@ mod tests {
 
     #[test]
     fn effective_registry_returns_none_when_neither_configured() {
-        let cfg = Config::default_for_init();
-        // default_for_init leaves both fields None.
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
         assert!(cfg.effective_canonical_registry_name().is_none());
     }
 
