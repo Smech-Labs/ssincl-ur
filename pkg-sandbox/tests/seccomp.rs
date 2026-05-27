@@ -375,6 +375,45 @@ fn build_profile_allows_times_so_ld_stats_can_run() {
     );
 }
 
+#[test]
+fn build_profile_allows_sysv_ipc_so_perl_configure_probes_survive() {
+    // perl's Configure compiles+runs probe binaries calling semget/msgget/
+    // shmget to set d_semget/d_msg/d_shm. Without these on the allowlist the
+    // probes SIGSYS, Configure misdetects SysV IPC as absent, and perl ships
+    // without IPC::SysV sem/msg support. Pin the family.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+
+    for name in ["semget", "msgget", "shmget"] {
+        let mut spec = launchable(SyscallProfile::Build);
+        spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+        let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+
+        assert!(
+            stdout.contains(&format!("probe_start={name}")),
+            "probe never reached {name}; stdout={stdout:?} stderr={stderr:?} status={:?}",
+            o.status,
+        );
+        assert!(
+            stdout.contains("probe_returned"),
+            "Build must let {name} through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+            o.status,
+        );
+        assert_ne!(
+            o.status.signal,
+            Some(libc::SIGSYS),
+            "{name} must not be killed by seccomp under Build; status={:?}",
+            o.status,
+        );
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn build_profile_allows_alarm_so_autotools_conftests_survive() {

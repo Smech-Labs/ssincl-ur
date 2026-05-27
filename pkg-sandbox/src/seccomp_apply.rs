@@ -225,6 +225,18 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "recvfrom" => libc::SYS_recvfrom,
         "sendmsg" => libc::SYS_sendmsg,
         "recvmsg" => libc::SYS_recvmsg,
+        "semget" => libc::SYS_semget,
+        "semop" => libc::SYS_semop,
+        "semctl" => libc::SYS_semctl,
+        "semtimedop" => libc::SYS_semtimedop,
+        "msgget" => libc::SYS_msgget,
+        "msgsnd" => libc::SYS_msgsnd,
+        "msgrcv" => libc::SYS_msgrcv,
+        "msgctl" => libc::SYS_msgctl,
+        "shmget" => libc::SYS_shmget,
+        "shmat" => libc::SYS_shmat,
+        "shmdt" => libc::SYS_shmdt,
+        "shmctl" => libc::SYS_shmctl,
         "copy_file_range" => libc::SYS_copy_file_range,
         // sendfile: kernel-generic but libc 0.2.186 lacks SYS_sendfile on
         // aarch64. Skip the arm there; the more modern copy_file_range is
@@ -514,6 +526,16 @@ const BUILD_EXTRA: &[&str] = &[
     "socket", "socketpair", "connect", "bind", "listen", "accept4",
     "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",
     "sendto", "recvfrom", "sendmsg", "recvmsg",
+
+    // SysV IPC (semaphores, message queues, shared memory). perl's Configure
+    // compiles+runs probe binaries calling semget/msgget/shmget to set
+    // d_semget/d_msg/d_shm; without these the probes SIGSYS (Bad system call),
+    // Configure silently misdetects SysV IPC as absent, and perl ships without
+    // IPC::SysV sem/msg support. The IPC objects live in the sandbox's own IPC
+    // namespace, so this is not an escape vector.
+    "semget", "semop", "semctl", "semtimedop",
+    "msgget", "msgsnd", "msgrcv", "msgctl",
+    "shmget", "shmat", "shmdt", "shmctl",
 
     // io_uring trio. cmake 3.31 calls io_uring_setup + io_uring_enter
     // directly during configure/build/install and has no clean fallback
