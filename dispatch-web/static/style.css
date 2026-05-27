@@ -633,3 +633,15 @@ table.designer-curation td.pattern { font-family: var(--mono); }
 }
 .token-bar .token-set { color: var(--ok); }
 .token-bar .token-unset { color: var(--fail); }
+
+/* Convergence view */
+.converge-registry { margin-bottom: 1.5em; }
+.converge-list {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--fg-mute);
+  word-break: break-word;
+}
+table.converge-blocked { margin-bottom: 0.8em; }
+table.converge-blocked td:first-child { font-family: var(--mono); }
+.converge-built > summary { cursor: pointer; color: var(--fg-mute); }

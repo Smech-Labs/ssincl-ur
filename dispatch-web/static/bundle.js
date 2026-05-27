@@ -4419,6 +4419,97 @@
     return root;
   }
 
+  // -- View: convergence ---------------------------------------------
+
+  // Read-only convergence status from the dispatcher
+  // (GET /api/v1/converge/status, reusing the same planner the daemon
+  // driver runs). Per registry: built / buildable-now / blocked, and
+  // for each blocked recipe the build-deps it's still waiting on.
+  async function viewConvergence() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Convergence"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const data = await api("/api/v1/converge/status");
+      clear(slot);
+      if (!data || !data.length) {
+        slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
+        return root;
+      }
+      for (const reg of data) {
+        slot.appendChild(renderConvergenceRegistry(reg));
+      }
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderConvergenceRegistry(reg) {
+    const wrap = h("div", { class: "converge-registry" });
+    if (reg.error) {
+      wrap.appendChild(h("h2", null, reg.registry));
+      wrap.appendChild(
+        h("div", { class: "err" }, `registry failed to load: ${reg.error}`),
+      );
+      return wrap;
+    }
+    const built = reg.built || [];
+    const buildable = reg.buildable || [];
+    const blocked = reg.blocked || [];
+    wrap.appendChild(
+      h(
+        "h2",
+        null,
+        `${reg.registry} -- ${built.length} built / ${buildable.length} buildable / ${blocked.length} blocked`,
+      ),
+    );
+    if (buildable.length) {
+      wrap.appendChild(h("h3", null, `buildable now (${buildable.length})`));
+      wrap.appendChild(h("p", { class: "converge-list" }, buildable.join(", ")));
+    }
+    if (blocked.length) {
+      wrap.appendChild(h("h3", null, `blocked (${blocked.length})`));
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "converge-blocked" },
+          h(
+            "thead",
+            null,
+            h("tr", null, h("th", null, "recipe"), h("th", null, "waiting on")),
+          ),
+          h(
+            "tbody",
+            null,
+            blocked.map((b) =>
+              h(
+                "tr",
+                null,
+                h("td", null, b.name),
+                h("td", null, (b.waiting_on || []).join(", ") || "--"),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (built.length) {
+      wrap.appendChild(
+        h(
+          "details",
+          { class: "converge-built" },
+          h("summary", null, `built (${built.length})`),
+          h("p", { class: "converge-list" }, built.join(", ")),
+        ),
+      );
+    }
+    return wrap;
+  }
+
   // -- Router --------------------------------------------------------
 
   // opts.keepScroll: in-place refreshes (decision buttons, token
@@ -4466,6 +4557,8 @@
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
+      } else if (parts[0] === "convergence") {
+        view = await viewConvergence();
       } else if (parts[0] === "designer") {
         if (parts.length === 1) {
           view = await viewDesigner();
@@ -4559,6 +4652,8 @@
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",
       h("a", { href: "#/designer" }, "designer"),
+      " | ",
+      h("a", { href: "#/convergence" }, "convergence"),
       " | ",
       h("a", { href: "#/audit" }, "audit"),
     );

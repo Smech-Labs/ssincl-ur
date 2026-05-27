@@ -5,6 +5,17 @@ progress_pct = 96
 last_invocation_works = true
 last_updated = "2026-05-26"
 notes = """
+2026-05-27: convergence view.
+
+New #/convergence SPA view (+ nav link) over the dispatcher's
+GET /api/v1/converge/status (proxied with the Viewer token like every
+/api/v1 call). Per registry: an h2 with built/buildable/blocked counts,
+the buildable-now list, a blocked table (recipe -> build-deps it waits
+on), and a collapsible built list. A registry that failed to load shows
+its error. Read-only; lets an operator watch convergence in the UI
+instead of journalctl. No backend change in dispatch-web -- it rides
+the existing /api/v1 proxy.
+
 2026-05-26: designer proposal recipe-files inspector.
 
 The designer target page (#/designer/targets/<id>) showed the
