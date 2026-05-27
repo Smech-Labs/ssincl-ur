@@ -304,6 +304,15 @@ fn check_required_closure_guard(candidate_dir: &Path, canonical_root: &Path) -> 
         field: "recipe.toml",
         reason: format!("promote: parse {}: {e}", recipe_path.display()),
     })?;
+    // The baseline recipe itself cannot depend on itself -- exempt it,
+    // matching the registry-load assertion's `r.name == required` skip.
+    let recipe_name = doc
+        .get("recipe")
+        .and_then(|r| r.get("name"))
+        .and_then(|v| v.as_str());
+    if recipe_name == Some(required.as_str()) {
+        return Ok(());
+    }
     // stage0 recipes build against the seed sysroot, not the registry
     // closure -- exempt, matching the registry-load assertion.
     let stage_max = doc
@@ -404,8 +413,19 @@ mod tests {
     fn guard_exempts_stage0_recipes() {
         let tmp = guard_fixture(
             REG_WITH_REQUIRED,
-            "[recipe]\nname=\"filesystem\"\nversion=\"1.0\"\nrelease=1\n\
+            "[recipe]\nname=\"bzip2\"\nversion=\"1.0\"\nrelease=1\n\
              [stage]\nmax=\"stage0\"\n[build_deps]\nneeded=[]\n",
+        );
+        assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn guard_exempts_the_baseline_recipe_itself() {
+        // filesystem == required_in_closure: it cannot depend on itself,
+        // mirroring autobuilder-deps' `r.name == required` skip.
+        let tmp = guard_fixture(
+            REG_WITH_REQUIRED,
+            "[recipe]\nname=\"filesystem\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[]\n",
         );
         assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());
     }
