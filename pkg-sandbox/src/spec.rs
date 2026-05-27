@@ -27,6 +27,14 @@ pub struct SandboxSpec {
     pub working_dir: PathBuf,
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Optional canonical hostname for the sandbox. When `Some`, the
+    /// launcher unshares a UTS namespace and `sethostname`s to this value
+    /// (and clears the NIS domainname), so `uname(2)`/`gethostname(2)`
+    /// return a host-invariant name. Build callers set it to a per-package
+    /// canonical value so anything that embeds the build host (e.g. perl's
+    /// Config `cf_email`) is reproducible across machines. `None` leaves
+    /// the host's UTS values visible.
+    pub hostname: Option<String>,
     /// Optional sysroot to overlay onto the child's mount namespace.
     ///
     /// When `Some(path)`, the launcher unshares a fresh mount
@@ -98,6 +106,7 @@ impl SandboxSpec {
             working_dir: working_dir.into(),
             env: Vec::new(),
             timeout: Duration::from_secs(60),
+            hostname: None,
             sysroot: None,
             work_dir: None,
         }

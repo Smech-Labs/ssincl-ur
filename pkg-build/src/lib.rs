@@ -23,9 +23,10 @@ mod run;
 mod staging;
 mod uid;
 
+pub use canonical::canonical_build_hostname;
 pub use error::Error;
 pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};
-pub use run::{run, run_with_timeout};
+pub use run::{run, run_with_timeout, run_with_timeout_hostname};
 
 pub use pkg_sandbox::{Command, NetMode};

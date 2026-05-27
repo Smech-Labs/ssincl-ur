@@ -54,6 +54,20 @@ pub fn run_with_timeout(
     staging: &Path,
     phase_timeout: Option<Duration>,
 ) -> Result<BuildOutput, Error> {
+    run_with_timeout_hostname(plan, staging, phase_timeout, None)
+}
+
+/// Like [`run_with_timeout`], but additionally sets a canonical hostname
+/// in every phase's sandbox (see `SandboxSpec::hostname`). The caller
+/// composes a per-package, host-invariant value (e.g. via
+/// `canonical_build_hostname`) so anything the build embeds from
+/// `uname(2)`/`gethostname(2)` is reproducible across machines.
+pub fn run_with_timeout_hostname(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
     if !staging.is_absolute() {
@@ -101,6 +115,7 @@ pub fn run_with_timeout(
             plan.sysroot.clone(),
             plan.work_dir.clone(),
             phase_timeout,
+            hostname.clone(),
         )?;
         let banner = format!("=== phase: {} ===\n", phase.name());
         tee_to_stderr(&mut log, banner.as_bytes());
@@ -250,6 +265,7 @@ fn shell_quote(s: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn phase_spec(
     phase: &Phase,
     plan_net: NetMode,
@@ -259,6 +275,7 @@ fn phase_spec(
     sysroot: Option<std::path::PathBuf>,
     work_dir: Option<std::path::PathBuf>,
     timeout: Duration,
+    hostname: Option<String>,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
@@ -268,6 +285,7 @@ fn phase_spec(
         working_dir: source_tree.to_path_buf(),
         env,
         timeout,
+        hostname,
         // Thread plan.sysroot into the sandbox spec. Pre-fix this was
         // hardcoded `None`, dropping `BuildPlan.sysroot` on the floor
         // despite plan.rs documenting "pkg-build threads this into
@@ -412,6 +430,7 @@ mod tests {
             Some(sysroot.clone()),
             None,
             PHASE_TIMEOUT,
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
@@ -433,6 +452,7 @@ mod tests {
             None,
             None,
             PHASE_TIMEOUT,
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
@@ -456,6 +476,7 @@ mod tests {
             None,
             Some(wd.clone()),
             PHASE_TIMEOUT,
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.work_dir, Some(wd));
@@ -747,6 +768,7 @@ mod tests {
             None,
             None,
             custom,
+            None,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.timeout, custom);

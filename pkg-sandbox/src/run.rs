@@ -172,6 +172,9 @@ where
     let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
     let fs_allow = spec.fs_allow.clone();
     let net_mode = spec.net;
+    // Raw hostname bytes (no NUL: sethostname takes an explicit length),
+    // pre-allocated before fork so pre_exec stays async-signal-safe.
+    let hostname_bytes: Option<Vec<u8>> = spec.hostname.as_ref().map(|h| h.as_bytes().to_vec());
     let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow)?;
     // Build sysroot bind-mount specs in the parent (allocation-
     // friendly context). pre_exec runs in async-signal-safe context
@@ -252,6 +255,7 @@ where
         // pre_exec captures child-side pipe ends.
         unsafe {
             let wd_after_pivot = working_dir_for_pivot.clone();
+            let hn = hostname_bytes.clone();
             std_cmd.pre_exec(move || {
                 multi_range_setup_namespaces(
                     pid_wr_for_child,
@@ -259,6 +263,7 @@ where
                     net_mode,
                     &mounts,
                     pivot.as_ref(),
+                    hn.as_deref(),
                 )?;
                 if let Some(ref wd) = wd_after_pivot {
                     if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
@@ -274,6 +279,7 @@ where
     } else {
         unsafe {
             let wd_after_pivot = working_dir_for_pivot.clone();
+            let hn = hostname_bytes.clone();
             std_cmd.pre_exec(move || {
                 setup_namespaces(
                     &uid_map_bytes,
@@ -281,6 +287,7 @@ where
                     net_mode,
                     &mounts,
                     pivot.as_ref(),
+                    hn.as_deref(),
                 )?;
                 if let Some(ref wd) = wd_after_pivot {
                     if libc::chdir(wd.as_ptr() as *const libc::c_char) != 0 {
@@ -703,12 +710,38 @@ fn build_sysroot_mounts(sysroot: &Path) -> Vec<MountSpec> {
 
 /// Runs in the child after fork, before exec. Async-signal-safe context:
 /// no allocations, only libc syscalls and reads from pre-allocated bytes.
+/// Unshare a UTS namespace and set a canonical nodename + empty NIS
+/// domainname. No-op when `hostname` is None. Async-signal-safe: only
+/// libc syscalls over the caller's pre-allocated bytes. Requires
+/// CAP_SYS_ADMIN, which the surrounding user namespace provides.
+unsafe fn apply_uts_hostname(hostname: Option<&[u8]>) -> std::io::Result<()> {
+    let Some(name) = hostname else {
+        return Ok(());
+    };
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWUTS) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::sethostname(name.as_ptr() as *const libc::c_char, name.len()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Clear the NIS domainname so it cannot leak the host's value
+        // into anything that reads it (perl appends it to cf_email).
+        let none = b"(none)";
+        if libc::setdomainname(none.as_ptr() as *const libc::c_char, none.len()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn setup_namespaces(
     uid_map: &[u8],
     gid_map: &[u8],
     net: NetMode,
     mounts: &[MountSpec],
     pivot: Option<&PivotRootSpec>,
+    hostname: Option<&[u8]>,
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
@@ -723,6 +756,10 @@ fn setup_namespaces(
         if !gid_map.is_empty() {
             write_proc_file(b"/proc/self/gid_map\0", gid_map)?;
         }
+        // Canonical hostname: needs CAP_SYS_ADMIN, which the userns
+        // above just granted. Do it before NEWNET/NEWNS so failures
+        // surface early.
+        apply_uts_hostname(hostname)?;
         // Network namespace. CLONE_NEWNET requires CAP_SYS_ADMIN, which
         // we now have inside the userns we just entered. NetMode::None
         // and NetMode::Loopback both get their own netns; Loopback then
@@ -849,6 +886,7 @@ unsafe fn multi_range_setup_namespaces(
     net: NetMode,
     mounts: &[MountSpec],
     pivot: Option<&PivotRootSpec>,
+    hostname: Option<&[u8]>,
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWUSER) != 0 {
@@ -885,6 +923,9 @@ unsafe fn multi_range_setup_namespaces(
         }
         // At this point the kernel has written uid_map and gid_map
         // for this PID. We're now namespace-uid 0.
+
+        // Canonical hostname (CAP_SYS_ADMIN from the userns we hold).
+        apply_uts_hostname(hostname)?;
 
         // Network namespace + mounts -- identical to single-range path.
         if matches!(net, NetMode::None | NetMode::Loopback)

@@ -58,6 +58,43 @@ pub fn merge_env(
     out
 }
 
+/// Canonical build-host domain suffix. Fixed (not runtime-configurable):
+/// every builder on every host must stamp the identical nodename or the
+/// hostname itself becomes a reproducibility hole.
+pub const CANONICAL_BUILD_DOMAIN: &str = "build";
+
+/// Linux `HOST_NAME_MAX`. `sethostname(2)` rejects anything longer.
+const HOST_NAME_MAX: usize = 64;
+
+/// Compose the canonical build-sandbox hostname for a package:
+/// `<sanitized name-version-release>.build`, e.g. `perl-5.40.4-1.build`.
+///
+/// A deterministic function of the package N-V-R, so it is byte-identical
+/// across hosts and across repro-gate passes (it cannot perturb a build),
+/// yet it encodes provenance into anything that captures the build host
+/// (e.g. perl's `cf_email` in Config.pm). The N-V-R is lowercased and any
+/// character outside `[a-z0-9.-]` is collapsed to `-`; the result is capped
+/// at `HOST_NAME_MAX` with the `.build` suffix preserved.
+pub fn canonical_build_hostname(name: &str, version: &str, release: &str) -> String {
+    let mut label: String = format!("{name}-{version}-{release}")
+        .chars()
+        .map(|c| match c {
+            'A'..='Z' => c.to_ascii_lowercase(),
+            'a'..='z' | '0'..='9' | '.' | '-' => c,
+            _ => '-',
+        })
+        .collect();
+    let suffix = format!(".{CANONICAL_BUILD_DOMAIN}");
+    let max_label = HOST_NAME_MAX.saturating_sub(suffix.len());
+    if label.len() > max_label {
+        label.truncate(max_label);
+    }
+    while label.ends_with('.') || label.ends_with('-') {
+        label.pop();
+    }
+    format!("{label}{suffix}")
+}
+
 pub fn env_hash(env: &[(String, String)]) -> [u8; 32] {
     let mut sorted: Vec<&(String, String)> = env.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -110,6 +147,39 @@ mod tests {
         assert!(is_reserved_env_key("RANLIB"));
         assert!(!is_reserved_env_key("ARFLAGS"));
         assert!(!is_reserved_env_key("AR_FLAGS"));
+    }
+
+    #[test]
+    fn canonical_build_hostname_encodes_nvr() {
+        assert_eq!(
+            canonical_build_hostname("perl", "5.40.4", "1"),
+            "perl-5.40.4-1.build"
+        );
+    }
+
+    #[test]
+    fn canonical_build_hostname_sanitizes_illegal_chars() {
+        // '+', '~', '_', uppercase all collapse/lower to hostname-legal.
+        assert_eq!(
+            canonical_build_hostname("Foo_Bar", "1.0+git", "2~rc1"),
+            "foo-bar-1.0-git-2-rc1.build"
+        );
+    }
+
+    #[test]
+    fn canonical_build_hostname_caps_at_host_name_max() {
+        let h = canonical_build_hostname(&"x".repeat(200), "1", "1");
+        assert!(h.len() <= HOST_NAME_MAX, "len {} > 64", h.len());
+        assert!(h.ends_with(".build"));
+        // No dangling separator left before the suffix after truncation.
+        assert!(!h[..h.len() - ".build".len()].ends_with(['-', '.']));
+    }
+
+    #[test]
+    fn canonical_build_hostname_is_deterministic() {
+        let a = canonical_build_hostname("ncurses", "6.6", "1");
+        let b = canonical_build_hostname("ncurses", "6.6", "1");
+        assert_eq!(a, b);
     }
 
     #[test]

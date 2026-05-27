@@ -297,6 +297,37 @@ fn multi_range_proc_uid_map_lists_both_ranges() {
 }
 
 #[test]
+fn hostname_sets_canonical_uts_nodename() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.hostname = Some("perl-5.40.4-1.build".to_string());
+    spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
+    // /proc/sys/kernel/hostname reflects the UTS namespace's nodename.
+    let cmd = Command::new("/bin/cat").arg("/proc/sys/kernel/hostname");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "cat hostname failed: {:?}", o.status);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "perl-5.40.4-1.build"
+    );
+}
+
+#[test]
+fn no_hostname_leaves_uts_unchanged() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    // hostname is None by default (deny_all) -- no UTS unshare, the
+    // host's nodename stays visible.
+    spec.fs_allow.push(FsRule::new("/proc", FsAccess::RO));
+    let cmd = Command::new("/bin/cat").arg("/proc/sys/kernel/hostname");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "cat hostname failed: {:?}", o.status);
+    let host = String::from_utf8_lossy(&o.stdout);
+    assert!(!host.trim().is_empty());
+    assert_ne!(host.trim(), "perl-5.40.4-1.build");
+}
+
+#[test]
 fn netmode_loopback_brings_lo_up_inside_netns() {
     skip_unless_userns!();
     // /sys/class/net/lo/flags is per-netns; we get the *sandbox's* lo.

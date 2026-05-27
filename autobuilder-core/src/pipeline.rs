@@ -230,7 +230,15 @@ pub fn run(
         .build
         .timeout_secs
         .map(std::time::Duration::from_secs);
-    let outputs = execute_build_plans(plans, &config.work_root, phase_timeout)?;
+    // Canonical per-package build hostname from the recipe-declared
+    // identity (deterministic, so it never perturbs a build but stamps
+    // reproducible provenance into anything reading uname/gethostname,
+    // e.g. perl's Config cf_email). None when no identity hint is given.
+    let build_hostname = config.identity_hint.as_ref().map(|id| {
+        pkg_build::canonical_build_hostname(&id.name, &id.version, &id.release.to_string())
+    });
+    let outputs =
+        execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname)?;
     eprintln!(
         "autobuilder-core: build complete, {} probe(s) produced output:",
         outputs.len()
@@ -805,6 +813,7 @@ fn execute_build_plans(
     plans: Vec<ProbePlan>,
     work_root: &PathBuf,
     phase_timeout: Option<std::time::Duration>,
+    hostname: Option<String>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -820,7 +829,13 @@ fn execute_build_plans(
         // time the call returns. Just mark the probe boundary so
         // operators reading the log can see which probe owned the
         // phases that just ran.
-        let output = pkg_build::run_with_timeout(plan, &staging, phase_timeout).map_err(|e| {
+        let output = pkg_build::run_with_timeout_hostname(
+            plan,
+            &staging,
+            phase_timeout,
+            hostname.clone(),
+        )
+        .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
                 eprintln!(
                     "---- autobuilder-core: probe {probe:?} phase {phase:?} FAILED ({status:?}) ----"
