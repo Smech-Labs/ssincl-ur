@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-26"
+last_updated = "2026-05-27"
 notes = """
+2026-05-27: KNOWN LIMITATION -- emitted [deps.requires] do NOT capture
+transitive shared-library dependencies. derived_requires (ownership.rs)
+keys Requires off the directory-ownership map only: a package that links
+libfoo.so.N at runtime gets no requires on libfoo's owner unless it also
+installs into a directory that owner owns. Observed during perl/libxcrypt
+bring-up -- readline NEEDED libncursesw.so.6 but its Requires lists only
+filesystem; gawk NEEDED libreadline.so.8 but does not require readline.
+Harmless for builds (the build sysroot is assembled from the broad build
+closure, not from Requires), but a runtime/install closure built strictly
+from Requires would be incomplete -- a bash install would not pull
+ncurses-libs. Fix = an ELF-NEEDED autodep pass: read DT_NEEDED via the
+`object` crate, map soname -> the owning subpackage's provides, emit the
+requires. MUST land before compose-fhs / compose-disk / compose-registry
+consume Requires to materialize a runtime closure. Surfaced via maintainer-
+authorized cross-lane work.
+
 2026-05-26: contents pruning + derived requires (dir-ownership slices 2-3).
 
 emit_manifests now consumes the OwnershipMap (built in run() from the
