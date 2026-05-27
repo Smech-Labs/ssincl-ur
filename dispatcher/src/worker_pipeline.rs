@@ -973,18 +973,33 @@ fn dir_has_pkg_meta_layout(dir: &Path) -> bool {
     false
 }
 
-/// Collect the transitive closure of `recipe.build_deps_needed`
-/// through the in-process RecipeRef. For our single-recipe
-/// scratch / single-recipe registry path, this is just the
-/// recipe's own declared needed list -- we don't have the rest of
-/// the registry's recipes in scope here to walk further. Callers
-/// that load the full registry can pass a smarter closure later;
-/// for now, recipes' first-level needed is enough for the os-
-/// release / filesystem class of cross-recipe relationships.
+/// Collect the build-sysroot closure for `recipe`: both `build_deps_needed`
+/// and `build_deps_host_only`. Both must be installed in the build sandbox
+/// -- `needed` because it is a runtime+build dep, `host_only` because it is
+/// a build-time tool (e.g. a complete perl for a configure-time script).
+/// The only difference between the two is Requires emission, which happens
+/// elsewhere; for sysroot assembly they are equivalent. Omitting host_only
+/// here made `host_only` a no-op (the tool was never present), which is why
+/// libxcrypt kept hitting the stage0 seed perl despite declaring perl.
+///
+/// For the single-recipe path this is just the recipe's own first-level
+/// lists -- the rest of the registry's recipes are not in scope to walk
+/// transitively; callers that load the full registry can pass a smarter
+/// closure later.
 fn collect_registry_closure(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
-    let mut out: Vec<String> = recipe
-        .build_deps_needed
+    merge_build_dep_names(&recipe.build_deps_needed, &recipe.build_deps_host_only)
+}
+
+/// Union of needed + host_only dep names, sorted and deduped. Split out
+/// from `collect_registry_closure` so the needed/host_only merge is unit
+/// testable without constructing a full `RecipeRef`.
+fn merge_build_dep_names(
+    needed: &[autobuilder_deps::RecipeName],
+    host_only: &[autobuilder_deps::RecipeName],
+) -> Vec<String> {
+    let mut out: Vec<String> = needed
         .iter()
+        .chain(host_only.iter())
         .map(|n| n.as_str().to_string())
         .collect();
     out.sort();
@@ -1139,6 +1154,23 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_build_dep_names_includes_host_only_sorted_deduped() {
+        use autobuilder_deps::RecipeName;
+        let needed = [RecipeName::from("filesystem"), RecipeName::from("ncurses")];
+        let host_only = [RecipeName::from("perl"), RecipeName::from("filesystem")];
+        // host_only must appear (the bug: it was dropped) and the union is
+        // sorted + deduped (filesystem appears in both).
+        assert_eq!(
+            merge_build_dep_names(&needed, &host_only),
+            vec![
+                "filesystem".to_string(),
+                "ncurses".to_string(),
+                "perl".to_string()
+            ]
+        );
+    }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
         StageRepoConfig {
