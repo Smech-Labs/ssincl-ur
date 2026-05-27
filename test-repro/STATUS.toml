@@ -2,7 +2,7 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-repro.md"
 progress_pct = 95
-last_updated = "2026-05-12"
+last_updated = "2026-05-27"
 notes = """
 2026-05-12: test-repro joined the workspace. Two follow-up commits
 landed after the implementation commit:
@@ -95,6 +95,27 @@ Still on the to-do:
     so the cascading blocker is gone. Surface still fresh and has
     no downstream consumers; one iteration cycle of real use before
     flipping.
+
+2026-05-27: CI-gate integration DEFERRED until the build farm exists.
+verify_repro has no caller today; PR CI and the signing farm are the
+intended consumers (per spec) and neither is built yet. No point
+wiring a gate into infrastructure that does not exist. Revisit when
+the build farm lands.
+
+Note for when integration is picked up: verify_repro / ReproReport
+must produce VERBOSE DELTA OUTPUT, not just per-file hash pairs. The
+dispatcher's reproducibility gate (dispatcher/src/repro_delta.rs,
+commit df8ad2d) is the reference for the level of detail wanted:
+  - manifest drift -> a line diff of the canonical manifest text
+    (changed sha256/size/dep row reads directly);
+  - payload/content drift -> first differing offset plus a
+    side-by-side hexdump window around it;
+  - output capped (~500 lines) so a wholesale divergence cannot
+    flood the log.
+Today ReproReport carries only { path, hash_a, hash_b }; the actual
+byte deltas (the staging trees are on disk during the compare) should
+be rendered the same way. When test-repro and the dispatcher gate
+converge, share one delta renderer rather than maintaining two.
 """
 
 [blockers]
