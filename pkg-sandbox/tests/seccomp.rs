@@ -299,6 +299,46 @@ fn build_profile_allows_getgroups_so_gawk_can_run() {
     );
 }
 
+#[test]
+fn build_profile_allows_setfsuid_so_ncurses_tic_can_run() {
+    // ncurses tic(1) temporarily sets fsuid/fsgid to test whether the
+    // invoking user may write the terminfo tree before building it. Without
+    // setfsuid/setfsgid on the allowlist, `make install` dies with SIGSYS
+    // ("Bad system call") the moment tic runs. Pins both against future
+    // removal.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+
+    for name in ["setfsuid", "setfsgid"] {
+        let mut spec = launchable(SyscallProfile::Build);
+        spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+        let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+
+        assert!(
+            stdout.contains(&format!("probe_start={name}")),
+            "probe never reached {name}; stdout={stdout:?} stderr={stderr:?} status={:?}",
+            o.status,
+        );
+        assert!(
+            stdout.contains("probe_returned"),
+            "Build must let {name} through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+            o.status,
+        );
+        assert_ne!(
+            o.status.signal,
+            Some(libc::SIGSYS),
+            "{name} must not be killed by seccomp under Build; status={:?}",
+            o.status,
+        );
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn build_profile_allows_alarm_so_autotools_conftests_survive() {

@@ -127,6 +127,8 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "getresuid" => libc::SYS_getresuid,
         "getresgid" => libc::SYS_getresgid,
         "getgroups" => libc::SYS_getgroups,
+        "setfsuid" => libc::SYS_setfsuid,
+        "setfsgid" => libc::SYS_setfsgid,
         // getpgrp: removed from new arches (aarch64, riscv64) -- modern
         // userspace calls getpgid(0) instead. libc 0.2.186 reflects this.
         #[cfg(target_arch = "x86_64")]
@@ -393,6 +395,13 @@ const BUILD_EXTRA: &[&str] = &[
     // autotools fixture; without this the entire autotools pipeline dies
     // with SIGSYS the moment any awk(1) script runs.
     "getgroups",
+
+    // filesystem-credential probe. ncurses tic(1) temporarily sets fsuid/fsgid
+    // (setfsuid/setfsgid) to test whether the invoking user may write the
+    // terminfo tree before building it; without these it dies with SIGSYS
+    // ("Bad system call") at `make install`. Metadata-only against the calling
+    // process -- landlock + the uid map still gate which files are reachable.
+    "setfsuid", "setfsgid",
 
     // working directory (`getcwd` is in Minimal -- shells use it everywhere).
     "chdir", "fchdir",

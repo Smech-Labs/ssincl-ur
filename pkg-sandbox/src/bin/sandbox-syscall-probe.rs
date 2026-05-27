@@ -39,6 +39,8 @@ fn main() -> std::process::ExitCode {
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
         "alarm" => libc::SYS_alarm,
+        "setfsuid" => libc::SYS_setfsuid,
+        "setfsgid" => libc::SYS_setfsgid,
         other => {
             let _ = writeln!(std::io::stderr(), "unknown syscall: {other}");
             return std::process::ExitCode::from(3);
