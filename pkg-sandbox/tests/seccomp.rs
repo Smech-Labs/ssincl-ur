@@ -339,6 +339,42 @@ fn build_profile_allows_setfsuid_so_ncurses_tic_can_run() {
     }
 }
 
+#[test]
+fn build_profile_allows_times_so_ld_stats_can_run() {
+    // binutils ld(1) called with -stats (ncurses' shared-library link rule
+    // passes it) invokes times(2) to report link resource usage. Without it
+    // ld dies with SIGSYS while writing the .so -- `collect2: ld terminated
+    // with signal 31`. Pins the invariant.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("times")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=times"),
+        "probe never reached times; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let times through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "times must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn build_profile_allows_alarm_so_autotools_conftests_survive() {

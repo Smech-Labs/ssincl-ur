@@ -116,6 +116,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "prlimit64" => libc::SYS_prlimit64,
         "getrlimit" => libc::SYS_getrlimit,
         "getrusage" => libc::SYS_getrusage,
+        "times" => libc::SYS_times,
         "getrandom" => libc::SYS_getrandom,
         "getpid" => libc::SYS_getpid,
         "getppid" => libc::SYS_getppid,
@@ -458,6 +459,13 @@ const BUILD_EXTRA: &[&str] = &[
     // (for `-ftime-report` and internal accounting); without it the
     // compiler dies with SIGSYS before producing any object code.
     "getrusage",
+
+    // process-times accounting. binutils ld(1) invoked with -stats (ncurses'
+    // shared-library link rule passes it) calls times(2) to report link
+    // resource usage; without it ld dies with SIGSYS while writing the .so,
+    // surfacing as `collect2: ld terminated with signal 31`. Resource-metadata
+    // only against the calling process.
+    "times",
 
     // timer / alarm family. Autotools and gnulib conftests use
     // alarm(60) (or alarm(2)) as a per-conftest watchdog so a buggy

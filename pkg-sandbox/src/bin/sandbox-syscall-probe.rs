@@ -41,6 +41,7 @@ fn main() -> std::process::ExitCode {
         "alarm" => libc::SYS_alarm,
         "setfsuid" => libc::SYS_setfsuid,
         "setfsgid" => libc::SYS_setfsgid,
+        "times" => libc::SYS_times,
         other => {
             let _ = writeln!(std::io::stderr(), "unknown syscall: {other}");
             return std::process::ExitCode::from(3);
