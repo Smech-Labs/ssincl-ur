@@ -882,17 +882,40 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
     Ok(out)
 }
 
-/// List every subpackage directory under `<stage_repo>/pkgs/<name>/`.
-/// Returns an empty Vec if the name dir is absent (the caller may
-/// be probing for cross-recipe deps that haven't been built yet,
-/// which is a closure-walk artifact, not an error).
+/// List every subpackage under `<stage_repo>/pkgs/<name>/`, as the
+/// slash-joined subpkg paths the publisher writes (`main`, `doc`,
+/// `lang/fr`, ...). Subpackage names can contain slashes (the
+/// classifier emits `lang/<code>`, so the on-disk layout nests a
+/// `lang/` namespace dir over per-language leaves); a leaf is a dir
+/// that itself holds the `<v>/<r>/<arch>/pkg-meta` layout. Listing
+/// only the immediate children would yield the bare `lang` namespace
+/// dir, which has no pkg-meta -- pkg-sysroot then can't resolve it and
+/// the cross-recipe sysroot pass fails. Returns an empty Vec if the
+/// name dir is absent (the caller may be probing for cross-recipe deps
+/// that haven't been built yet, a closure-walk artifact, not an error).
 fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
-    let dir = stage_repo.join("pkgs").join(name);
-    if !dir.is_dir() {
+    let base = stage_repo.join("pkgs").join(name);
+    if !base.is_dir() {
         return Ok(Vec::new());
     }
     let mut out: Vec<String> = Vec::new();
-    let entries = std::fs::read_dir(&dir).map_err(|e| Error::Publish {
+    collect_subpkg_leaves(&base, &base, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Walk `dir`, emitting each subpackage-leaf's path relative to `base`
+/// (slash-joined). A leaf is a directory holding the
+/// `<v>/<r>/<arch>/pkg-meta` layout; anything else is a namespace dir
+/// and we recurse into its children.
+fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Error> {
+    if dir_has_pkg_meta_layout(dir) {
+        if let Ok(rel) = dir.strip_prefix(base) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| Error::Publish {
         message: format!("read {}: {e}", dir.display()),
     })?;
     for entry in entries {
@@ -900,11 +923,40 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
             message: format!("read {}: {e}", dir.display()),
         })?;
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            out.push(entry.file_name().to_string_lossy().into_owned());
+            collect_subpkg_leaves(base, &entry.path(), out)?;
         }
     }
-    out.sort();
-    Ok(out)
+    Ok(())
+}
+
+/// True when `dir` directly holds the `<version>/<release>/<arch>/pkg-meta`
+/// layout -- i.e. `dir` is a subpackage leaf, not a namespace dir.
+fn dir_has_pkg_meta_layout(dir: &Path) -> bool {
+    let Ok(versions) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for v in versions.flatten() {
+        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Ok(releases) = std::fs::read_dir(v.path()) else {
+            continue;
+        };
+        for r in releases.flatten() {
+            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(arches) = std::fs::read_dir(r.path()) else {
+                continue;
+            };
+            for a in arches.flatten() {
+                if a.path().join("pkg-meta").is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Collect the transitive closure of `recipe.build_deps_needed`
@@ -1183,6 +1235,41 @@ mod tests {
         );
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].package.name, "tree-pkg");
+    }
+
+    #[test]
+    fn subpackages_of_descends_into_nested_namespace_dirs() {
+        // m4 ships main/doc leaves plus a `lang/` namespace whose
+        // real subpackages are lang/<code>. Enumeration must yield the
+        // slash-joined leaves, never the bare `lang` namespace dir
+        // (which has no pkg-meta and breaks the cross-recipe pass).
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (subpkg, arch) in [
+            ("main", "x86_64"),
+            ("doc", "noarch"),
+            ("lang/fr", "noarch"),
+            ("lang/de", "noarch"),
+        ] {
+            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", 1, arch);
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        assert_eq!(
+            subpackages_of(root, "m4").unwrap(),
+            vec![
+                "doc".to_string(),
+                "lang/de".to_string(),
+                "lang/fr".to_string(),
+                "main".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn subpackages_of_absent_name_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(subpackages_of(tmp.path(), "nope").unwrap().is_empty());
     }
 
     #[test]
