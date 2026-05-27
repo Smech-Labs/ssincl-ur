@@ -87,7 +87,7 @@ SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
 export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
-        seed-recipes init import-stage0 mcp install-units enable restart build \
+        seed-recipes seed-suggest init import-stage0 mcp install-units enable restart build \
         web-auth-token designer-token clean-work clean
 
 # --- help (default) --------------------------------------------------
@@ -112,6 +112,9 @@ help:
 	@echo
 	@echo "Day-to-day:"
 	@echo "  make restart          restart the three user units"
+	@echo "  make seed-suggest     queue the rest of stage1 (toolchain + core userland) as NAME-ONLY"
+	@echo "                        seeds in the 'stage1' closure; the upstream-resolver fills in"
+	@echo "                        URL/version/sig per name. Idempotent (skips already-present names)."
 	@echo "  make prime-recipes    (re)register data/recipes/dev into the cache + registry.toml"
 	@echo "  make import-stage0    (re)import bootstrap-assets/out into data/repo/stage0"
 	@echo "  make mcp              write .mcp.json + mint data/keys/designer.token"
@@ -424,6 +427,58 @@ seed-recipes: designer-init
 	elif ! printf '%s' "$$out" | grep -q "load-closure: ok"; then
 	    exit 1
 	fi
+
+# --- seed-suggest: queue the canonical stage1 set as name-only -----
+#     seeds for the upstream-resolver to fill in.
+#
+# `seed-recipes` only loads the 3-recipe floor (filesystem/os-release/
+# sysusers). The rest of stage1 -- the GNU toolchain and core userland
+# -- is queued here as NAME-ONLY seeds: no upstream URL, no version, no
+# recipe. Each becomes a pending target in the 'stage1' closure with
+# upstream "(operator-added; no upstream URL yet)"; the upstream-
+# resolver then finds the canonical tarball + signature per name and
+# calls seed_attach_upstream. URLs and versions deliberately live
+# nowhere in this Makefile: they churn with every upstream release and
+# would rot. Seeding the name alone also exercises the full add-seed ->
+# resolve -> attach machinery on every run.
+#
+# Depends on seed-recipes so the 'stage1' closure already exists with
+# base_stage=stage0 before any name is attached -- otherwise add-seed
+# would create a bare, base-less closure. Idempotent: names already in
+# the closure are skipped (insert_target has no name-uniqueness guard,
+# so re-running without the skip would duplicate targets).
+
+STAGE1_SEEDS := acl attr bash binutils bison bzip2 coreutils cpp dbus \
+                diffutils e2fsprogs expat file findutils flex gawk gcc \
+                gettext glibc gmp grep gzip iana-etc isl kbd kernel-headers \
+                kmod libcap libgcc libxcrypt m4 make mpc mpfr ncurses patch \
+                perl pkgconf procps-ng readline sed shadow tar texinfo xz \
+                zlib zstd
+
+seed-suggest: seed-recipes
+	if [ -z "$(strip $(STAGE1_SEEDS))" ]; then
+	    echo "error: STAGE1_SEEDS is empty -- nothing to seed" >&2
+	    exit 1
+	fi
+	designer="$(REPO)/target/debug/designer"
+	existing=""
+	if command -v sqlite3 >/dev/null 2>&1 && [ -f "$(DESIGNER)/journal.sqlite" ]; then
+	    existing="$$(sqlite3 "$(DESIGNER)/journal.sqlite" \
+	        "SELECT t.name FROM targets t JOIN closures c ON t.closure_id = c.id WHERE c.name = 'stage1';" 2>/dev/null || true)"
+	fi
+	added=0
+	skipped=0
+	for name in $(STAGE1_SEEDS); do
+	    if printf '%s\n' "$$existing" | grep -qxF "$$name"; then
+	        skipped=$$((skipped + 1))
+	        continue
+	    fi
+	    "$$designer" add-seed "$(DESIGNER)" stage1 "$$name" >/dev/null
+	    echo "  + $$name"
+	    added=$$((added + 1))
+	done
+	echo
+	echo "summary: added=$$added skipped=$$skipped (already present) closure=stage1"
 
 # --- init: data/ tree (was data/setup.sh) ---------------------------
 
