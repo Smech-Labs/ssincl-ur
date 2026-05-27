@@ -983,59 +983,15 @@ fn assert_reproducible(
     first: &autobuilder_core::BuildResult,
     second: &autobuilder_core::BuildResult,
 ) -> Result<(), Error> {
-    if first.manifests.len() != second.manifests.len() {
-        return Err(Error::ReproGate {
-            message: format!(
-                "manifest count diverged: first run emitted {}, second emitted {}",
-                first.manifests.len(),
-                second.manifests.len()
-            ),
-        });
+    match crate::repro_delta::repro_delta(
+        &first.manifests,
+        &second.manifests,
+        &first.payloads,
+        &second.payloads,
+    ) {
+        None => Ok(()),
+        Some(report) => Err(Error::ReproGate { message: report }),
     }
-    for (idx, (m1, m2)) in first
-        .manifests
-        .iter()
-        .zip(second.manifests.iter())
-        .enumerate()
-    {
-        let b1 = pkg_format::canonical_bytes(m1);
-        let b2 = pkg_format::canonical_bytes(m2);
-        if b1 != b2 {
-            return Err(Error::ReproGate {
-                message: format!(
-                    "manifest {} ({}/{}) diverged between runs",
-                    idx, m1.package.name, m1.package.subpkg
-                ),
-            });
-        }
-    }
-    if first.payloads.len() != second.payloads.len() {
-        return Err(Error::ReproGate {
-            message: format!(
-                "payload count diverged: first run emitted {}, second emitted {}",
-                first.payloads.len(),
-                second.payloads.len()
-            ),
-        });
-    }
-    for (idx, ((_, p1), (_, p2))) in first
-        .payloads
-        .iter()
-        .zip(second.payloads.iter())
-        .enumerate()
-    {
-        if p1 != p2 {
-            return Err(Error::ReproGate {
-                message: format!(
-                    "payload {} diverged between runs ({} bytes vs {} bytes)",
-                    idx,
-                    p1.len(),
-                    p2.len()
-                ),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// The probe set the runner hands to

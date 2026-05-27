@@ -34,6 +34,7 @@ mod executor;
 mod gc;
 mod publisher;
 mod publisher_fs;
+mod repro_delta;
 mod scheduler;
 mod scheduler_local;
 mod signing;
