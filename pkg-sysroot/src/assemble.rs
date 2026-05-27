@@ -254,9 +254,12 @@ fn resolve_manifest<'a>(
 ///
 /// Returns the path of the (single) `pkg-meta` under
 /// `pkgs/<n>/<subpkg>/<v>/<r>/<arch>/`. When multiple manifests
-/// exist (a multi-version stage repo), the first by
-/// (version, release, arch) lexicographic order wins. Version
-/// constraints are a future caller concern.
+/// exist (a multi-version stage repo), the last by
+/// (version, release, arch) lexicographic order wins -- i.e. the
+/// newest build present, so a superseded release left on disk (e.g.
+/// a stale rebuild at a lower release) is never picked over its
+/// successor. Proper version-constraint selection is a future caller
+/// concern.
 fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, Error> {
     let pkg_dir = pkgs_dir.join(name).join(subpkg);
     if !pkg_dir.is_dir() {
@@ -270,14 +273,14 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
         });
     }
     // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir
-    // levels deep, collect, sort, take first. The sort makes
-    // multi-version behaviour at least deterministic until version
-    // selection lands.
+    // levels deep, collect, sort, take last (newest). The sort makes
+    // multi-version behaviour deterministic until version selection
+    // lands; taking the last avoids picking a superseded lower release.
     let mut candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
     candidates.sort();
     candidates
         .into_iter()
-        .next()
+        .next_back()
         .ok_or_else(|| Error::PackageDirEmpty {
             name: name.into(),
             subpkg: subpkg.into(),
@@ -401,6 +404,25 @@ mod tests {
             matches!(&err, Error::PackageDirEmpty { name, subpkg, .. }
                 if name == "foo" && subpkg == "main"),
             "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_picks_newest_release_not_oldest() {
+        // Same version, two releases on disk. The newer (release 2)
+        // must win so a superseded stale release-1 build is ignored.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for rel in ["1", "2"] {
+            let d = pkgs.join("m4/lang/bg/1.4.19").join(rel).join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let got = find_manifest(&pkgs, "m4", "lang/bg").unwrap();
+        assert_eq!(
+            got,
+            pkgs.join("m4/lang/bg/1.4.19/2/x86_64/pkg-meta"),
+            "expected release 2, got {got:?}"
         );
     }
 
