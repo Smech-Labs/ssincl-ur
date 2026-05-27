@@ -175,6 +175,80 @@ pub fn plan_registry(registry: &Registry, stage_root: &Path, arch: &str) -> Conv
     plan(&inputs, |n| built.contains(n))
 }
 
+/// A blocked recipe and the build-deps it is still waiting on.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BlockedRecipe {
+    pub name: String,
+    pub waiting_on: Vec<String>,
+}
+
+/// Read-only convergence status for one registry: the planner's
+/// partition (built / buildable-now / blocked) plus, for each blocked
+/// recipe, which build-deps aren't built yet. Drives the dispatch-web
+/// convergence view; computed from the same `plan` + built-state the
+/// driver uses, so the view never disagrees with what the daemon does.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ConvergenceStatus {
+    pub registry: String,
+    /// Set when the registry failed to load; the lists are then empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub built: Vec<String>,
+    pub buildable: Vec<String>,
+    pub blocked: Vec<BlockedRecipe>,
+}
+
+/// Compute the convergence status of `registry` against `stage_root`.
+pub fn convergence_status(
+    registry_name: &str,
+    registry: &Registry,
+    stage_root: &Path,
+    arch: &str,
+) -> ConvergenceStatus {
+    let built: BTreeSet<&RecipeName> = registry
+        .recipes
+        .values()
+        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
+        .map(|r| &r.name)
+        .collect();
+    let inputs: Vec<PlanInput<'_>> = registry
+        .recipes
+        .values()
+        .map(|r| PlanInput {
+            name: &r.name,
+            build_deps: &r.build_deps_needed,
+            host_deps: &r.build_deps_host_only,
+        })
+        .collect();
+    let plan = plan(&inputs, |n| built.contains(n));
+    let names = |v: &[RecipeName]| v.iter().map(|n| n.as_str().to_string()).collect();
+    let blocked = plan
+        .blocked
+        .iter()
+        .map(|name| {
+            let r = &registry.recipes[name];
+            let waiting_on = r
+                .build_deps_needed
+                .iter()
+                .chain(r.build_deps_host_only.iter())
+                .filter(|d| !built.contains(d))
+                .map(|d| d.as_str().to_string())
+                .collect();
+            BlockedRecipe {
+                name: name.as_str().to_string(),
+                waiting_on,
+            }
+        })
+        .collect();
+    ConvergenceStatus {
+        registry: registry_name.to_string(),
+        error: None,
+        built: names(&plan.built),
+        buildable: names(&plan.buildable),
+        blocked,
+    }
+}
+
 /// Recipe-name guard sets derived from the job store, keyed by name
 /// (job rows carry the recipe name but not its N-V-R, so the guards
 /// are per-recipe). String-keyed so they bridge the two `RecipeName`

@@ -78,6 +78,7 @@ pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/converge", post(converge))
+        .route("/api/v1/converge/status", get(converge_status))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
@@ -524,6 +525,63 @@ async fn converge(
     audit_action(&app, &claims, "converge", &audit_target);
     let report = crate::daemon::converge_once(&app, req.registry.as_deref()).await;
     Ok(Json(report))
+}
+
+/// GET /api/v1/converge/status -- read-only convergence status for
+/// every configured registry: built / buildable / blocked (with the
+/// build-deps each blocked recipe waits on). Reuses the convergence
+/// planner, so the view matches what the daemon driver does; no
+/// dispatch, no side effects. Viewer role. A registry that fails to
+/// load is reported with an `error` rather than failing the whole
+/// response.
+async fn converge_status(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<crate::convergence::ConvergenceStatus>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let registries = app.registries.clone();
+    let stage_repos = app.stage_repos.clone();
+    let arch = app.converge.arch.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        registries
+            .iter()
+            .map(|reg| {
+                let Some(stage) = stage_repos.iter().find(|s| s.name == reg.default_stage_repo)
+                else {
+                    return crate::convergence::ConvergenceStatus {
+                        registry: reg.name.clone(),
+                        error: Some(format!(
+                            "default_stage_repo '{}' is not configured",
+                            reg.default_stage_repo
+                        )),
+                        ..Default::default()
+                    };
+                };
+                match autobuilder_deps::load(&reg.local_path) {
+                    Ok(registry) => crate::convergence::convergence_status(
+                        &reg.name,
+                        &registry,
+                        &stage.root,
+                        &arch,
+                    ),
+                    Err(e) => crate::convergence::ConvergenceStatus {
+                        registry: reg.name.clone(),
+                        error: Some(e.to_string()),
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("converge status: {e}"),
+        )
+    })?;
+    Ok(Json(out))
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -385,6 +385,95 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
 }
 
 #[tokio::test]
+async fn converge_status_reports_built_buildable_blocked() {
+    // m4 (leaf) + make->m4 with a configured but empty stage repo:
+    // nothing built, m4 buildable, make blocked waiting on m4.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let stage_root = tmp.path().join("stage");
+    fs::create_dir_all(&stage_root).unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_stage_repo: "test-stage".into(),
+        default_mode: BuildMode::Release,
+    }];
+    let scheduler =
+        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        registries: Arc::new(registries),
+        stage_repos: Arc::new(vec![StageRepoConfig {
+            name: "test-stage".into(),
+            root: stage_root,
+            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
+            retention_days: 30,
+            signing_key_seed_hex: None,
+        }]),
+        converge: Default::default(),
+        state_dir,
+    };
+    let router = routes(app_state);
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/converge/status")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let reg = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["registry"] == "test")
+        .expect("test registry in status");
+    assert!(reg.get("error").is_none(), "no load error: {reg}");
+    let buildable: Vec<&str> = reg["buildable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(buildable.contains(&"m4"), "m4 should be buildable: {reg}");
+    assert!(reg["built"].as_array().unwrap().is_empty(), "nothing built: {reg}");
+    let blocked = reg["blocked"].as_array().unwrap();
+    let make = blocked
+        .iter()
+        .find(|b| b["name"] == "make")
+        .expect("make should be blocked");
+    let waiting: Vec<&str> = make["waiting_on"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert_eq!(waiting, vec!["m4"], "make waits on m4: {make}");
+}
+
+#[tokio::test]
 async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
     // LocalScheduler::dispatch_registry now handles
     // `recipe: Some(name)` by minting a single-job run (no

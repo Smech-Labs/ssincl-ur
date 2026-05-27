@@ -4,6 +4,18 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-27: read-only convergence status endpoint.
+
+GET /api/v1/converge/status (Viewer) returns per-registry built /
+buildable / blocked, with the unmet build-deps each blocked recipe is
+waiting on. Reuses the convergence planner (convergence_status reuses
+plan + recipe_built_at_nvr), so the view never disagrees with what the
+driver dispatches; no side effects, unlike POST /converge. A registry
+that fails to load is reported per-registry with an error rather than
+failing the response. Powers the dispatch-web convergence view.
+Integration test (m4 leaf + make->m4, empty stage repo) asserts m4
+buildable, make blocked waiting_on [m4].
+
 2026-05-27: convergence built-state recognizes noarch subpackages (bugfix).
 
 recipe_built_at_nvr only checked the target arch (x86_64), so a recipe
