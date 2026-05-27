@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
-use pkg_build::BuildOutput;
+use pkg_build::{BuildOutput, Phase};
 use pkg_format::{
     Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
     PackageHeader, PayloadRef, Signature,
@@ -162,11 +162,29 @@ pub fn run(
     })?;
 
     let fetched = fetch_all(&tree.sources, &config.cache_root)?;
-    eprintln!("autobuilder-core: fetched {} source(s)", fetched.len());
+    eprintln!("autobuilder-core: fetched {} source(s):", fetched.len());
+    for (source, archive_path) in &fetched {
+        eprintln!(
+            "  + {} {} sha256={} -> {}",
+            source.name,
+            source.url,
+            source.sha256,
+            archive_path.display()
+        );
+    }
     let mut stripped_prefix: Option<String> = None;
     for (source, archive_path) in &fetched {
         let dest = config.work_root.join(&source.unpack_to);
         let prefix = unpack(archive_path, &dest)?;
+        eprintln!(
+            "autobuilder-core: unpacked {} -> {}{}",
+            source.name,
+            dest.display(),
+            prefix
+                .as_deref()
+                .map(|p| format!(" (stripped prefix {p}/)"))
+                .unwrap_or_default()
+        );
         // Capture the prefix of the first source only -- the primary
         // tarball drives package identity. Secondary sources (auxiliary
         // archives) shouldn't shadow it.
@@ -174,11 +192,6 @@ pub fn run(
             stripped_prefix = prefix;
         }
     }
-    eprintln!(
-        "autobuilder-core: unpacked {} source(s) into {}",
-        fetched.len(),
-        config.work_root.display()
-    );
 
     log_patch_stage(&tree.patches, PatchStage::PreProbe, "pre-probe");
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
@@ -205,10 +218,13 @@ pub fn run(
 
     check_owned_files_overlap(&applying, &config.work_root)?;
 
-    eprintln!(
-        "autobuilder-core: executing {} build plan(s)",
-        plans.len()
-    );
+    eprintln!("autobuilder-core: executing {} build plan(s):", plans.len());
+    for pp in &plans {
+        eprintln!("  + probe {}:", pp.probe);
+        for phase in &pp.plan.phases {
+            eprintln!("      {}: {}", phase.name(), render_phase_cmd(phase));
+        }
+    }
     let phase_timeout = tree
         .overrides
         .build
@@ -216,9 +232,17 @@ pub fn run(
         .map(std::time::Duration::from_secs);
     let outputs = execute_build_plans(plans, &config.work_root, phase_timeout)?;
     eprintln!(
-        "autobuilder-core: build complete ({} probe(s) produced output)",
+        "autobuilder-core: build complete, {} probe(s) produced output:",
         outputs.len()
     );
+    for (probe, out) in &outputs {
+        eprintln!(
+            "  + {}: {} file(s) -> {}",
+            probe,
+            out.files.len(),
+            out.staging.display()
+        );
+    }
 
     // Did the install phase actually install anything? Run this
     // before `inject_license_install` adds /usr/share/pkg-licenses/
@@ -287,10 +311,14 @@ pub fn run(
         &tree.overrides,
         &ownership,
     )?;
-    eprintln!(
-        "autobuilder-core: emitted {} manifest(s)",
-        manifests.len()
-    );
+    eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
+    for m in &manifests {
+        let p = &m.package;
+        eprintln!(
+            "  + {}/{}-{}-{}.{}",
+            p.name, p.subpkg, p.version, p.release, p.arch
+        );
+    }
 
     let mut warnings = Vec::new();
     if let Some(key) = signing_key {
@@ -843,6 +871,22 @@ fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error
         });
     }
     Ok(())
+}
+
+/// Render a phase's command line for the build-plan log: program
+/// followed by space-joined args, or the script name for a Lua phase.
+fn render_phase_cmd(phase: &Phase) -> String {
+    match phase {
+        Phase::Configure(c) | Phase::Build(c) | Phase::Check(c) | Phase::Install(c) => {
+            let mut s = c.program.display().to_string();
+            for arg in &c.args {
+                s.push(' ');
+                s.push_str(arg);
+            }
+            s
+        }
+        Phase::Lua(script) => format!("lua script {}", script.name),
+    }
 }
 
 /// Emit a one-line banner for a patch stage when at least one patch
