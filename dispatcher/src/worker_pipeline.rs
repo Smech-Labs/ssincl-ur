@@ -766,6 +766,8 @@ fn assemble_sysroot_if_needed(
         message: format!("sysroot assembly (stage0 pass) failed: {e}"),
     })?;
     all_pending.extend(pending0);
+    let mut installed_pkgs: Vec<String> =
+        summary0.installed.iter().map(format_installed).collect();
     let mut total_pkgs = summary0.installed.len();
     let mut total_bytes = summary0.bytes_extracted;
 
@@ -798,6 +800,7 @@ fn assemble_sysroot_if_needed(
                 message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
             })?;
             all_pending.extend(pending1);
+            installed_pkgs.extend(summary1.installed.iter().map(format_installed));
             total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
             closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain_dev));
@@ -811,12 +814,15 @@ fn assemble_sysroot_if_needed(
     })?;
 
     eprintln!(
-        "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms)",
+        "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms):",
         total_pkgs,
         total_bytes,
         sysroot_dir.display(),
         started.elapsed().as_millis()
     );
+    for line in &installed_pkgs {
+        eprintln!("  {line}");
+    }
     Ok(Some((sysroot_dir, closure_manifests)))
 }
 
@@ -855,6 +861,14 @@ fn collect_closure_manifests(
         }
     }
     out
+}
+
+/// Format one assembled sysroot package as `+ name/subpkg-version-release.arch (N files)`.
+fn format_installed(p: &pkg_sysroot::InstalledPackage) -> String {
+    format!(
+        "+ {}/{}-{}-{}.{} ({} files)",
+        p.name, p.subpkg, p.version, p.release, p.arch, p.file_count
+    )
 }
 
 /// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
