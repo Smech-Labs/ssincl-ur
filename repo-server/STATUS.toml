@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 70
-last_updated = "2026-05-21"
+last_updated = "2026-05-27"
 notes = """
+2026-05-27: per-repo metadata roll lock lands. roll_tuf_metadata
+and retract_package_nvra now hold an exclusive flock on
+metadata/.roll.lock across the targets/snapshot/timestamp read-
+modify-write. Fixes a lost-update race: concurrent jobs publishing
+to one stage repo each read targets v1 and bumped to v2, the later
+writer clobbering the earlier's new entry (observed: filesystem-r2
++ os-release-r2 clobbered sysusers-r1, both landing v2 not v3). The
+dispatcher's per-job in-memory mutex could never serialise this --
+each job builds its own FilesystemPublisher. New regression test
+tests/concurrent_roll.rs (16 threads, one repo) confirms every
+publish survives in targets.json; verified it fails without the
+lock.
+
 2026-05-21 (later): publish_layer + retract_package_nvra land,
 closing step 2 of the migration path in
 docs/components/repo-server.md. Dispatcher's FilesystemPublisher
@@ -84,8 +97,6 @@ Out of scope still:
   - Pre-bump release advisory (today the recipe must bump;
     a future API could compute the next release for the
     operator)
-  - Per-repo locking; today the dispatcher owns a global lock
-    and serialises this crate's writes from outside.
 """
 
 [blockers]

@@ -369,6 +369,7 @@ impl Repo {
         if !targets_path.exists() {
             return Err(Error::TufMetadataMissing { path: targets_path });
         }
+        let _lock = MetadataLock::acquire(&meta_dir)?;
         let mut targets =
             read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
 
@@ -621,6 +622,41 @@ fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
     )
 }
 
+/// Exclusive cross-process advisory lock over a repo's TUF
+/// metadata roll. `atomic_write` makes each file swap atomic,
+/// but the targets/snapshot/timestamp roll is a read-modify-
+/// write whose window must be serialised: two concurrent jobs
+/// publishing to the same repo would each read targets v1, bump
+/// to v2, and the later writer would clobber the earlier one's
+/// new entry (lost update). The per-job in-memory mutex upstream
+/// cannot help -- each job builds its own publisher. An flock on
+/// a dedicated lock file under `metadata/` serialises the window
+/// across jobs and across processes. Released on drop (fd close).
+struct MetadataLock {
+    _file: std::fs::File,
+}
+
+impl MetadataLock {
+    fn acquire(meta_dir: &Path) -> Result<Self, Error> {
+        let path = meta_dir.join(".roll.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .map_err(|e| Error::Io {
+                path,
+                source: std::io::Error::from(e),
+            })?;
+        Ok(MetadataLock { _file: file })
+    }
+}
+
 /// Roll the repo's TUF metadata forward to include the items'
 /// pkg-meta hashes. Idempotent on first publish (bootstraps a
 /// self-signed `1.root.json`). The `timestamp.json` rename is
@@ -635,6 +671,7 @@ fn roll_tuf_metadata(
         path: meta_dir.clone(),
         source,
     })?;
+    let _lock = MetadataLock::acquire(&meta_dir)?;
     ensure_root_json(&meta_dir, signer)?;
 
     let targets_path = meta_dir.join("targets.json");
