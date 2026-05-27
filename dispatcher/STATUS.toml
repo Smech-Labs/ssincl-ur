@@ -4,6 +4,17 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-26"
 notes = """
+2026-05-27: convergence built-state recognizes noarch subpackages (bugfix).
+
+recipe_built_at_nvr only checked the target arch (x86_64), so a recipe
+whose subpackages are noarch (filesystem, os-release, sysusers, ...) was
+never seen as built -- convergence re-dispatched it every pass (the
+build succeeds and finishes between passes, so neither the failure
+backoff nor the in-flight guard stopped it). Now it accepts the target
+arch OR noarch at the current N-V-R. Caught live: the loop hammered
+filesystem-0.1.0-2 (its main subpkg is noarch). +1 unit test
+(built_state_accepts_noarch_subpackages); convergence suite green.
+
 2026-05-26: directory-ownership worker wiring (activates autobuilder-core slices 2-3).
 
 assemble_sysroot_if_needed now returns the build closure's parsed

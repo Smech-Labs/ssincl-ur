@@ -137,9 +137,17 @@ pub fn recipe_built_at_nvr(
         let Some(subpkg) = subpkg.to_str() else {
             continue;
         };
-        let meta = pkgs_path(stage_root, name, subpkg, version, release, arch);
-        if meta.is_file() {
-            return true;
+        // A recipe's subpackages may be the target arch (compiled
+        // payloads) or `noarch` (pure data/dirs/scripts -- filesystem,
+        // os-release, sysusers, ...). Either at the current N-V-R means
+        // this recipe has been built; checking only the target arch
+        // would never see a noarch package as built and the convergence
+        // loop would re-dispatch it forever.
+        for a in [arch, "noarch"] {
+            let meta = pkgs_path(stage_root, name, subpkg, version, release, a);
+            if meta.is_file() {
+                return true;
+            }
         }
     }
     false
@@ -343,6 +351,19 @@ mod tests {
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"name = \"bzip2\"\n").unwrap();
         assert!(recipe_built_at_nvr(root, "bzip2", "1.0.8", 1, "x86_64"));
+    }
+
+    #[test]
+    fn built_state_accepts_noarch_subpackages() {
+        // filesystem ships its main subpackage as noarch; convergence
+        // must recognize it as built when the target arch is x86_64,
+        // or it re-dispatches the recipe every pass (the loop bug).
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let meta = pkgs_path(root, "filesystem", "main", "0.1.0", 2, "noarch");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+        assert!(recipe_built_at_nvr(root, "filesystem", "0.1.0", 2, "x86_64"));
     }
 
     #[test]
