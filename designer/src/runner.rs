@@ -1000,7 +1000,7 @@ impl Runner {
                 {
                     continue;
                 }
-                if self.journal.pending_suggestion_exists_for_name(&name)? {
+                if self.journal.active_suggestion_exists_for_name(&name)? {
                     continue;
                 }
                 self.journal.insert_suggestion(&NewSeedSuggestion {
@@ -1128,10 +1128,24 @@ impl Runner {
             if name.is_empty() {
                 continue;
             }
-            // Skip if a pending suggestion for this name already
-            // exists -- two rules firing in the same loop tick or
-            // a stale match from a prior attempt.
-            if self.journal.pending_suggestion_exists_for_name(&name)? {
+            // Don't file a seed suggestion for something the closure
+            // already knows about: an existing target (built, in
+            // flight, or even just queued) means the consumer just
+            // needs the build_dep wired through the rule-driven
+            // add_build_deps path -- a new seed would be redundant
+            // operator noise.
+            if self
+                .journal
+                .target_name_exists_in_closure(&target.closure_id, &name)?
+            {
+                continue;
+            }
+            // Skip if any non-rejected suggestion for this name
+            // already exists -- two rules firing in the same loop
+            // tick, a stale match from a prior attempt, or an
+            // accepted suggestion whose target row hasn't been
+            // materialised yet.
+            if self.journal.active_suggestion_exists_for_name(&name)? {
                 continue;
             }
             let detail = if emit.detail.is_empty() {
@@ -4734,6 +4748,98 @@ ld: error: cannot find -lreadline
             )
             .unwrap();
         assert!(sugs.is_empty(), "dedupe should block; got {sugs:?}");
+    }
+
+    #[test]
+    fn classification_firing_dedupes_against_existing_target_in_closure() {
+        // The autobuilder's classifier hint is a build_dep request,
+        // not a request for a new seed: if `name` is already a
+        // target in this closure (the registry knows about it), the
+        // rule-driven add_build_deps path is the right place to fix
+        // the consumer recipe -- emitting a seed suggestion would
+        // just clutter the operator's review queue. Real-world
+        // example: a procps-ng attempt scraping "ncurses support
+        // missing" while ncurses is already a built seed in
+        // stage-dev (caught via the suggestion `ncurses` filed
+        // 2026-05-28 in the dev registry).
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        // The classifier wants to suggest "readline"; pretend
+        // readline is already a target in the same closure.
+        runner
+            .journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: target.closure_id.clone(),
+                name: "readline".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "link-readline",
+            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        );
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(
+            sugs.is_empty(),
+            "existing target in closure should block suggestion; got {sugs:?}",
+        );
+    }
+
+    #[test]
+    fn classification_firing_dedupes_against_accepted_suggestion() {
+        // Accepted-but-target-not-yet-materialised window: the
+        // operator approved a seed but the closure expander hasn't
+        // inserted the target row yet. The classifier must not
+        // re-emit the same name.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "link-readline-2",
+            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        );
+        let sid = runner
+            .journal
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "earlier emission".into(),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: None,
+                derived_from_rule_id: None,
+            })
+            .unwrap();
+        runner.journal.accept_suggestion(&sid, "auke", None).unwrap();
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(
+            sugs.is_empty(),
+            "accepted suggestion should still dedupe; got {sugs:?}",
+        );
     }
 
     #[test]

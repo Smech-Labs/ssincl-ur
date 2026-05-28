@@ -572,6 +572,22 @@ impl Journal {
         Ok(n > 0)
     }
 
+    /// True if a non-rejected `seed_suggestions` row already exists
+    /// for `name` -- pending, accepted, or snoozed. Stricter dedupe
+    /// gate than [`pending_suggestion_exists_for_name`]; covers the
+    /// accepted-but-target-not-yet-created window and any operator
+    /// snooze. Rejected rows are ignored (re-emission after explicit
+    /// rejection requires the operator to clear the row).
+    pub fn active_suggestion_exists_for_name(&self, name: &str) -> Result<bool, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM seed_suggestions \
+             WHERE name = ?1 AND state IN ('pending', 'accepted', 'snoozed')",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn list_suggestions_by_state(
         &self,
         state: SuggestionState,
@@ -2329,6 +2345,35 @@ mod tests {
         let id = insert_basic_suggestion(&j, "readline");
         let after = j.reject_suggestion(&id, "auke", Some("optional only")).unwrap();
         assert_eq!(after.state, SuggestionState::Rejected);
+    }
+
+    #[test]
+    fn active_suggestion_exists_for_name_covers_pending_accepted_snoozed() {
+        let j = open();
+        assert!(!j.active_suggestion_exists_for_name("readline").unwrap());
+
+        let id = insert_basic_suggestion(&j, "readline");
+        assert!(j.active_suggestion_exists_for_name("readline").unwrap());
+        assert!(j.pending_suggestion_exists_for_name("readline").unwrap());
+
+        // Accepted still counts as active -- the dedupe needs to
+        // cover the window where a suggestion is accepted but no
+        // target row exists yet.
+        j.accept_suggestion(&id, "auke", None).unwrap();
+        assert!(j.active_suggestion_exists_for_name("readline").unwrap());
+        assert!(!j.pending_suggestion_exists_for_name("readline").unwrap());
+    }
+
+    #[test]
+    fn active_suggestion_exists_for_name_ignores_rejected() {
+        let j = open();
+        let id = insert_basic_suggestion(&j, "pcre2");
+        j.reject_suggestion(&id, "auke", Some("not now")).unwrap();
+        // A rejected row must NOT block re-emission -- the operator
+        // explicitly said no; designer can ask again later if the
+        // signal recurs.
+        assert!(!j.active_suggestion_exists_for_name("pcre2").unwrap());
+        assert!(!j.pending_suggestion_exists_for_name("pcre2").unwrap());
     }
 
     #[test]
