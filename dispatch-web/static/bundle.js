@@ -2592,20 +2592,33 @@
         suggestions.map((s) => {
           const path = (verb) =>
             `/designer/v1/suggestions/${encodeURIComponent(s.id)}/${verb}`;
+          // Same table renders both pending and already-decided
+          // suggestions (e.g. on the target detail page). For
+          // decided ones, hide accept / reject -- same footgun
+          // as the proposals table -- and show a state badge with
+          // decided_by + the decision_note on hover.
+          const actionCell = s.state === "pending"
+            ? [
+                decideBtn("accept", "ok", () => apiPost(path("accept"), {})),
+                decideBtn("reject", "no", () => {
+                  const note = window.prompt("reject -- reason (optional):");
+                  if (note === null) return false;
+                  return apiPost(path("reject"), { note: note || null });
+                }),
+              ]
+            : h(
+                "span",
+                {
+                  class: stateClass(s.state),
+                  title: s.decision_note || "",
+                },
+                `${s.state}${s.decided_by ? ` by ${s.decided_by}` : ""}`,
+              );
           return h(
             "tr",
             null,
-            h(
-              "td",
-              { class: "actions" },
-              decideBtn("accept", "ok", () => apiPost(path("accept"), {})),
-              decideBtn("reject", "no", () => {
-                const note = window.prompt("reject -- reason (optional):");
-                if (note === null) return false;
-                return apiPost(path("reject"), { note: note || null });
-              }),
-            ),
-            h("td", null, fmtAgo(s.created_at)),
+            h("td", { class: "actions" }, actionCell),
+            h("td", null, fmtAgo(s.decided_at || s.created_at)),
             h("td", { title: s.name || "" }, h("span", { class: "id-target" }, ellipsize(s.name, 24))),
             h("td", null, s.source_kind),
             h("td", null, s.confidence),
