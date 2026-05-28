@@ -219,6 +219,15 @@ pub struct RunSummary {
 pub struct LoopParams {
     pub poll_interval: Duration,
     pub per_build_budget: Option<Duration>,
+    /// Polled from the runner's wait loops so SIGTERM / SIGINT
+    /// can break out promptly. Default `|| false` makes the
+    /// check a no-op for tests and one-shot CLI paths; the
+    /// long-lived `designer run --watch` binary swaps in
+    /// `crate::wake::should_exit`. Holding the signal-check as
+    /// an injectable function pointer rather than reading the
+    /// global directly keeps parallel unit tests of the loops
+    /// isolated from each other's flag manipulation.
+    pub exit_check: fn() -> bool,
 }
 
 impl Default for LoopParams {
@@ -226,6 +235,7 @@ impl Default for LoopParams {
         Self {
             poll_interval: Duration::from_secs(2),
             per_build_budget: None,
+            exit_check: || false,
         }
     }
 }
@@ -357,6 +367,14 @@ impl Runner {
         let mut summary = RunSummary::default();
         let mut inflight: Vec<InFlight> = reconciled.inflight;
         loop {
+            // Honour SIGTERM / SIGINT promptly even if there are still
+            // in-flight builds. The journal already persists their
+            // 'building' state; the next startup's reconcile_inflight
+            // picks them back up cleanly, so an early return here is
+            // just the documented crash-tolerance contract.
+            if (self.params.exit_check)() {
+                return Ok(summary);
+            }
             while inflight.len() < cap {
                 let Some((_cid, target)) = self.pick_next_target()? else {
                     break;
@@ -376,6 +394,9 @@ impl Runner {
             // becomes a block and frees the slot -- never crashing
             // the whole loop.
             loop {
+                if (self.params.exit_check)() {
+                    return Ok(summary);
+                }
                 let mut freed = false;
                 let mut i = 0;
                 while i < inflight.len() {
@@ -2446,6 +2467,7 @@ mod tests {
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
                 per_build_budget: Some(Duration::from_secs(5)),
+                exit_check: || false,
             },
         }
     }
@@ -2836,6 +2858,7 @@ recipe_path = "/abs/b"
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
                 per_build_budget: Some(Duration::from_secs(5)),
+                exit_check: || false,
             },
         };
         let summary = runner.run_until_idle().unwrap();
@@ -4593,6 +4616,38 @@ recipe_path = "{}"
         // Must have exited well before the 60s poll interval.
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
         crate::wake::reset_flags_for_test();
+    }
+
+    /// Regression: without the exit_check at the top of
+    /// `run_until_idle_seeded`'s outer loop, a SIGTERM during a long
+    /// in-flight build (gcc) is ignored until the build terminates --
+    /// systemd hits TimeoutStopSec and SIGABRTs the process. With
+    /// `exit_check` returning true, the function must short-circuit
+    /// before doing any work: no pending target is picked up, no
+    /// dispatcher call is made, and the function returns with an
+    /// empty summary so the watch loop unwinds promptly.
+    #[test]
+    fn run_until_idle_seeded_returns_when_exit_check_fires() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        // No stub: any dispatcher call would block on connect and fail
+        // the test, proving the early-exit check fires first.
+        let socket = tmp.path().join("d.sock");
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.params.exit_check = || true;
+
+        // Sanity: a pending target exists; without the early exit the
+        // fill loop would try to begin_target it and call the absent
+        // dispatcher.
+        assert!(runner.pick_next_target().unwrap().is_some());
+
+        let start = std::time::Instant::now();
+        let summary = runner.run_until_idle_seeded(Reconciled::default()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(summary, RunSummary::default());
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Pending);
     }
 
     /// Write a minimal pkg-meta TOML with one require: `<dep>/main`,

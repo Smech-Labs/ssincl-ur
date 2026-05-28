@@ -1340,13 +1340,19 @@ fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     }
     let _guard = PidfileGuard(dirs.pid_path.clone());
 
-    let runner = match Runner::open(&data_dir) {
+    let mut runner = match Runner::open(&data_dir) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("designer run: open: {e}");
             return ExitCode::FAILURE;
         }
     };
+    if watch {
+        // Wire SIGTERM / SIGINT into the runner's wait loops so an
+        // operator stop signal interrupts long in-flight polls (not
+        // just the watch-loop sleep between iterations).
+        runner.params.exit_check = designer::wake::should_exit;
+    }
     // Re-attach to any scratch build that was in flight when designer
     // last exited before starting fresh work. See
     // Runner::reconcile_inflight.
