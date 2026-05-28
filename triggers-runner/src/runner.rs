@@ -214,6 +214,7 @@ impl Runner {
         SbCommand {
             program: self.translate(&rule.command.program),
             args,
+            cwd: None,
         }
     }
 

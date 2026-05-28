@@ -67,6 +67,14 @@ use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback
 pub struct Command {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Optional per-command working directory override. When
+    /// `Some(p)`, the child runs with cwd = `p` (must already exist
+    /// in the sandbox view). When `None`, the child inherits
+    /// `SandboxSpec.working_dir`. Used by the autotools probe to
+    /// run configure / make / install in a `build/` subdir for
+    /// projects that require (or benefit from) an out-of-tree
+    /// build -- glibc, binutils, gcc, llvm, ...
+    pub cwd: Option<PathBuf>,
 }
 
 impl Command {
@@ -74,6 +82,7 @@ impl Command {
         Command {
             program: program.into(),
             args: Vec::new(),
+            cwd: None,
         }
     }
 
@@ -90,6 +99,14 @@ impl Command {
         for a in args {
             self.args.push(a.into());
         }
+        self
+    }
+
+    /// Set the cwd for this command. The path is interpreted in
+    /// the sandbox view (so e.g. `/build/build` when the sandbox
+    /// pivots `/build`).
+    pub fn cwd(mut self, p: impl Into<PathBuf>) -> Command {
+        self.cwd = Some(p.into());
         self
     }
 }
@@ -205,18 +222,18 @@ where
     // pivot is in place; otherwise apply it the legacy way (the
     // kernel's chdir happens after pre_exec in any case, but
     // setting it via Command lets stdlib check the path string).
+    // Per-command cwd overrides the sandbox default. The override
+    // is interpreted in the sandbox view, so it composes the same
+    // way under pivot vs no-pivot.
+    let effective_cwd: &Path = cmd.cwd.as_deref().unwrap_or(&spec.working_dir);
     let working_dir_for_pivot: Option<Vec<u8>> = if pivot.is_some() {
         Some({
-            let mut v = spec
-                .working_dir
-                .as_os_str()
-                .as_encoded_bytes()
-                .to_vec();
+            let mut v = effective_cwd.as_os_str().as_encoded_bytes().to_vec();
             v.push(0);
             v
         })
     } else {
-        std_cmd.current_dir(&spec.working_dir);
+        std_cmd.current_dir(effective_cwd);
         None
     };
     std_cmd.env_clear();

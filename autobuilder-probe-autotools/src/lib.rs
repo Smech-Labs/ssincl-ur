@@ -50,14 +50,49 @@ impl Probe for AutotoolsProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        let configure_cmd = Command::new(source_tree.join("configure"))
-            .arg("--prefix=/usr")
-            .arg("--sysconfdir=/etc")
-            .arg("--localstatedir=/var")
-            .arg(format!("--libdir=/usr/{}", env.libdir))
-            .arg(format!("--build={}-pc-linux-gnu", env.arch))
-            .arg(format!("--host={}-pc-linux-gnu", env.arch))
-            .args(env.probe_args.iter().cloned());
+        // Always build out-of-tree. configure runs from a `build/`
+        // subdir under source_tree; make + make install run there
+        // too. Some projects (glibc, binutils, gcc, llvm) hard-
+        // require this; most others are agnostic. Keeping the build
+        // artifacts in a sibling dir to the unpacked source has the
+        // pleasant side effect of not polluting the source tree
+        // with .o files etc.
+        //
+        // The `build/` directory is created by the configure shim:
+        // we wrap configure in `/bin/sh -c 'mkdir -p build && cd
+        // build && exec <srcdir>/configure ...'` so the only place
+        // pkg-build's phase machinery needs to know about is the
+        // build_dir's existence at cwd time -- which the shim
+        // ensures.
+        let build_dir = source_tree.join("build");
+        let configure_path = source_tree.join("configure");
+
+        // Quote each configure arg via shell-single-quote rules so
+        // probe_args containing spaces / shell metacharacters pass
+        // through unmolested.
+        let configure_args: Vec<String> = std::iter::empty::<String>()
+            .chain(std::iter::once("--prefix=/usr".to_string()))
+            .chain(std::iter::once("--sysconfdir=/etc".to_string()))
+            .chain(std::iter::once("--localstatedir=/var".to_string()))
+            .chain(std::iter::once(format!("--libdir=/usr/{}", env.libdir)))
+            .chain(std::iter::once(format!("--build={}-pc-linux-gnu", env.arch)))
+            .chain(std::iter::once(format!("--host={}-pc-linux-gnu", env.arch)))
+            .chain(env.probe_args.iter().cloned())
+            .collect();
+        let quoted_args: String = configure_args
+            .iter()
+            .map(|a| shell_single_quote(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let shim = format!(
+            "mkdir -p {build} && cd {build} && exec {configure} {args}",
+            build = shell_single_quote(&build_dir.display().to_string()),
+            configure = shell_single_quote(&configure_path.display().to_string()),
+            args = quoted_args,
+        );
+        let configure_cmd = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(shim);
 
         // Parallel by default: `-j4` is conservative enough to
         // not OOM on commodity hardware for the largest stage1
@@ -72,11 +107,14 @@ impl Probe for AutotoolsProbe {
         } else {
             vec!["-j4".to_string()]
         };
-        let make = Command::new("/usr/bin/make").args(parallel_args.iter().cloned());
+        let make = Command::new("/usr/bin/make")
+            .args(parallel_args.iter().cloned())
+            .cwd(build_dir.clone());
         let make_install = Command::new("/usr/bin/make")
             .arg(format!("DESTDIR={}", env.staging.display()))
             .args(parallel_args)
-            .arg("install");
+            .arg("install")
+            .cwd(build_dir);
 
         let plan_env = compose_repro_env(source_tree, env);
 
@@ -93,6 +131,24 @@ impl Probe for AutotoolsProbe {
             work_dir: None,
         }
     }
+}
+
+/// Wrap `s` in single quotes for /bin/sh, escaping embedded single
+/// quotes via the classic `'\''` close-quote / escaped-quote /
+/// reopen-quote pattern. Safe for any byte sequence including
+/// shell metacharacters.
+fn shell_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// Compose the env vars handed to configure / make.

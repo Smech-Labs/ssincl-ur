@@ -20,6 +20,17 @@ fn env() -> BuildEnv {
     }
 }
 
+/// Pull the shell script the autotools probe wraps configure in.
+/// Layout: program=/bin/sh, args=["-c", "<script>"]. The script
+/// does `mkdir -p <build_dir> && cd <build_dir> && exec
+/// <source_tree>/configure '<arg1>' '<arg2>' ...` -- single-quoted
+/// args.
+fn configure_script(cmd: &pkg_sandbox::Command) -> &str {
+    assert_eq!(cmd.program, PathBuf::from("/bin/sh"));
+    assert_eq!(cmd.args[0], "-c");
+    cmd.args[1].as_str()
+}
+
 #[test]
 fn build_plan_has_configure_build_install_in_order() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
@@ -183,12 +194,16 @@ fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert_eq!(cmd.program, PathBuf::from("/src/foo/configure"));
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "--sysconfdir=/etc"));
-    assert!(cmd.args.iter().any(|a| a == "--localstatedir=/var"));
+    let script = configure_script(cmd);
+    // Out-of-tree: mkdir build && cd build && exec <src>/configure
+    assert!(script.contains("mkdir -p '/src/foo/build'"));
+    assert!(script.contains("cd '/src/foo/build'"));
+    assert!(script.contains("exec '/src/foo/configure'"));
+    assert!(script.contains("'--prefix=/usr'"));
+    assert!(script.contains("'--sysconfdir=/etc'"));
+    assert!(script.contains("'--localstatedir=/var'"));
     // Default env returns libdir=lib64 (urlinux x86_64 convention).
-    assert!(cmd.args.iter().any(|a| a == "--libdir=/usr/lib64"));
+    assert!(script.contains("'--libdir=/usr/lib64'"));
 }
 
 #[test]
@@ -200,8 +215,9 @@ fn configure_phase_threads_env_libdir() {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert!(cmd.args.iter().any(|a| a == "--libdir=/usr/lib"));
-    assert!(!cmd.args.iter().any(|a| a == "--libdir=/usr/lib64"));
+    let script = configure_script(cmd);
+    assert!(script.contains("'--libdir=/usr/lib'"));
+    assert!(!script.contains("'--libdir=/usr/lib64'"));
 }
 
 #[test]
@@ -211,8 +227,9 @@ fn configure_phase_passes_build_and_host_triples_from_env_arch() {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert!(cmd.args.iter().any(|a| a == "--build=x86_64-pc-linux-gnu"));
-    assert!(cmd.args.iter().any(|a| a == "--host=x86_64-pc-linux-gnu"));
+    let script = configure_script(cmd);
+    assert!(script.contains("'--build=x86_64-pc-linux-gnu'"));
+    assert!(script.contains("'--host=x86_64-pc-linux-gnu'"));
 }
 
 #[test]
@@ -280,12 +297,14 @@ fn configure_phase_appends_probe_args_after_defaults() {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    let last_two = &cmd.args[cmd.args.len() - 2..];
-    assert_eq!(
-        last_two,
-        &["--disable-shared".to_string(), "--with-foo=bar".to_string()]
-    );
-    assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
+    let script = configure_script(cmd);
+    // probe_args land at the tail of the configure invocation,
+    // after the FHS / triplet defaults.
+    let prefix_pos = script.find("'--prefix=/usr'").expect("--prefix=/usr present");
+    let disable_pos = script.find("'--disable-shared'").expect("--disable-shared present");
+    let with_pos = script.find("'--with-foo=bar'").expect("--with-foo=bar present");
+    assert!(prefix_pos < disable_pos);
+    assert!(disable_pos < with_pos);
 }
 
 #[test]
@@ -295,7 +314,13 @@ fn configure_phase_empty_probe_args_is_no_op() {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert!(cmd.args.last().unwrap().starts_with("--host="));
+    let script = configure_script(cmd);
+    // With no probe_args, --host=... is the final configure arg
+    // (right before end-of-script).
+    assert!(
+        script.trim_end().ends_with("'--host=x86_64-pc-linux-gnu'"),
+        "got: {script:?}",
+    );
 }
 
 #[test]
@@ -304,4 +329,40 @@ fn owned_files_covers_fhs_install_roots() {
     assert!(claims.contains(&PathPattern::new("/usr/**")));
     assert!(claims.contains(&PathPattern::new("/etc/**")));
     assert!(claims.contains(&PathPattern::new("/var/**")));
+}
+
+#[test]
+fn build_and_install_phases_run_with_cwd_in_build_dir() {
+    // Out-of-tree contract: make + make install must execute with
+    // cwd = <source_tree>/build, not in source_tree itself. The
+    // probe sets Command.cwd; pkg-sandbox picks it up via the
+    // working_dir override path. Catches accidental regressions to
+    // the legacy in-tree shape.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let make = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    let install = match &p.phases[2] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    let expected_build_dir = PathBuf::from("/src/foo/build");
+    assert_eq!(make.cwd.as_deref(), Some(expected_build_dir.as_path()));
+    assert_eq!(install.cwd.as_deref(), Some(expected_build_dir.as_path()));
+}
+
+#[test]
+fn configure_script_shell_quotes_args_containing_spaces() {
+    // probe_args carrying shell metacharacters / spaces must
+    // survive the /bin/sh wrapper without being re-tokenised.
+    let mut e = env();
+    e.probe_args = vec!["--with-foo=hello world".to_string()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    let script = configure_script(cmd);
+    assert!(script.contains("'--with-foo=hello world'"), "got: {script:?}");
 }
