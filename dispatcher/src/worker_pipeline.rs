@@ -935,11 +935,21 @@ fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<String>) -> Resu
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect();
-            let logical = repo_layout::decode_subpkg_path(&encoded.join("/"))
-                .map_err(|e| Error::Publish {
-                    message: format!("decode subpkg path {encoded:?}: {e}"),
-                })?;
-            out.push(logical);
+            // Skip-and-warn on undecodable dirs rather than fail the whole
+            // walk: writers always go through encode_subpkg_path, so any
+            // path that fails decode is either a stale literal-@ dir from
+            // before the encoding landed (migration leftover, ignore) or
+            // an unrelated foreign directory. Logging surfaces drift if
+            // the encoder/decoder ever truly disagree.
+            match repo_layout::decode_subpkg_path(&encoded.join("/")) {
+                Ok(logical) => out.push(logical),
+                Err(e) => {
+                    eprintln!(
+                        "worker: skipping subpkg dir {} -- not a valid encoded path: {e}",
+                        dir.display(),
+                    );
+                }
+            }
         }
         return Ok(());
     }
