@@ -1079,16 +1079,22 @@ impl Journal {
     pub fn find_unsettled_rule_application_for_target(
         &self,
         target_id: &TargetId,
-    ) -> Result<Option<(RuleApplicationId, RuleId)>, Error> {
+    ) -> Result<Option<(RuleApplicationId, RuleId, Option<String>)>, Error> {
         let row = self
             .conn
             .query_row(
-                "SELECT ra.id, ra.rule_id FROM rule_applications ra \
+                "SELECT ra.id, ra.rule_id, a.log_path FROM rule_applications ra \
                  JOIN attempts a ON a.id = ra.attempt_id \
                  WHERE a.target_id = ?1 AND ra.outcome = 'neutral' \
                  ORDER BY ra.created_at DESC LIMIT 1",
                 params![target_id],
-                |row| Ok((row.get::<_, RuleApplicationId>(0)?, row.get::<_, RuleId>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, RuleApplicationId>(0)?,
+                        row.get::<_, RuleId>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
             .optional()?;
         Ok(row)

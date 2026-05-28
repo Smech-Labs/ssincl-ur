@@ -793,7 +793,7 @@ impl Runner {
         // If a curated rule fired on the previous attempt
         // for this target, refine its outcome now that we
         // have the next-attempt verdict.
-        self.refine_pending_rule_application(&target.id, verdict)?;
+        self.refine_pending_rule_application(&target.id, verdict, log_path.as_deref())?;
         if verdict == AttemptVerdict::Pass {
             let proposal_id = self.journal.propose_promotion(&NewProposal {
                 target_id: target.id.clone(),
@@ -1425,8 +1425,11 @@ impl Runner {
             self.journal
                 .attempt_finish(&attempt_id, verdict, excerpt.as_deref(), None)?;
             // Same refinement hook the synchronous dispatch path
-            // uses -- replay verdicts feed rule counters too.
-            self.refine_pending_rule_application(&target_id, verdict)?;
+            // uses -- replay verdicts feed rule counters too. Replay
+            // has no log file to compare against, so Pass is the only
+            // signal that lifts a mutation to Helped here; everything
+            // else stays Neutral.
+            self.refine_pending_rule_application(&target_id, verdict, None)?;
             finalized += 1;
         }
         Ok(finalized)
@@ -1442,7 +1445,7 @@ impl Runner {
         &self,
         target_id: &TargetId,
     ) -> Result<(String, Option<RuleId>), Error> {
-        let Some((_app_id, rule_id)) = self
+        let Some((_app_id, rule_id, _parent_log_path)) = self
             .journal
             .find_unsettled_rule_application_for_target(target_id)?
         else {
@@ -1474,28 +1477,48 @@ impl Runner {
 
     /// If the previous attempt on `target_id` triggered a rule
     /// (a neutral rule_application row exists), refine that row
-    /// based on this attempt's verdict: Pass -> helped, anything
-    /// else -> harmful. The journal helper also bumps the rule's
-    /// successes / failures counter atomically; double-refinement
-    /// is a no-op.
+    /// based on this attempt's outcome compared to the parent:
+    /// - Pass -> Helped (terminal success).
+    /// - Fail but the new attempt's build log proceeded materially
+    ///   beyond where the parent stopped -> Helped (the mutation
+    ///   moved the build past its previous blocker, even if a new
+    ///   downstream blocker surfaced).
+    /// - Otherwise -> leave Neutral (no refine call, no counter
+    ///   bump). The journal refuses Neutral as a refinement value
+    ///   by design: Neutral *is* the unsettled state.
+    ///
+    /// Deliberately never classifies Harmful here. Harmful is
+    /// reserved for cases where a mutation actively introduced a
+    /// breakage (the patch-hint-abandon path in `decision::resolve_block`
+    /// is currently the only such producer). Mutations that simply
+    /// "didn't help" -- the build still fails, possibly at a new
+    /// downstream point that isn't the mutation's fault -- score
+    /// neutral; harmful would over-penalise valid rules whose
+    /// targets hit unrelated downstream bugs (sysroot-assembly
+    /// failure, header-layout mismatch, ...).
     fn refine_pending_rule_application(
         &self,
         target_id: &TargetId,
         new_verdict: AttemptVerdict,
+        new_log_path: Option<&str>,
     ) -> Result<(), Error> {
-        let Some((app_id, rule_id)) = self
+        let Some((app_id, rule_id, parent_log_path)) = self
             .journal
             .find_unsettled_rule_application_for_target(target_id)?
         else {
             return Ok(());
         };
-        let outcome = if new_verdict == AttemptVerdict::Pass {
-            RuleApplicationOutcome::Helped
-        } else {
-            RuleApplicationOutcome::Harmful
+        let helped = match new_verdict {
+            AttemptVerdict::Pass => true,
+            _ => attempt_progressed_past(parent_log_path.as_deref(), new_log_path),
         };
-        self.journal
-            .refine_rule_application(&app_id, &rule_id, outcome)
+        if helped {
+            self.journal
+                .refine_rule_application(&app_id, &rule_id, RuleApplicationOutcome::Helped)?;
+        }
+        // No-op when not Helped: leave the row Neutral. refine_rule_application
+        // explicitly rejects Neutral as a refinement value.
+        Ok(())
     }
 
     fn surface_missing_recipe_path(&self, target: &Target) -> Result<Step, Error> {
@@ -1633,6 +1656,32 @@ pub(crate) fn rule_condition_matches(
 /// Returns `None` when the named phase has no banner in `log`,
 /// so a rule scoped to a phase that never ran simply fails to
 /// match (rather than firing against unrelated text).
+/// Decide whether the new attempt's build log made material progress
+/// beyond where the parent attempt's log stopped. Used by
+/// `refine_pending_rule_application` to score a mutation Helped when
+/// the build moved past its previous failure point even if a new
+/// downstream blocker surfaced. Compares log file sizes as a robust
+/// monotone proxy (build output before the failure line is the bulk
+/// of the log; a longer log means the build got further). The
+/// threshold suppresses sub-line jitter (timestamps, stray bytes).
+///
+/// Returns false (no progress) when either log file is missing or
+/// unreadable: in the absence of evidence, do not claim progress.
+pub(crate) fn attempt_progressed_past(
+    parent_log_path: Option<&str>,
+    new_log_path: Option<&str>,
+) -> bool {
+    // A material gap big enough to skip past pre-failure noise. One
+    // configure "checking for X... no" line is ~40-80 bytes; this is
+    // generous enough to require real progress, not a stray byte.
+    const PROGRESS_THRESHOLD: u64 = 256;
+    let Some(p) = parent_log_path else { return false };
+    let Some(n) = new_log_path else { return false };
+    let parent_len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let new_len = std::fs::metadata(n).map(|m| m.len()).unwrap_or(0);
+    new_len > parent_len.saturating_add(PROGRESS_THRESHOLD)
+}
+
 pub(crate) fn phase_slice<'a>(log: &'a str, scope: Option<&str>) -> Option<&'a str> {
     let scope = scope.unwrap_or("any");
     if scope == "any" {
@@ -3894,7 +3943,16 @@ recipe_path = "{}"
     }
 
     #[test]
-    fn fail_then_fail_again_marks_rule_harmful() {
+    fn fail_then_fail_again_leaves_rule_neutral_not_harmful() {
+        // Corrected semantics: a mutation that didn't make the build
+        // pass is at worst Neutral, not Harmful. Harmful is reserved
+        // for cases where the mutation actively introduced a break
+        // (the patch-hint-abandon path in decision::resolve_block).
+        // A fail-then-fail run with no log evidence of progress past
+        // the parent's failure point leaves the rule_application as
+        // Neutral, bumping neither counter -- previously the runner
+        // mis-scored this Harmful and over-penalised valid rules
+        // whose targets hit unrelated downstream issues.
         let tmp = tempdir().unwrap();
         let recipe_dir = write_test_recipe_dir(tmp.path(), "m4-recipe");
         let spec_body = format!(
@@ -3911,7 +3969,6 @@ recipe_path = "{}"
         let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
         let socket = tmp.path().join("d.sock");
-        // Two fails in a row.
         let _ = stub(
             socket.clone(),
             vec![
@@ -3933,8 +3990,41 @@ recipe_path = "{}"
         let _ = runner.run_once().unwrap(); // applies the rule
         let _ = runner.run_once().unwrap(); // attempt N+1 fails too
         let rule = runner.journal.get_rule(&rule_id).unwrap().unwrap();
-        assert_eq!(rule.successes, 0);
-        assert_eq!(rule.failures, 1, "rule should have one failure");
+        assert_eq!(rule.successes, 0, "still no pass");
+        assert_eq!(
+            rule.failures, 0,
+            "fail-then-fail must not score Harmful: at worst Neutral"
+        );
+    }
+
+    #[test]
+    fn attempt_progressed_past_compares_log_sizes_with_threshold() {
+        let tmp = tempdir().unwrap();
+        let parent = tmp.path().join("parent.log");
+        let new = tmp.path().join("new.log");
+        // No paths -> never claims progress.
+        assert!(!attempt_progressed_past(None, None));
+        assert!(!attempt_progressed_past(Some(parent.to_str().unwrap()), None));
+        // Equal length: no progress.
+        std::fs::write(&parent, vec![b'x'; 1024]).unwrap();
+        std::fs::write(&new, vec![b'x'; 1024]).unwrap();
+        assert!(!attempt_progressed_past(
+            Some(parent.to_str().unwrap()),
+            Some(new.to_str().unwrap()),
+        ));
+        // Sub-threshold growth: still no progress (jitter / one extra line).
+        std::fs::write(&new, vec![b'x'; 1024 + 100]).unwrap();
+        assert!(!attempt_progressed_past(
+            Some(parent.to_str().unwrap()),
+            Some(new.to_str().unwrap()),
+        ));
+        // Material growth (> 256 byte threshold): build proceeded past
+        // the parent's failure point -> helped.
+        std::fs::write(&new, vec![b'x'; 1024 + 512]).unwrap();
+        assert!(attempt_progressed_past(
+            Some(parent.to_str().unwrap()),
+            Some(new.to_str().unwrap()),
+        ));
     }
 
     #[test]

@@ -228,7 +228,7 @@ pub fn resolve_block(
             // recorded when it fired.
             if block.kind == BlockKind::PatchHint {
                 if let Some(tid) = block.target_id.as_ref() {
-                    if let Some((app_id, rule_id)) =
+                    if let Some((app_id, rule_id, _parent_log_path)) =
                         ctx.journal.find_unsettled_rule_application_for_target(tid)?
                     {
                         let _ = ctx.journal.refine_rule_application(
