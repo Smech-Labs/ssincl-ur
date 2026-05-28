@@ -488,6 +488,12 @@ struct ContentsQuery {
     /// Pick which repo to read the pkg-meta from. Falls back to the
     /// legacy `metadata_dir` override when absent.
     repo: Option<String>,
+    /// Narrow the listing to a single subpackage by name (e.g.
+    /// `main`, `doc`, `lang/bg`). When set, the body is post-filtered
+    /// to keep only that subpackage's section; other shards of the
+    /// same n-v-r are dropped so an operator can audit one slice
+    /// without scrolling past unrelated content.
+    subpkg: Option<String>,
 }
 
 async fn serve_local_package_contents(
@@ -536,17 +542,206 @@ async fn serve_local_package_contents(
             &format!("release '{release}' is not a u32"),
         );
     };
-    let (_title, body) = pkg_format::contents::build_contents_view_filtered(
-        stage_root,
-        &name,
-        Some((&version, release_n)),
-    );
+    let body = match q.subpkg.as_deref() {
+        Some(sub) => {
+            if !is_safe_subpkg(sub) {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "package-contents",
+                    &format!("invalid subpkg '{sub}'"),
+                );
+            }
+            render_subpkg_contents(stage_root, &name, sub, &version, release_n)
+        }
+        None => {
+            let (_title, body) = pkg_format::contents::build_contents_view_filtered(
+                stage_root,
+                &name,
+                Some((&version, release_n)),
+            );
+            body
+        }
+    };
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
         body,
     )
         .into_response()
+}
+
+/// Allow letters / digits / `-` / `_` / `.` and the single `/` used
+/// for `lang/<locale>` slices. Reject `..` traversal, leading dot,
+/// backslash, etc.
+fn is_safe_subpkg(s: &str) -> bool {
+    if s.is_empty() || s.contains("..") || s.contains('\\') || s.starts_with('.') || s.starts_with('/') || s.ends_with('/') {
+        return false;
+    }
+    s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
+/// Render the contents listing for one specific subpackage at one
+/// n-v-r. Bypasses `pkg_format::contents::build_contents_view_filtered`,
+/// whose walk only knows about single-segment subpackage names and
+/// therefore misses multi-segment slices like `lang/af` (whose
+/// pkg-meta lives at `pkgs/<name>/lang/af/<v>/<r>/<arch>/pkg-meta`,
+/// two segments deep). Output format mirrors the upstream renderer
+/// so the SPA's `<pre>` block looks identical across slice types.
+fn render_subpkg_contents(
+    stage_root: &Path,
+    name: &str,
+    sub: &str,
+    version: &str,
+    release: u32,
+) -> String {
+    let sub_dir = stage_root
+        .join("pkgs")
+        .join(name)
+        .join(sub)
+        .join(version)
+        .join(release.to_string());
+    if !sub_dir.is_dir() {
+        return format!(
+            "(no pkg-meta found -- {} does not exist or is not a directory)\n",
+            sub_dir.display()
+        );
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    collect_pkg_meta_paths(&sub_dir, &mut paths);
+    paths.sort();
+    let mut manifests: Vec<pkg_format::Manifest> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for p in &paths {
+        match std::fs::read(p) {
+            Ok(bytes) => match pkg_format::parse(&bytes) {
+                Ok(m) => manifests.push(m),
+                Err(e) => errors.push(format!("parse {}: {e}", p.display())),
+            },
+            Err(e) => errors.push(format!("read {}: {e}", p.display())),
+        }
+    }
+    if manifests.is_empty() {
+        let mut body = format!(
+            "(no parseable pkg-meta found under {})\n",
+            sub_dir.display()
+        );
+        for e in &errors {
+            body.push_str(&format!("  {e}\n"));
+        }
+        return body;
+    }
+    manifests.sort_by(|a, b| a.package.arch.cmp(&b.package.arch));
+    let sub_width = sub.len().max(4);
+    let mut body = String::new();
+    for m in &manifests {
+        body.push_str(&format!(
+            "[{:width$}]  {} {}-{}.{}  ({} files, {} payload bytes)\n",
+            m.package.subpkg,
+            m.package.name,
+            m.package.version,
+            m.package.release,
+            m.package.arch,
+            m.files.len(),
+            m.payload.size,
+            width = sub_width,
+        ));
+        for entry in &m.files {
+            body.push_str(&render_file_entry(&m.package.subpkg, entry, sub_width));
+            body.push('\n');
+        }
+        body.push('\n');
+    }
+    if !errors.is_empty() {
+        body.push_str("errors:\n");
+        for e in &errors {
+            body.push_str(&format!("  {e}\n"));
+        }
+    }
+    body
+}
+
+fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_pkg_meta_paths(&p, out);
+        } else if p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta") {
+            out.push(p);
+        }
+    }
+}
+
+fn render_file_entry(subpkg: &str, e: &pkg_format::FileEntry, width: usize) -> String {
+    use pkg_format::FileEntry;
+    match e {
+        FileEntry::Regular(r) => format!(
+            "[{:width$}]  {} {}:{} {:>10}  {}",
+            subpkg,
+            format_mode(r.mode, '-'),
+            r.uid,
+            r.gid,
+            r.size,
+            r.path,
+            width = width,
+        ),
+        FileEntry::Directory(d) => format!(
+            "[{:width$}]  {} {}:{} {:>10}  {}",
+            subpkg,
+            format_mode(d.mode, 'd'),
+            d.uid,
+            d.gid,
+            "-",
+            d.path,
+            width = width,
+        ),
+        FileEntry::Symlink(s) => format!(
+            "[{:width$}]  {} {}:{} {:>10}  {} -> {}",
+            subpkg,
+            "lrwxrwxrwx",
+            s.uid,
+            s.gid,
+            "-",
+            s.path,
+            s.target,
+            width = width,
+        ),
+    }
+}
+
+fn format_mode(mode: u32, kind: char) -> String {
+    let mut s = String::with_capacity(10);
+    s.push(kind);
+    let setuid = mode & 0o4000 != 0;
+    let setgid = mode & 0o2000 != 0;
+    let sticky = mode & 0o1000 != 0;
+    s.push(if mode & 0o400 != 0 { 'r' } else { '-' });
+    s.push(if mode & 0o200 != 0 { 'w' } else { '-' });
+    s.push(match (mode & 0o100 != 0, setuid) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s.push(if mode & 0o040 != 0 { 'r' } else { '-' });
+    s.push(if mode & 0o020 != 0 { 'w' } else { '-' });
+    s.push(match (mode & 0o010 != 0, setgid) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s.push(if mode & 0o004 != 0 { 'r' } else { '-' });
+    s.push(if mode & 0o002 != 0 { 'w' } else { '-' });
+    s.push(match (mode & 0o001 != 0, sticky) {
+        (true, true) => 't',
+        (false, true) => 'T',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s
 }
 
 /// Mirror of repos::is_valid_repo_name. Server-side guard for the
@@ -787,5 +982,103 @@ mod tests {
         assert!(!is_safe_repo_name("."));
         assert!(!is_safe_repo_name(".."));
         assert!(!is_safe_repo_name(".hidden"));
+    }
+
+    #[test]
+    fn safe_subpkg_accepts_lang_locale_segments() {
+        assert!(is_safe_subpkg("main"));
+        assert!(is_safe_subpkg("lang/af"));
+        assert!(is_safe_subpkg("lang/zh_CN.UTF-8"));
+        assert!(is_safe_subpkg("dev-tools"));
+    }
+
+    #[test]
+    fn safe_subpkg_rejects_traversal_and_weird_shapes() {
+        assert!(!is_safe_subpkg(""));
+        assert!(!is_safe_subpkg(".."));
+        assert!(!is_safe_subpkg("../etc"));
+        assert!(!is_safe_subpkg("lang/.."));
+        assert!(!is_safe_subpkg("/main"));
+        assert!(!is_safe_subpkg("main/"));
+        assert!(!is_safe_subpkg(".hidden"));
+        assert!(!is_safe_subpkg("a\\b"));
+        assert!(!is_safe_subpkg("space subpkg"));
+    }
+
+    fn pkg_meta_for(subpkg: &str, name: &str, version: &str, release: u32) -> String {
+        format!(
+            r#"[package]
+name    = "{name}"
+subpkg  = "{subpkg}"
+version = "{version}"
+release = {release}
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 2907
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "NOASSERTION"
+files = []
+
+[[files]]
+type = "regular"
+mode = "0644"
+path = "/usr/share/locale/af/LC_MESSAGES/bash.mo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 1122
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#
+        )
+    }
+
+    #[test]
+    fn render_subpkg_contents_walks_multi_segment_lang_slice() {
+        // The bug we are routing around: a `lang/af` slice lives at
+        // pkgs/<name>/lang/af/<v>/<r>/<arch>/pkg-meta, two segments
+        // deep -- pkg_format::contents walks only single-segment
+        // subpkg dirs and silently misses it. Our targeted walker
+        // joins the full subpkg path before iterating.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp
+            .path()
+            .join("pkgs")
+            .join("bash")
+            .join("lang")
+            .join("af")
+            .join("5.3")
+            .join("1")
+            .join("x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), pkg_meta_for("lang/af", "bash", "5.3", 1)).unwrap();
+
+        let body = render_subpkg_contents(tmp.path(), "bash", "lang/af", "5.3", 1);
+        assert!(body.contains("[lang/af]"), "header missing: {body}");
+        assert!(body.contains("/usr/share/locale/af"), "path missing: {body}");
+        assert!(body.contains("bash 5.3-1.x86_64"), "ident missing: {body}");
+    }
+
+    #[test]
+    fn render_subpkg_contents_reports_missing_subpkg_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = render_subpkg_contents(tmp.path(), "bash", "lang/zz", "5.3", 1);
+        assert!(body.contains("does not exist"), "got: {body}");
     }
 }

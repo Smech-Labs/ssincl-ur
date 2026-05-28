@@ -1627,11 +1627,26 @@
     for (const a of sorted) {
       const showSub = a.subpkg !== lastSub;
       lastSub = a.subpkg;
+      let subCell = "";
+      if (showSub) {
+        const linkable =
+          a.subpkg && a.name && a.version && a.release != null;
+        subCell = linkable
+          ? h(
+              "a",
+              {
+                class: "id-subpkg",
+                href: nvrHref(a.name, a.version, a.release, null, a.subpkg),
+              },
+              a.subpkg,
+            )
+          : a.subpkg;
+      }
       rows.push(
         h(
           "tr",
           null,
-          h("td", { class: "subpkg" }, showSub ? a.subpkg : ""),
+          h("td", { class: "subpkg" }, subCell),
           h("td", null, a.arch || "--"),
           h(
             "td",
@@ -3510,7 +3525,21 @@
                   h("a", { class: "id-repo", href: repoHref(r) }, r),
                 ]),
               ),
-              h("td", { class: "subs", title: b.subpackages.join(", ") }, b.subpackages.join(", ")),
+              h(
+                "td",
+                { class: "subs", title: b.subpackages.join(", ") },
+                b.subpackages.map((s, i) => [
+                  i ? ", " : null,
+                  h(
+                    "a",
+                    {
+                      class: "id-subpkg",
+                      href: nvrHref(b.name, b.version, b.release, b.repos[0], s),
+                    },
+                    s,
+                  ),
+                ]),
+              ),
               h("td", null, b.arches.join(", ")),
             ),
           ),
@@ -3563,27 +3592,34 @@
       );
   }
 
-  function nvrHref(name, version, release, repo) {
+  function nvrHref(name, version, release, repo, subpkg) {
     const base =
       `#/packages/${encodeURIComponent(name)}/${encodeURIComponent(version)}` +
       `/${encodeURIComponent(release)}`;
-    return repo ? `${base}?repo=${encodeURIComponent(repo)}` : base;
+    const params = [];
+    if (repo) params.push(`repo=${encodeURIComponent(repo)}`);
+    if (subpkg) params.push(`subpkg=${encodeURIComponent(subpkg)}`);
+    return params.length ? `${base}?${params.join("&")}` : base;
   }
 
   async function viewPackageDetail(name, version, release, query) {
     const nvr = `${name}-${version}-${release}`;
     const requestedRepo = (query && query.get("repo")) || "";
+    const requestedSubpkg = (query && query.get("subpkg")) || "";
     const root = h("section");
-    root.appendChild(
-      h(
-        "h1",
-        null,
-        h("a", { href: "#/packages" }, "packages"),
-        " / ",
-        nvr,
-        requestedRepo ? ` (repo: ${requestedRepo})` : null,
-      ),
+    const title = h(
+      "h1",
+      null,
+      h("a", { href: "#/packages" }, "packages"),
+      " / ",
+      h("a", { href: nvrHref(name, version, release, requestedRepo) }, nvr),
+      requestedRepo ? ` (repo: ${requestedRepo})` : null,
     );
+    if (requestedSubpkg) {
+      title.appendChild(document.createTextNode(" / "));
+      title.appendChild(h("span", { class: "id-subpkg" }, requestedSubpkg));
+    }
+    root.appendChild(title);
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -3615,25 +3651,88 @@
     // repo tag on the matched build (covers single-repo dev trees
     // and the common case where shadow rows aren't in play).
     const contentsRepo = requestedRepo || firstRepoForBuild(build);
-    slot.appendChild(renderPackageDetail(res.data, name, version, release, build));
-    // Lazy-fetch the per-shard file listing rendered by the same
-    // pkg_format::contents body the designer review TUI's `c`
-    // overlay shows. Server returns text/plain; we drop it into a
-    // <pre> block beneath the shard table. The fetch runs after
-    // the table renders so a slow stage repo doesn't block paint.
-    const contentsBlock = h("div", { class: "package-contents" });
-    contentsBlock.appendChild(h("h2", null, "contents"));
-    const contentsBody = h("pre", { class: "contents-body" }, "loading...");
-    contentsBlock.appendChild(contentsBody);
-    slot.appendChild(contentsBlock);
-    fetchPackageContents(name, version, release, contentsRepo)
-      .then((text) => {
-        contentsBody.textContent = text;
-      })
-      .catch((e) => {
-        contentsBody.textContent = `(contents fetch failed: ${e})`;
-      });
+    slot.appendChild(
+      renderPackageDetail(res.data, name, version, release, build, requestedRepo, requestedSubpkg),
+    );
+    // The file listing only appears when an operator picks one
+    // subpackage to inspect; it lives in a modal overlay so the
+    // shard table stays the page's resting state. URL state drives
+    // visibility (subpkg=... in the hash query) so back / forward
+    // and bookmarks Just Work.
+    if (requestedSubpkg) {
+      const closeHref = nvrHref(name, version, release, requestedRepo);
+      const modal = renderContentsModal(name, version, release, requestedSubpkg, closeHref);
+      root.appendChild(modal);
+      fetchPackageContents(name, version, release, contentsRepo, requestedSubpkg)
+        .then((text) => {
+          const body = modal.querySelector(".contents-body");
+          if (body) body.textContent = text;
+        })
+        .catch((e) => {
+          const body = modal.querySelector(".contents-body");
+          if (body) body.textContent = `(contents fetch failed: ${e})`;
+        });
+    }
     return root;
+  }
+
+  // Modal containing one subpackage's contents listing. Close via
+  // the X, the backdrop, or Esc -- all three navigate back to the
+  // n-v-r view (i.e. drop subpkg from the hash query), which the
+  // router then rerenders without the modal.
+  function renderContentsModal(name, version, release, subpkg, closeHref) {
+    const nvr = `${name}-${version}-${release}`;
+    const close = () => {
+      window.location.hash = closeHref;
+    };
+    const backdrop = h(
+      "div",
+      {
+        class: "modal-backdrop",
+        onclick: (ev) => {
+          if (ev.target === ev.currentTarget) close();
+        },
+      },
+    );
+    const dialog = h(
+      "div",
+      { class: "modal-dialog modal-contents", role: "dialog" },
+    );
+    const header = h(
+      "div",
+      { class: "modal-header" },
+      h("h2", null, `${nvr} / ${subpkg}`),
+      h(
+        "a",
+        {
+          class: "modal-close",
+          href: closeHref,
+          title: "close",
+          "aria-label": "close",
+        },
+        "x",
+      ),
+    );
+    const body = h("pre", { class: "contents-body" }, "loading...");
+    dialog.appendChild(header);
+    dialog.appendChild(body);
+    backdrop.appendChild(dialog);
+    // Esc dismisses. All SPA navigation is hash-based, so removing
+    // the keydown handler on hashchange covers every exit path
+    // (backdrop click, X, Esc, browser back/forward, direct nav).
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+      }
+    };
+    const onHashChange = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("hashchange", onHashChange);
+    return backdrop;
   }
 
   function firstRepoForBuild(build) {
@@ -3645,8 +3744,11 @@
     return "";
   }
 
-  async function fetchPackageContents(name, version, release, repo) {
-    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  async function fetchPackageContents(name, version, release, repo, subpkg) {
+    const params = [];
+    if (repo) params.push(`repo=${encodeURIComponent(repo)}`);
+    if (subpkg) params.push(`subpkg=${encodeURIComponent(subpkg)}`);
+    const qs = params.length ? `?${params.join("&")}` : "";
     const url =
       `/local/packages/${encodeURIComponent(name)}` +
       `/${encodeURIComponent(version)}` +
@@ -3686,7 +3788,7 @@
     return 1;
   }
 
-  function renderPackageDetail(d, name, version, release, build) {
+  function renderPackageDetail(d, name, version, release, build, repo, activeSubpkg) {
     const wrap = h("div", { class: "packages-detail" });
     wrap.appendChild(
       h(
@@ -3713,11 +3815,22 @@
       sub.arches.forEach((v) => {
         const showSub = sub.name !== lastSub;
         lastSub = sub.name;
+        const isActive = activeSubpkg && sub.name === activeSubpkg;
+        const subCell = showSub
+          ? h(
+              "a",
+              {
+                class: isActive ? "id-subpkg active" : "id-subpkg",
+                href: nvrHref(name, version, release, repo, sub.name),
+              },
+              sub.name,
+            )
+          : "";
         rows.push(
           h(
             "tr",
-            null,
-            h("td", { class: "subpkg" }, showSub ? sub.name : ""),
+            { class: isActive ? "active" : null },
+            h("td", { class: "subpkg" }, subCell),
             h("td", null, v.arch),
             h("td", null, fmtBytes(v.size)),
             h(
