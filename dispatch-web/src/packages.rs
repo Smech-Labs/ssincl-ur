@@ -46,6 +46,13 @@ use serde::{Deserialize, Serialize};
 pub struct LocalPackages {
     pub metadata_dir: Option<Arc<PathBuf>>,
     pub repo_root: Option<Arc<PathBuf>>,
+    /// Scratch-publish root (`<data-dir>/repo/scratch/`). When set,
+    /// the `/contents` endpoint accepts `?scratch=<job_id>` to read
+    /// pkg-meta from `<scratch_root>/<job_id>/` instead of the stage
+    /// repo -- used by the designer target page to show the build
+    /// outputs that led to a promotion proposal before promotion
+    /// actually copies them into the stage repo.
+    pub scratch_root: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

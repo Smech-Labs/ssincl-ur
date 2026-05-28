@@ -3118,7 +3118,7 @@
 
   // -- View: designer target detail ----------------------------------
 
-  async function viewDesignerTarget(targetId) {
+  async function viewDesignerTarget(targetId, query) {
     const root = h("section");
     root.appendChild(
       h(
@@ -3133,6 +3133,8 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
+    const requestedScratch = (query && query.get("scratch")) || "";
+    const requestedSubpkg = (query && query.get("subpkg")) || "";
     try {
       const r = await fetch(
         `/local/designer/targets/${encodeURIComponent(targetId)}`,
@@ -3166,7 +3168,41 @@
       }
       const d = await r.json();
       clear(slot);
-      slot.appendChild(renderTargetDetail(d));
+      slot.appendChild(renderTargetDetail(d, targetId));
+      // Modal: opens when both scratch=<job_id> and subpkg=<name> are
+      // in the URL hash query. The build-outputs subpackage links on
+      // this page set both; close paths drop both, returning to the
+      // bare target view.
+      if (requestedScratch && requestedSubpkg && d.target) {
+        const t = d.target;
+        if (t.name && t.version != null && t.release != null) {
+          const closeHref = `#/designer/targets/${encodeURIComponent(targetId)}`;
+          const modal = renderContentsModal(
+            t.name,
+            String(t.version),
+            String(t.release),
+            requestedSubpkg,
+            closeHref,
+          );
+          root.appendChild(modal);
+          fetchPackageContents(
+            t.name,
+            String(t.version),
+            String(t.release),
+            null,
+            requestedSubpkg,
+            requestedScratch,
+          )
+            .then((text) => {
+              const body = modal.querySelector(".contents-body");
+              if (body) body.textContent = text;
+            })
+            .catch((e) => {
+              const body = modal.querySelector(".contents-body");
+              if (body) body.textContent = `(contents fetch failed: ${e})`;
+            });
+        }
+      }
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -3174,7 +3210,7 @@
     return root;
   }
 
-  function renderTargetDetail(d) {
+  function renderTargetDetail(d, targetId) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
@@ -3218,6 +3254,20 @@
       wrap.appendChild(renderRecipeFilesInspector(t.recipe_path));
     }
 
+    // Build outputs: the subpackages produced by the build that
+    // led to the proposal (pending) -- or the most recent decided
+    // proposal's winning attempt if no pending proposal is open.
+    // Each subpackage opens the same contents modal the package-
+    // detail page uses, but scoped to the scratch repo rather than
+    // a stage repo (the outputs live in scratch until promotion
+    // copies them across). Skipped silently when the journal has
+    // no winning attempt with a job_id (pre-migration data or a
+    // target that never reached pass).
+    const buildOutputs = renderTargetBuildOutputs(d, targetId);
+    if (buildOutputs) {
+      wrap.appendChild(buildOutputs);
+    }
+
     wrap.appendChild(
       h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
     );
@@ -3250,6 +3300,152 @@
     }
 
     return wrap;
+  }
+
+  // Resolve which attempt's scratch outputs answer "what would land
+  // if this proposal were approved?" Preference: a pending proposal
+  // (under active review) > the most recent decided proposal (handy
+  // for postmortems). Returns null when the journal has no proposal
+  // for this target, or when the matched attempt is too old to carry
+  // a job_id (pre-migration 0010 data).
+  function resolveBuildOutputAttempt(d) {
+    const proposal = d.pending_proposal
+      || (d.decided_proposals && d.decided_proposals[0])
+      || null;
+    if (!proposal || !proposal.winning_attempt_id) return null;
+    const attempt = (d.attempts || []).find(
+      (a) => a.id === proposal.winning_attempt_id,
+    );
+    if (!attempt || !attempt.job_id) return null;
+    return { proposal, attempt };
+  }
+
+  function renderTargetBuildOutputs(d, targetId) {
+    const resolved = resolveBuildOutputAttempt(d);
+    if (!resolved) return null;
+    const { attempt, proposal } = resolved;
+    const t = d.target;
+    if (!t || !t.name || t.version == null || t.release == null) return null;
+    const wrap = h("section", { class: "build-outputs" });
+    const heading = proposal.state === "pending"
+      ? "build outputs (pending proposal)"
+      : `build outputs (last ${proposal.state} proposal)`;
+    wrap.appendChild(h("h2", null, heading));
+    const slot = h("div");
+    wrap.appendChild(slot);
+    slot.appendChild(renderLoading());
+    fetch("/local/scratch", { headers: { Accept: "application/json" } })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
+      .then((res) => {
+        clear(slot);
+        if (!res.ok && res.status === 404) {
+          slot.appendChild(
+            h("p", { class: "empty" }, `no scratch outputs: ${res.data && res.data.reason || "not configured"}`),
+          );
+          return;
+        }
+        if (!res.ok) {
+          slot.appendChild(
+            h("div", { class: "err" }, `scratch read failed: ${res.data && res.data.reason || res.status}`),
+          );
+          return;
+        }
+        const scratchAttempt = (res.data.attempts || []).find(
+          (a) => a.job_id === attempt.job_id,
+        );
+        if (!scratchAttempt || !scratchAttempt.packages.length) {
+          slot.appendChild(
+            h(
+              "p",
+              { class: "empty" },
+              `(scratch attempt ${attempt.job_id} not on disk -- may have been swept; expected at <scratch_root>/${attempt.job_id}/)`,
+            ),
+          );
+          return;
+        }
+        slot.appendChild(
+          renderBuildOutputsTable(scratchAttempt, t, targetId, attempt.job_id),
+        );
+      })
+      .catch((e) => {
+        clear(slot);
+        slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${e}`));
+      });
+    return wrap;
+  }
+
+  function renderBuildOutputsTable(scratchAttempt, t, targetId, jobId) {
+    // The scratch attempt may carry packages for several recipes if
+    // the worker built more than one (unlikely in designer's
+    // one-recipe-per-attempt flow, but we filter defensively anyway).
+    const ours = scratchAttempt.packages.filter((p) => p.name === t.name);
+    if (!ours.length) {
+      return h(
+        "p",
+        { class: "empty" },
+        `(scratch attempt has no '${t.name}' packages)`,
+      );
+    }
+    // Group by subpkg to collapse multi-arch rows.
+    const bySub = new Map();
+    for (const p of ours) {
+      if (!bySub.has(p.subpkg)) bySub.set(p.subpkg, []);
+      bySub.get(p.subpkg).push(p);
+    }
+    const subs = [...bySub.keys()].sort(
+      (a, b) => subpackageOrder(a) - subpackageOrder(b) || a.localeCompare(b),
+    );
+    const rows = [];
+    for (const sub of subs) {
+      const arches = bySub.get(sub).sort(
+        (a, b) => a.arch.localeCompare(b.arch),
+      );
+      const first = arches[0];
+      rows.push(
+        h(
+          "tr",
+          null,
+          h(
+            "td",
+            { class: "subpkg" },
+            h(
+              "a",
+              {
+                class: "id-subpkg",
+                href:
+                  `#/designer/targets/${encodeURIComponent(targetId)}` +
+                  `?scratch=${encodeURIComponent(jobId)}&subpkg=${encodeURIComponent(sub)}`,
+              },
+              sub,
+            ),
+          ),
+          h(
+            "td",
+            null,
+            arches.map((a) => a.arch).join(", "),
+          ),
+          h("td", null, `${first.version}-${first.release}`),
+          h("td", null, fmtBytes(arches.reduce((n, a) => n + (a.size || 0), 0))),
+        ),
+      );
+    }
+    return h(
+      "table",
+      { class: "packages" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "subpackage"),
+          h("th", null, "arch"),
+          h("th", null, "v-r"),
+          h("th", null, "size"),
+        ),
+      ),
+      h("tbody", null, rows),
+    );
   }
 
   // -- View: audit ---------------------------------------------------
@@ -3744,9 +3940,15 @@
     return "";
   }
 
-  async function fetchPackageContents(name, version, release, repo, subpkg) {
+  async function fetchPackageContents(name, version, release, repo, subpkg, scratch) {
     const params = [];
-    if (repo) params.push(`repo=${encodeURIComponent(repo)}`);
+    if (scratch) {
+      // Scratch wins over repo: a proposal's outputs are in
+      // scratch only, not yet copied into any stage repo.
+      params.push(`scratch=${encodeURIComponent(scratch)}`);
+    } else if (repo) {
+      params.push(`repo=${encodeURIComponent(repo)}`);
+    }
     if (subpkg) params.push(`subpkg=${encodeURIComponent(subpkg)}`);
     const qs = params.length ? `?${params.join("&")}` : "";
     const url =
@@ -4696,7 +4898,7 @@
         if (parts.length === 1) {
           view = await viewDesigner();
         } else if (parts.length === 3 && parts[1] === "targets") {
-          view = await viewDesignerTarget(decodeURIComponent(parts[2]));
+          view = await viewDesignerTarget(decodeURIComponent(parts[2]), query);
         } else {
           view = h(
             "section",

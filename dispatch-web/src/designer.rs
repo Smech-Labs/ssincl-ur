@@ -122,6 +122,12 @@ pub struct TargetView {
 pub struct ProposalView {
     pub id: String,
     pub target_id: String,
+    /// FK to attempts.id -- the build whose success triggered the
+    /// proposal. The SPA chases this to find the published pkg-meta
+    /// (via `attempts.job_id` in scratch) so an operator reviewing
+    /// the proposal sees the exact subpackages that would land in
+    /// the stage repo if they approve.
+    pub winning_attempt_id: String,
     pub rationale: String,
     pub state: String,
     pub created_at: String,
@@ -214,6 +220,13 @@ pub struct AttemptView {
     /// stays navigable. None on root attempts.
     pub parent_id: Option<String>,
     pub run_id: Option<String>,
+    /// Dispatcher worker job-id of the single scratch job this attempt
+    /// spawned. Captured at attempt finalize time. Keyed identically to
+    /// `<scratch_root>/<job_id>/pkgs/...` so the SPA can drill straight
+    /// into the published pkg-meta without re-resolving via the
+    /// dispatcher. `None` for attempts that errored before the
+    /// dispatcher returned a job list.
+    pub job_id: Option<String>,
     pub verdict: Option<String>,
     pub budget_class: Option<String>,
     pub started_at: Option<String>,
@@ -454,8 +467,8 @@ fn load_attempts_for_target(
     target_id: &str,
 ) -> rusqlite::Result<Vec<AttemptView>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.target_id, a.parent_id, a.run_id, a.verdict, a.budget_class,
-                a.started_at, a.finished_at, a.created_at,
+        "SELECT a.id, a.target_id, a.parent_id, a.run_id, a.job_id, a.verdict, a.budget_class,
+                a.started_at, a.finished_at, a.created_at, a.log_path,
                 t.name, t.recipe_path
          FROM attempts a
          LEFT JOIN targets t ON t.id = a.target_id
@@ -463,29 +476,48 @@ fn load_attempts_for_target(
          ORDER BY a.created_at DESC",
     )?;
     let rows = stmt.query_map(rusqlite::params![target_id], |row| {
-        let target_name: Option<String> = row.get(9)?;
-        let recipe_path: Option<String> = row.get(10)?;
+        let target_name: Option<String> = row.get(11)?;
+        let recipe_path: Option<String> = row.get(12)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
             .map(|(v, r)| (Some(v), Some(r)))
             .unwrap_or((None, None));
+        let job_id_raw: Option<String> = row.get(4)?;
+        let log_path: Option<String> = row.get(10)?;
+        let job_id = job_id_raw.or_else(|| derive_job_id_from_log_path(log_path.as_deref()));
         Ok(AttemptView {
             id: row.get(0)?,
             target_id: row.get(1)?,
             parent_id: row.get(2)?,
             run_id: row.get(3)?,
-            verdict: row.get(4)?,
-            budget_class: row.get(5)?,
-            started_at: row.get(6)?,
-            finished_at: row.get(7)?,
-            created_at: row.get(8)?,
+            job_id,
+            verdict: row.get(5)?,
+            budget_class: row.get(6)?,
+            started_at: row.get(7)?,
+            finished_at: row.get(8)?,
+            created_at: row.get(9)?,
             target_name,
             target_version,
             target_release,
         })
     })?;
     rows.collect()
+}
+
+/// Pre-0010 attempts have `job_id IS NULL` because the column didn't
+/// exist when they were finalized. The dispatcher's log_path is
+/// `<logs_root>/<job_id>.log` by convention, so the basename without
+/// `.log` is the job_id. This back-compat fallback lets old proposals
+/// keep showing build outputs on the target page; new attempts always
+/// have the column populated directly.
+fn derive_job_id_from_log_path(log_path: Option<&str>) -> Option<String> {
+    let p = std::path::Path::new(log_path?);
+    let stem = p.file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(stem.to_string())
 }
 
 fn load_open_blocks_for_target(
@@ -530,7 +562,7 @@ fn load_pending_proposal_for_target(
     target_id: &str,
 ) -> rusqlite::Result<Option<ProposalView>> {
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+        "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 t.name, t.recipe_path
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
@@ -540,8 +572,8 @@ fn load_pending_proposal_for_target(
     )?;
     let mut rows = stmt.query(rusqlite::params![target_id])?;
     if let Some(row) = rows.next()? {
-        let target_name: Option<String> = row.get(5)?;
-        let recipe_path: Option<String> = row.get(6)?;
+        let target_name: Option<String> = row.get(6)?;
+        let recipe_path: Option<String> = row.get(7)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -550,9 +582,10 @@ fn load_pending_proposal_for_target(
         Ok(Some(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
-            rationale: row.get(2)?,
-            state: row.get(3)?,
-            created_at: row.get(4)?,
+            winning_attempt_id: row.get(2)?,
+            rationale: row.get(3)?,
+            state: row.get(4)?,
+            created_at: row.get(5)?,
             decided_at: None,
             decided_by: None,
             decision_note: None,
@@ -570,7 +603,7 @@ fn load_decided_proposals_for_target(
     target_id: &str,
 ) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+        "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 p.decided_at, p.decided_by, p.decision_note,
                 t.name, t.recipe_path
          FROM proposals p
@@ -579,8 +612,8 @@ fn load_decided_proposals_for_target(
          ORDER BY p.decided_at DESC",
     )?;
     let rows = stmt.query_map(rusqlite::params![target_id], |row| {
-        let target_name: Option<String> = row.get(8)?;
-        let recipe_path: Option<String> = row.get(9)?;
+        let target_name: Option<String> = row.get(9)?;
+        let recipe_path: Option<String> = row.get(10)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -589,12 +622,13 @@ fn load_decided_proposals_for_target(
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
-            rationale: row.get(2)?,
-            state: row.get(3)?,
-            created_at: row.get(4)?,
-            decided_at: row.get(5)?,
-            decided_by: row.get(6)?,
-            decision_note: row.get(7)?,
+            winning_attempt_id: row.get(2)?,
+            rationale: row.get(3)?,
+            state: row.get(4)?,
+            created_at: row.get(5)?,
+            decided_at: row.get(6)?,
+            decided_by: row.get(7)?,
+            decision_note: row.get(8)?,
             target_name,
             target_version,
             target_release,
@@ -703,7 +737,7 @@ fn load_targets_grouped(
 
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+        "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 t.name, t.recipe_path
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
@@ -712,8 +746,8 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        let target_name: Option<String> = row.get(5)?;
-        let recipe_path: Option<String> = row.get(6)?;
+        let target_name: Option<String> = row.get(6)?;
+        let recipe_path: Option<String> = row.get(7)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -722,9 +756,10 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
-            rationale: row.get(2)?,
-            state: row.get(3)?,
-            created_at: row.get(4)?,
+            winning_attempt_id: row.get(2)?,
+            rationale: row.get(3)?,
+            state: row.get(4)?,
+            created_at: row.get(5)?,
             decided_at: None,
             decided_by: None,
             decision_note: None,
@@ -743,7 +778,7 @@ fn load_recent_proposal_decisions(
     // that somehow advanced state without recording the timestamp;
     // we sort on `decided_at` and the SPA dereferences it.
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.target_id, p.rationale, p.state, p.created_at,
+        "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 p.decided_at, p.decided_by, p.decision_note,
                 t.name, t.recipe_path
          FROM proposals p
@@ -753,8 +788,8 @@ fn load_recent_proposal_decisions(
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        let target_name: Option<String> = row.get(8)?;
-        let recipe_path: Option<String> = row.get(9)?;
+        let target_name: Option<String> = row.get(9)?;
+        let recipe_path: Option<String> = row.get(10)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -763,12 +798,13 @@ fn load_recent_proposal_decisions(
         Ok(ProposalView {
             id: row.get(0)?,
             target_id: row.get(1)?,
-            rationale: row.get(2)?,
-            state: row.get(3)?,
-            created_at: row.get(4)?,
-            decided_at: row.get(5)?,
-            decided_by: row.get(6)?,
-            decision_note: row.get(7)?,
+            winning_attempt_id: row.get(2)?,
+            rationale: row.get(3)?,
+            state: row.get(4)?,
+            created_at: row.get(5)?,
+            decided_at: row.get(6)?,
+            decided_by: row.get(7)?,
+            decision_note: row.get(8)?,
             target_name,
             target_version,
             target_release,
@@ -945,7 +981,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
 
 fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.target_id, a.parent_id, a.run_id, a.verdict, a.budget_class,
+        "SELECT a.id, a.target_id, a.parent_id, a.run_id, a.job_id, a.verdict, a.budget_class,
                 a.started_at, a.finished_at, a.created_at,
                 t.name, t.recipe_path
          FROM attempts a
@@ -954,8 +990,8 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        let target_name: Option<String> = row.get(9)?;
-        let recipe_path: Option<String> = row.get(10)?;
+        let target_name: Option<String> = row.get(10)?;
+        let recipe_path: Option<String> = row.get(11)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -966,11 +1002,12 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
             target_id: row.get(1)?,
             parent_id: row.get(2)?,
             run_id: row.get(3)?,
-            verdict: row.get(4)?,
-            budget_class: row.get(5)?,
-            started_at: row.get(6)?,
-            finished_at: row.get(7)?,
-            created_at: row.get(8)?,
+            job_id: row.get(4)?,
+            verdict: row.get(5)?,
+            budget_class: row.get(6)?,
+            started_at: row.get(7)?,
+            finished_at: row.get(8)?,
+            created_at: row.get(9)?,
             target_name,
             target_version,
             target_release,
@@ -1011,11 +1048,11 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);",
             )
             .unwrap();
         }
@@ -1047,11 +1084,11 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'm4', 'proposed');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t2', 'c1', 'readline', 'proposed');
@@ -1094,11 +1131,11 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state, recipe_path, attempts_used, topo_rank)
                      VALUES ('m4',  'c1', 'm4',  'building', '/abs/recipes/m4', 3, 0);
@@ -1139,11 +1176,11 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0');
                  INSERT INTO closures VALUES ('cB', 'beta',  'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('1', 'cA', 'a1', 'pending');
@@ -1179,15 +1216,15 @@ mod tests {
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
-                 INSERT INTO proposals VALUES ('p1', 't1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
-                 INSERT INTO proposals VALUES ('p2', 't2', 'm4 passed',    'approved', '2026-05-18T00:00:01Z', '2026-05-19T10:00:00Z', 'auke', 'LGTM');
-                 INSERT INTO proposals VALUES ('p3', 't3', 'x failed',     'rejected', '2026-05-18T00:00:02Z', '2026-05-19T11:00:00Z', 'auke', NULL);
-                 INSERT INTO proposals VALUES ('p4', 't4', 'taken back',   'withdrawn', '2026-05-18T00:00:03Z', '2026-05-19T12:00:00Z', 'auke', NULL);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
+                 INSERT INTO proposals VALUES ('p1', 't1', 'a1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
+                 INSERT INTO proposals VALUES ('p2', 't2', 'a2', 'm4 passed',    'approved', '2026-05-18T00:00:01Z', '2026-05-19T10:00:00Z', 'auke', 'LGTM');
+                 INSERT INTO proposals VALUES ('p3', 't3', 'a3', 'x failed',     'rejected', '2026-05-18T00:00:02Z', '2026-05-19T11:00:00Z', 'auke', NULL);
+                 INSERT INTO proposals VALUES ('p4', 't4', 'a4', 'taken back',   'withdrawn', '2026-05-18T00:00:03Z', '2026-05-19T12:00:00Z', 'auke', NULL);",
             )
             .unwrap();
         }
@@ -1221,11 +1258,11 @@ mod tests {
                                          attempts_used INTEGER NOT NULL DEFAULT 0,
                                          blocked_on TEXT,
                                          updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO seed_suggestions VALUES ('s1', 'readline', 'closure_expand', 'd', 'high', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
                  INSERT INTO seed_suggestions VALUES ('s2', 'qtbase',   'closure_expand', 'd', 'high', 'accepted', '2026-05-18T00:00:01Z', '2026-05-19T09:00:00Z', 'auke', 'sure');
                  INSERT INTO seed_suggestions VALUES ('s3', 'shim',     'manifest_scan',  'd', 'low',  'rejected', '2026-05-18T00:00:02Z', '2026-05-19T10:00:00Z', 'tui', NULL);
@@ -1278,11 +1315,11 @@ release = 3
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'proposed', '{}');
@@ -1326,11 +1363,11 @@ release = 3
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('x', 'c1', 'x', 'pending', '{}');",
@@ -1377,11 +1414,11 @@ release = 1
                                        attempts_used INTEGER NOT NULL DEFAULT 0,
                                        blocked_on TEXT,
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
                  INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'building', '{}');
@@ -1435,11 +1472,11 @@ release = 1
                                        blocked_on TEXT,
                                        created_at TEXT NOT NULL DEFAULT 't0',
                                        updated_at TEXT NOT NULL DEFAULT 't0');
-                 CREATE TABLE proposals (id TEXT, target_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
-                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT);",
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);",
             )
             .unwrap();
         }
@@ -1545,9 +1582,9 @@ release = 1
                  INSERT INTO targets (id, closure_id, name, state, upstream)
                      VALUES ('t1', 'c1', 'patch', 'proposed', 'https://example');
                  INSERT INTO proposals VALUES
-                     ('p1', 't1', 'first try',   'rejected', '2026-05-20T00:00:00Z', '2026-05-20T01:00:00Z', 'alice', 'nope'),
-                     ('p2', 't1', 'second try',  'pending',  '2026-05-21T00:00:00Z', NULL, NULL, NULL),
-                     ('pX', 'tOTHER', 'unrelated', 'pending', '2026-05-21T05:00:00Z', NULL, NULL, NULL);",
+                     ('p1', 't1', 'a1', 'first try',   'rejected', '2026-05-20T00:00:00Z', '2026-05-20T01:00:00Z', 'alice', 'nope'),
+                     ('p2', 't1', 'a2', 'second try',  'pending',  '2026-05-21T00:00:00Z', NULL, NULL, NULL),
+                     ('pX', 'tOTHER', 'aX', 'unrelated', 'pending', '2026-05-21T05:00:00Z', NULL, NULL, NULL);",
             )
             .unwrap();
         }

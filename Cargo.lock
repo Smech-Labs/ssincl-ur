@@ -1216,6 +1216,9 @@ dependencies = [
  "autobuilder-api",
  "autobuilder-core",
  "crossterm",
+ "dispatch-token",
+ "ed25519-dalek",
+ "hex",
  "libc",
  "pgp",
  "pkg-fetch",
@@ -1229,6 +1232,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "thiserror 1.0.69",
+ "tiny_http",
  "toml",
  "ulid",
 ]
@@ -2827,6 +2831,7 @@ version = "0.0.0"
 dependencies = [
  "pkg-format",
  "pkg-payload",
+ "repo-layout",
  "tempfile",
  "thiserror 1.0.69",
 ]
@@ -3149,6 +3154,7 @@ dependencies = [
  "pkg-sign",
  "pkg-tuf",
  "repo-layout",
+ "rustix 1.1.4",
  "serde_json",
  "sha2",
  "tempfile",

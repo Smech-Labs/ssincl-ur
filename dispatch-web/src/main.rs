@@ -222,22 +222,9 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     };
     let metadata_arc = stage_metadata_dir.map(Arc::new);
     let repo_root_arc = resolved.repo_root.clone().map(Arc::new);
-    let local_packages = LocalPackages {
-        metadata_dir: metadata_arc.clone(),
-        repo_root: repo_root_arc.clone(),
-    };
     let local_trust = LocalTrust {
-        metadata_dir: metadata_arc,
+        metadata_dir: metadata_arc.clone(),
     };
-    match local_packages.metadata_dir.as_deref() {
-        Some(p) => {
-            eprintln!("dispatch-web: local stage-repo metadata {}", p.display());
-        }
-        None => {
-            // Silent: no stage repo published yet is the common
-            // case for a fresh data tree.
-        }
-    }
 
     // Scratch root: --scratch-root <path> wins over the conventional
     // `<data-dir>/repo/scratch/`. Either form is fine; we just need a
@@ -246,8 +233,9 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         Some(p) => Some(p),
         None => resolved.scratch_root,
     };
+    let scratch_root_arc = scratch_root.map(Arc::new);
     let local_scratch = LocalScratch {
-        root: scratch_root.map(Arc::new),
+        root: scratch_root_arc.clone(),
     };
     match local_scratch.root.as_deref() {
         Some(p) => {
@@ -255,6 +243,21 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
         None => {
             // Silent: no scratch attempts have been published yet.
+        }
+    }
+
+    let local_packages = LocalPackages {
+        metadata_dir: metadata_arc,
+        repo_root: repo_root_arc.clone(),
+        scratch_root: scratch_root_arc,
+    };
+    match local_packages.metadata_dir.as_deref() {
+        Some(p) => {
+            eprintln!("dispatch-web: local stage-repo metadata {}", p.display());
+        }
+        None => {
+            // Silent: no stage repo published yet is the common
+            // case for a fresh data tree.
         }
     }
 

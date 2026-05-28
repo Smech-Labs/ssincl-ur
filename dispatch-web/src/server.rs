@@ -494,6 +494,13 @@ struct ContentsQuery {
     /// same n-v-r are dropped so an operator can audit one slice
     /// without scrolling past unrelated content.
     subpkg: Option<String>,
+    /// Read pkg-meta from the scratch repo at
+    /// `<scratch_root>/<job_id>/` instead of any stage repo. Used by
+    /// the designer target view: a pending promotion proposal's
+    /// outputs live in scratch only, not in any stage repo, so the
+    /// usual `?repo=` path can't reach them. Wins over `repo` /
+    /// `metadata_dir` when set.
+    scratch: Option<String>,
 }
 
 async fn serve_local_package_contents(
@@ -502,37 +509,58 @@ async fn serve_local_package_contents(
     Query(q): Query<ContentsQuery>,
 ) -> Response {
     // Resolve the stage_root that holds `<stage>/pkgs/<name>/...`.
-    // Priority: explicit ?repo=<name> (multi-repo aware) > legacy
-    // single-repo metadata_dir.parent().
+    // Priority: explicit ?scratch=<job_id> > ?repo=<name> (multi-repo
+    // aware) > legacy single-repo metadata_dir.parent(). The scratch
+    // path is used by the designer target view to see a proposal's
+    // outputs before promotion copies them into a stage repo.
     let stage_root_owned: PathBuf;
-    let stage_root: &Path = match (q.repo.as_deref(), lp.repo_root.as_deref(), lp.metadata_dir.as_deref()) {
-        (Some(repo_name), Some(repo_root), _) => {
-            if !is_safe_repo_name(repo_name) {
-                return json_error(
-                    StatusCode::NOT_FOUND,
-                    "package-contents",
-                    &format!("not found: invalid repo name '{repo_name}'"),
-                );
-            }
-            stage_root_owned = repo_root.join(repo_name);
-            stage_root_owned.as_path()
+    let stage_root: &Path = if let Some(job_id) = q.scratch.as_deref() {
+        if !is_safe_job_id(job_id) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "package-contents",
+                &format!("invalid job_id '{job_id}'"),
+            );
         }
-        (None, _, Some(metadata_dir)) => {
-            let Some(p) = metadata_dir.parent() else {
-                return json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "package-contents",
-                    &format!("metadata dir {} has no parent", metadata_dir.display()),
-                );
-            };
-            p
-        }
-        _ => {
+        let Some(scratch_root) = lp.scratch_root.as_deref() else {
             return json_error_static(
                 StatusCode::NOT_FOUND,
-                "local packages not configured",
-                "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
+                "local scratch not configured",
+                "dispatch-web was launched without a data-dir, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
             );
+        };
+        stage_root_owned = scratch_root.join(job_id);
+        stage_root_owned.as_path()
+    } else {
+        match (q.repo.as_deref(), lp.repo_root.as_deref(), lp.metadata_dir.as_deref()) {
+            (Some(repo_name), Some(repo_root), _) => {
+                if !is_safe_repo_name(repo_name) {
+                    return json_error(
+                        StatusCode::NOT_FOUND,
+                        "package-contents",
+                        &format!("not found: invalid repo name '{repo_name}'"),
+                    );
+                }
+                stage_root_owned = repo_root.join(repo_name);
+                stage_root_owned.as_path()
+            }
+            (None, _, Some(metadata_dir)) => {
+                let Some(p) = metadata_dir.parent() else {
+                    return json_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "package-contents",
+                        &format!("metadata dir {} has no parent", metadata_dir.display()),
+                    );
+                };
+                p
+            }
+            _ => {
+                return json_error_static(
+                    StatusCode::NOT_FOUND,
+                    "local packages not configured",
+                    "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
+                );
+            }
         }
     };
     let Ok(release_n) = release.parse::<u32>() else {
@@ -742,6 +770,17 @@ fn format_mode(mode: u32, kind: char) -> String {
         (false, false) => '-',
     });
     s
+}
+
+/// Guard for the `?scratch=<job_id>` query param. Job IDs are ULIDs
+/// (26 chars, Crockford base32) so anything outside ASCII alphanum
+/// is bogus; we keep the check loose enough to also accept any
+/// dispatcher that swaps the ID scheme later, but tight enough to
+/// reject path traversal.
+fn is_safe_job_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Mirror of repos::is_valid_repo_name. Server-side guard for the
