@@ -288,3 +288,18 @@ impl CurationRule {
         }
     }
 }
+
+/// Projection emitted by `Journal::list_blocked_targets_with_dep_hints`:
+/// one row per blocked target, with the aggregated list of seed
+/// names hinted by its prior failed attempts' classification-rule
+/// suggestions. Drives the stale-block sweep (a blocked target
+/// whose hinted dep is now built in the stage registry gets
+/// auto-retried with that dep added).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedTargetDepHints {
+    pub target_id: TargetId,
+    pub block_id: BlockId,
+    pub recipe_path: String,
+    /// Distinct, alphabetically sorted.
+    pub hinted_dep_names: Vec<String>,
+}

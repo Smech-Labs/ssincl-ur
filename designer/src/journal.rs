@@ -1087,6 +1087,66 @@ impl Journal {
         Ok(id)
     }
 
+    /// Rollup of every blocked target paired with the names hinted
+    /// by classification-rule suggestions emitted from its prior
+    /// failed attempts. Drives the stale-block sweep: if any of the
+    /// hinted names is now built in the stage registry, the target
+    /// can be auto-retried with those deps added.
+    ///
+    /// Inclusion rules:
+    /// - target.state = 'blocked' AND target.blocked_on IS NOT NULL
+    ///   AND target.recipe_path IS NOT NULL (need a recipe to mutate).
+    /// - suggestion linked via seed_suggestions.source_attempt_id ->
+    ///   attempts.target_id = target.id (the suggestion was emitted
+    ///   *by* one of this target's failed attempts).
+    /// - suggestion.state IN ('pending', 'accepted', 'snoozed') --
+    ///   rejected suggestions reflect an explicit operator no and
+    ///   are excluded.
+    ///
+    /// Multiple hints per target are aggregated into a single entry
+    /// with a deduped name list, alphabetically ordered.
+    pub fn list_blocked_targets_with_dep_hints(
+        &self,
+    ) -> Result<Vec<BlockedTargetDepHints>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT t.id, t.blocked_on, t.recipe_path, s.name \
+             FROM targets t \
+             JOIN attempts a ON a.target_id = t.id \
+             JOIN seed_suggestions s ON s.source_attempt_id = a.id \
+             WHERE t.state = 'blocked' \
+               AND t.blocked_on IS NOT NULL \
+               AND t.recipe_path IS NOT NULL \
+               AND s.state IN ('pending', 'accepted', 'snoozed') \
+             ORDER BY t.id ASC, s.name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, TargetId>(0)?,
+                row.get::<_, BlockId>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut grouped: Vec<BlockedTargetDepHints> = Vec::new();
+        for r in rows {
+            let (tid, bid, recipe_path, name) = r?;
+            match grouped.last_mut() {
+                Some(last) if last.target_id == tid => {
+                    if !last.hinted_dep_names.contains(&name) {
+                        last.hinted_dep_names.push(name);
+                    }
+                }
+                _ => grouped.push(BlockedTargetDepHints {
+                    target_id: tid,
+                    block_id: bid,
+                    recipe_path,
+                    hinted_dep_names: vec![name],
+                }),
+            }
+        }
+        Ok(grouped)
+    }
+
     /// Find the most-recent rule_application row with
     /// `outcome='neutral'` whose underlying attempt was on
     /// `target_id`. Returns `None` if none exists. Used by the
@@ -2374,6 +2434,203 @@ mod tests {
         // signal recurs.
         assert!(!j.active_suggestion_exists_for_name("pcre2").unwrap());
         assert!(!j.pending_suggestion_exists_for_name("pcre2").unwrap());
+    }
+
+    // ---- list_blocked_targets_with_dep_hints ----
+    //
+    // Helper: seed a blocked target with a recipe_path + one or
+    // more derived suggestions in the given state.
+    fn seed_blocked_target_with_hint(
+        j: &Journal,
+        c: &ClosureId,
+        target_name: &str,
+        hint_name: &str,
+        hint_state: SuggestionState,
+    ) -> (TargetId, BlockId, AttemptId) {
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c.clone(),
+                name: target_name.into(),
+                upstream: format!("https://example.com/{target_name}.tar.gz"),
+                topo_rank: 0,
+                recipe_path: Some(format!("/abs/path/{target_name}")),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: format!("/abs/path/{target_name}"),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(
+            &a,
+            AttemptVerdict::FailCompile,
+            Some("see log"),
+            Some("/tmp/x.log"),
+        )
+        .unwrap();
+        let sid = j
+            .insert_suggestion(&NewSeedSuggestion {
+                name: hint_name.into(),
+                detail: format!("missing {hint_name}"),
+                source_kind: SuggestionSource::AttemptDep,
+                source_attempt_id: Some(a.clone()),
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: Some(c.clone()),
+                derived_from_rule_id: None,
+            })
+            .unwrap();
+        if !matches!(hint_state, SuggestionState::Pending) {
+            // Move to the requested non-pending state via the
+            // appropriate decide path.
+            match hint_state {
+                SuggestionState::Accepted => {
+                    j.accept_suggestion(&sid, "test", None).unwrap();
+                }
+                SuggestionState::Rejected => {
+                    j.reject_suggestion(&sid, "test", None).unwrap();
+                }
+                SuggestionState::Snoozed => {
+                    j.decide_suggestion(&sid, SuggestionState::Snoozed, "test", None)
+                        .unwrap();
+                }
+                SuggestionState::Pending => unreachable!(),
+            }
+        }
+        let bid = j
+            .open_block(&NewBlock {
+                target_id: Some(t.clone()),
+                closure_id: None,
+                kind: BlockKind::NovelFailure,
+                summary: format!("scratch build of {target_name} failed"),
+                detail: "...".into(),
+                attempts_ladder: format!("[\"{}\"]", a.as_str()),
+                waiting_for_target_id: None,
+            })
+            .unwrap();
+        (t, bid, a)
+    }
+
+    #[test]
+    fn list_blocked_targets_with_dep_hints_returns_one_row_per_target() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, bid, _att) =
+            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Pending);
+        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_id, tid);
+        assert_eq!(rows[0].block_id, bid);
+        assert_eq!(rows[0].recipe_path, "/abs/path/bar");
+        assert_eq!(rows[0].hinted_dep_names, vec!["foo".to_string()]);
+    }
+
+    #[test]
+    fn list_blocked_targets_with_dep_hints_aggregates_multiple_names_sorted() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, _bid, att) =
+            seed_blocked_target_with_hint(&j, &c, "baz", "foo", SuggestionState::Pending);
+        // Add a second suggestion linked to the same attempt.
+        j.insert_suggestion(&NewSeedSuggestion {
+            name: "bar".into(),
+            detail: "missing bar".into(),
+            source_kind: SuggestionSource::AttemptDep,
+            source_attempt_id: Some(att),
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+            derived_from_rule_id: None,
+        })
+        .unwrap();
+        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_id, tid);
+        // ORDER BY s.name ASC -> alphabetical.
+        assert_eq!(
+            rows[0].hinted_dep_names,
+            vec!["bar".to_string(), "foo".to_string()]
+        );
+    }
+
+    #[test]
+    fn list_blocked_targets_with_dep_hints_excludes_rejected_suggestions() {
+        // Operator's explicit "no" must keep the suggestion out of
+        // the sweep -- the rinse/repeat loop should never override
+        // a human decision.
+        let j = open();
+        let c = seed_closure(&j);
+        let _ =
+            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Rejected);
+        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn list_blocked_targets_with_dep_hints_includes_pending_accepted_snoozed() {
+        let j = open();
+        let c = seed_closure(&j);
+        let _ =
+            seed_blocked_target_with_hint(&j, &c, "bar", "foo", SuggestionState::Pending);
+        let _ =
+            seed_blocked_target_with_hint(&j, &c, "baz", "qux", SuggestionState::Accepted);
+        let _ =
+            seed_blocked_target_with_hint(&j, &c, "quux", "wibble", SuggestionState::Snoozed);
+        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
+        assert_eq!(rows.len(), 3, "got {rows:?}");
+    }
+
+    #[test]
+    fn list_blocked_targets_with_dep_hints_excludes_non_blocked_targets() {
+        // A pending or building target shouldn't appear -- only the
+        // blocked rinse/repeat targets are sweep candidates.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c.clone(),
+                name: "active".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs/active".into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "/abs/active".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(
+            &a,
+            AttemptVerdict::FailCompile,
+            Some("x"),
+            Some("/tmp/x.log"),
+        )
+        .unwrap();
+        j.insert_suggestion(&NewSeedSuggestion {
+            name: "needle".into(),
+            detail: "x".into(),
+            source_kind: SuggestionSource::AttemptDep,
+            source_attempt_id: Some(a),
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+            derived_from_rule_id: None,
+        })
+        .unwrap();
+        // Target stays in default state (Pending) -- no open_block.
+        let rows = j.list_blocked_targets_with_dep_hints().unwrap();
+        assert!(rows.is_empty());
     }
 
     #[test]

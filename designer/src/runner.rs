@@ -97,7 +97,10 @@ use crate::model::{
     AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState, SuggestionConfidence,
     SuggestionSource, TargetState,
 };
-use crate::rows::{KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion, Target};
+use crate::rows::{
+    BlockedTargetDepHints, KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion,
+    Target,
+};
 
 /// Outcome of one iteration of the loop.
 #[derive(Debug, PartialEq, Eq)]
@@ -160,6 +163,34 @@ impl std::fmt::Display for MaturityRecord {
             f,
             "rule {} ({:?}) matured at score {:.2}",
             self.rule_id, self.slug, self.score,
+        )
+    }
+}
+
+/// One row recorded per stale-block auto-retry: a blocked target
+/// whose past failure named a dep that is now built in stage-dev,
+/// auto-rewired with that dep and returned to pending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepRecord {
+    pub target_id: TargetId,
+    pub target_name: String,
+    pub block_id: BlockId,
+    /// Names that resolved against the stage registry and were
+    /// added to this target's build_deps.
+    pub applied_dep_names: Vec<String>,
+    /// New candidate recipe directory after the deps were wired in.
+    pub new_recipe_path: String,
+}
+
+impl std::fmt::Display for SweepRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "target {} ({:?}) auto-retried with deps [{}] (block {} resolved)",
+            self.target_id,
+            self.target_name,
+            self.applied_dep_names.join(", "),
+            self.block_id,
         )
     }
 }
@@ -274,6 +305,16 @@ impl Runner {
         if let Ok(records) = self.mature_probationary_rules() {
             for r in &records {
                 eprintln!("designer auto-mature: {r}");
+            }
+        }
+        // Stale-block sweep: a blocked target whose past failure
+        // suggested a dep that has since landed in stage-dev gets
+        // auto-retried with that dep wired in. Cheap when there's
+        // nothing to do; failures swallowed for the same reason as
+        // the retire/mature passes above.
+        if let Ok(records) = self.sweep_stale_blocks_for_satisfied_deps() {
+            for r in &records {
+                eprintln!("designer stale-block sweep: {r}");
             }
         }
         let Some((closure_id, target)) = self.pick_next_target()? else {
@@ -1387,6 +1428,33 @@ impl Runner {
         mature_probationary_rules_against(&self.journal, &self.config.rule_lifecycle)
     }
 
+    /// Look for blocked targets whose past failures emitted a
+    /// classification-rule seed_suggestion naming a dep that is
+    /// *now* built in the stage registry, and auto-retry them with
+    /// those deps wired into the recipe. Closes the rinse/repeat
+    /// loop: foo / bar / baz all hit "foo.h missing" -> classifier
+    /// files `foo` suggestion against each -> operator builds foo
+    /// (any path) -> this sweep finds bar + baz, adds `foo` to
+    /// their build_deps, returns them to `pending`. No operator
+    /// intervention needed once foo lands.
+    ///
+    /// Returns the ids of the targets it unblocked, for the loop's
+    /// stderr trace. Cheap when there's nothing to sweep:
+    /// list_blocked_targets_with_dep_hints emits zero rows when no
+    /// blocked target has any linked suggestion.
+    ///
+    /// Skipped entirely when `config.scratch_stage_repo_root` is
+    /// unset -- the sweep can't probe the registry without it. The
+    /// dispatcher's manifest-driven suggestion path skips on the
+    /// same condition, so this is consistent.
+    pub fn sweep_stale_blocks_for_satisfied_deps(&self) -> Result<Vec<SweepRecord>, Error> {
+        sweep_stale_blocks_against(
+            &self.journal,
+            &self.dirs,
+            self.config.scratch_stage_repo_root.as_deref(),
+        )
+    }
+
     /// Poll the dispatcher for any attempts whose `run_id` is
     /// set but `finished_at` is null -- typically replay attempts
     /// injected by designer-mcp's `attempt_replay` tool (fire-and-
@@ -2010,6 +2078,157 @@ pub fn mature_probationary_rules_against(
         }
     }
     Ok(records)
+}
+
+/// Freestanding stale-block sweep: for each blocked target whose
+/// past failed attempts had classification rules emit seed
+/// suggestions, check whether any of those suggested dep names is
+/// now built in the stage registry on disk. For each that is, add
+/// it to the target's recipe build_deps via `recipe_gen::add_build_dep`,
+/// update the target row to point at the new candidate dir, return
+/// it to `pending`, and resolve the open block.
+///
+/// `stage_repo_root` is the on-disk path of the stage registry
+/// (e.g. `data/repo/stage-dev`). Package existence check is a
+/// single directory stat per hinted name: `<stage_repo_root>/pkgs/<name>`.
+/// When the root is `None`, the sweep is a no-op (returns an empty
+/// vec) -- matches the manifest-driven suggestion path which is
+/// likewise skipped under the same condition.
+///
+/// Anti-loop guard: each hinted name is dropped if it's already
+/// in the recipe's build_deps. If the filtered list is empty, the
+/// target is left blocked (no signal that adding anything would
+/// help). If the filtered list is non-empty but the resulting
+/// recipe is byte-identical to the source (defensive -- should be
+/// rare given the per-dep filter), the new candidate dir is
+/// removed and the target is also left blocked.
+///
+/// Errors on any one target are swallowed and logged-as-skipped
+/// rather than aborting the sweep; the caller treats this as a
+/// best-effort pass.
+pub fn sweep_stale_blocks_against(
+    journal: &Journal,
+    dirs: &DataDirs,
+    stage_repo_root: Option<&str>,
+) -> Result<Vec<SweepRecord>, Error> {
+    let Some(root) = stage_repo_root else {
+        return Ok(Vec::new());
+    };
+    let pkgs_dir = Path::new(root).join("pkgs");
+    let mut records = Vec::new();
+    for candidate in journal.list_blocked_targets_with_dep_hints()? {
+        match try_sweep_one(journal, dirs, &pkgs_dir, &candidate) {
+            Ok(Some(rec)) => records.push(rec),
+            Ok(None) => {} // skipped (no satisfiable hint)
+            Err(e) => {
+                eprintln!(
+                    "designer stale-block sweep: skipping target {} ({:?}): {e}",
+                    candidate.target_id, candidate.recipe_path,
+                );
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn try_sweep_one(
+    journal: &Journal,
+    dirs: &DataDirs,
+    pkgs_dir: &Path,
+    candidate: &BlockedTargetDepHints,
+) -> Result<Option<SweepRecord>, Error> {
+    let src_recipe = Path::new(&candidate.recipe_path);
+    // Read the target's name + current build_deps from the recipe
+    // on disk -- the journal carries the recipe path but not the
+    // recipe contents.
+    let recipe_toml_path = src_recipe.join("recipe.toml");
+    let bytes = std::fs::read(&recipe_toml_path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", recipe_toml_path.display()),
+    })?;
+    let doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", recipe_toml_path.display()),
+    })?;
+    let target_name = doc
+        .get("recipe")
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+        .ok_or(Error::ConfigInvalid {
+            field: "recipe.toml.recipe.name",
+            reason: "missing or non-string".into(),
+        })?
+        .to_string();
+    let current_build_deps = recipe_build_deps_set(&doc);
+    // Filter to deps that (a) exist in the stage registry, and
+    // (b) aren't already in this recipe's build_deps. The second
+    // check skips the no-op case before we even copy the directory.
+    let mut applied: Vec<String> = Vec::new();
+    for name in &candidate.hinted_dep_names {
+        if current_build_deps.contains(name) {
+            continue;
+        }
+        if !pkgs_dir.join(name).is_dir() {
+            continue;
+        }
+        applied.push(name.clone());
+    }
+    if applied.is_empty() {
+        return Ok(None);
+    }
+    // Chain add_build_dep across all applied deps. Each call
+    // produces a fresh candidate dir; we use the previous output
+    // as the next input so the final dir carries every dep.
+    let mut current = src_recipe.to_path_buf();
+    for dep in &applied {
+        current = crate::recipe_gen::add_build_dep(dirs, &current, &target_name, dep)?;
+    }
+    // Defensive no-op check: should never trip given the per-dep
+    // filter, but if it does (e.g. a quirky TOML serialiser), drop
+    // the orphan dir and leave the target blocked.
+    if crate::recipe_gen::recipe_contents_equal(src_recipe, &current)? {
+        let _ = std::fs::remove_dir_all(&current);
+        return Ok(None);
+    }
+    let new_path_str = current.display().to_string();
+    let now = crate::journal::now_rfc3339_public();
+    journal.conn().execute(
+        "UPDATE targets SET recipe_path = ?1, state = 'pending', \
+                             blocked_on = NULL, updated_at = ?2 \
+         WHERE id = ?3",
+        rusqlite::params![&new_path_str, &now, &candidate.target_id],
+    )?;
+    let resolution = format!(
+        "stale-block sweep: deps [{}] now in stage registry; recipe rewired and target returned to pending",
+        applied.join(", "),
+    );
+    journal.resolve_block(&candidate.block_id, "sweep", &resolution)?;
+    Ok(Some(SweepRecord {
+        target_id: candidate.target_id.clone(),
+        target_name,
+        block_id: candidate.block_id.clone(),
+        applied_dep_names: applied,
+        new_recipe_path: new_path_str,
+    }))
+}
+
+fn recipe_build_deps_set(doc: &toml::Value) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Some(bd) = doc.get("build_deps").and_then(|v| v.as_table()) else {
+        return out;
+    };
+    for key in ["needed", "host_only"] {
+        let Some(arr) = bd.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for entry in arr {
+            if let Some(s) = entry.as_str() {
+                out.insert(s.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
@@ -5228,5 +5447,244 @@ ar cru libbz2.a blocksort.o huffman.o
         assert_eq!(summary.iterations, 2);
         // Only the recipe-bearing target was ever submitted.
         assert_eq!(state.lock().unwrap().submitted, 1);
+    }
+
+    // ---- stale-block sweep for satisfied deps ----
+    //
+    // Drive `sweep_stale_blocks_against` directly so the tests
+    // don't have to spin up a full Runner + dispatcher stub. The
+    // sweep takes the journal, the DataDirs (for candidate-dir
+    // writes), and the on-disk stage_repo_root.
+
+    fn stale_block_fixture(
+        tmp: &tempfile::TempDir,
+    ) -> (Journal, DataDirs, ClosureId, PathBuf, PathBuf) {
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        let closure_id = journal
+            .insert_closure(&crate::rows::NewClosure {
+                name: "stage1".into(),
+                spec_path: "".into(),
+            })
+            .unwrap();
+        // Pre-create a stage-repo with empty pkgs/ -- tests sprout
+        // packages by mkdir-ing under pkgs/<name>/.
+        let stage_root = tmp.path().join("stage-dev");
+        std::fs::create_dir_all(stage_root.join("pkgs")).unwrap();
+        // The candidate recipe lives under the designer data dir's
+        // own recipe area so candidate-cloning has somewhere to land.
+        let recipe_dir = tmp.path().join("recipes").join("bar");
+        std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name = "bar"
+version = "1.0"
+release = 1
+description = "bar"
+
+[build_deps]
+needed = []
+host_only = []
+"#,
+        )
+        .unwrap();
+        std::fs::write(recipe_dir.join("sources.toml"), b"").unwrap();
+        std::fs::write(recipe_dir.join("patches").join("series"), b"").unwrap();
+        (journal, dirs, closure_id, recipe_dir, stage_root)
+    }
+
+    fn seed_blocked_with_hint_at_recipe(
+        j: &Journal,
+        c: &ClosureId,
+        recipe_path: &Path,
+        hint_name: &str,
+    ) -> (TargetId, BlockId) {
+        let t = j
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: c.clone(),
+                name: "bar".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(recipe_path.display().to_string()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: recipe_path.display().to_string(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(
+            &a,
+            AttemptVerdict::FailCompile,
+            Some("see log"),
+            Some("/tmp/x.log"),
+        )
+        .unwrap();
+        j.insert_suggestion(&NewSeedSuggestion {
+            name: hint_name.into(),
+            detail: format!("missing {hint_name}"),
+            source_kind: crate::model::SuggestionSource::AttemptDep,
+            source_attempt_id: Some(a.clone()),
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id: None,
+            derived_from_rule_id: None,
+        })
+        .unwrap();
+        let b = j
+            .open_block(&NewBlock {
+                target_id: Some(t.clone()),
+                closure_id: None,
+                kind: BlockKind::NovelFailure,
+                summary: "scratch build of bar failed".into(),
+                detail: "...".into(),
+                attempts_ladder: format!("[\"{}\"]", a.as_str()),
+                waiting_for_target_id: None,
+            })
+            .unwrap();
+        (t, b)
+    }
+
+    #[test]
+    fn sweep_no_stage_repo_root_returns_empty() {
+        // Manifest-driven suggestions skip on the same condition;
+        // the sweep must match for consistency.
+        let tmp = tempdir().unwrap();
+        let (journal, dirs, c, recipe, _stage_root) = stale_block_fixture(&tmp);
+        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
+        let records = sweep_stale_blocks_against(&journal, &dirs, None).unwrap();
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn sweep_hint_not_in_registry_skips_target() {
+        let tmp = tempdir().unwrap();
+        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
+        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
+        // foo is NOT in stage-dev/pkgs/.
+        let records =
+            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
+                .unwrap();
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn sweep_hint_in_registry_unblocks_target_and_adds_dep() {
+        // The rinse/repeat win: bar fails because foo.h is missing,
+        // foo lands in stage-dev, sweep notices, adds foo to bar's
+        // build_deps, returns bar to pending, resolves the block.
+        let tmp = tempdir().unwrap();
+        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
+        let (tid, bid) = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
+        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
+
+        let records =
+            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
+                .unwrap();
+        assert_eq!(records.len(), 1);
+        let rec = &records[0];
+        assert_eq!(rec.target_id, tid);
+        assert_eq!(rec.block_id, bid);
+        assert_eq!(rec.applied_dep_names, vec!["foo".to_string()]);
+
+        let target_after = journal.get_target(&tid).unwrap().unwrap();
+        assert_eq!(target_after.state, TargetState::Pending);
+        assert!(target_after.blocked_on.is_none());
+        assert_eq!(
+            target_after.recipe_path.as_deref(),
+            Some(rec.new_recipe_path.as_str())
+        );
+
+        let block_after = journal.get_block(&bid).unwrap().unwrap();
+        assert_eq!(block_after.state, crate::model::BlockState::Resolved);
+        assert_eq!(block_after.resolved_by.as_deref(), Some("sweep"));
+        assert!(
+            block_after
+                .resolution
+                .as_deref()
+                .unwrap()
+                .contains("stale-block sweep"),
+        );
+
+        let new_recipe = std::fs::read_to_string(
+            std::path::Path::new(&rec.new_recipe_path).join("recipe.toml"),
+        )
+        .unwrap();
+        assert!(new_recipe.contains("\"foo\""), "got: {new_recipe}");
+    }
+
+    #[test]
+    fn sweep_skips_dep_already_in_recipe_build_deps() {
+        // Anti-loop guard: if foo was added in some earlier pass
+        // (operator, prior sweep, rule mutation) and the build
+        // still failed, the sweep must NOT redundantly retry --
+        // the dep is wired but the failure has a different cause.
+        let tmp = tempdir().unwrap();
+        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
+        // Pre-load the recipe's build_deps with foo so the sweep
+        // sees the dep is already present.
+        std::fs::write(
+            recipe.join("recipe.toml"),
+            r#"[recipe]
+name = "bar"
+version = "1.0"
+release = 1
+description = "bar"
+
+[build_deps]
+needed = ["foo"]
+host_only = []
+"#,
+        )
+        .unwrap();
+        let _ = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
+        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
+        let records =
+            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
+                .unwrap();
+        assert!(records.is_empty(), "got {records:?}");
+    }
+
+    #[test]
+    fn sweep_applies_only_satisfied_subset_of_multi_hint_target() {
+        // bar's failure named foo + qux; only foo lands in
+        // stage-dev. Sweep adds foo, leaves qux for a later pass.
+        let tmp = tempdir().unwrap();
+        let (journal, dirs, c, recipe, stage_root) = stale_block_fixture(&tmp);
+        let (tid, _bid) = seed_blocked_with_hint_at_recipe(&journal, &c, &recipe, "foo");
+        // Attach a second pending hint (qux) to the same attempt.
+        let last_attempt: AttemptId = journal
+            .conn()
+            .query_row(
+                "SELECT id FROM attempts WHERE target_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                rusqlite::params![&tid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        journal
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "qux".into(),
+                detail: "missing qux".into(),
+                source_kind: crate::model::SuggestionSource::AttemptDep,
+                source_attempt_id: Some(last_attempt),
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: None,
+                derived_from_rule_id: None,
+            })
+            .unwrap();
+        std::fs::create_dir_all(stage_root.join("pkgs").join("foo")).unwrap();
+        let records =
+            sweep_stale_blocks_against(&journal, &dirs, Some(stage_root.to_str().unwrap()))
+                .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].applied_dep_names, vec!["foo".to_string()]);
     }
 }
