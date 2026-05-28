@@ -903,6 +903,7 @@ impl Runner {
                 &attempt_id,
                 verdict,
                 error_excerpt.as_deref(),
+                log_path.as_deref(),
             )? {
                 return Ok(applied);
             }
@@ -1022,19 +1023,31 @@ impl Runner {
     }
 
     /// Iterate curated mutation rules in journal order; return
-    /// the first whose `condition` JSON matches this attempt's
-    /// (verdict, error_excerpt). Classification-kind rules are
-    /// skipped here -- they fire via a separate path that emits
-    /// suggestions instead of acting on the recipe. Returns
-    /// `None` when no rule matches or the rule body is malformed
-    /// (malformed rules log nothing and stay candidates for the
-    /// operator to fix; the attempt falls through to NovelFailure).
+    /// the first whose `condition` JSON matches this attempt.
+    /// Classification-kind rules are skipped here -- they fire
+    /// via a separate path that emits suggestions instead of
+    /// acting on the recipe. Returns `None` when no rule matches
+    /// or the rule body is malformed (malformed rules log nothing
+    /// and stay candidates for the operator to fix; the attempt
+    /// falls through to NovelFailure).
+    ///
+    /// Pattern matching reads the full build log via `log_path`
+    /// (sliced by the rule's `log_scope`, defaulting to the whole
+    /// log) -- the build-content patterns that mutation rules
+    /// like `needs-attr-on-missing-error-context-h` actually
+    /// target only appear there. When no log file is recorded,
+    /// fall back to `error_excerpt` for rules that didn't ask for
+    /// a specific phase (mirrors `try_emit_classification_*` and
+    /// `try_emit_patch_hint`); rules naming a phase need the log
+    /// and are skipped in the fallback.
     fn select_matching_rule(
         &self,
         verdict: AttemptVerdict,
         error_excerpt: Option<&str>,
+        log_path: Option<&str>,
     ) -> Result<Option<KnowledgeRule>, Error> {
         let firing = self.journal.list_firing_rules()?;
+        let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
         for rule in firing {
             if rule.kind != RuleKind::Mutation {
                 continue;
@@ -1042,7 +1055,15 @@ impl Runner {
             let Ok(cond) = serde_json::from_str::<Value>(&rule.condition) else {
                 continue;
             };
-            if rule_condition_matches(&cond, verdict, error_excerpt).is_some() {
+            let scope = cond.get("log_scope").and_then(|v| v.as_str());
+            let slice: Option<&str> = match log_full.as_deref() {
+                Some(full) => phase_slice(full, scope),
+                None => match scope.unwrap_or("any") {
+                    "any" => error_excerpt,
+                    _ => None,
+                },
+            };
+            if rule_condition_matches(&cond, verdict, slice).is_some() {
                 return Ok(Some(rule));
             }
         }
@@ -1244,8 +1265,9 @@ impl Runner {
         attempt_id: &crate::id::AttemptId,
         verdict: AttemptVerdict,
         error_excerpt: Option<&str>,
+        log_path: Option<&str>,
     ) -> Result<Option<Step>, Error> {
-        let Some(rule) = self.select_matching_rule(verdict, error_excerpt)? else {
+        let Some(rule) = self.select_matching_rule(verdict, error_excerpt, log_path)? else {
             return Ok(None);
         };
         let Some(src_recipe_path) = target.recipe_path.as_deref() else {
@@ -3448,10 +3470,68 @@ recipe_path = "{}"
             .unwrap();
         // Never promoted -- still candidate.
         let got = runner
-            .select_matching_rule(AttemptVerdict::FailCompile, Some("cannot find -lreadline"))
+            .select_matching_rule(AttemptVerdict::FailCompile, Some("cannot find -lreadline"), None)
             .unwrap()
             .expect("candidate mutation rule should be eligible");
         assert_eq!(got.state, crate::model::RuleState::Candidate);
+    }
+
+    #[test]
+    fn select_matching_rule_matches_build_log_not_just_error_excerpt() {
+        // Regression: previously select_matching_rule matched the rule's
+        // pattern only against error_excerpt (the dispatcher's generic
+        // "job X ended in state Failed"), so add_build_deps rules whose
+        // pattern names build-log content (e.g. "attr/error_context.h")
+        // never fired -- the rule engine had applied zero add_build_deps
+        // mutations in production. The fix reads the full build log via
+        // log_path (sliced by log_scope), mirroring the classification /
+        // patch-hint paths. Pins both branches: log-content matches with
+        // log_path, and the no-log fallback still respects error_excerpt.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, _t, _a) = classification_fixture(
+            &tmp,
+            "=== phase: configure ===\n\
+             checking for attr/error_context.h... no\n\
+             FATAL ERROR: attr/error_context.h does not exist.\n",
+        );
+        let _ = runner
+            .journal
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: "needs-attr-test".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_compile","pattern":"attr/error_context.h"}"#.into(),
+                mutation: r#"{"add_build_deps":["attr"]}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Mutation),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let log_path = tmp.path().join("attempt.log");
+        // With log_path: rule's pattern matches the build log -> selected.
+        let got = runner
+            .select_matching_rule(
+                AttemptVerdict::FailCompile,
+                Some("job 01K... ended in state Failed"),
+                Some(log_path.to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(
+            got.is_some(),
+            "mutation rule should match against the build log content"
+        );
+        // Without log_path and an excerpt that lacks the pattern: no match
+        // (mirrors the realistic production excerpt format).
+        let got = runner
+            .select_matching_rule(
+                AttemptVerdict::FailCompile,
+                Some("job 01K... ended in state Failed"),
+                None,
+            )
+            .unwrap();
+        assert!(
+            got.is_none(),
+            "no match expected when log is absent and excerpt lacks the pattern"
+        );
     }
 
     #[test]
