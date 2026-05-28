@@ -53,3 +53,10 @@ config/dispatch.toml
 # Created by `designer init data/designer` when the developer wants
 # to point dispatch-web's /local/designer view at this clone.
 designer/
+
+# Per-developer fetch cache of upstream release-signing pubkeys.
+# Primed by `make gpg-cache-bootstrap` from upstream-keys-bootstrap.list
+# (which IS tracked). The cache is a network shortcut for the
+# upstream-resolver agent; trust still lives in each recipe's own
+# upstream-key.asc, not here.
+upstream-keys-cache/

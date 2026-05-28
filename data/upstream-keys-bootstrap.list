@@ -1,0 +1,40 @@
+# Upstream release-signing pubkey fingerprints for `make gpg-cache-bootstrap`
+# to prime data/upstream-keys-cache/ from keys.openpgp.org. One full 40-hex
+# fingerprint per line; everything after `#` is a comment.
+#
+# This is a FETCH cache for the upstream-resolver agent -- NOT a central
+# trust store. The per-recipe upstream-key.asc inside each candidate
+# directory remains the authoritative artifact. The cache only spares the
+# resolver from re-fetching the same maintainer key on every run.
+#
+# Append-only: the upstream-resolver agent appends a line here whenever it
+# successfully resolves a new (fingerprint, package) pair so the next clone
+# can prime the same set with one `make gpg-cache-bootstrap`.
+#
+# Format:   <40-hex-FPR>  # <package>: <maintainer name / role>
+# Verified: each entry was cross-referenced against the project's documented
+#           signing key before being added.
+
+13975A70E63C361C73AE69EF6EEB81F8981C74C7  # gcc:        Richard Guenther
+155D3FC500C834486D1EEA677FD9FCCB000BEEEE  # coreutils-adjacent (sed/grep/diffutils/gzip): Jim Meyering
+19882D92DDA4C400C22C0D56CC2AF4472167BE03  # ncurses:    Thomas E. Dickey
+259B3792B3D6D319212CC4DCD5BF9FEB0313653A  # patch:      Andreas Gruenbacher
+325F650C4C2B6AD58807327A3602B07F55D0C732  # tar:        Sergey Poznyakoff
+343C2FF0FBEE5EC2EDBEF399F3599FF828C67298  # gmp:        Niels Moller
+35B17DF5752577CA0C541CEB94BFDF4484AD142F  # glibc:      Andreas K. Huettel
+3690C240CE51B4670D30AD1C38EE757D69184620  # xz:         Lasse Collin
+3A24BC1E8FB409FA9F14371813FCEF89DD9E3C4F  # binutils:   Nick Clifton
+5D2FB320B825D93904D205193938F96BDF50FEA5  # procps-ng:  Craig Small
+6C37DC12121A5006BC1DB804DF6FD971306037D9  # coreutils:  Padraig Brady
+6D4EEB02AD834703510B117680CB727A20C79BB2  # make:       Paul D. Smith
+7C0135FB088AAF6C66C650B9BB5869F064EA74AB  # bash/readline: Chet Ramey
+7DF84374B1EE1F9764BBE25D0DDCAA3278D5264E  # bison:      Akim Demaille
+A5189DB69C1164D33002936646502EF796917195  # findutils:  Bernhard Voelker
+A534BE3F83E241D918280AEB5831D11A0D4DB02A  # mpfr:       Vincent Lefevre
+A9348594CE31283A826FBDD8D57633D441E25BB5  # shadow:     Alejandro Colomar
+AD17A21EF8AED8F1CC02DBD9F7D5C9BF765C61E3  # mpc:        Andreas Enge
+BE04995BA8F90ED0C0C176C471112AB16CB33B3A  # file:       Christos Zoulas
+D1967C63788713177D861ED7DF597815937EC0D2  # gawk:       Arnold Robbins
+E0FFBD975397F77A32AB76ECB6301D9E1BBEAC08  # gettext:    Bruno Haible
+EAF669B31E31E1DECBD11513DDBC579DAB37FBA9  # texinfo:    Gavin Smith
+EC3CFE88F6CA0788774F5C1D1AA44BE649DE760A  # bzip2:      Mark Wielaard

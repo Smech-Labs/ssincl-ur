@@ -44,6 +44,8 @@ CONFIG      := $(DATA_ROOT)/config
 CACHE_ROOT  := $(STATE)/cache
 STAGE0_REPO := $(DATA_ROOT)/repo/stage0
 DESIGNER    := $(DATA_ROOT)/designer
+GPG_CACHE          := $(DATA_ROOT)/upstream-keys-cache
+GPG_BOOTSTRAP_LIST := $(DATA_ROOT)/upstream-keys-bootstrap.list
 
 BA          := $(REPO)/bootstrap-assets
 BA_SCRIPTS  := $(BA)/scripts
@@ -88,7 +90,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install-units enable restart build \
-        web-auth-token designer-token clean-work clean
+        web-auth-token designer-token gpg-cache-bootstrap clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -118,6 +120,8 @@ help:
 	@echo "  make prime-recipes    (re)register data/recipes/dev into the cache + registry.toml"
 	@echo "  make import-stage0    (re)import bootstrap-assets/out into data/repo/stage0"
 	@echo "  make mcp              write .mcp.json + mint data/keys/designer.token"
+	@echo "  make gpg-cache-bootstrap  prime data/upstream-keys-cache/ from upstream-keys-bootstrap.list"
+	@echo "                        (per-dev fetch cache for the upstream-resolver; not a trust store)"
 	@echo "  make clean-work       GC stale builder work dirs (DRY_RUN=1 to preview)"
 	@echo "  make clean            cargo clean + drop .build-logs"
 	@echo
@@ -746,6 +750,89 @@ enable: install-units
 
 restart:
 	systemctl --user restart $(UNIT_NAMES)
+
+# --- gpg-cache-bootstrap: prime the upstream-resolver's pubkey cache --
+#
+# The upstream-resolver agent verifies tarballs that ship a detached .sig
+# (GNU mirrors etc.) by passing a maintainer pubkey inline to
+# seed_attach_upstream(). Each fetch from keys.openpgp.org is slow, and
+# the same fingerprint signs many packages, so we keep a per-developer
+# fetch cache at data/upstream-keys-cache/<FPR>.asc.
+#
+# `upstream-keys-bootstrap.list` (TRACKED -- shared seed across clones)
+# enumerates fingerprints worth pre-fetching. The agent appends a line
+# to it whenever it resolves a new (fingerprint, package) pair, so the
+# list grows monotonically.
+#
+# This is NOT a trust store. Trust still lives inside each candidate
+# recipe's own upstream-key.asc. Deleting the cache only makes the next
+# resolver run slower; it never weakens verification.
+#
+# Idempotent: a cache entry already on disk is left untouched.
+
+gpg-cache-bootstrap:
+	if [ ! -f "$(GPG_BOOTSTRAP_LIST)" ]; then
+	    echo "error: bootstrap list not found: $(GPG_BOOTSTRAP_LIST)" >&2
+	    exit 1
+	fi
+	mkdir -p "$(GPG_CACHE)"
+	cached=0
+	fetched=0
+	missing=()
+	# Keyserver fallback chain. keys.openpgp.org needs the owner to
+	# have verified their email; many GNU maintainers haven't, so
+	# keyserver.ubuntu.com (SKS-style, accepts unverified uploads) is
+	# the documented fallback in the upstream-resolver playbook.
+	fetch_fpr() {
+	    fpr=$$1
+	    out=$$2
+	    if curl --silent --show-error --fail --max-time 30 \
+	            -o "$$out.tmp" \
+	            "https://keys.openpgp.org/vks/v1/by-fingerprint/$$fpr" 2>/dev/null; then
+	        mv "$$out.tmp" "$$out"; return 0
+	    fi
+	    rm -f "$$out.tmp"
+	    if curl --silent --show-error --fail --max-time 30 \
+	            -o "$$out.tmp" \
+	            "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$$fpr&options=mr" 2>/dev/null \
+	            && grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$$out.tmp"; then
+	        mv "$$out.tmp" "$$out"; return 0
+	    fi
+	    rm -f "$$out.tmp"
+	    return 1
+	}
+	while IFS= read -r line; do
+	    fpr=$$(printf '%s' "$$line" | awk -F'#' '{print $$1}' | tr -d '[:space:]' | tr 'a-f' 'A-F')
+	    [ -z "$$fpr" ] && continue
+	    if ! printf '%s' "$$fpr" | grep -qE '^[0-9A-F]{40}$$'; then
+	        echo "  skip (malformed fingerprint): $$fpr" >&2
+	        continue
+	    fi
+	    out="$(GPG_CACHE)/$$fpr.asc"
+	    if [ -s "$$out" ]; then
+	        cached=$$((cached + 1))
+	        continue
+	    fi
+	    if fetch_fpr "$$fpr" "$$out"; then
+	        fetched=$$((fetched + 1))
+	        echo "  fetched $$fpr"
+	    else
+	        missing+=("$$fpr")
+	        echo "  miss    $$fpr  (not on keys.openpgp.org or keyserver.ubuntu.com)"
+	    fi
+	done < "$(GPG_BOOTSTRAP_LIST)"
+	echo
+	echo "summary: cached=$$cached fetched=$$fetched missing=$${#missing[@]} cache=$(GPG_CACHE)"
+	# Missing keys are expected (some maintainers don't publish to the
+	# big keyservers; the agent fetches those from the project's NEWS
+	# page on-demand). Don't fail the build -- this is a best-effort
+	# prime.
+	if [ $${#missing[@]} -gt 0 ]; then
+	    echo
+	    echo "missing from public keyservers (the upstream-resolver will"
+	    echo "fetch these on-demand from project release pages):"
+	    for f in "$${missing[@]}"; do echo "  $$f"; done
+	fi
 
 # --- hygiene ---------------------------------------------------------
 
