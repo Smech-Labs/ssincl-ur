@@ -1889,9 +1889,23 @@ fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
             return Err(format!("dispatcher submit: {e}"));
         }
     };
+    // Best-effort job-id capture so a later promotion review can
+    // find this replay's scratch outputs. A replay races the
+    // dispatcher's job materialisation; an empty job list (or an
+    // outright error) downgrades to None rather than failing the
+    // whole replay.
+    let job_id_opt = dispatcher
+        .client
+        .list_jobs_for_run(&run.id)
+        .ok()
+        .and_then(|jobs| jobs.into_iter().next().map(|j| j.id));
     ctx.journal
-        .attempt_set_run_id(&replay_id, run.id.as_str())
-        .map_err(|e| format!("attempt_set_run_id: {e}"))?;
+        .attempt_set_dispatch(
+            &replay_id,
+            run.id.as_str(),
+            job_id_opt.as_ref().map(|j| j.as_str()),
+        )
+        .map_err(|e| format!("attempt_set_dispatch: {e}"))?;
     // Note: we deliberately don't wait_for_job_done -- replay is
     // fire-and-forget so the operator can chain multiple replays
     // without blocking on each one. attempt_log_tail / dispatcher
@@ -2403,7 +2417,7 @@ mod tests {
             rule_id: None,
             budget_class: Some("default".into()),
         }).unwrap();
-        j.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+        j.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
         j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, Some("ok"), Some("/log"))
             .unwrap();
         let v = call(&j, "attempt_inspect", json!({ "id": a.as_str() }));

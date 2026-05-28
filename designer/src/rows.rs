@@ -67,6 +67,15 @@ pub struct Attempt {
     pub mutation: String,
     pub rule_id: Option<RuleId>,
     pub run_id: Option<String>,
+    /// Dispatcher worker job id of the single scratch job this attempt
+    /// spawned. Recorded at finalize time so downstream readers can
+    /// walk straight from `proposals.winning_attempt_id` to the
+    /// scratch-published pkg-meta at `<scratch_root>/<job_id>/pkgs/...`.
+    /// Carries `Some` once the attempt has dispatched and the
+    /// dispatcher has returned the run's job list; `None` for pre-
+    /// dispatch attempts and for attempts that errored before
+    /// `submit_build` completed.
+    pub job_id: Option<String>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub verdict: Option<AttemptVerdict>,

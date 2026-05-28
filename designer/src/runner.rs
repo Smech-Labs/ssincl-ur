@@ -751,7 +751,11 @@ impl Runner {
                 // is the only handle that lets startup reconciliation
                 // reconnect the `building` target to its dispatcher
                 // job; without it the attempt is stranded forever.
-                self.journal.attempt_set_run_id(&attempt_id, &run_id)?;
+                self.journal.attempt_set_dispatch(
+                    &attempt_id,
+                    &run_id,
+                    Some(job_id.as_str()),
+                )?;
                 Ok(BeginOutcome::InFlight(Box::new(InFlight {
                     target: target.clone(),
                     attempt_id,
@@ -836,6 +840,7 @@ impl Runner {
             attempt_id,
             budget_class,
             recipe_path,
+            job_id,
             ..
         } = f;
         let DispatchOutcome {
@@ -845,7 +850,11 @@ impl Runner {
             artifacts,
             log_path,
         } = outcome;
-        self.journal.attempt_set_run_id(&attempt_id, &run_id_str)?;
+        self.journal.attempt_set_dispatch(
+            &attempt_id,
+            &run_id_str,
+            Some(job_id.as_str()),
+        )?;
         self.journal.attempt_finish(
             &attempt_id,
             verdict,
@@ -2587,7 +2596,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             .unwrap();
         runner
             .journal
-            .attempt_set_run_id(&attempt_id, "01KAB000000000000000000000")
+            .attempt_set_dispatch(&attempt_id, "01KAB000000000000000000000", None)
             .unwrap();
 
         let recovered = runner.reconcile_inflight().unwrap();
@@ -2638,7 +2647,7 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             .unwrap();
         runner
             .journal
-            .attempt_set_run_id(&attempt_id, "01KAB000000000000000000000")
+            .attempt_set_dispatch(&attempt_id, "01KAB000000000000000000000", None)
             .unwrap();
 
         let recovered = runner.reconcile_inflight().unwrap();
@@ -4358,7 +4367,7 @@ recipe_path = "{}"
             rule_id: None,
             budget_class: None,
         }).unwrap();
-        journal.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+        journal.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
 
         let runner = Runner {
             journal,
@@ -4416,7 +4425,7 @@ recipe_path = "{}"
             rule_id: None,
             budget_class: None,
         }).unwrap();
-        journal.attempt_set_run_id(&a, "01KAB000000000000000000000").unwrap();
+        journal.attempt_set_dispatch(&a, "01KAB000000000000000000000", None).unwrap();
 
         let runner = Runner {
             journal,

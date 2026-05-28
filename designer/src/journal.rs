@@ -25,7 +25,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -40,6 +40,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (7, include_str!("../migrations/0007_suggestion_closure.sql")),
     (8, include_str!("../migrations/0008_curation_rules.sql")),
     (9, include_str!("../migrations/0009_classification_rules.sql")),
+    (10, include_str!("../migrations/0010_attempt_job_id.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -744,7 +745,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
-                        started_at, finished_at, verdict, error_excerpt, log_path, \
+                        job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
                         budget_class, created_at \
                  FROM attempts WHERE id = ?1",
                 params![id],
@@ -775,7 +776,7 @@ impl Journal {
     pub fn list_attempts_for_target(&self, target_id: &TargetId) -> Result<Vec<Attempt>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
-                    started_at, finished_at, verdict, error_excerpt, log_path, \
+                    job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
                     budget_class, created_at \
              FROM attempts WHERE target_id = ?1 ORDER BY created_at ASC",
         )?;
@@ -785,12 +786,22 @@ impl Journal {
         Ok(rows)
     }
 
-    /// Record the dispatcher run-id once designer has POSTed the job.
-    pub fn attempt_set_run_id(&self, id: &AttemptId, run_id: &str) -> Result<(), Error> {
+    /// Record the dispatcher run-id and the worker job-id once
+    /// designer has POSTed the build and the dispatcher has reported
+    /// which job materialized the run. The pair is recorded together
+    /// because the call sites that have one always have the other --
+    /// keeping them in lockstep avoids the half-set state where the
+    /// run is known but the job's scratch directory can't be located.
+    pub fn attempt_set_dispatch(
+        &self,
+        id: &AttemptId,
+        run_id: &str,
+        job_id: Option<&str>,
+    ) -> Result<(), Error> {
         let now = now_rfc3339();
         self.conn.execute(
-            "UPDATE attempts SET run_id = ?1, started_at = ?2 WHERE id = ?3",
-            params![run_id, &now, id],
+            "UPDATE attempts SET run_id = ?1, job_id = ?2, started_at = ?3 WHERE id = ?4",
+            params![run_id, job_id, &now, id],
         )?;
         Ok(())
     }
@@ -1707,7 +1718,7 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
 }
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
-    let verdict: Option<String> = row.get(9)?;
+    let verdict: Option<String> = row.get(10)?;
     let verdict = match verdict {
         Some(s) => Some(parse_state_column(s, "attempts.verdict")?),
         None => None,
@@ -1720,13 +1731,14 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
         mutation: row.get(4)?,
         rule_id: row.get(5)?,
         run_id: row.get(6)?,
-        started_at: row.get(7)?,
-        finished_at: row.get(8)?,
+        job_id: row.get(7)?,
+        started_at: row.get(8)?,
+        finished_at: row.get(9)?,
         verdict,
-        error_excerpt: row.get(10)?,
-        log_path: row.get(11)?,
-        budget_class: row.get(12)?,
-        created_at: row.get(13)?,
+        error_excerpt: row.get(11)?,
+        log_path: row.get(12)?,
+        budget_class: row.get(13)?,
+        created_at: row.get(14)?,
     })
 }
 
@@ -2064,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    fn attempt_set_run_id_marks_started() {
+    fn attempt_set_dispatch_marks_started_and_records_job_id() {
         let j = open();
         let c = seed_closure(&j);
         let t = seed_target(&j, &c, "m4");
@@ -2076,10 +2088,31 @@ mod tests {
             rule_id: None,
             budget_class: None,
         }).unwrap();
-        j.attempt_set_run_id(&a, "01KAB...").unwrap();
+        j.attempt_set_dispatch(&a, "01KAB...", Some("01JOBA...")).unwrap();
         let got = j.get_attempt(&a).unwrap().unwrap();
         assert_eq!(got.run_id.as_deref(), Some("01KAB..."));
+        assert_eq!(got.job_id.as_deref(), Some("01JOBA..."));
         assert!(got.started_at.is_some());
+    }
+
+    #[test]
+    fn attempt_set_dispatch_accepts_no_job_id() {
+        // Replay path may not know the job_id yet (race vs dispatcher
+        // job materialisation); the column stays NULL.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        j.attempt_set_dispatch(&a, "01KAB...", None).unwrap();
+        let got = j.get_attempt(&a).unwrap().unwrap();
+        assert!(got.job_id.is_none());
     }
 
     #[test]
@@ -2681,12 +2714,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_nine() {
+    fn schema_version_is_ten() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(9));
+        assert_eq!(j.schema_version().unwrap(), Some(10));
     }
 
     #[test]
