@@ -866,6 +866,41 @@ impl Runner {
         // have the next-attempt verdict.
         self.refine_pending_rule_application(&target.id, verdict, log_path.as_deref())?;
         if verdict == AttemptVerdict::Pass {
+            // PASS-path patch-hint check: a build can pass the
+            // dispatcher's gates (compile, repro) and still ship
+            // wrong output -- e.g. an FHS UsrMerge violation where
+            // libs land at /lib64 instead of /usr/lib64. A
+            // classification rule with verdict=pass and an
+            // emit_patch_hint body matches such builds and blocks
+            // them; the proposal is NOT filed because the build
+            // result isn't ship-able. Pre-empts proposal-filing the
+            // same way the FAIL-path patch_hint pre-empts the
+            // generic NovelFailure block.
+            if let Some(block_id) = self.try_emit_patch_hint(
+                &target,
+                &attempt_id,
+                verdict,
+                error_excerpt.as_deref(),
+                log_path.as_deref(),
+            )? {
+                return Ok(Step::Failed {
+                    target_id: target.id.clone(),
+                    block_id,
+                });
+            }
+            // Classification-suggestion rules also get to fire on
+            // PASS so a curated `verdict=pass` pattern can file a
+            // seed suggestion against successful manifests (rare
+            // today, but the symmetry with the FAIL path keeps the
+            // rule-author's mental model simple). Failures here
+            // don't unwind the Pass.
+            let _ = self.try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                verdict,
+                error_excerpt.as_deref(),
+                log_path.as_deref(),
+            );
             let proposal_id = self.journal.propose_promotion(&NewProposal {
                 target_id: target.id.clone(),
                 winning_attempt_id: attempt_id.clone(),
@@ -5750,5 +5785,115 @@ host_only = []
                 .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].applied_dep_names, vec!["foo".to_string()]);
+    }
+
+    // ---- PASS-path patch-hint ----
+    //
+    // A curated classification rule with verdict=pass and an
+    // emit_patch_hint body must block a build that passed the
+    // dispatcher's compile + repro gates but produced
+    // semantically-wrong output (e.g. an FHS UsrMerge violation
+    // where libs land at /lib64 instead of /usr/lib64). The
+    // proposal must NOT be filed: the build result isn't ship-able
+    // even though no individual phase failed.
+
+    #[test]
+    fn pass_path_patch_hint_blocks_proposal_when_rule_matches() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // Real log file the rule's regex can read.
+        let log_path = tmp.path().join("attempt.log");
+        std::fs::write(
+            &log_path,
+            "=== phase: install ===\nmkdir -p -m 0755 /build/staging/make/lib64\n",
+        )
+        .unwrap();
+        let job_with_log = format!(
+            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
+                  "recipe":"m4","layer":0,"state":"succeeded","artifacts":[],
+                  "log_path":"{}"}}"#,
+            log_path.display(),
+        );
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&job_with_log),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "non-usr-merge-install-path",
+            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
+            r#"{"emit_patch_hint":{"summary":"non-/usr install","detail":"recipe needs FHS fix"}}"#,
+        );
+        let step = runner.run_once().unwrap();
+        let (target_id, block_id) = match step {
+            Step::Failed { target_id, block_id } => (target_id, block_id),
+            other => panic!("expected Failed (patch_hint), got {other:?}"),
+        };
+        // Target should NOT be Proposed -- the patch_hint pre-empts.
+        let target = runner.journal.get_target(&target_id).unwrap().unwrap();
+        assert_eq!(target.state, crate::model::TargetState::Blocked);
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::PatchHint);
+        assert_eq!(block.summary, "non-/usr install");
+        // No proposal row should exist for this target.
+        let n: i64 = runner
+            .journal
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM proposals WHERE target_id = ?1",
+                rusqlite::params![&target_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "no proposal should be filed when patch_hint fires on pass");
+    }
+
+    #[test]
+    fn pass_path_with_non_matching_classification_rule_still_proposes() {
+        // Sanity check: a verdict=pass classification rule whose
+        // pattern doesn't match this attempt must not interfere
+        // with proposal-filing.
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let log_path = tmp.path().join("attempt.log");
+        std::fs::write(
+            &log_path,
+            "=== phase: install ===\ninstall -m 0644 foo /build/staging/make/usr/lib64/foo\n",
+        )
+        .unwrap();
+        let job_with_log = format!(
+            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
+                  "recipe":"m4","layer":0,"state":"succeeded","artifacts":[],
+                  "log_path":"{}"}}"#,
+            log_path.display(),
+        );
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&job_with_log),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "non-usr-merge-install-path",
+            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
+            r#"{"emit_patch_hint":{"summary":"x","detail":"y"}}"#,
+        );
+        match runner.run_once().unwrap() {
+            Step::Proposed { .. } => {}
+            other => panic!("expected Proposed (rule shouldn't match /usr/lib64), got {other:?}"),
+        }
     }
 }
