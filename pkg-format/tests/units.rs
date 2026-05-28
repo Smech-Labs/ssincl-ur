@@ -447,6 +447,54 @@ fn subpkg_double_slash_rejected() {
 }
 
 #[test]
+fn subpkg_accepts_posix_locale_logical_names() {
+    // Validation polices the *logical* name shape only -- path safety
+    // is repo-layout's job via encode_subpkg_path. So gettext/POSIX
+    // locale subpackages round-trip through the manifest as-is.
+    for raw in &[
+        "lang/en@boldquot",
+        "lang/en@quot",
+        "lang/en_US.UTF-8",
+        "lang/en_US.UTF-8@boldquot",
+        "lang/zh_CN.GB18030",
+    ] {
+        let mut m = sample_manifest();
+        m.package.subpkg = raw.to_string();
+        let bytes = pkg_format::write(&m);
+        let parsed = pkg_format::parse(&bytes)
+            .unwrap_or_else(|e| panic!("subpkg {raw:?} should parse: {e}"));
+        assert_eq!(parsed.package.subpkg, *raw);
+    }
+}
+
+#[test]
+fn subpkg_rejects_dot_and_dotdot_path_components() {
+    // Path-traversal hygiene at the logical-name layer: `.` and `..`
+    // are not legitimate subpackage namespace labels.
+    let err = parse_with(|m| m.package.subpkg = "lang/..".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+    let err = parse_with(|m| m.package.subpkg = "../escape".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+    let err = parse_with(|m| m.package.subpkg = "lang/.".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn subpkg_rejects_control_chars_and_nul() {
+    let err = parse_with(|m| m.package.subpkg = "lang/with\nnewline".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+    let err = parse_with(|m| m.package.subpkg = "lang/with\0nul".into());
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
+fn subpkg_rejects_oversized_name() {
+    let huge = "a".repeat(257);
+    let err = parse_with(|m| m.package.subpkg = huge);
+    assert!(err.to_string().contains("subpkg"), "got: {err}");
+}
+
+#[test]
 fn version_whitespace_rejected() {
     let err = parse_with(|m| m.package.version = "13 2 0".into());
     assert!(err.to_string().contains("version"), "got: {err}");

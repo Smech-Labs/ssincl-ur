@@ -19,6 +19,18 @@ pub(crate) fn check_name(field: &'static str, s: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Validate the *logical* subpkg name. Path-safety (e.g. escaping
+/// chars that would break on-disk layout) is `repo-layout`'s job
+/// via `encode_subpkg_path`; here we only police the name's logical
+/// shape so the manifest field is sane.
+///
+/// Constraints:
+/// - non-empty,
+/// - no NUL byte and no control bytes (would break tooling that
+///   prints / logs / stores names),
+/// - `/` is the namespace separator -- no leading/trailing/double
+///   `/`, and no `.` / `..` as a component,
+/// - max 256 bytes (a sanity cap so a runaway name can't blow paths).
 pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
     if s.is_empty() {
         return Err(Error::InvalidPackageField {
@@ -26,12 +38,17 @@ pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
             message: "must be non-empty; use \"main\" for the default subpackage".into(),
         });
     }
+    if s.len() > 256 {
+        return Err(Error::InvalidPackageField {
+            field: "subpkg",
+            message: format!("must be <= 256 bytes; got {}", s.len()),
+        });
+    }
     for c in s.chars() {
-        let ok = c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/');
-        if !ok {
+        if c == '\0' || c.is_control() {
             return Err(Error::InvalidPackageField {
                 field: "subpkg",
-                message: format!("disallowed character {c:?}; allowed: [A-Za-z0-9_/-]"),
+                message: format!("disallowed control character {:?}", c as u32),
             });
         }
     }
@@ -40,6 +57,14 @@ pub(crate) fn check_subpkg(s: &str) -> Result<(), Error> {
             field: "subpkg",
             message: "must not begin or end with '/' nor contain '//'".into(),
         });
+    }
+    for component in s.split('/') {
+        if component == "." || component == ".." {
+            return Err(Error::InvalidPackageField {
+                field: "subpkg",
+                message: format!("path component {component:?} is not allowed"),
+            });
+        }
     }
     Ok(())
 }

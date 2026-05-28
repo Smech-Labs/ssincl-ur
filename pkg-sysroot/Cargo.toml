@@ -12,6 +12,7 @@ description = "Assemble a sysroot tree from a stage repo's pkg-meta + payload se
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-payload = { path = "../pkg-payload" }
+repo-layout = { path = "../repo-layout" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

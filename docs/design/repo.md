@@ -19,6 +19,23 @@ repo.example.com/
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
 ```
 
+## Path-safe encoding of `<subpkg>`
+
+The `<subpkg>` segment is the *logical* name of the subpackage (e.g. `main`, `libs`, `lang/en@boldquot`). The on-disk path component is the encoded form: each `/`-separated piece is rewritten so every byte outside `[A-Za-z0-9._-]` becomes `\xNN` (lowercase hex of the byte). `/` is preserved as the path separator so namespace nesting (`lang/<locale>`) shows up as nested directories.
+
+Examples:
+- `main`                       -> `main`                              (identity)
+- `lang/en`                    -> `lang/en`                           (identity)
+- `lang/en@boldquot`           -> `lang/en\x40boldquot`               (encodes `@`)
+- `lang/en_US.UTF-8@boldquot`  -> `lang/en_US.UTF-8\x40boldquot`      (encodes `@`)
+- `a\b`                        -> `a\x5cb`                            (encodes backslash)
+
+Round-trip: `decode(encode(s)) == s` for every logical name; `encode(decode(s)) == s` for every well-formed encoded path. `.` and `..` are rejected as path components on both encode and decode for traversal hygiene.
+
+The encoding is implemented in `repo-layout::{encode_subpkg_path, decode_subpkg_path}` and applied automatically by `repo_layout::pkgs_path` / `pkgs_target_key`. Writers MUST go through those helpers; readers that reconstruct a logical subpkg name by walking the directory tree (rather than reading it from a `pkg-meta` manifest) MUST `decode_subpkg_path` each path component before comparison or re-use.
+
+This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) from filesystem-path safety (traversal-free, no characters that confuse globs / shells / older `pkg-meta` validators). Validation of the manifest field policies only the logical shape: non-empty, no NUL / control bytes, no `..`/`.` components, max 256 bytes; any other character is accepted because the encoder makes it path-safe.
+
 ## Why split metadata from payload
 
 - **`pkgs/`** is name-addressed (browseable: `ls pkgs/gcc/libs/` returns all versions of that subpkg).

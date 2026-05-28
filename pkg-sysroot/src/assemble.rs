@@ -261,7 +261,13 @@ fn resolve_manifest<'a>(
 /// successor. Proper version-constraint selection is a future caller
 /// concern.
 fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, Error> {
-    let pkg_dir = pkgs_dir.join(name).join(subpkg);
+    // The on-disk dir mirrors the path-encoded form of the logical
+    // subpkg name (see repo_layout::encode_subpkg_path); going from
+    // a logical name to a path requires encoding first, otherwise
+    // names with `@` / other non-safe chars never find their file.
+    let pkg_dir = pkgs_dir
+        .join(name)
+        .join(repo_layout::encode_subpkg_path(subpkg));
     if !pkg_dir.is_dir() {
         return Err(Error::PackageNotFound {
             name: name.into(),

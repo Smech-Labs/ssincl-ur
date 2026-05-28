@@ -925,7 +925,21 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
 fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Error> {
     if dir_has_pkg_meta_layout(dir) {
         if let Ok(rel) = dir.strip_prefix(base) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+            // Each path component is the encoded form (see
+            // repo_layout::encode_subpkg_path). Decode per component
+            // and rejoin with `/` to recover the logical subpkg name
+            // -- callers compare these against manifest subpkg fields
+            // and feed them back into pkgs_path, both of which need
+            // the logical form.
+            let encoded: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let logical = repo_layout::decode_subpkg_path(&encoded.join("/"))
+                .map_err(|e| Error::Publish {
+                    message: format!("decode subpkg path {encoded:?}: {e}"),
+                })?;
+            out.push(logical);
         }
         return Ok(());
     }
@@ -1265,6 +1279,38 @@ mod tests {
                 "lang/fr".to_string(),
                 "main".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn subpackages_of_decodes_path_encoded_locale_modifier_components() {
+        // attr's gettext locale-modifier subpackages (lang/en@boldquot,
+        // lang/en@quot) land on disk as their repo_layout-encoded form
+        // (lang/en\x40boldquot/). subpackages_of must return the
+        // *logical* form, since callers feed it back into pkgs_path
+        // (which will re-encode) and compare it to manifest subpkg
+        // fields (which carry the logical name).
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (subpkg, arch) in [
+            ("main", "x86_64"),
+            ("lang/en@boldquot", "noarch"),
+            ("lang/en@quot", "noarch"),
+            ("lang/en_US.UTF-8", "noarch"),
+        ] {
+            let meta = repo_layout::pkgs_path(root, "attr", subpkg, "2.5.2", 1, arch);
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        assert_eq!(
+            subpackages_of(root, "attr").unwrap(),
+            vec![
+                "lang/en@boldquot".to_string(),
+                "lang/en@quot".to_string(),
+                "lang/en_US.UTF-8".to_string(),
+                "main".to_string(),
+            ],
+            "logical subpkg names must round-trip through encode/decode"
         );
     }
 

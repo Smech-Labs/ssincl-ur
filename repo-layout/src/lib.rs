@@ -45,13 +45,19 @@ pub fn data_path(root: &Path, sha256: &str) -> PathBuf {
         .join(sha256)
 }
 
-/// Compute `<root>/pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
+/// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
 /// pass the five components the path needs. Stays agnostic of
 /// who owns the `ArtifactRef` type (dispatcher's
 /// `autobuilder_api::ArtifactRef`, pkg-format's manifest header,
 /// pkg-resolve's `PackageId`+version).
+///
+/// `subpkg` is the *logical* name (e.g. `lang/en@boldquot`); the
+/// path component on disk is the [`encode_subpkg_path`] form
+/// (`lang/en\x40boldquot`). Callers that walk the directory tree
+/// to reconstruct a logical subpkg name run their findings back
+/// through [`decode_subpkg_path`].
 pub fn pkgs_path(
     root: &Path,
     name: &str,
@@ -62,7 +68,7 @@ pub fn pkgs_path(
 ) -> PathBuf {
     root.join("pkgs")
         .join(name)
-        .join(subpkg)
+        .join(encode_subpkg_path(subpkg))
         .join(version)
         .join(release.to_string())
         .join(arch)
@@ -83,9 +89,105 @@ pub fn pkgs_target_key(
     release: u64,
     arch: &str,
 ) -> String {
+    let subpkg = encode_subpkg_path(subpkg);
     format!(
         "pkgs/{name}/{subpkg}/{version}/{release}/{arch}/pkg-meta"
     )
+}
+
+/// Path-safe encoding of a subpkg name's `/`-separated components.
+///
+/// The logical subpkg name carries POSIX locale chars (`@`, `.`) and,
+/// in principle, any reasonable byte; the on-disk layout requires
+/// path-component safety. Each `/`-separated component is encoded
+/// byte-by-byte:
+///
+/// - bytes in `[A-Za-z0-9._-]` pass through unchanged,
+/// - every other byte becomes `\xNN` (lowercase hex of the byte).
+///
+/// `/` is preserved as the path separator so the namespace
+/// structure of the name (e.g. `lang/<locale>`) shows up as
+/// nested directories on disk. Backslash itself escapes to `\x5c`,
+/// so the escape sequence is unambiguously decodable.
+///
+/// Identity on names that are already in the safe set -- which is
+/// most of them (`main`, `libs`, `devel`, `lang/en`, ...). Only
+/// names with `@`, `+`, codeset dots in unsafe positions, etc.
+/// get escaped.
+pub fn encode_subpkg_path(name: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(name.len());
+    for &b in name.as_bytes() {
+        if b == b'/' {
+            out.push('/');
+        } else if is_safe_subpkg_byte(b) {
+            out.push(b as char);
+        } else {
+            out.push('\\');
+            out.push('x');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Reverse of [`encode_subpkg_path`]. Rejects malformed escapes,
+/// unescaped unsafe bytes, decoded output that isn't valid UTF-8,
+/// and any `.` / `..` path component (path-traversal hygiene; a
+/// well-formed logical name never carries those as a separator-
+/// bounded label).
+pub fn decode_subpkg_path(s: &str) -> Result<String, String> {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\\' => {
+                if i + 3 >= bytes.len() || bytes[i + 1] != b'x' {
+                    return Err(format!("malformed escape near byte {i}"));
+                }
+                let hi = decode_hex_digit(bytes[i + 2])
+                    .ok_or_else(|| format!("invalid hex digit at byte {}", i + 2))?;
+                let lo = decode_hex_digit(bytes[i + 3])
+                    .ok_or_else(|| format!("invalid hex digit at byte {}", i + 3))?;
+                out.push((hi << 4) | lo);
+                i += 4;
+            }
+            b'/' => {
+                out.push(b);
+                i += 1;
+            }
+            _ if is_safe_subpkg_byte(b) => {
+                out.push(b);
+                i += 1;
+            }
+            _ => {
+                return Err(format!("unescaped byte 0x{b:02x} at {i}"));
+            }
+        }
+    }
+    let decoded = String::from_utf8(out)
+        .map_err(|e| format!("decoded bytes are not valid UTF-8: {e}"))?;
+    for component in decoded.split('/') {
+        if component == "." || component == ".." {
+            return Err(format!("disallowed path component {component:?}"));
+        }
+    }
+    Ok(decoded)
+}
+
+fn is_safe_subpkg_byte(b: u8) -> bool {
+    matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-')
+}
+
+fn decode_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// Compute the URL-path form of [`data_path`]. Same shape; useful
@@ -187,6 +289,94 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn encode_subpkg_identity_on_safe_names() {
+        // Most names are already in the safe set and pass through unchanged
+        // -- existing on-disk layouts keep working.
+        for n in &[
+            "main", "libs", "devel", "doc", "static", "terminfo",
+            "lang/en", "lang/fr", "lang/pt_BR",
+        ] {
+            assert_eq!(encode_subpkg_path(n), *n);
+        }
+    }
+
+    #[test]
+    fn encode_subpkg_escapes_posix_locale_modifier_and_codeset() {
+        assert_eq!(
+            encode_subpkg_path("lang/en@boldquot"),
+            "lang/en\\x40boldquot"
+        );
+        assert_eq!(
+            encode_subpkg_path("lang/en_US.UTF-8@boldquot"),
+            "lang/en_US.UTF-8\\x40boldquot"
+        );
+        // Backslash itself escapes so the encoded form is unambiguously
+        // decodable.
+        assert_eq!(encode_subpkg_path("a\\b"), "a\\x5cb");
+        // `/` stays a real separator: namespace nesting is preserved.
+        assert_eq!(encode_subpkg_path("a/b/c"), "a/b/c");
+    }
+
+    #[test]
+    fn encode_decode_round_trip() {
+        for n in &[
+            "main",
+            "lang/en@boldquot",
+            "lang/en_US.UTF-8@boldquot",
+            "lang/fr",
+            "weird+name~with$chars",
+            "tab\there",
+            "spaced name",
+        ] {
+            let enc = encode_subpkg_path(n);
+            let dec = decode_subpkg_path(&enc).expect("decode round-trip");
+            assert_eq!(&dec, n, "round-trip mismatch for {n:?} -> {enc:?}");
+        }
+    }
+
+    #[test]
+    fn decode_rejects_malformed_escapes_and_unescaped_bytes() {
+        assert!(decode_subpkg_path("trailing\\").is_err());
+        assert!(decode_subpkg_path("bad\\y00").is_err()); // not \x
+        assert!(decode_subpkg_path("hex\\xZZ").is_err()); // non-hex
+        assert!(decode_subpkg_path("hex\\xa").is_err());  // truncated
+        // Unescaped unsafe byte the encoder would have escaped.
+        assert!(decode_subpkg_path("raw@here").is_err());
+    }
+
+    #[test]
+    fn decode_rejects_dot_and_dotdot_path_components() {
+        assert!(decode_subpkg_path("..").is_err());
+        assert!(decode_subpkg_path("lang/..").is_err());
+        assert!(decode_subpkg_path("lang/.").is_err());
+        assert!(decode_subpkg_path("../escape").is_err());
+        // A literal `..` constructed from escapes is still a `..` after
+        // decode and must be rejected -- the encoder must not let it
+        // through and the decoder is the second line of defence.
+        assert!(decode_subpkg_path("\\x2e\\x2e").is_err());
+    }
+
+    #[test]
+    fn pkgs_path_encodes_unsafe_subpkg_components() {
+        // attr's gettext locale-modifier subpackage produced exactly this
+        // shape and broke sysroot assembly until the path encoder landed.
+        let p = pkgs_path(
+            Path::new("/srv/repo"),
+            "attr",
+            "lang/en@boldquot",
+            "2.5.2",
+            1,
+            "noarch",
+        );
+        assert_eq!(
+            p,
+            PathBuf::from(
+                "/srv/repo/pkgs/attr/lang/en\\x40boldquot/2.5.2/1/noarch/pkg-meta"
+            )
+        );
     }
 
     #[test]
