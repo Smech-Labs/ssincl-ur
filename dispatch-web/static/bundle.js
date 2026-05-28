@@ -2529,21 +2529,35 @@
           ].filter(Boolean).join(" ");
           const decide = (body) =>
             apiPost(`/designer/v1/proposals/${encodeURIComponent(p.id)}/decide`, body);
+          // Same table renders both pending and already-decided
+          // proposals (e.g. on the target detail page). For decided
+          // ones, hide the action buttons -- approve/reject/withdraw
+          // on something already approved is a footgun (server 4xxes
+          // it but the operator only sees the buttons not going away)
+          // -- and show a state badge with decided_by instead.
+          const actionCell = p.state === "pending"
+            ? [
+                decideBtn("approve", "ok", () => decide({ decision: "approve" })),
+                decideBtn("reject", "no", () => {
+                  const note = window.prompt("reject -- reason (optional):");
+                  if (note === null) return false;
+                  return decide({ decision: "reject", note: note || null });
+                }),
+                decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
+              ]
+            : h(
+                "span",
+                {
+                  class: stateClass(p.state),
+                  title: p.decision_note || "",
+                },
+                `${p.state}${p.decided_by ? ` by ${p.decided_by}` : ""}`,
+              );
           return h(
             "tr",
             null,
-            h(
-              "td",
-              { class: "actions" },
-              decideBtn("approve", "ok", () => decide({ decision: "approve" })),
-              decideBtn("reject", "no", () => {
-                const note = window.prompt("reject -- reason (optional):");
-                if (note === null) return false;
-                return decide({ decision: "reject", note: note || null });
-              }),
-              decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
-            ),
-            h("td", null, fmtAgo(p.created_at)),
+            h("td", { class: "actions" }, actionCell),
+            h("td", null, fmtAgo(p.decided_at || p.created_at)),
             h("td", { title: targetTitle },
               targetCellLink(p, designerTargetLabel(p)),
             ),
