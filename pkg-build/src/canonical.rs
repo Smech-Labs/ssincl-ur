@@ -26,6 +26,16 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         // build. Determinism for `ar` rides the binutils default; the
         // repro gate catches any package where that does not hold.
         ("RANLIB".into(), "ranlib -D".into()),
+        // xz 5.4+ self-sandboxes by calling landlock_restrict_self()
+        // at startup. Inside our pkg-sandbox -- which has already
+        // applied landlock -- the nested attempt SIGSEGVs in
+        // xz's enable_landlock (observed on Fedora 43's
+        // xz-5.8.1-4.fc43 host, but the bug is in xz itself, not
+        // the host). Disable xz's self-sandbox via the env knob it
+        // honours; we already restrict the process more tightly.
+        // Affects any tar -J / tar --xz invocation in a recipe's
+        // build too, since tar shells out to xz.
+        ("XZ_DEFAULTS".into(), "--no-landlock".into()),
     ]
 }
 
@@ -128,6 +138,19 @@ mod tests {
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(by_key.get("LC_ALL"), Some(&"C.UTF-8"));
         assert!(is_reserved_env_key("LC_ALL"));
+    }
+
+    #[test]
+    fn canonical_base_env_disables_xz_self_landlock() {
+        // Regression guard: xz 5.4+ calls landlock_restrict_self at
+        // startup; that crashes when pkg-sandbox has already
+        // landlock'd the process. The env knob the runner sets
+        // must reach every sandboxed phase so tar -J / xz -d
+        // inside a recipe's build doesn't SIGSEGV.
+        let e = canonical_base_env();
+        let by_key: std::collections::BTreeMap<&str, &str> =
+            e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(by_key.get("XZ_DEFAULTS"), Some(&"--no-landlock"));
     }
 
     #[test]
