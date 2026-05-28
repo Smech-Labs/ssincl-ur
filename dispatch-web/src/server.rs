@@ -209,10 +209,36 @@ impl Server {
             config.listen,
             config.socket_path.display()
         );
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-            .map_err(|e| Error::Server(format!("serve: {e}")))
+        // Two-phase shutdown so a stalled in-flight request (e.g. a
+        // dispatcher proxy call hanging on the UDS) can never block
+        // the process past TimeoutStopSec and earn a SIGABRT. Phase
+        // 1 serves until SIGTERM / SIGINT fires; phase 2 triggers
+        // axum's graceful drain and races it against a fixed
+        // deadline -- whichever finishes first wins.
+        let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+        let serve_fut = std::future::IntoFuture::into_future(
+            axum::serve(listener, app).with_graceful_shutdown(async move {
+                let _ = drain_rx.await;
+            }),
+        );
+        tokio::pin!(serve_fut);
+        let sig_fut = shutdown_signal();
+        tokio::pin!(sig_fut);
+        tokio::select! {
+            res = &mut serve_fut => {
+                return res.map_err(|e| Error::Server(format!("serve: {e}")));
+            }
+            _ = &mut sig_fut => {}
+        }
+        eprintln!("dispatch-web: shutdown signal received, draining (max 5s)");
+        let _ = drain_tx.send(());
+        match tokio::time::timeout(std::time::Duration::from_secs(5), serve_fut).await {
+            Ok(res) => res.map_err(|e| Error::Server(format!("serve: {e}"))),
+            Err(_) => {
+                eprintln!("dispatch-web: drain deadline exceeded, forcing exit");
+                Ok(())
+            }
+        }
     }
 }
 
