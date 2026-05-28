@@ -2646,6 +2646,14 @@
   }
 
   function renderCandidateRulesTable(rules) {
+    // Same column shape as renderRulesTable -- a candidate fires on
+    // probation just like a curated rule (designer/runner.rs
+    // list_firing_rules), so its successes / failures move as
+    // rule_application rows land. Showing the counters here lets the
+    // operator see whether a candidate is actually firing and earning
+    // maturity; hiding them made probationary rules look review-gated
+    // when they aren't. `promoted` / `by` are "--" for candidates by
+    // definition (they haven't been promoted yet).
     return h(
       "table",
       { class: "designer-rules" },
@@ -2658,6 +2666,10 @@
           h("th", null, "actions"),
           h("th", null, "slug"),
           h("th", null, "description"),
+          h("th", null, "S"),
+          h("th", null, "F"),
+          h("th", null, "promoted"),
+          h("th", null, "by"),
         ),
       ),
       h(
@@ -2687,6 +2699,14 @@
             ),
             h("td", { class: "slug", title: r.slug || "" }, ellipsize(r.slug, 24)),
             h("td", { class: "desc", title: r.description || "" }, ellipsize(r.description, 120)),
+            h("td", { class: stateClass("succeeded") }, String(r.successes)),
+            h(
+              "td",
+              { class: r.failures > 0 ? stateClass("failed") : null },
+              String(r.failures),
+            ),
+            h("td", null, r.promoted_at ? fmtAgo(r.promoted_at) : "--"),
+            h("td", null, r.promoted_by || "--"),
           ),
         ),
       ),
