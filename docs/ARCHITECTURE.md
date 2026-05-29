@@ -40,6 +40,70 @@ Each of these goals is operationalized as one or more slug-anchored, citable rul
 
 Same package set, four composition backends. The build artifact is canonical; the deployment shape is per-target.
 
+### Production topology
+
+The steady-state view, once the distro is self-hosting. One recipe registry feeds many stage repos; trust is tiered and non-transitive (stage0 key -> stage1 key -> stage2 key -> attestation key -> release key); promotion to release is copy + re-sign, never delegation. Routine native builds are soft-gated on a recent bootstrap fixed-point attestation (see [`design/bootstrap-rebuild.md`](design/bootstrap-rebuild.md)).
+
+```
+  INPUTS                                              HUMAN / CURATION
+  ======                                              ================
++-------------------+  +-----------------------+   +-----------------------+
+| Upstream tarballs |  | Recipe registry (git) |   | designer (per registry)|
+| + signatures      |  | pinned sha; nudges,   |<--| iterates in its own    |
+| (per-recipe trust)|  | patches, build flags  |   | working area           |
++--------+----------+  +----------+------------+   +-----------+-----------+
+         |                        |                            | proposes
+         |                        |          human-gated       v landings
+         |                        |          promotion +-----------------------+
+         |                        |                     | dispatch-web + RBAC   |
+         |                        |                     | (operator/Curator     |
+         |                        |                     |  PASETO token)        |
+         v                        v                     +-----------------------+
+  +------------------------------------------------------+
+  |  AUTOBUILDER PIPELINE  (dispatch orchestrator)       |
+  |  layered order from autobuilder-deps::order()        |
+  |  per recipe: fetch -> classify -> probe -> patch     |
+  |              -> license -> build -> abi/deps         |
+  |  +------------------------------------------------+  |
+  |  | pkg-build (hermetic sandbox, no network;       |  |
+  |  | buildroot = a stage repo closure)              |  |
+  |  +------------------------------------------------+  |
+  |  reproducibility gate: N-times byte-identical        |
+  +----------------------------+-------------------------+
+                               | atomic per-layer publish
+                               v
+        +--------------------------------------------+
+        | STAGE REPO "native" (release candidate)    |
+        | per-stage hot key; bounded retention       |
+        +---------------------+----------------------+
+                              | soft-gated on a recent
+                              | fixed-point attestation;
+                              | manual promotion = copy + re-sign
+                              v
+        +--------------------------------------------+
+        | RELEASE REPO                               |
+        | offline TUF root; release target key;      |
+        | indefinite retention (GC of unref data)    |
+        +---------------------+----------------------+
+                              v
+        +--------------------------------------------+
+        | COMPOSITION LAYER (shared compose-core)    |
+        | +-----+ +------+ +-----+ +------+           |
+        | | FHS | |slice | | OCI | | disk |           |
+        | +-----+ +------+ +-----+ +------+           |
+        +---------------------+----------------------+
+                              v
+        +--------------------------------------------+
+        | DELIVERY: CDN + rsync mirrors              |
+        +---------------------+----------------------+
+                              v
+        +--------------------------------------------+
+        | CLIENTS: pkg install                       |
+        | pkg-resolve -> pkg-tuf verify -> payload   |
+        | (TUF root + per-file SHA-256)              |
+        +--------------------------------------------+
+```
+
 ## Package format
 
 Two-file tuple per package:
