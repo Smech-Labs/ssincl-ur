@@ -33,11 +33,11 @@ pub struct DiskFreeView {
 /// running as the dispatcher user can actually use.
 pub fn load_diskfree(path: &Path) -> Result<DiskFreeView, String> {
     let stat = statvfs(path)?;
-    let frsize = stat.f_frsize as u64;
+    let frsize = stat.f_frsize;
     Ok(DiskFreeView {
         path: path.display().to_string(),
-        free_bytes: stat.f_bavail as u64 * frsize,
-        total_bytes: stat.f_blocks as u64 * frsize,
+        free_bytes: stat.f_bavail * frsize,
+        total_bytes: stat.f_blocks * frsize,
     })
 }
 
