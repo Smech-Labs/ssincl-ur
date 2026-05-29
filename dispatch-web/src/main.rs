@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalPackages, LocalRepos,
-    LocalScratch, LocalTrust, Server, TokenSource, load_config, resolve_data_dir,
+    LocalScratch, LocalStages, LocalTrust, Server, TokenSource, load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -170,9 +170,11 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    let catalog_root_arc = resolved.catalog_root.map(Arc::new);
+    let owner_key_arc = resolved.owner_key_path.map(Arc::new);
     let local_catalog = LocalCatalog {
-        catalog_root: resolved.catalog_root.map(Arc::new),
-        owner_key_path: resolved.owner_key_path.map(Arc::new),
+        catalog_root: catalog_root_arc.clone(),
+        owner_key_path: owner_key_arc.clone(),
     };
     match (&local_catalog.catalog_root, &local_catalog.owner_key_path) {
         (Some(c), Some(k)) => {
@@ -268,7 +270,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     // and the contents drill-down, repo_root drives the new
     // multi-repo listing and the multi-repo /local/packages flow.
     let local_repos = LocalRepos {
-        repo_root: repo_root_arc,
+        repo_root: repo_root_arc.clone(),
     };
     match local_repos.repo_root.as_deref() {
         Some(p) => {
@@ -279,6 +281,16 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    // Bootstrap stage chain: catalog declares the stages, repo root
+    // supplies built-state + the fixed-point attestation. Reuses the
+    // Arcs already built for catalog / repos -- no extra reads at
+    // startup, all the work happens per-request in stages::load_view.
+    let local_stages = LocalStages {
+        catalog_root: catalog_root_arc,
+        owner_key_path: owner_key_arc,
+        repo_root: repo_root_arc,
+    };
+
     let server = Server::with_token(config, resolved.viewer_token)
         .with_designer_api(Some(resolved.designer_api_socket.clone()))
         .with_local_catalog(local_catalog)
@@ -286,6 +298,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_local_packages(local_packages)
         .with_local_repos(local_repos)
         .with_local_scratch(local_scratch)
+        .with_local_stages(local_stages)
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),

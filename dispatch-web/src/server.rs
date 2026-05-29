@@ -30,6 +30,7 @@ use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
 use crate::scratch::{LocalScratch, load_view as load_scratch_view};
+use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
 pub struct Server {
@@ -46,6 +47,7 @@ pub struct Server {
     local_packages: LocalPackages,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
+    local_stages: LocalStages,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
 }
@@ -66,6 +68,7 @@ impl Server {
             local_packages: LocalPackages::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
+            local_stages: LocalStages::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
         })
@@ -84,6 +87,7 @@ impl Server {
             local_packages: LocalPackages::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
+            local_stages: LocalStages::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
         }
@@ -149,6 +153,15 @@ impl Server {
         self
     }
 
+    /// Attach the catalog + repo roots used to derive the bootstrap
+    /// stage chain. When at least one root is set, `GET /local/stages`
+    /// projects the stage0 -> stage1 -> ... chain plus fixed-point
+    /// status. When both are `None`, the endpoint returns 404.
+    pub fn with_local_stages(mut self, ls: LocalStages) -> Self {
+        self.local_stages = ls;
+        self
+    }
+
     /// Attach the data-dir to stat for the header disk-free
     /// indicator. When `Some`, `GET /local/diskfree` returns free /
     /// total bytes on the backing filesystem. When `None` (explicit-
@@ -197,6 +210,7 @@ impl Server {
             self.local_packages,
             self.local_repos,
             self.local_scratch,
+            self.local_stages,
             self.local_trust,
             self.local_diskfree,
         );
@@ -266,6 +280,7 @@ fn router(
     local_packages: LocalPackages,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
+    local_stages: LocalStages,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
 ) -> Router {
@@ -292,6 +307,9 @@ fn router(
     let local_scr = Router::new()
         .route("/local/scratch", get(serve_local_scratch))
         .with_state(local_scratch);
+    let local_stg = Router::new()
+        .route("/local/stages", get(serve_local_stages))
+        .with_state(local_stages);
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
         .with_state(local_trust);
@@ -322,6 +340,7 @@ fn router(
         .merge(local_pkg)
         .merge(local_rep)
         .merge(local_scr)
+        .merge(local_stg)
         .merge(local_tst)
         .merge(local_rnvr)
         .merge(local_df);
@@ -600,14 +619,18 @@ async fn serve_local_package_contents(
         .into_response()
 }
 
-/// Allow letters / digits / `-` / `_` / `.` and the single `/` used
-/// for `lang/<locale>` slices. Reject `..` traversal, leading dot,
-/// backslash, etc.
+/// Validate the *logical* subpkg name (e.g. `lang/en@boldquot`).
+/// Allow letters / digits / `-` / `_` / `.` / `@` (the gettext
+/// locale-modifier separator) and the single `/` used for
+/// `lang/<locale>` slices. Reject `..` traversal, leading dot,
+/// backslash, etc. The on-disk path is the [`repo_layout`]-encoded
+/// form; `render_subpkg_contents` re-encodes before touching the
+/// filesystem.
 fn is_safe_subpkg(s: &str) -> bool {
     if s.is_empty() || s.contains("..") || s.contains('\\') || s.starts_with('.') || s.starts_with('/') || s.ends_with('/') {
         return false;
     }
-    s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@'))
 }
 
 /// Render the contents listing for one specific subpackage at one
@@ -624,10 +647,14 @@ fn render_subpkg_contents(
     version: &str,
     release: u32,
 ) -> String {
+    // `sub` is the logical name; the directory on disk carries the
+    // encoded form (lang/en@boldquot -> lang/en\x40boldquot). Encode
+    // before joining so locale-modifier slices resolve. Identity for
+    // the common safe names (main, lang/af, ...).
     let sub_dir = stage_root
         .join("pkgs")
         .join(name)
-        .join(sub)
+        .join(repo_layout::encode_subpkg_path(sub))
         .join(version)
         .join(release.to_string());
     if !sub_dir.is_dir() {
@@ -847,6 +874,25 @@ async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
     }
+}
+
+async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
+    // Need at least one root to derive anything. The catalog gives
+    // declared stages; the repo root gives built ones plus the
+    // attestation. With neither, there is nothing to project.
+    if ls.catalog_root.is_none() && ls.repo_root.is_none() {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local stages not configured",
+            "dispatch-web was launched without a data-dir, so it has neither a catalog nor a repo tree to derive the bootstrap stage chain from",
+        );
+    }
+    let view = load_stages_view(
+        ls.catalog_root.as_deref().map(|p| p.as_path()),
+        ls.owner_key_path.as_deref().map(|p| p.as_path()),
+        ls.repo_root.as_deref().map(|p| p.as_path()),
+    );
+    json_ok(&view)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1070,6 +1116,10 @@ mod tests {
         assert!(is_safe_subpkg("lang/af"));
         assert!(is_safe_subpkg("lang/zh_CN.UTF-8"));
         assert!(is_safe_subpkg("dev-tools"));
+        // gettext locale-modifier slices carry an `@` in the logical
+        // name (the on-disk dir is the \x40-encoded form).
+        assert!(is_safe_subpkg("lang/en@boldquot"));
+        assert!(is_safe_subpkg("lang/en_US.UTF-8@boldquot"));
     }
 
     #[test]
@@ -1159,6 +1209,40 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(body.contains("requires:  (none)"), "requires line missing: {body}");
         assert!(body.contains("provides:  (none)"), "provides line missing: {body}");
         assert!(body.contains("conflicts: (none)"), "conflicts line missing: {body}");
+    }
+
+    #[test]
+    fn render_subpkg_contents_encodes_locale_modifier_to_on_disk_dir() {
+        // The reported elfutils bug: the logical slice lang/en@boldquot
+        // lives on disk under the repo_layout-encoded directory
+        // lang/en\x40boldquot. The renderer must encode the logical
+        // name before joining, or it looks for a literal `@` dir that
+        // does not exist and reports the slice missing.
+        let tmp = tempfile::tempdir().unwrap();
+        let on_disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
+        assert_eq!(on_disk, "lang/en\\x40boldquot");
+        let p = tmp
+            .path()
+            .join("pkgs")
+            .join("elfutils")
+            .join(&on_disk)
+            .join("0.190")
+            .join("1")
+            .join("noarch");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("pkg-meta"),
+            pkg_meta_for("lang/en@boldquot", "elfutils", "0.190", 1),
+        )
+        .unwrap();
+
+        let body = render_subpkg_contents(tmp.path(), "elfutils", "lang/en@boldquot", "0.190", 1);
+        assert!(body.contains("[lang/en@boldquot]"), "header missing: {body}");
+        assert!(body.contains("elfutils 0.190-1"), "ident missing: {body}");
+        assert!(
+            !body.contains("does not exist"),
+            "slice reported missing despite encoded dir present: {body}"
+        );
     }
 
     #[test]

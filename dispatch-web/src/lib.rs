@@ -21,6 +21,7 @@ mod recipe_nvr;
 mod repos;
 mod scratch;
 mod server;
+mod stages;
 mod trust;
 
 pub use catalog::{CatalogView, LocalCatalog};
@@ -35,4 +36,5 @@ pub use recipe_nvr::{RecipeNvr, load_nvr};
 pub use repos::{LocalRepos, ReposView};
 pub use scratch::{LocalScratch, ScratchView};
 pub use server::Server;
+pub use stages::{LocalStages, StageChainView};
 pub use trust::{LocalTrust, TrustView};

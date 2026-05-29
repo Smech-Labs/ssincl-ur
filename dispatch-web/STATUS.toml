@@ -1,10 +1,79 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 96
+progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: fix contents fetch for gettext locale-modifier
+subpackages (lang/en@boldquot).
+
+elfutils ships gettext quote locales whose logical subpkg name
+carries an `@` (lang/en@boldquot, lang/en@quot). On disk the
+directory is the repo_layout-encoded form (lang/en\x40boldquot).
+Two dispatch-web bugs made the target/scratch SPA fail the
+contents fetch with 400 invalid subpkg lang/en\x40boldquot:
+
+  (1) scratch.rs::read_pkg reconstructed the subpkg by joining the
+      raw on-disk path segments, so the SPA got the encoded form
+      (with a backslash) and put it in the contents link.
+  (2) is_safe_subpkg rejected the backslash (correctly) but also
+      had no allowance for the logical `@`, and
+      render_subpkg_contents joined the subpkg to the filesystem
+      path WITHOUT re-encoding -- so even a logical name would
+      have looked for a literal `@` dir that does not exist.
+
+Fix (matches the dispatcher subpackages_of contract): scratch.rs
+now decodes on-disk segments via repo_layout::decode_subpkg_path
+(logical names out); is_safe_subpkg allows `@`; and
+render_subpkg_contents re-encodes via encode_subpkg_path before
+joining. New dep: repo-layout (path). Tests: +1 scratch decode
+round-trip, +1 render encode round-trip, is_safe_subpkg accepts
+lang/en@boldquot. 106 lib + 31 smoke green; clippy clean on
+changed lines.
+
+2026-05-29: bootstrap stage-chain view (#/stages).
+
+New top-level "is the distro self-hosting" view. GET /local/stages
+(src/stages.rs) derives the bootstrap stage chain from on-disk state:
+stage repo names come from the catalog's declared stage_repos
+(best-effort; a validation failure falls back to a disk scan)
+unioned with on-disk bootstrap-stage<N> directories under
+<data-dir>/repo/. Each stage is enriched via repos::load_detail
+(present? / package count / latest run id) and carries its buildroot
+edge (stageN.buildroot = bootstrap-stage<N-1>; stage0 = the Fedora
+seed, no repo). Fixed-point status is read from the newest
+attestations/*.toml under the highest present stage's repo (per
+bootstrap-rebuild.md, written at bootstrap-stage2); status = pass iff
+recipes_fail == 0 and recipes_pass == recipes_total > 0. None until an
+attestation exists (the common case -- the orchestration that writes
+them is not built yet).
+
+This is the inter-stage / self-hosting axis; it sits above the
+existing #/convergence view (intra-registry recipe-DAG progress).
+Each stage row links to #/repos/<name>; conceptually it parents
+convergence rather than replacing it. No dispatcher dependency --
+all local reads, works in trivial-startup mode, 404 when neither a
+catalog nor a repo tree is configured.
+
+Frontend (static/bundle.js): viewStages / renderStages /
+renderFixedPoint, #/stages route, "stages" nav link between designer
+and convergence. Fixed-point banner styled in style.css
+(.fixed-point{,-pass,-fail,-unknown}) reusing --ok / --fail.
+
+Deferred (noted in src/stages.rs): live mid-round progress (needs a
+dispatcher endpoint -- belongs to convergence), stage3 diagnostic /
+divergence-report rendering, and per-target divergence drill-down --
+all wait on the bootstrap orchestration emitting those artefacts.
+
+Tests: 6 stages unit tests (stage-number parse incl. stage3-*
+diagnostic rejection, on-disk chain ordering + buildroot edges,
+latest-run-per-stage, pass + fail attestation parse, empty case) +
+2 smoke tests (404 when no roots; chain derived from repo root with
+fixed_point:null). Crate green; clippy clean on changed files;
+bundle.js node --check OK. Verified live over HTTP against a
+synthetic stage0/1/2 tree + passing attestation.
+
 2026-05-29: fix flaky proxy tests under parallel execution.
 
 The proxy tests pre-allocated a TCP port (bind :0, read it, drop the

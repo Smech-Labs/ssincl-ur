@@ -2189,6 +2189,183 @@
     return wrap;
   }
 
+  // -- View: stages (bootstrap stage chain, local read) --------------
+
+  // Top-level "is the distro self-hosting" view. The fixed-point
+  // banner is the headline; the chain below shows stage0 -> stage1 ->
+  // ... with the buildroot edge each stage was built against. Each
+  // stage row links to its repo (#/repos/<name>) for the per-stage
+  // run history, and -- conceptually -- to #/convergence for the
+  // recipe-level DAG progress within that build.
+  async function viewStages() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Bootstrap stages"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/stages", {
+        headers: { Accept: "application/json" },
+      });
+      if (r.status === 404) {
+        clear(slot);
+        const detail = await r.json().catch(() => ({ reason: "not configured" }));
+        slot.appendChild(
+          h("p", { class: "empty" }, `no local stages: ${detail.reason || "not configured"}`),
+        );
+        return root;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            `stages failed: ${body && body.reason ? body.reason : r.statusText}`,
+          ),
+        );
+        return root;
+      }
+      const data = await r.json();
+      clear(slot);
+      slot.appendChild(renderStages(data));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderStages(v) {
+    const wrap = h("div", { class: "stage-chain" });
+    wrap.appendChild(renderFixedPoint(v.fixed_point));
+
+    if (!v.stages.length) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "no bootstrap-stage<N> repos declared or built yet",
+        ),
+      );
+    } else {
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "stage"),
+              h("th", null, "repo"),
+              h("th", null, "buildroot"),
+              h("th", null, "packages"),
+              h("th", null, "latest run"),
+              h("th", null, "built"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            v.stages.map((s) =>
+              h(
+                "tr",
+                null,
+                h("td", null, s.stage),
+                h(
+                  "td",
+                  null,
+                  h(
+                    "a",
+                    { href: `#/repos/${encodeURIComponent(s.repo_name)}` },
+                    s.repo_name,
+                  ),
+                ),
+                h(
+                  "td",
+                  null,
+                  s.buildroot_repo
+                    ? h(
+                        "a",
+                        { href: `#/repos/${encodeURIComponent(s.buildroot_repo)}` },
+                        s.buildroot_label,
+                      )
+                    : s.buildroot_label,
+                ),
+                h("td", null, String(s.packages)),
+                h("td", null, s.latest_run_id || "--"),
+                h(
+                  "td",
+                  { class: s.present ? "s-succeeded" : "fg-mute" },
+                  s.present ? "yes" : "no",
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    wrap.appendChild(h("h2", null, "source"));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          metaRow("catalog root", v.source.catalog_root),
+          metaRow("repo root", v.source.repo_root),
+        ),
+      ),
+    );
+    return wrap;
+  }
+
+  function renderFixedPoint(fp) {
+    if (!fp) {
+      return h(
+        "div",
+        { class: "fixed-point fixed-point-unknown" },
+        h("span", { class: "fixed-point-status" }, "FIXED POINT: no attestation yet"),
+        h(
+          "span",
+          { class: "fixed-point-detail" },
+          "no bootstrap round has produced a fixed-point attestation against this data tree",
+        ),
+      );
+    }
+    const cls =
+      fp.status === "pass"
+        ? "fixed-point-pass"
+        : fp.status === "fail"
+          ? "fixed-point-fail"
+          : "fixed-point-unknown";
+    return h(
+      "div",
+      { class: `fixed-point ${cls}` },
+      h(
+        "span",
+        { class: "fixed-point-status" },
+        `FIXED POINT: ${fp.status.toUpperCase()}`,
+      ),
+      h(
+        "span",
+        { class: "fixed-point-detail" },
+        `round ${fp.round_id || "--"}` +
+          (fp.finished_at ? ` (${fp.finished_at})` : "") +
+          ` -- registry ${fp.registry || "--"}` +
+          (fp.registry_sha ? ` @ ${fp.registry_sha}` : "") +
+          ` -- ${fp.recipes_pass}/${fp.recipes_total} matched` +
+          (fp.recipes_fail ? `, ${fp.recipes_fail} diverged` : ""),
+      ),
+    );
+  }
+
   // -- View: designer (local journal read) ---------------------------
 
   async function viewDesigner() {
@@ -4973,6 +5150,8 @@
         view = await viewRuns();
       } else if (parts[0] === "scratch") {
         view = await viewScratch();
+      } else if (parts[0] === "stages") {
+        view = await viewStages();
       } else if (parts[0] === "trust") {
         view = await viewTrust();
       } else {
@@ -5014,6 +5193,8 @@
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",
       h("a", { href: "#/designer" }, "designer"),
+      " | ",
+      h("a", { href: "#/stages" }, "stages"),
       " | ",
       h("a", { href: "#/convergence" }, "convergence"),
       " | ",

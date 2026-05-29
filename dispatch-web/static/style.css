@@ -695,3 +695,23 @@ table.designer-curation td.pattern { font-family: var(--mono); }
 table.converge-blocked { margin-bottom: 0.8em; }
 table.converge-blocked td:first-child { font-family: var(--mono); }
 .converge-built > summary { cursor: pointer; color: var(--fg-mute); }
+
+/* Bootstrap stage chain view */
+.fixed-point {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  padding: 0.8em 1em;
+  margin-bottom: 1.2em;
+  border: 1px solid var(--border);
+  border-left-width: 6px;
+  border-radius: 4px;
+}
+.fixed-point-status { font-weight: 700; letter-spacing: 0.02em; }
+.fixed-point-detail { font-family: var(--mono); font-size: 0.9em; color: var(--fg-mute); }
+.fixed-point-pass { border-left-color: var(--ok); background: #f3fbf5; }
+.fixed-point-pass .fixed-point-status { color: var(--ok); }
+.fixed-point-fail { border-left-color: var(--fail); background: #fff5f5; }
+.fixed-point-fail .fixed-point-status { color: var(--fail); }
+.fixed-point-unknown { border-left-color: var(--fg-mute); }
+.fixed-point-unknown .fixed-point-status { color: var(--fg-mute); }
