@@ -81,10 +81,13 @@ usage:
                                                       <closure>. Output is reviewed via
                                                       `designer review` exactly like a
                                                       from-scratch designer attempt.
-    designer suggest      <data-dir> <name> [--detail TEXT] [--source operator|...]
+    designer suggest      <data-dir> <name> --closure <closure> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
-                                                      `designer-mcp suggestion_accept` later
-                                                      turns it into a target
+                                                      --closure binds it to an existing
+                                                      closure so `designer-mcp
+                                                      suggestion_accept` can seed it as a
+                                                      target there (without it the accept
+                                                      has nowhere to land)
     designer notify-version
                           <data-dir> <name> <version> [--detail TEXT]
                                                       record an UpstreamBump seed suggestion
@@ -630,6 +633,7 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let name = &args[1];
     let mut detail: Option<String> = None;
     let mut source_str: Option<String> = None;
+    let mut closure_name: Option<String> = None;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
@@ -641,6 +645,10 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 i += 1;
                 source_str = args.get(i).cloned();
             }
+            "--closure" => {
+                i += 1;
+                closure_name = args.get(i).cloned();
+            }
             other => {
                 eprintln!("designer suggest: unknown flag {other:?}");
                 return ExitCode::from(2);
@@ -648,6 +656,14 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
         i += 1;
     }
+    let Some(closure_name) = closure_name.filter(|c| !c.trim().is_empty()) else {
+        eprintln!(
+            "designer suggest: --closure <closure> is required; a suggestion with no closure \
+             cannot be seeded as a target on accept (it would land nowhere). \
+             Create the closure first with `designer add-seed`."
+        );
+        return ExitCode::from(2);
+    };
     let source_kind = match source_str.as_deref().unwrap_or("operator").parse::<SuggestionSource>() {
         Ok(s) => s,
         Err(msg) => {
@@ -677,6 +693,20 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let closure_id = match journal.closure_by_name(&closure_name) {
+        Ok(Some(c)) => c.id,
+        Ok(None) => {
+            eprintln!(
+                "designer suggest: closure {closure_name:?} does not exist; \
+                 create it first with `designer add-seed <data-dir> {closure_name} <seed>`"
+            );
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("designer suggest: lookup closure: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let new = NewSeedSuggestion {
         name: name.clone(),
         detail: detail.unwrap_or_else(|| "(no detail)".into()),
@@ -684,13 +714,13 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         source_attempt_id: None,
         confidence,
         version: None,
-    closure_id: None,
-    derived_from_rule_id: None,
+        closure_id: Some(closure_id),
+        derived_from_rule_id: None,
     };
     match journal.insert_suggestion(&new) {
         Ok(id) => {
             println!(
-                "designer suggest: ok\n  suggestion:   {name} (id {id})\n  source:       {}\n  confidence:   {}",
+                "designer suggest: ok\n  suggestion:   {name} (id {id})\n  closure:      {closure_name}\n  source:       {}\n  confidence:   {}",
                 source_kind.as_str(),
                 confidence.as_str(),
             );

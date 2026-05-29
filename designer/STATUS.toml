@@ -2,8 +2,34 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-26"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: `designer suggest` now requires --closure <closure>.
+
+The CLI built every NewSeedSuggestion with closure_id=None and
+source_attempt_id=None, so an operator-recorded suggestion carried no
+routing key at all. On suggestion_accept, apply_accept could resolve
+neither a parent target (step 3, recipe mutation) nor a closure (step
+4, auto-seed) -- both side-effects skipped and the suggestion landed
+nowhere. The migration-0007 closure_id column ("carries closure
+intent") was simply never set on this path.
+
+Fix: `suggest` grows a required --closure <closure> flag, resolved via
+closure_by_name (errors if the closure does not exist, pointing at
+`designer add-seed`), and sets NewSeedSuggestion.closure_id. With it,
+accept's step-4 (Some(closure), _) branch seeds the suggestion as a
+fresh target in that closure. An unrouteable suggestion can no longer
+be recorded: omitting --closure exits 2 with an explanatory hint
+rather than silently creating a dead row. Usage text + success line
+(now reports the closure) updated to match.
+
+Bin-only change; lib insert_suggestion and the automated
+classification sources (which already set source_attempt_id /
+closure_id) are untouched. cargo build + clippy clean on the bin;
+full lib suite green (503). Note: mcp::attempt_replay_happy_path is a
+pre-existing parallel-run flake (passes in isolation and on rerun),
+unrelated to this change.
+
 2026-05-26: promotion guard -- refuse empty-build_deps stubs (dir-ownership slice 4).
 
 promote_proposal now runs check_required_closure_guard before copying
