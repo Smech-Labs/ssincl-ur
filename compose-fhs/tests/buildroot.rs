@@ -201,7 +201,7 @@ fn prefix_normalized_hash(root: &std::path::Path) -> String {
         h.update(b"\0");
         h.update(sig.as_bytes());
         h.update(b"\0");
-        h.update(&mode.to_le_bytes());
+        h.update(mode.to_le_bytes());
         h.update(b"\n");
     }
     hex::encode(h.finalize())
