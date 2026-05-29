@@ -201,27 +201,6 @@ fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
     fs::remove_dir_all(txn_dir).map_err(|e| Error::io(txn_dir, e))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn load_all_returns_empty_for_missing_dir() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let missing = tmp.path().join("nonexistent");
-        let result = load_all(&missing).expect("missing dir is treated as empty");
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn recover_orphan_txns_is_noop_for_missing_staging_dir() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let missing = tmp.path().join("nonexistent");
-        let installed = tmp.path().join("installed-stub");
-        recover_orphan_txns(&missing, &installed).expect("missing staging dir is a no-op");
-    }
-}
-
 fn walk_subpkgs(
     name_root: &Path,
     cursor: &Path,
@@ -247,4 +226,25 @@ fn walk_subpkgs(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_all_returns_empty_for_missing_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let result = load_all(&missing).expect("missing dir is treated as empty");
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn recover_orphan_txns_is_noop_for_missing_staging_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let installed = tmp.path().join("installed-stub");
+        recover_orphan_txns(&missing, &installed).expect("missing staging dir is a no-op");
+    }
 }
