@@ -489,7 +489,7 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, WORKER_STRIP_POLICY)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -530,7 +530,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
-            strip: autobuilder_core::StripPolicy::Separate,
+            strip: WORKER_STRIP_POLICY,
         },
         Some(&privkey),
     )?;
@@ -589,7 +589,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
-            strip: autobuilder_core::StripPolicy::Separate,
+            strip: WORKER_STRIP_POLICY,
         },
         Some(&privkey),
     )?;
@@ -674,6 +674,37 @@ fn publish_outcome_to_count(
 ///   the work_root are expected to differ by their parent dir (the
 ///   pipeline writes into per-run staging trees) and are not part of
 ///   the gate.
+/// Strip policy for every build this worker dispatches. Single source
+/// of truth: fed both to `RunConfig.strip` (pkg-build runs the strip
+/// pass) and to the sysroot assembly (which provisions the toolchain
+/// that pass needs). Flip to `Off` to disable stripping fleet-wide.
+const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
+    autobuilder_core::StripPolicy::Separate;
+
+/// Package that provides the strip toolchain (`/usr/bin/eu-strip`).
+/// Injected into the build closure at the run level when stripping is
+/// on, so no recipe has to declare it. See `docs/design/debuginfo.md`.
+const STRIP_TOOLCHAIN_PKG: &str = "elfutils";
+
+/// Layer the strip toolchain onto a build's cross-recipe deps when
+/// stripping is on. The toolchain is a run-level concern (like the
+/// compiler), not something recipes spell out -- mirroring how
+/// `StripPolicy` itself is run-level. Pulling it from stage-dev is a
+/// clean no-op until elfutils is published there (`subpackages_of`
+/// returns empty for an absent name), so this is safe to land ahead of
+/// elfutils reaching the dev repo.
+fn with_strip_toolchain(
+    mut deps: Vec<String>,
+    strip: autobuilder_core::StripPolicy,
+) -> Vec<String> {
+    if matches!(strip, autobuilder_core::StripPolicy::Separate)
+        && !deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG)
+    {
+        deps.push(STRIP_TOOLCHAIN_PKG.to_string());
+    }
+    deps
+}
+
 /// Decide whether this build needs a pre-assembled sysroot and, if
 /// so, populate one under `<job_work>/sysroot` from the configured
 /// parent stage repo.
@@ -697,6 +728,7 @@ fn assemble_sysroot_if_needed(
     job_work: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
+    strip: autobuilder_core::StripPolicy,
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
     // stage0 is the buildroot: every stage1 build's sysroot starts
     // as the full seed (all bootstrap-assets contents). This matches
@@ -781,7 +813,7 @@ fn assemble_sysroot_if_needed(
         collect_closure_manifests(&summary0.installed, &[stage0.root.as_path()]);
 
     if let Some(dev) = stage_dev {
-        let cross_deps = collect_registry_closure(recipe);
+        let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
         let mut dev_install: Vec<String> = Vec::new();
         for name in &cross_deps {
             for subpkg in subpackages_of(&dev.root, name)? {
@@ -1330,6 +1362,35 @@ mod tests {
     fn subpackages_of_absent_name_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(subpackages_of(tmp.path(), "nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn strip_toolchain_injected_when_stripping() {
+        let deps = with_strip_toolchain(
+            vec!["filesystem".to_string()],
+            autobuilder_core::StripPolicy::Separate,
+        );
+        assert_eq!(deps, vec!["filesystem".to_string(), STRIP_TOOLCHAIN_PKG.to_string()]);
+    }
+
+    #[test]
+    fn strip_toolchain_absent_when_strip_off() {
+        let deps = with_strip_toolchain(
+            vec!["filesystem".to_string()],
+            autobuilder_core::StripPolicy::Off,
+        );
+        assert_eq!(deps, vec!["filesystem".to_string()]);
+    }
+
+    #[test]
+    fn strip_toolchain_not_duplicated_if_recipe_already_declares_it() {
+        // A recipe that genuinely links elfutils already lists it; the
+        // run-level injection must not add a second copy.
+        let deps = with_strip_toolchain(
+            vec![STRIP_TOOLCHAIN_PKG.to_string()],
+            autobuilder_core::StripPolicy::Separate,
+        );
+        assert_eq!(deps, vec![STRIP_TOOLCHAIN_PKG.to_string()]);
     }
 
     #[test]

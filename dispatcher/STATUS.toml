@@ -4,6 +4,22 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: strip toolchain injected at the run level.
+
+The strip pass needs /usr/bin/eu-strip in every build sysroot, but a
+recipe shouldn't have to declare elfutils -- the toolchain is a
+run-level concern like the compiler. worker_pipeline now injects
+elfutils into the cross-recipe sysroot set (pass 2, from stage-dev)
+whenever WORKER_STRIP_POLICY is Separate, via with_strip_toolchain().
+Single strip-policy source (WORKER_STRIP_POLICY const) now feeds both
+the sysroot assembly and the two RunConfig.strip sites. Safe to land
+ahead of elfutils reaching stage-dev: subpackages_of() returns empty
+for an absent name, so it no-ops (build soft-warns) until elfutils is
+published, then eu-strip appears and stripping activates with zero
+recipe churn. No runtime-Requires leak (derived-requires-from-dir-
+ownership is retired). Tests: strip_toolchain_{injected_when_stripping,
+absent_when_strip_off,not_duplicated_if_recipe_already_declares_it}.
+
 2026-05-29: worker requests the debuginfo strip pass.
 
 Both RunConfig sites in worker_pipeline.rs now set
