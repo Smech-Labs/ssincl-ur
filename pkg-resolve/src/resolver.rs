@@ -115,7 +115,7 @@ impl<'a> Session<'a> {
     fn installed_versions(&self, id: &PackageId) -> Vec<&'a Manifest> {
         self.initial_installed
             .get(id)
-            .map(|v| v.iter().copied().collect())
+            .map(|v| v.to_vec())
             .unwrap_or_default()
     }
 
@@ -306,7 +306,7 @@ impl<'a> Session<'a> {
                 best = Some(c);
             }
         }
-        best.ok_or_else(|| ResolutionError::Conflict(Conflict {
+        best.ok_or_else(|| ResolutionError::Conflict(Box::new(Conflict {
             requirer: id.clone(),
             requirement: constraint.to_string(),
             conflicting: id.clone(),
@@ -314,7 +314,7 @@ impl<'a> Session<'a> {
                 available: available_versions,
                 constraint: constraint.to_string(),
             },
-        }))
+        })))
     }
 
     fn enqueue_requires(&mut self, m: &Manifest) -> Result<(), ResolutionError> {
@@ -365,7 +365,7 @@ impl<'a> Session<'a> {
             .copied()
             .find(|m| !m.multi_installable.enabled)
         {
-            return Err(ResolutionError::Conflict(Conflict {
+            return Err(ResolutionError::Conflict(Box::new(Conflict {
                 requirer: w.requirer.clone(),
                 requirement: w.key.clone(),
                 conflicting: id,
@@ -373,7 +373,7 @@ impl<'a> Session<'a> {
                     available: vec![blocker.package.version.clone()],
                     constraint: constraint.to_string(),
                 },
-            }));
+            })));
         }
         if !self.id_fully_removed(&id) {
             let installed = self.installed_versions(&id);
@@ -480,12 +480,12 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
         }
-        Err(ResolutionError::Conflict(Conflict {
+        Err(ResolutionError::Conflict(Box::new(Conflict {
             requirer: w.requirer.clone(),
             requirement: format!("{} {}", w.key, constraint),
             conflicting: w.requirer.clone(),
             reason: ConflictReason::MissingProvider { missing: w.key.clone() },
-        }))
+        })))
     }
 
     /// Manifests that will be installed once the closure is applied. For
@@ -536,14 +536,14 @@ impl<'a> Session<'a> {
                         if !constraint_obj.matches(&other.package.version) {
                             continue;
                         }
-                        return Err(ResolutionError::Conflict(Conflict {
+                        return Err(ResolutionError::Conflict(Box::new(Conflict {
                             requirer: PackageId::from_manifest(m),
                             requirement: format!("conflicts {} {}", key, constraint),
                             conflicting: other_id,
                             reason: ConflictReason::ExplicitConflict {
                                 conflict_expr: format!("{} {}", key, constraint),
                             },
-                        }));
+                        })));
                     }
                 } else {
                     for other in &final_set {
@@ -551,14 +551,14 @@ impl<'a> Session<'a> {
                             continue;
                         }
                         if provides(other, key, &constraint_obj) {
-                            return Err(ResolutionError::Conflict(Conflict {
+                            return Err(ResolutionError::Conflict(Box::new(Conflict {
                                 requirer: PackageId::from_manifest(m),
                                 requirement: format!("conflicts {} {}", key, constraint),
                                 conflicting: PackageId::from_manifest(other),
                                 reason: ConflictReason::ExplicitConflict {
                                     conflict_expr: format!("{} {}", key, constraint),
                                 },
-                            }));
+                            })));
                         }
                     }
                 }
@@ -701,11 +701,11 @@ fn promote_to_requirer(
     requirement: &str,
 ) -> ResolutionError {
     match err {
-        ResolutionError::Conflict(c) => ResolutionError::Conflict(Conflict {
+        ResolutionError::Conflict(c) => ResolutionError::Conflict(Box::new(Conflict {
             requirer: requirer.clone(),
             requirement: requirement.to_string(),
-            ..c
-        }),
+            ..*c
+        })),
         other => other,
     }
 }

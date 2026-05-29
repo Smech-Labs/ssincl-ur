@@ -302,7 +302,7 @@ fn dep_satisfaction_from_state_picks_highest_regardless_of_insert_order() {
     });
 
     let c_low = Resolver::from_both(&repo, &low_first)
-        .resolve(&[goal.clone()])
+        .resolve(std::slice::from_ref(&goal))
         .unwrap();
     let c_high = Resolver::from_both(&repo, &high_first)
         .resolve(&[goal])

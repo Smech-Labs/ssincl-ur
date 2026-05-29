@@ -24,7 +24,9 @@ fn version_strategy() -> impl Strategy<Value = String> {
     (0u32..5, 0u32..5, 0u32..5).prop_map(|(a, b, c)| format!("{a}.{b}.{c}"))
 }
 
-fn graph_strategy() -> impl Strategy<Value = Vec<(String, String, Vec<(String, String)>)>> {
+type GraphSpec = Vec<(String, String, Vec<(String, String)>)>;
+
+fn graph_strategy() -> impl Strategy<Value = GraphSpec> {
     proptest::collection::vec(
         (
             name_strategy(),

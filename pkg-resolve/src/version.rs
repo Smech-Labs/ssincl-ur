@@ -73,14 +73,14 @@ impl Atom {
     fn parse(s: &str) -> Result<Self, ResolutionError> {
         let bad = || ResolutionError::BadConstraint(s.to_string());
         let bytes = s.as_bytes();
-        let (op, rest) = if s.starts_with(">=") {
-            (Op::Ge, &s[2..])
-        } else if s.starts_with("<=") {
-            (Op::Le, &s[2..])
-        } else if s.starts_with("==") {
-            (Op::Eq, &s[2..])
-        } else if s.starts_with("!=") {
-            (Op::Ne, &s[2..])
+        let (op, rest) = if let Some(rest) = s.strip_prefix(">=") {
+            (Op::Ge, rest)
+        } else if let Some(rest) = s.strip_prefix("<=") {
+            (Op::Le, rest)
+        } else if let Some(rest) = s.strip_prefix("==") {
+            (Op::Eq, rest)
+        } else if let Some(rest) = s.strip_prefix("!=") {
+            (Op::Ne, rest)
         } else if !bytes.is_empty() && bytes[0] == b'>' {
             (Op::Gt, &s[1..])
         } else if !bytes.is_empty() && bytes[0] == b'<' {

@@ -8,7 +8,7 @@ pub enum ResolutionError {
     NoCandidate { name: String, constraint: String },
 
     #[error("constraint conflict: {0}")]
-    Conflict(Conflict),
+    Conflict(Box<Conflict>),
 
     #[error("invalid version constraint '{0}'")]
     BadConstraint(String),
