@@ -242,8 +242,16 @@ release      = {release}
 description  = "{description}"
 license_hint = "{license_hint}"
 
+# `filesystem` is the mandatory baseline: every non-stage0 recipe must
+# reach it (transitively) so the build runs in a hermetic sysroot and
+# prunes the FHS dirs `filesystem` owns instead of fabricating them --
+# exactly what the promote gate enforces (promote.rs). Seeding it here
+# means a fresh stub is promotable on its first green build; designer
+# (or the operator) appends the package's real build/link deps as it
+# iterates. A genuine stage0 recipe is the only case that drops this,
+# and stage0 is seeded out-of-band, not via `add-seed --from-url`.
 [build_deps]
-needed = []
+needed = ["filesystem"]
 host_only = []
 "#,
         name = recipe.name,
@@ -821,6 +829,13 @@ mod tests {
         assert!(
             body.contains("license_hint = \"GPL-3.0-or-later\""),
             "license_hint must land verbatim in the generated recipe.toml: {body}"
+        );
+        // The stub must declare `filesystem` so its first green build is
+        // promotable -- an empty needed fabricates filesystem-owned FHS
+        // dirs and the promote gate refuses after a full build cycle.
+        assert!(
+            body.contains("needed = [\"filesystem\"]"),
+            "stub must default [build_deps].needed to [\"filesystem\"]: {body}"
         );
         let sources = std::fs::read_to_string(dir.join("sources.toml")).unwrap();
         assert!(sources.contains("[[source]]"),

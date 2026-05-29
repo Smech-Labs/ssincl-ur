@@ -4,6 +4,20 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: stub recipes default [build_deps].needed = ["filesystem"].
+
+recipe_gen::write_stub previously emitted `needed = []`, so every
+`add-seed --from-url` / `seed_attach_upstream` package built outside a
+filesystem-aware closure and fabricated the FHS dirs `filesystem`
+owns. The promote gate (promote.rs) then refused -- after a full,
+wasted build+repro cycle -- with "recipe declares no
+[build_deps].needed". This recurred on essentially every new seed.
+Fix: the stub now declares `filesystem` (the universally-mandatory
+baseline for non-stage0 recipes; stage0 is seeded out-of-band), so a
+fresh stub is promotable on its first green build. Designer/operator
+still append the package's real build/link deps as it iterates.
+Pinned by write_stub_creates_three_files_in_candidate_dir.
+
 2026-05-29: mutation grammar gains add_probe_args / set_probe_args --
 configure-options, CMake -D flags, meson -D options.
 
