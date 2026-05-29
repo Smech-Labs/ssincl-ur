@@ -72,7 +72,7 @@ fn arb_consumers(
                 } else {
                     n_total.min(4)
                 };
-                vec(0usize..=max_refs.saturating_sub(1).max(0), 0..=max_refs)
+                vec(0usize..=max_refs.saturating_sub(1), 0..=max_refs)
                     .prop_map(move |picks| {
                         let mut refs: BTreeSet<(usize, usize)> = BTreeSet::new();
                         for p in picks {
