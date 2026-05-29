@@ -4,6 +4,44 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: RESOLVED (design) -- derived-requires-from-directory-
+ownership retired. The seed-name leak below and the 2026-05-27
+ELF-NEEDED gap are both SUPERSEDED by docs/design/autobuilder.md
+"Directory co-ownership and runtime requires" (commit 64447dc).
+
+Decision: directories are co-owned and reference-counted by
+install/compose; a file dropped into a shared dir is co-ownership, not
+a dependency on the dir owner. Runtime requires no longer derive from
+directory ownership -- they come from a family of dependency generators
+keyed on stable CAPABILITIES, never on build-time package names: ELF
+DT_NEEDED -> soname (dominant generator), declared functional imports
+(python/lua/perl, future), operator-declared. provides mirror requires
+(a shared object's DT_SONAME becomes a soname provide). Emit never
+resolves soname -> package; the match happens at closure time, so a
+seed and its from-source replacement provide the same capability and
+the dangling-name class is closed at the root.
+
+Both prior notes collapse to one statement: requires come from LINKAGE,
+not from filesystem LAYOUT. The present-but-wrong-name bug (seed leak)
+and the missing-soname-deps gap (ELF-NEEDED) have the same cure.
+
+Pending (not started, sequenced):
+  1. pkg-format lands the namespaced capability-keyed deps schema
+     ([deps.requires.soname] etc.) -- cross-lane precondition, proposal
+     handed off. The DT_NEEDED generator emits against that type.
+  2. autobuilder-core code retirement: drop prune_owned_dirs +
+     derived_requires from emit_manifests, trim ownership.rs to
+     contested-file-ownership warnings, revert the slice 2-3 tests.
+     Lands together with (3) so emit is never left with no requires
+     pass. Blocked on (1).
+  3. DT_NEEDED autodep generator (object crate; soname provide/require
+     emission). Blocked on (1).
+
+Partially reverts c38bce4 / e547051 (dir-ownership slices 1-3),
+deliberately. Maintainer-directed design drift; compose-* is largely
+unimplemented, so the co-ownership / reference-counting model is free
+to land there.
+
 2026-05-29: KNOWN LIMITATION -- derived [deps.requires] can capture a
 stage0 SEED package name, leaking a bootstrap-only name into a shipped
 package's requires. derived_requires (ownership.rs) keys each requires
