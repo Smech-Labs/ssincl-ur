@@ -465,7 +465,7 @@ mod tests {
     fn resolve_firmware_aarch64_returns_path_when_present() {
         let dir = tempfile::tempdir().unwrap();
         let fw = dir.path().join("QEMU_EFI.fd");
-        std::fs::write(&fw, &[]).unwrap();
+        std::fs::write(&fw, []).unwrap();
         let r = resolve_firmware_from(Arch::Aarch64, Some(OsString::from(fw.clone())));
         assert_eq!(r.unwrap(), Some(fw));
     }
