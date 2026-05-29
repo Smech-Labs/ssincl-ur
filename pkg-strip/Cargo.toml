@@ -1,0 +1,18 @@
+[package]
+name = "pkg-strip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "ELF stripping, build-id read, and debug-tree layout for urlinux package builds."
+
+[lib]
+
+[dependencies]
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
+thiserror = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
