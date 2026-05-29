@@ -579,8 +579,7 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
         for entry in entries {
             let staging_path = entry.path();
             let rel = staging_path.strip_prefix(staging_root).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::Other,
+                std::io::Error::other(
                     format!("entry escaped staging root: {staging_path:?}"),
                 )
             })?;
@@ -614,20 +613,6 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn maybe_crash_at_no_env_returns_quietly() {
-        // Default test-process state has neither PKG_INSTALL_CRASH_AT
-        // nor PKG_INSTALL_CRASH_READY set; the hook should be a
-        // single env::var call and return. The marker-write + park
-        // path is exercised only via the crash_helper subprocess
-        // (see tests/crash_recovery.rs); coverage of those lines is
-        // measured by-design only out-of-process.
-        super::maybe_crash_at("any-arbitrary-point");
-    }
-}
-
 // Test-only fail-point hook. With PKG_INSTALL_CRASH_AT == `point`,
 // writes a "ready" marker (path from PKG_INSTALL_CRASH_READY) and
 // parks indefinitely; the parent process sends SIGKILL to simulate a
@@ -646,5 +631,19 @@ fn maybe_crash_at(point: &str) {
     }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn maybe_crash_at_no_env_returns_quietly() {
+        // Default test-process state has neither PKG_INSTALL_CRASH_AT
+        // nor PKG_INSTALL_CRASH_READY set; the hook should be a
+        // single env::var call and return. The marker-write + park
+        // path is exercised only via the crash_helper subprocess
+        // (see tests/crash_recovery.rs); coverage of those lines is
+        // measured by-design only out-of-process.
+        super::maybe_crash_at("any-arbitrary-point");
     }
 }
