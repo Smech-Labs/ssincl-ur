@@ -649,6 +649,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 COUNT(t.id)
          FROM closures c
          LEFT JOIN targets t ON t.closure_id = c.id
+         WHERE c.state != 'abandoned'
          GROUP BY c.id ORDER BY c.name ASC",
     )?;
     let mut closures: Vec<ClosureView> = stmt
