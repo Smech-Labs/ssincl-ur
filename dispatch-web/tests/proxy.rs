@@ -15,7 +15,7 @@
 //! `tests/smoke.rs`; the proxy story is heavy enough to keep in its
 //! own file.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -50,30 +50,55 @@ fn spawn_dispatch_web_with_config(
     socket_path: &std::path::Path,
     config_path: Option<&std::path::Path>,
 ) -> (Child, String) {
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
+    // Bind port 0 inside the binary and learn the real port from its
+    // startup line. Pre-allocating a port here and re-binding it in
+    // the child races other parallel tests for the freed port; letting
+    // the kernel assign at bind time eliminates that window entirely.
     let mut cmd = Command::new(bin());
     cmd.arg("serve")
         .arg("--listen")
-        .arg(&listen)
+        .arg("127.0.0.1:0")
         .arg("--socket")
         .arg(socket_path.to_str().unwrap());
     if let Some(p) = config_path {
         cmd.arg("--config").arg(p);
     }
-    let child = cmd
+    let mut child = cmd
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn dispatch-web");
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
-        if TcpStream::connect(&listen).is_ok() {
-            return (child, listen);
+    let stderr = child.stderr.take().expect("piped stderr");
+    let listen = read_bound_addr(stderr);
+    (child, listen)
+}
+
+/// Read dispatch-web's stderr until the "serving on http://ADDR" line,
+/// return ADDR. The listener is OS-bound before that line prints, so
+/// once we see it a connect is guaranteed to land. Drains the rest of
+/// stderr in the background so the child never blocks on a full pipe.
+fn read_bound_addr(stderr: std::process::ChildStderr) -> String {
+    let mut reader = BufReader::new(stderr);
+    let marker = "serving on http://";
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read dispatch-web stderr");
+        if n == 0 {
+            panic!("dispatch-web exited before binding a port");
         }
-        std::thread::sleep(Duration::from_millis(25));
+        if let Some(rest) = line.split(marker).nth(1) {
+            let addr = rest
+                .split_whitespace()
+                .next()
+                .expect("address after marker")
+                .to_string();
+            std::thread::spawn(move || {
+                let mut sink = Vec::new();
+                let _ = reader.read_to_end(&mut sink);
+            });
+            return addr;
+        }
     }
-    panic!("dispatch-web did not bind {listen} in time");
 }
 
 #[derive(Clone)]

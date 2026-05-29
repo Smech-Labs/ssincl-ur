@@ -3,8 +3,21 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 96
 last_invocation_works = true
-last_updated = "2026-05-26"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: fix flaky proxy tests under parallel execution.
+
+The proxy tests pre-allocated a TCP port (bind :0, read it, drop the
+listener) and then passed it to the spawned dispatch-web via --listen.
+Between the drop and the child's re-bind, a parallel test could grab the
+same freed port: one child failed to bind and exited while the readiness
+connect-loop latched onto the wrong server, so the real request later hit
+"connection refused" (reproduced ~15% of runs, 3/20). Now the test passes
+--listen 127.0.0.1:0 and learns the real port from the binary's startup
+line, so the kernel assigns the port at bind time -- no TOCTOU window.
+server.rs startup message now prints the actual local_addr (identical for
+a concrete port, accurate for :0). 30/30 stress runs clean afterward.
+
 2026-05-27: convergence view.
 
 New #/convergence SPA view (+ nav link) over the dispatcher's

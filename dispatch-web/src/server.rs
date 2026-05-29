@@ -204,9 +204,11 @@ impl Server {
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
             .map_err(|e| Error::Server(format!("bind {}: {e}", config.listen)))?;
+        let bound = listener
+            .local_addr()
+            .map_err(|e| Error::Server(format!("local_addr: {e}")))?;
         eprintln!(
-            "dispatch-web: serving on http://{} (proxying to unix:{}){token_note}",
-            config.listen,
+            "dispatch-web: serving on http://{bound} (proxying to unix:{}){token_note}",
             config.socket_path.display()
         );
         // Two-phase shutdown so a stalled in-flight request (e.g. a
