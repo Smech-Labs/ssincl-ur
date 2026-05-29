@@ -250,6 +250,30 @@ fn first_match_wins_devel_pkgconfig_before_unrelated_lib() {
 }
 
 #[test]
+fn debug_tree_routes_to_debuginfo_and_wins_over_libs() {
+    let c = default_classifier();
+    let files = vec![
+        // A library's separated debug data must not fall into `libs`.
+        reg("/usr/lib/debug/usr/lib64/libfoo.so.1.debug"),
+        reg("/usr/lib/debug/usr/bin/foo.debug"),
+        // The build-id symlink lives in the same tree.
+        sym("/usr/lib/debug/.build-id/ab/cdef.debug", "../../usr/bin/foo.debug"),
+        // The stripped runtime binary still routes normally.
+        reg("/usr/lib64/libfoo.so.1"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "debuginfo"),
+        vec![
+            "/usr/lib/debug/usr/lib64/libfoo.so.1.debug",
+            "/usr/lib/debug/usr/bin/foo.debug",
+            "/usr/lib/debug/.build-id/ab/cdef.debug",
+        ]
+    );
+    assert_eq!(paths_in(&out, "libs"), vec!["/usr/lib64/libfoo.so.1"]);
+}
+
+#[test]
 fn mixed_tree_split_sanity() {
     let c = default_classifier();
     let files = vec![

@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Path-glob -> subpackage classification. Default ruleset (libs/devel/static/doc/lang/main) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests.
+Path-glob -> subpackage classification. Default ruleset (debuginfo/libs/devel/static/doc/lang/main) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debuginfo` subpackage.
 
 ## Position in architecture
 
@@ -29,6 +29,7 @@ impl Classifier {
 Default ruleset (initial):
 
 ```
+/usr/lib/debug/**                 -> debuginfo
 /usr/lib*/lib*.so.*               -> libs
 /usr/include/**                   -> devel
 /usr/lib*/lib*.a                  -> static

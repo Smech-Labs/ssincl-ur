@@ -2,8 +2,19 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-05-20"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: debuginfo rule added to the default ruleset.
+
+`/usr/lib/debug/** -> debuginfo` is now the first default rule, so a
+separated debug tree (written by the strip pass; see
+docs/design/debuginfo.md) routes to a single `debuginfo` subpackage
+and a library's `.debug` never falls into the `libs` rule. Both the
+real `.debug` files and the `.build-id` symlinks land there. Spec
+doc (docs/components/autobuilder-classify.md) updated in lockstep.
+New test: debug_tree_routes_to_debuginfo_and_wins_over_libs.
+
+
 2026-05-20: default ruleset now routes unversioned .so symlinks
 and libtool .la archives to devel. Real-world experience with
 libcrypt showed those files landing in -main when they belong

@@ -64,6 +64,9 @@ pub struct ClassifyOverrides {
 pub fn default_classifier() -> Classifier {
     Classifier {
         rules: vec![
+            // Separated debug tree (strip pass; see docs/design/debuginfo.md).
+            // First so a library's .debug never falls into the libs rule below.
+            Rule::fixed("/usr/lib/debug/**", "debuginfo"),
             Rule::fixed("/usr/lib*/lib*.so.*", "libs"),
             Rule::fixed("/usr/include/**", "devel"),
             Rule::fixed("/usr/lib*/lib*.a", "static"),
