@@ -673,6 +673,7 @@ fn render_subpkg_contents(
             m.payload.size,
             width = sub_width,
         ));
+        body.push_str(&render_pkg_meta_block(m));
         for entry in &m.files {
             body.push_str(&render_file_entry(&m.package.subpkg, entry, sub_width));
             body.push('\n');
@@ -686,6 +687,44 @@ fn render_subpkg_contents(
         }
     }
     body
+}
+
+/// Render the license + dependency block that sits under each
+/// arch-manifest's header, before its file listing. The data is in
+/// every pkg-meta but the file-table renderer dropped it; an operator
+/// auditing a subpackage needs its SPDX expression and its
+/// requires/provides/conflicts (the runtime linkage relations) without
+/// shelling out to read the raw manifest. Labels align at a fixed
+/// column so the `<pre>` block stays scannable.
+fn render_pkg_meta_block(m: &pkg_format::Manifest) -> String {
+    let spdx = if m.license.spdx.is_empty() {
+        "(unset)".to_string()
+    } else {
+        m.license.spdx.clone()
+    };
+    let requires = join_constraints(&m.deps.requires);
+    let provides = if m.deps.provides.is_empty() {
+        "(none)".to_string()
+    } else {
+        m.deps.provides.keys().cloned().collect::<Vec<_>>().join(", ")
+    };
+    let conflicts = join_constraints(&m.deps.conflicts);
+    format!(
+        "  license:   {spdx}\n  requires:  {requires}\n  provides:  {provides}\n  conflicts: {conflicts}\n"
+    )
+}
+
+/// Join a `name -> version-constraint` map into `name constraint`
+/// pairs (bare `name` when the constraint is empty), comma-separated.
+/// Empty map renders `(none)`.
+fn join_constraints(m: &std::collections::BTreeMap<String, String>) -> String {
+    if m.is_empty() {
+        return "(none)".to_string();
+    }
+    m.iter()
+        .map(|(name, c)| if c.is_empty() { name.clone() } else { format!("{name} {c}") })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
@@ -1112,6 +1151,82 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(body.contains("[lang/af]"), "header missing: {body}");
         assert!(body.contains("/usr/share/locale/af"), "path missing: {body}");
         assert!(body.contains("bash 5.3-1.x86_64"), "ident missing: {body}");
+        // The license + dependency block renders even for an empty
+        // manifest: unset SPDX and (none) relations, not absent.
+        assert!(body.contains("license:   NOASSERTION"), "license line missing: {body}");
+        assert!(body.contains("requires:  (none)"), "requires line missing: {body}");
+        assert!(body.contains("provides:  (none)"), "provides line missing: {body}");
+        assert!(body.contains("conflicts: (none)"), "conflicts line missing: {body}");
+    }
+
+    #[test]
+    fn render_subpkg_contents_surfaces_license_and_deps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp
+            .path()
+            .join("pkgs")
+            .join("acl")
+            .join("main")
+            .join("2.3.2")
+            .join("1")
+            .join("x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), pkg_meta_with_deps()).unwrap();
+
+        let body = render_subpkg_contents(tmp.path(), "acl", "main", "2.3.2", 1);
+        assert!(body.contains("license:   GPL-2.0-or-later"), "spdx missing: {body}");
+        assert!(body.contains("requires:  glibc/main >= 2.39, libattr/main = 2.5"), "requires missing: {body}");
+        assert!(body.contains("provides:  libacl/main"), "provides missing: {body}");
+        assert!(body.contains("conflicts: acl-legacy/main"), "conflicts missing: {body}");
+    }
+
+    fn pkg_meta_with_deps() -> String {
+        r#"[package]
+name    = "acl"
+subpkg  = "main"
+version = "2.3.2"
+release = 1
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 4096
+
+[deps.requires]
+"glibc/main" = ">= 2.39"
+"libattr/main" = "= 2.5"
+
+[deps.provides]
+"libacl/main" = {}
+
+[deps.conflicts]
+"acl-legacy/main" = ""
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "GPL-2.0-or-later"
+files = []
+
+[[files]]
+type = "regular"
+mode = "0755"
+path = "/usr/bin/getfacl"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 12345
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#
+        .to_string()
     }
 
     #[test]
