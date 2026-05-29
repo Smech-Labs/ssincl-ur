@@ -223,9 +223,7 @@ impl RawDeps {
         Deps {
             requires: self.requires,
             provides: self
-                .provides
-                .into_iter()
-                .map(|(k, _)| (k, ProvideAttrs {}))
+                .provides.into_keys().map(|k| (k, ProvideAttrs {}))
                 .collect(),
             conflicts: self.conflicts,
         }

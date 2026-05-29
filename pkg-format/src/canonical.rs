@@ -68,7 +68,7 @@ fn write_provides_section(out: &mut String, provides: &BTreeMap<String, ProvideA
     if provides.is_empty() {
         return;
     }
-    for (k, _v) in provides {
+    for k in provides.keys() {
         write_key(out, k);
         out.push_str(" = {}\n");
     }
