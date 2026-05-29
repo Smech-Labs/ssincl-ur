@@ -2,8 +2,41 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-27"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: KNOWN LIMITATION -- derived [deps.requires] can capture a
+stage0 SEED package name, leaking a bootstrap-only name into a shipped
+package's requires. derived_requires (ownership.rs) keys each requires
+off the name of the build-closure package that owns the directory a
+file lands under. When the build closure included a stage0 seed rather
+than the from-source replacement, the seed's name is what gets recorded.
+
+Observed via the dispatch-web package browser (license + deps block):
+acl/devel in stage-dev carries `requires: pkgconf-pkg-config`. There is
+no pkgconf-pkg-config in stage-dev -- it exists only in stage0 as the
+Fedora-derived seed that ships /usr/bin/pkg-config. The from-source
+equivalent in stage-dev is `pkgconf` (2.5.1, subpkgs main/libs/devel/
+doc). So this requires is DANGLING in any non-stage0 closure: a compose
+/install built from Requires would look for a package that the target
+repo never provides. (Almost certainly a .pc-file autodep on the devel
+slice resolving the pkg-config provider to whatever sat in the build
+sysroot -- the stage0 seed.)
+
+Sibling of the 2026-05-27 ELF-NEEDED gap: same derived-requires
+subsystem, different failure. There the requires is MISSING; here it is
+PRESENT but names a bootstrap-only package. Both must be sound before
+compose-* consume Requires for a runtime closure.
+
+Fix direction: derive requires by CAPABILITY (the provider of
+/usr/bin/pkg-config, or a soname/provides) rather than by the build-time
+package name, and/or carry a seed -> canonical name alias so a stage0
+seed name never reaches a shipped package's requires. Recorded ahead of
+the recipe/data fix because the dep generation, not the recipe, is the
+root cause.
+
+Surfaced via maintainer-authorized cross-lane STATUS write (dispatch-web
+session); no autobuilder-core code touched here.
+
 2026-05-27: KNOWN LIMITATION -- emitted [deps.requires] do NOT capture
 transitive shared-library dependencies. derived_requires (ownership.rs)
 keys Requires off the directory-ownership map only: a package that links
