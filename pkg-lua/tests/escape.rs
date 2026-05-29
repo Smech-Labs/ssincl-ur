@@ -125,7 +125,7 @@ fn env_upvalue_holds_only_lua_side_state() {
                  "require", "loadfile", "dofile", "load",
                  "print", "_G"] {
         let src = format!("if _ENV.{name} ~= nil then (nil)() end");
-        sb.run(&src).expect(&format!("_ENV.{name} is reachable"));
+        sb.run(&src).unwrap_or_else(|_| panic!("_ENV.{name} is reachable"));
     }
 }
 
