@@ -2,8 +2,27 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 30
-last_updated = "2026-05-21"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: setup now appends env.probe_args (parity with cmake +
+autotools).
+
+`meson setup` chained `.args(env.probe_args.iter().cloned())` after the
+pinned FHS / buildtype / wrap-mode defaults, so a recipe's
+overrides.toml [probe_args].meson list (-Dfoo=enabled, ...) now reaches
+the configure invocation. Previously it was silently dropped: the
+pipeline populated env.probe_args for every probe, but this probe never
+consumed it, so meson flags set in overrides had no effect. Mirrors the
+cmake probe's existing idiom exactly.
+
+Motivation: designer's new add_probe_args / set_probe_args mutation
+grammar (designer crate, 2026-05-29) writes [probe_args].<probe>;
+meson was the one probe that wrote-but-dropped. Maintainer-directed
+cross-lane fix.
+
+Test: setup_appends_probe_args_after_defaults (asserts the two probe
+args are the last two setup args). 11 -> 12 tests, all green.
+
 2026-05-21: libdir reads from BuildEnv instead of hardcoding.
 
 `.arg("--libdir=lib")` -> `.arg(format!("--libdir={}",

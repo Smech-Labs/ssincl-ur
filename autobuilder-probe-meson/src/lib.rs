@@ -49,7 +49,8 @@ impl Probe for MesonProbe {
             .arg("--localstatedir=/var")
             .arg(format!("--libdir={}", env.libdir))
             .arg("--buildtype=release")
-            .arg("--wrap-mode=nodownload");
+            .arg("--wrap-mode=nodownload")
+            .args(env.probe_args.iter().cloned());
 
         let compile = Command::new("/usr/bin/meson")
             .arg("compile")

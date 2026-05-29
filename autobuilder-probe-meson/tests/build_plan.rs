@@ -67,6 +67,23 @@ fn setup_passes_fhs_prefixes_release_and_no_wrap_download() {
 }
 
 #[test]
+fn setup_appends_probe_args_after_defaults() {
+    let mut e = env();
+    e.probe_args = vec!["-Dfoo=enabled".to_string(), "-Dbar=disabled".to_string()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[0] {
+        Phase::Configure(c) => c,
+        _ => unreachable!(),
+    };
+    let last_two = &cmd.args[cmd.args.len() - 2..];
+    assert_eq!(
+        last_two,
+        &["-Dfoo=enabled".to_string(), "-Dbar=disabled".to_string()]
+    );
+    assert!(cmd.args.iter().any(|a| a == "--wrap-mode=nodownload"));
+}
+
+#[test]
 fn compile_targets_build_dir() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[1] {
