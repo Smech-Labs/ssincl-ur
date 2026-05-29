@@ -1,50 +1,49 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
-progress_pct = 30
+progress_pct = 60
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: strip_tree / strip_entries implemented.
+
+The debug-tree orchestration is no longer a stub. strip_tree(staging,
+&dyn Separator, &StripConfig) scans for ELF and delegates to
+strip_entries, which for each binary: creates /usr/lib/debug/<path>
+.debug via the Separator, and -- when a build-id is present -- writes
+the /usr/lib/debug/.build-id/<ab>/<rest>.debug symlink pointing back
+(relative target ../../<path>.debug via build_id_link_target).
+Missing or too-short build-ids become StripWarnings (silenceable via
+StripConfig.warn_missing_build_id). strip_entries is public so a
+caller that already scanned can skip the re-walk.
+
+EuStripSeparator added: the default Separator shelling out to
+eu-strip. pkg-build will supply its own sandboxed Separator; the
+trait keeps the process boundary injectable. New Error::Separator.
+
+Tests (15 total, tests/units.rs): build-id symlink path + target,
+debug-file write, missing-build-id warn + symlink skip, short-build-id
+warn, config silencing. MockSeparator stands in for eu-strip so the
+orchestration is covered without the real tool.
+
+Still open:
+  - Wire strip_tree into pkg-build between install and walk_staging,
+    with a sandboxed Separator, and thread build_id into the emitted
+    FileEntry (pkg-format build_id field landed 2026-05-29).
+  - autobuilder-classify rule: /usr/lib/debug/** -> debuginfo.
+  - Real-ELF build-id extraction test (32-bit arm still uncovered).
+  - Coverage/mutation gates to mvp.
+
 2026-05-29: Crate scaffolded.
 
-New Tier-0 foundation crate. Owns ELF stripping, build-id read,
-and the build-id debug-tree layout. Consumed by pkg-build (runs in
-the build phase, after install, before walk_staging). Spec:
-docs/design/debuginfo.md.
-
-Implemented (pure, tested):
-  - is_elf / read_build_id: ELF detection + .note.gnu.build-id read
-    via the object crate (0.39, read_core+elf), both ELF classes,
-    lowercase-hex encoded. Non-ELF -> Ok(None); ELF-magic-then-junk
-    -> Err.
-  - layout::debug_file_path, build_id_link_path, eu_strip_argv:
-    /usr/lib/debug mirror + /usr/lib/debug/.build-id/ab/rest.debug
-    split + provisional eu-strip argv.
-  - scan(staging): walk tree, return sorted ElfScan{install_path,
-    build_id}; magic-but-unreadable build-id reported as None
-    (downstream warning, not a scan abort); symlinks skipped.
-
-Public types fixed: ElfScan, StrippedBinary, StripWarning,
-StripOutcome, StripConfig, the Separator trait. api_stable=false
-until strip_tree lands and the Separator boundary is exercised by
-pkg-build's sandbox.
-
-Stubbed (NotImplemented):
-  - strip_tree(staging, &dyn Separator, &StripConfig): the
-    destructive walk -> eu-strip separate -> build-id relink. The
-    Separator trait keeps the eu-strip process injectable so it can
-    run inside pkg-build's sandbox.
-
-Deferred / follow-ups:
-  - Positive build-id extraction test against a real ELF lands with
-    the pkg-build wiring (real binaries in the staging tree); the
-    32-bit parse arm is uncovered until then.
-  - .build-id symlink target (relative path from the link to the
-    .debug file) not yet computed.
-  - Coverage/mutation gates (>=90% / >=80%) deferred to mvp.
-
-Next: implement strip_tree + a default EuStripSeparator, then wire
-the call into pkg-build between install and walk_staging, and add
-the `/usr/lib/debug/** -> debuginfo` rule to autobuilder-classify.
+New Tier-0 foundation crate. Owns ELF stripping, build-id read, and
+the build-id debug-tree layout. Consumed by pkg-build (runs in the
+build phase, after install, before walk_staging). Pure helpers
+implemented and tested: is_elf / read_build_id (object 0.39,
+read_core+elf, both ELF classes, lowercase-hex), the layout
+functions, and scan(staging). Public types fixed: ElfScan,
+StrippedBinary, StripWarning, StripOutcome, StripConfig, Separator.
+api_stable stays false until pkg-build exercises the Separator
+boundary against its sandbox.
 """
 
 [blockers]

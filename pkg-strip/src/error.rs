@@ -12,6 +12,9 @@ pub enum Error {
     #[error("malformed ELF: {0}")]
     Elf(String),
 
+    #[error("debug separation failed for {input:?}: {message}")]
+    Separator { input: PathBuf, message: String },
+
     #[error("not yet implemented: {0}")]
     NotImplemented(&'static str),
 }

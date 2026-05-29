@@ -19,6 +19,16 @@ pub fn build_id_link_path(build_id: &str) -> Option<String> {
     Some(format!("/usr/lib/debug/.build-id/{prefix}/{rest}.debug"))
 }
 
+/// The relative symlink target from a `.build-id` link to its `.debug` file.
+///
+/// The link lives at `/usr/lib/debug/.build-id/<ab>/<rest>.debug`, two
+/// directories below `/usr/lib/debug`, so the target climbs `../..` and
+/// descends the mirrored install path.
+/// `/usr/bin/foo` -> `../../usr/bin/foo.debug`.
+pub fn build_id_link_target(install_path: &str) -> String {
+    format!("../..{install_path}.debug")
+}
+
 /// The eu-strip invocation that separates debug data into `debug_out` and
 /// strips `input` in place, leaving a `.gnu_debuglink`. Flags are provisional
 /// until the strip phase is wired into pkg-build's sandbox.

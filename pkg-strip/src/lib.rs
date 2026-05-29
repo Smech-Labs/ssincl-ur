@@ -9,10 +9,10 @@
 //!
 //! Authoritative spec: `docs/design/debuginfo.md`.
 //!
-//! Status: scaffold. The pure helpers ([`is_elf`], [`read_build_id`],
-//! [`scan`], and the `layout` functions) are implemented; [`strip_tree`]
-//! returns [`Error::NotImplemented`] until the destructive rewrite and
-//! build-id relinking land alongside the pkg-build wiring.
+//! The debug-tree orchestration ([`scan`], [`strip_entries`],
+//! [`strip_tree`]) and pure helpers are implemented; the actual
+//! debug-section split is delegated to a [`Separator`]. The wiring into
+//! pkg-build's build phase is the remaining step.
 
 use std::fs;
 use std::path::Path;
@@ -23,7 +23,7 @@ mod layout;
 
 pub use elf::{is_elf, read_build_id};
 pub use error::Error;
-pub use layout::{build_id_link_path, debug_file_path, eu_strip_argv};
+pub use layout::{build_id_link_path, build_id_link_target, debug_file_path, eu_strip_argv};
 
 /// One ELF file discovered in a staging tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,12 +117,103 @@ fn install_path_of(root: &Path, path: &Path) -> Result<String, Error> {
 }
 
 /// Strip every ELF in `staging`, writing debug data into `/usr/lib/debug`.
+/// Convenience wrapper: scans the tree, then strips what it found.
 pub fn strip_tree(
-    _staging: &Path,
-    _separator: &dyn Separator,
-    _config: &StripConfig,
+    staging: &Path,
+    separator: &dyn Separator,
+    config: &StripConfig,
 ) -> Result<StripOutcome, Error> {
-    Err(Error::NotImplemented(
-        "strip_tree: walk + eu-strip separate + build-id relink",
-    ))
+    let entries = scan(staging)?;
+    strip_entries(staging, &entries, separator, config)
+}
+
+/// Strip a known set of ELF entries under `staging`. For each, separate
+/// debug data into `/usr/lib/debug/<path>.debug`, then -- when a build-id
+/// is present -- create the `/usr/lib/debug/.build-id/<ab>/<rest>.debug`
+/// symlink pointing back at it.
+pub fn strip_entries(
+    staging: &Path,
+    entries: &[ElfScan],
+    separator: &dyn Separator,
+    config: &StripConfig,
+) -> Result<StripOutcome, Error> {
+    let mut outcome = StripOutcome::default();
+    for e in entries {
+        let debug_rel = debug_file_path(&e.install_path);
+        let debug_abs = under(staging, &debug_rel);
+        create_parent(&debug_abs)?;
+        separator.separate(&under(staging, &e.install_path), &debug_abs)?;
+        outcome.debug_files.push(debug_rel);
+
+        match &e.build_id {
+            Some(id) => match build_id_link_path(id) {
+                Some(link_rel) => {
+                    let link_abs = under(staging, &link_rel);
+                    create_parent(&link_abs)?;
+                    symlink_file(&build_id_link_target(&e.install_path), &link_abs)?;
+                    outcome.debug_files.push(link_rel);
+                }
+                None => outcome.warnings.push(StripWarning {
+                    install_path: e.install_path.clone(),
+                    message: format!("build-id {id:?} too short for a .build-id symlink"),
+                }),
+            },
+            None if config.warn_missing_build_id => outcome.warnings.push(StripWarning {
+                install_path: e.install_path.clone(),
+                message: "ELF has no build-id; .build-id symlink skipped".into(),
+            }),
+            None => {}
+        }
+
+        outcome.stripped.push(StrippedBinary {
+            install_path: e.install_path.clone(),
+            build_id: e.build_id.clone(),
+        });
+    }
+    outcome.debug_files.sort();
+    Ok(outcome)
+}
+
+fn under(staging: &Path, install_path: &str) -> std::path::PathBuf {
+    staging.join(install_path.trim_start_matches('/'))
+}
+
+fn create_parent(path: &Path) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
+    }
+    Ok(())
+}
+
+fn symlink_file(target: &str, link: &Path) -> Result<(), Error> {
+    std::os::unix::fs::symlink(target, link)
+        .map_err(|source| Error::Io { path: link.to_path_buf(), source })
+}
+
+/// Default [`Separator`] that shells out to `eu-strip`. pkg-build supplies its
+/// own sandboxed implementation; this one is for use outside the sandbox.
+pub struct EuStripSeparator;
+
+impl Separator for EuStripSeparator {
+    fn separate(&self, input: &Path, debug_out: &Path) -> Result<(), Error> {
+        let (Some(input_s), Some(debug_s)) = (input.to_str(), debug_out.to_str()) else {
+            return Err(Error::NonUtf8Path(input.to_path_buf()));
+        };
+        let argv = eu_strip_argv(input_s, debug_s);
+        let status = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .status()
+            .map_err(|source| Error::Separator {
+                input: input.to_path_buf(),
+                message: format!("spawning eu-strip: {source}"),
+            })?;
+        if !status.success() {
+            return Err(Error::Separator {
+                input: input.to_path_buf(),
+                message: format!("eu-strip exited with {status}"),
+            });
+        }
+        Ok(())
+    }
 }
