@@ -6,8 +6,8 @@
 use autobuilder_api::{
     API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, ERR_BAD_REQUEST, ERR_CONFLICT,
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Error, Job,
-    JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream, RecipeName, RegistryName,
-    RegistryOrder, RegistrySummary, Role, Run, RunId, RunSummary, Scope, StageRepoIndex,
+    JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream, RegistryName,
+    RegistryOrder, RegistrySummary, Role, Run, RunSummary, Scope, StageRepoIndex,
     StageRepoName, TOKEN_AUDIENCE, TokenClaims, Trigger, audit, job, job_events, job_log, jobs,
     registries, registry_order, registry_refresh, stage_repo_index, stage_repo_runs,
 };
