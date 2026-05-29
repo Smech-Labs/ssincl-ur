@@ -111,65 +111,114 @@ Per-file SPDX matching via askalono. Aggregated to package-level SPDX expression
 
 A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: open a PR against the per-upstream git tree bumping `sources.toml`. CI runs the autobuilder; the manifest-diff UI shows what would change. Maintainer reviews, merges, signing farm publishes.
 
-## Directory ownership and derived requires
+## Directory co-ownership and runtime requires
 
-Every path published into a stage repo is owned by exactly one
-package. The `filesystem` recipe owns the FHS skeleton (`/usr`,
-`/usr/bin`, `/etc`, the usrmerge symlinks, the special-mode dirs); see
-[`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md). A package
-that merely installs *into* those directories does not own them -- it
-references them, and that reference is a runtime dependency on their
-owner. This is the runtime-side counterpart to the build-side
-`required_in_closure` gate, and like it, the edge is *derived from a
-real relationship*, never injected by decree (the dep graph stays
-honest -- see DESIGN.md "Mechanism vs policy").
+Directories are co-owned. A directory several packages install into is
+listed in each of their pkg-metas; the install/compose layer
+reference-counts it -- present while any owner is installed, removed
+when the last owner leaves. This mirrors established RPM directory
+semantics and is the correct model: shipping a file into
+`/usr/lib64/pkgconfig` is not a dependency on whoever else ships there,
+it is a claim of co-ownership over the directory. The `filesystem`
+recipe still declares the FHS skeleton (`/usr`, `/usr/bin`, `/etc`, the
+usrmerge symlinks, the special-mode dirs; see
+[`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md)), but it is one
+co-owner among many, not the exclusive owner.
 
-The failure mode this closes: a package's pkg-meta lists `/usr` (a dir
-`filesystem` owns) as its own content. At compose time two packages
-then claim the same directory; worse, the package carries no
-dependency recording that it needs `filesystem` installed at all. Both
-are symptoms of the same missing ownership relationship.
+An earlier draft of this design keyed a *derived runtime requires* off
+directory ownership: for each externally-owned directory a package's
+files lived under, emit `requires: <owner>`. That mechanism is retired.
+It conflates two unrelated things -- "this directory must exist when I
+am installed" (which the installer satisfies by reference-counting
+co-owned dirs) and "I functionally depend on this package" (a real
+edge). The disproof: a `-devel` package dropping `foo.pc` into
+`/usr/lib64/pkgconfig` has no runtime relationship to the pkg-config
+tool. The real pkg-config relationship is a *build-time* dependency of
+whatever later compiles against `foo` and invokes pkgconf to read
+`foo.pc`, already captured by that consumer's build closure. Deriving a
+requires from the directory produced a spurious edge -- and because the
+edge named whichever package owned the dir in the *build* sysroot, that
+name was frequently a stage-0 seed (`pkgconf-pkg-config`) absent from
+any shipped stage, so the requires dangled.
 
-The pipeline's manifest-emit step (`autobuilder-core`) has the
-assembled build-closure sysroot to hand (`PipelineConfig::sysroot`),
-so it can read the closure packages' pkg-metas and build an ownership
-map of every directory the closure already owns. Two derivations
-follow, both keyed off that map:
+Runtime requires are produced by a family of *dependency generators*,
+each reading a real relationship from the shipped payload and emitting a
+requires on a stable *capability* -- never on a build-time package name.
+The providing package declares the matching capability in its
+`provides`; resolution matches capability to capability, so a rename or
+a seed/from-source swap never dangles.
 
-1. **Contents pruning.** A directory in this build's staging tree that
-   is already owned by a build-closure dependency is dropped from this
-   package's pkg-meta contents. The package keeps only the paths it
-   genuinely introduces. `filesystem` owns `/usr`; a normal package's
-   pkg-meta therefore never lists `/usr`, only the files it adds under
-   it (e.g. `/usr/bin/bzip2`).
+1. **ELF DT_NEEDED.** Read each shipped ELF object's `DT_NEEDED` entries
+   via the `object` crate, map each soname to the subpackage that
+   provides it, emit the requires. A binary linking `libncursesw.so.6`
+   requires ncurses' library subpackage. For the ELF-native base system
+   this is the first and dominant generator.
+2. **Declared functional imports (future).** Dependencies that are not
+   ELF linkage but are declared in source the package ships: a Python
+   `import foo`, a Lua `require "bar"`, a Perl `use Baz`. Each maps the
+   imported unit to the capability its provider declares -- conceptually
+   `python(foo)`, `lua(bar)`, `perl(Baz)` -- in that ecosystem's
+   capability namespace. The generator set is open: a new ecosystem adds
+   a generator, never a special case in the core. No generator beyond
+   DT_NEEDED is implemented at MVP; this fixes the shape so the others
+   slot in without reworking the model.
+3. **Operator-declared.** `overrides.extra_requires` carries edges no
+   generator can see -- a runtime dlopen, a hard data dependency.
 
-2. **Derived runtime requires.** For each externally-owned directory
-   this package's files live under, emit `requires: <owner>` (deduped,
-   merged with the operator's `overrides.extra_requires` and any other
-   derived requires). Files under `/usr/bin` -> `requires: filesystem`.
+Because requires key off capabilities the provider declares (a soname,
+a module name) rather than build-time package names, the dangling-name
+class is closed at the root: a seed and its from-source replacement both
+provide the same capability, so a requires resolves against whichever is
+present in the target closure.
 
-Exemptions match `required_in_closure`: stage-0 / bootstrap recipes
-build against the seed sysroot rather than the prior-built closure, and
-`filesystem` itself owns the skeleton and so derives no requires on
-itself.
+Capability shape. requires and provides are mirror images, both keyed on
+the capability, never on a package name. The soname namespace is the ELF
+case: provides come from each shipped shared object's `DT_SONAME`,
+requires from each shipped ELF object's `DT_NEEDED`. `autobuilder-core`
+never resolves a soname to a package at emit time -- it emits the
+capability and stops; the soname-to-package match happens at closure
+time by indexing every soname provide in the target repo. Wire shape
+(see [`format.md`](format.md) for the authoritative schema):
 
-The build-side gate and this runtime derivation are complementary. The
-gate (`required_in_closure`, asserted at registry load) guarantees
-`filesystem` is in the *build* closure, so its directories are present
-in the sysroot to be referenced; the derivation turns that presence
-into the matching *runtime* `requires` and keeps the package from
-re-owning the referenced dirs. A promotion guard (designer / dispatch
-review) moves the gate earlier still: a non-stage-0 recipe whose
-`build_deps` don't reach `required_in_closure` is refused at promotion,
-so an empty-`needed` stub never enters the canonical tree (the
-registry-load assertion remains the backstop).
+    # ncurses, libs subpackage -- provider
+    [deps.provides.soname]
+    "libncursesw.so.6" = {}
+    "libtinfo.so.6" = {}
 
-Implementation surfaces (follow-up, tracked here): `pkg-build/staging`
-already walks directory entries; `autobuilder-core` manifest-emit gains
-the closure ownership map + the two derivations; `pkg-format` carries
-the merged `requires` and the pruned contents. The ownership map is a
-mechanism reading recipe-declared pkg-metas -- it hardcodes no path and
-no package name (policy stays in the recipe tree, per DESIGN.md).
+    # readline, libs subpackage -- provides its own, requires ncurses'
+    [deps.provides.soname]
+    "libreadline.so.8" = {}
+
+    [deps.requires.soname]
+    "libncursesw.so.6" = ""
+
+Each capability namespace (`soname`, future `python`/`lua`/`perl`/
+`pkgconfig`, and `package` for explicit coordinate edges) is its own
+sub-table; an unknown namespace is a loud parse error. A package's own
+coordinate is implicit (the header establishes it); only sonames,
+virtual names, and module exports are listed in `provides`.
+
+Contents are not pruned. A package's pkg-meta lists every path it
+installs, including directories it co-owns; the install layer reconciles
+co-ownership.
+
+The build-side `required_in_closure` gate is unaffected and orthogonal:
+asserted at registry load, it guarantees `filesystem` is in the *build*
+closure so the skeleton dirs exist in the sysroot during build and
+staging. Its runtime counterpart is no longer a directory-ownership
+derivation but the DT_NEEDED generator above; the promotion guard
+(designer / dispatch review) still refuses a non-stage-0 recipe whose
+`build_deps` don't reach `required_in_closure`, with the registry-load
+assertion as backstop.
+
+Implementation surfaces: `autobuilder-core` manifest-emit retires the
+contents-pruning and derived-requires passes built against the closure
+ownership map, and gains the DT_NEEDED autodep pass; the ownership map
+is retained only to surface genuinely contested *file* ownership (two
+packages shipping the same regular file) as a warning. `pkg-format`
+defines the capability-keyed `requires`/`provides` schema -- the
+precondition for every generator. Policy stays in the recipe tree, per
+DESIGN.md: the generators hardcode no path and no package name.
 
 ## Anti-patterns to avoid
 
