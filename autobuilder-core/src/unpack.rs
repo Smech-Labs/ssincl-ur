@@ -107,7 +107,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
             })?;
             slurp(dec, archive)?
         }
-        ArchiveFormat::TarBzip2 => slurp(bzip2_rs::DecoderReader::new(file), archive)?,
+        ArchiveFormat::TarBzip2 => slurp(bzip2::read::BzDecoder::new(file), archive)?,
         ArchiveFormat::TarXz => {
             let mut buffered = io::BufReader::new(file);
             let mut out = Vec::new();
@@ -476,6 +476,13 @@ mod tests {
         zstd::encode_all(bytes, 0).unwrap()
     }
 
+    fn bzip2_compress(bytes: &[u8]) -> Vec<u8> {
+        let mut e =
+            bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
+    }
+
     // -- tar.gz round-trip --
 
     #[test]
@@ -508,8 +515,8 @@ mod tests {
 
     // -- tar.bz2 round-trip via embedded fixture --
     //
-    // bzip2-rs is decompress-only; we use a tiny pre-compressed
-    // fixture so the test does not need a bzip2 compressor.
+    // A tiny pre-compressed single-block fixture; the multi-block
+    // path is covered by unpack_tar_bz2_multiblock below.
     //
     // Fixture content (when decompressed): a tarball of one entry
     // named "hello" with body b"hi\n". Generated locally with
@@ -526,6 +533,28 @@ mod tests {
         let dest = tmp.path().join("out");
         unpack(&archive, &dest).unwrap();
         assert_eq!(read(&dest.join("hello")), b"hi\n");
+    }
+
+    // Regression: bzip2-rs 0.1 failed multi-block streams with
+    // "huffman bitstream truncated" on otherwise-valid archives
+    // (real-world trigger: elfutils-0.190.tar.bz2). A >900 KB payload
+    // forces the encoder past a single 900k block.
+    #[test]
+    fn unpack_tar_bz2_multiblock() {
+        let mut payload = Vec::with_capacity(2_000_000);
+        let mut x: u32 = 0x1234_5678;
+        for _ in 0..2_000_000 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            payload.push((x >> 24) as u8);
+        }
+        let tarball = build_tar(&[("big.bin", &payload)]);
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("big.tar.bz2");
+        write(&archive, &bzip2_compress(&tarball));
+
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("big.bin")), payload);
     }
 
     // -- tar.xz round-trip via embedded fixture --
