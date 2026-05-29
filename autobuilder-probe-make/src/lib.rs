@@ -84,7 +84,24 @@ impl Probe for MakeProbe {
         // command line: Makefiles that contain `DESTDIR =` shadow the
         // env value pkg-build's install-phase env layer provides.
         let make = Command::new("/usr/bin/make").args(env.probe_args.iter().cloned());
+        // Plain Makefiles don't persist configuration the way
+        // `configure` does -- a variable assignment only affects the
+        // single make invocation it's passed to. So variable-style
+        // probe_args (PREFIX=/usr, CC=..., CFLAGS=...) must also reach
+        // `make install`, else an operator who set them for the build
+        // finds them silently absent at install. Flags (-j4) and bare
+        // targets stay build-only: they are execution concerns, not
+        // configuration, and re-running a build target at install time
+        // would be wrong. The install vars precede DESTDIR so a stray
+        // DESTDIR= in probe_args can't shadow the staging path (last
+        // assignment on a make command line wins).
+        let install_vars = env
+            .probe_args
+            .iter()
+            .filter(|a| !a.starts_with('-') && a.contains('='))
+            .cloned();
         let make_install = Command::new("/usr/bin/make")
+            .args(install_vars)
             .arg(format!("DESTDIR={}", env.staging.display()))
             .arg("install");
 

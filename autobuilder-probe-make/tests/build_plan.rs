@@ -144,6 +144,49 @@ fn build_phase_threads_probe_args() {
 }
 
 #[test]
+fn install_phase_threads_variable_probe_args_before_destdir() {
+    let mut e = env();
+    e.probe_args = vec!["PREFIX=/usr".into(), "CFLAGS=-O2".into()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    match &p.phases[1] {
+        Phase::Install(cmd) => {
+            assert_eq!(
+                cmd.args,
+                vec![
+                    "PREFIX=/usr".to_string(),
+                    "CFLAGS=-O2".to_string(),
+                    "DESTDIR=/staging".to_string(),
+                    "install".to_string(),
+                ]
+            );
+        }
+        other => panic!("expected Install, got {other:?}"),
+    }
+}
+
+#[test]
+fn install_phase_omits_flag_and_target_probe_args() {
+    let mut e = env();
+    e.probe_args = vec!["-j4".into(), "all".into(), "PREFIX=/usr".into()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    match &p.phases[1] {
+        Phase::Install(cmd) => {
+            // -j4 (flag) and `all` (bare target) stay build-only; only
+            // the PREFIX= assignment carries into install.
+            assert_eq!(
+                cmd.args,
+                vec![
+                    "PREFIX=/usr".to_string(),
+                    "DESTDIR=/staging".to_string(),
+                    "install".to_string(),
+                ]
+            );
+        }
+        other => panic!("expected Install, got {other:?}"),
+    }
+}
+
+#[test]
 fn plan_propagates_source_date_epoch() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let sde = p

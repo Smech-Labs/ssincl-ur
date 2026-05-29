@@ -2,8 +2,33 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 35
-last_updated = "2026-05-21"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: variable-style probe_args now also reach `make install`.
+
+The build phase already threaded env.probe_args; the install phase did
+not, so a plain Makefile that needs a variable (PREFIX=/usr, CC=...,
+CFLAGS=...) at install time -- which it does, since make variables only
+affect the single invocation they're passed to and plain Makefiles
+don't persist a configure step -- got it at build but not install.
+
+Fix: `make install` now also takes the variable-style probe_args
+(filter: !starts_with('-') && contains('=')). Flags (-j4) and bare
+targets (e.g. `all`) stay build-only: they're execution concerns, and
+re-running a build target at install would be wrong. Install vars
+precede DESTDIR so a stray DESTDIR= in probe_args can't shadow the
+staging path (last make-line assignment wins).
+
+Pairs with designer's add_probe_args / set_probe_args mutation grammar
+(designer crate, 2026-05-29) which writes [probe_args].<probe>. Note
+the make semantics differ from autotools/cmake/meson: there those args
+are configure-time switches; here they're make args/variables and only
+assignments cross into install.
+
+Tests: +2 (install_phase_threads_variable_probe_args_before_destdir,
+install_phase_omits_flag_and_target_probe_args). 17 -> 19, all green;
+clippy clean on touched files.
+
 2026-05-21: First cut.
 
 Plain-Makefile probe. applies() iff source_tree has top-level
