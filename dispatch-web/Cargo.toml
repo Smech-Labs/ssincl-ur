@@ -40,6 +40,11 @@ pkg-sign = { path = "../pkg-sign" }
 # and rendering each pkg-meta. Same renderer the designer review
 # TUI's `c` overlay uses.
 pkg-format = { path = "../pkg-format" }
+# Subpkg path encode/decode for locale-modifier slices (lang/en@boldquot
+# <-> lang/en\x40boldquot on disk). The scratch walk decodes on-disk
+# names to logical; the contents renderer re-encodes before joining the
+# filesystem path. Canonical contract lives in repo-layout.
+repo-layout = { path = "../repo-layout" }
 # Local-designer read endpoint (`GET /local/designer`): open
 # designer's SQLite journal read-only, project closure / target /
 # proposal / suggestion / block counts into a flat wire shape.

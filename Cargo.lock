@@ -1295,6 +1295,7 @@ dependencies = [
  "libc",
  "pkg-format",
  "pkg-sign",
+ "repo-layout",
  "rusqlite",
  "serde",
  "serde_json",

@@ -168,7 +168,11 @@ fn read_pkg(job_root: &Path, path: &Path) -> Option<ScratchPkg> {
     if sub_segs.is_empty() {
         return None;
     }
-    let sub = sub_segs.join("/");
+    // On disk the subpkg components are repo_layout-encoded
+    // (lang/en\x40boldquot); the SPA and the contents endpoint speak
+    // the logical name (lang/en@boldquot). Decode here so a
+    // locale-modifier slice round-trips when its link is followed.
+    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
     if [name, sub.as_str(), ver, rel_str, arch]
         .iter()
         .any(|s| s.is_empty())
@@ -249,6 +253,29 @@ mod tests {
         assert_eq!(lang_pkg.release, "1");
         assert_eq!(lang_pkg.arch, "x86_64");
         assert_eq!(lang_pkg.size, 6);
+    }
+
+    #[test]
+    fn locale_modifier_subpkg_dir_decodes_to_logical_name() {
+        // elfutils' gettext quote locale lands on disk under the
+        // repo_layout-encoded directory lang/en\x40boldquot; the SPA
+        // must surface the logical lang/en@boldquot so its contents
+        // link round-trips through the renderer (which re-encodes).
+        let tmp = tempfile::tempdir().unwrap();
+        let on_disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
+        assert_eq!(on_disk, "lang/en\\x40boldquot");
+        write(
+            &tmp.path()
+                .join("01KSJOB/pkgs/elfutils")
+                .join(&on_disk)
+                .join("0.190/1/noarch/pkg-meta"),
+            b"x",
+        );
+        let v = load_view(tmp.path()).unwrap();
+        assert_eq!(v.totals.pkg_metas, 1);
+        let pkg = &v.attempts[0].packages[0];
+        assert_eq!(pkg.subpkg, "lang/en@boldquot");
+        assert_eq!(pkg.name, "elfutils");
     }
 
     #[test]
