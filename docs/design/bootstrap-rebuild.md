@@ -175,6 +175,56 @@ the registry is a registry error.
 
 ## Orchestration
 
+At a glance, one round walks the seed forward twice and compares:
+
+```
+  +----------------------+
+  | bootstrap-assets     |   rpm2cpio + repack, NO compile
+  | (Fedora pin, frozen) |   reviewed >= yearly; bumped on EOL
+  +----------+-----------+
+             | publishes (seed only, never live)
+             v
+  +----------------------+
+  | stage-repo: stage0   |  trust: stage0 hot key
+  +----------+-----------+
+             | buildroot
+             v
+  +----------------------+   registry=bootstrap (pinned sha)
+  | pkg-build  -> stage1 |   mode=bootstrap
+  +----------+-----------+
+             | stage1 OUTPUTS become next buildroot
+             v
+  +----------------------+   registry=bootstrap (SAME sha,
+  | pkg-build  -> stage2 |   SAME recipes, SAME flags)
+  +----------+-----------+
+             |
+             v
+  +-------------------------------------------+
+  | FIXED-POINT CHECK                         |
+  | for each (name,subpkg,ver,rel,arch):      |
+  |   stage1.payload_sha == stage2.payload_sha|
+  |   && stage1.files == stage2.files         |
+  | binary: any divergence fails the round    |
+  +----------+--------------------+-----------+
+             | PASS               | FAIL
+             v                    v
+  +--------------------+   +--------------------------+
+  | bootstrap          |   | divergence report;       |
+  | attestation        |   | keep both repos for      |
+  | (own key);         |   | forensics; stage3        |
+  | update last-known- |   | diagnostic; no promotion |
+  | good pointer       |   +--------------------------+
+  +---------+----------+
+            |
+            | gates promotion of "native" -> release
+            v
+       (release allowed)
+```
+
+The same recipe registry at the same git sha feeds both stage1 and
+stage2; only the buildroot differs. Stages are orchestration, never a
+recipe attribute (see [Anti-patterns](#anti-patterns-to-avoid)).
+
 The autobuilder pipeline's "scheduled rebuild" trigger drives a full
 round:
 
