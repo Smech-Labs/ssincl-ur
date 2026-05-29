@@ -100,7 +100,7 @@ impl Scanner {
                     Path::new(&r.path)
                         .file_stem()
                         .and_then(|s| s.to_str())
-                        .map(|s| sanitize_modname(s))
+                        .map(sanitize_modname)
                 }
                 _ => None,
             })

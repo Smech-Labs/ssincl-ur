@@ -69,13 +69,9 @@ fn parse_with<H: FileHeader<Endian = Endianness>>(
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
-    let dyn_table = match sections
+    let dyn_table = sections
         .dynamic(endian, data)
-        .map_err(|e| ElfError::Malformed { path: path.to_path_buf(), message: e.to_string() })?
-    {
-        Some((entries, str_index)) => Some((entries, str_index)),
-        None => None,
-    };
+        .map_err(|e| ElfError::Malformed { path: path.to_path_buf(), message: e.to_string() })?.map(|(entries, str_index)| (entries, str_index));
     let Some((entries, str_index)) = dyn_table else {
         return Ok(ElfDeps::default());
     };
