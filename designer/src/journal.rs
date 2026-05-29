@@ -305,6 +305,54 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// The target with `name` in `closure_id`, regardless of state.
+    /// `(closure_id, name)` is unique, so at most one row. Used by
+    /// `redo` to decide whether to insert a fresh target or re-open
+    /// an existing one (the latter is how a promoted package advances
+    /// to a new N-V-R).
+    pub fn target_by_name_in_closure(
+        &self,
+        closure_id: &ClosureId,
+        name: &str,
+    ) -> Result<Option<Target>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                        blocked_on, recipe_path, created_at, updated_at \
+                 FROM targets WHERE closure_id = ?1 AND name = ?2 LIMIT 1",
+                params![closure_id, name],
+                row_to_target,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Re-open a target for a fresh build cycle against a new recipe
+    /// (a release/version bump). Repoints `recipe_path`, clears any
+    /// open block, resets the attempt budget, and returns the target
+    /// to `Pending` so the runner picks it up. Unlike `retry_target`,
+    /// this is permitted from the terminal `Promoted` state: it
+    /// supersedes the promoted build with the new N-V-R in place.
+    /// Same-N-V-R abuse is caught downstream by the stage repo's
+    /// path-immutability check at publish, so no gate is enforced
+    /// here -- a re-open is an explicit operator action.
+    pub fn reopen_target(&self, id: &TargetId, recipe_path: &str) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE targets SET state = ?1, blocked_on = NULL, attempts_used = 0, \
+                    recipe_path = ?2, updated_at = ?3 WHERE id = ?4",
+            params![TargetState::Pending.as_str(), recipe_path, &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "target.id",
+                reason: format!("target {} not found", id.as_str()),
+            });
+        }
+        self.get_target(id)?
+            .ok_or_else(|| Error::NotImplemented("target disappeared between update and read"))
+    }
+
     pub fn list_targets_by_state(
         &self,
         closure_id: &ClosureId,
@@ -1997,6 +2045,39 @@ mod tests {
         assert_eq!(got.state, TargetState::Pending);
         assert_eq!(got.attempts_used, 0);
         assert!(got.blocked_on.is_none());
+    }
+
+    #[test]
+    fn target_by_name_in_closure_finds_then_none() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        let got = j.target_by_name_in_closure(&c, "attr").unwrap().unwrap();
+        assert_eq!(got.id, t);
+        assert!(j.target_by_name_in_closure(&c, "nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn reopen_target_advances_promoted_back_to_pending() {
+        // The supersede-in-place path: a promoted target re-opens for
+        // a bumped N-V-R -- new recipe_path, fresh attempt budget,
+        // back to Pending so the runner re-attempts.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        j.advance_target_state(&t, TargetState::Promoted).unwrap();
+
+        let rerow = j
+            .reopen_target(&t, "data/designer/candidates/attr/NEWULID")
+            .unwrap();
+        assert_eq!(rerow.id, t, "reuses the same row (no UNIQUE collision)");
+        assert_eq!(rerow.state, TargetState::Pending);
+        assert_eq!(rerow.attempts_used, 0);
+        assert!(rerow.blocked_on.is_none());
+        assert_eq!(
+            rerow.recipe_path.as_deref(),
+            Some("data/designer/candidates/attr/NEWULID")
+        );
     }
 
     #[test]

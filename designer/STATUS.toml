@@ -4,6 +4,27 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: redo can advance a promoted package (supersede in place).
+
+Previously a promoted target was a dead end: `redo` inserted a fresh
+target and collided on UNIQUE(closure_id, name); `retry_target`
+refused terminal states; the accept-choreography dedups on name. So
+a bumped N-V-R of an already-promoted package had no path back into
+the loop -- the closure stayed stuck at the old release.
+
+Fix: `redo` now re-opens an existing target instead of inserting.
+New journal methods target_by_name_in_closure() + reopen_target()
+(repoints recipe_path, clears the block, resets the attempt budget,
+returns the target to Pending). reopen is permitted from Promoted --
+that's the supersede: reopen -> build -> propose -> re-promote, which
+overwrites the canonical recipe + advances the target in place
+(promote.rs already replaces the recipe dir and is idempotent on the
+registry entry; pinned by promote_replaces_existing_canonical_recipe
++ promote_is_idempotent_on_registry_entry). Same-N-V-R abuse is caught
+downstream by stage-repo path-immutability, so no N-V-R gate in redo.
+Tests: reopen_target_advances_promoted_back_to_pending,
+target_by_name_in_closure_finds_then_none.
+
 2026-05-29: stub recipes default [build_deps].needed = ["filesystem"].
 
 recipe_gen::write_stub previously emitted `needed = []`, so every

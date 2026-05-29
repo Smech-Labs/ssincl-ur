@@ -534,32 +534,64 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let upstream_for_row = upstream
         .unwrap_or_else(|| format!("(redo of {})", src.display()));
     let recipe_path_str = candidate_dir.display().to_string();
-    let new_target = NewTarget {
-        closure_id: closure_id.clone(),
-        name: seed_name.clone(),
-        upstream: upstream_for_row,
-        topo_rank: 0,
-        recipe_path: Some(recipe_path_str.clone()),
-    };
-    match journal.insert_target(&new_target) {
-        Ok(id) => {
-            let auto_seeded = closure::seed_build_deps_from_recipe(
-                &journal,
-                &closure_id,
-                Path::new(&recipe_path_str),
-                seed_name,
-            )
-            .unwrap_or(0);
-            println!(
-                "designer redo: ok\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  build_deps:   {auto_seeded} suggestion(s)"
-            );
-            ExitCode::SUCCESS
-        }
+
+    // If a target with this name already exists in the closure --
+    // including a terminal `promoted` one -- re-open it against the
+    // new candidate rather than inserting (which would collide on the
+    // (closure_id, name) unique key). This is how a promoted package
+    // advances to a bumped N-V-R: reopen -> build -> propose ->
+    // re-promote, superseding the old build in place.
+    let existing = match journal.target_by_name_in_closure(&closure_id, seed_name) {
+        Ok(e) => e,
         Err(e) => {
-            eprintln!("designer redo: insert target: {e}");
-            ExitCode::FAILURE
+            eprintln!("designer redo: lookup target: {e}");
+            return ExitCode::FAILURE;
         }
-    }
+    };
+
+    let (id, how) = match existing {
+        Some(t) => {
+            let prior = t.state.as_str().to_string();
+            match journal.reopen_target(&t.id, &recipe_path_str) {
+                Ok(rerow) => (
+                    rerow.id,
+                    format!("ok (reopened existing target; was {prior} -> pending)"),
+                ),
+                Err(e) => {
+                    eprintln!("designer redo: reopen target: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => {
+            let new_target = NewTarget {
+                closure_id: closure_id.clone(),
+                name: seed_name.clone(),
+                upstream: upstream_for_row,
+                topo_rank: 0,
+                recipe_path: Some(recipe_path_str.clone()),
+            };
+            match journal.insert_target(&new_target) {
+                Ok(id) => (id, "ok".to_string()),
+                Err(e) => {
+                    eprintln!("designer redo: insert target: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
+
+    let auto_seeded = closure::seed_build_deps_from_recipe(
+        &journal,
+        &closure_id,
+        Path::new(&recipe_path_str),
+        seed_name,
+    )
+    .unwrap_or(0);
+    println!(
+        "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  build_deps:   {auto_seeded} suggestion(s)"
+    );
+    ExitCode::SUCCESS
 }
 
 /// Fetch the URL via pkg-fetch, verify, and write a stub recipe
