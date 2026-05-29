@@ -13,7 +13,7 @@ fn repo_name_display_and_as_str() {
     let r2 = RepoName::new("bar");
     assert_ne!(r, r2);
     // Ord
-    let mut v = vec![RepoName::new("c"), RepoName::new("a"), RepoName::new("b")];
+    let mut v = [RepoName::new("c"), RepoName::new("a"), RepoName::new("b")];
     v.sort();
     assert_eq!(v[0].as_str(), "a");
     assert_eq!(v[2].as_str(), "c");
