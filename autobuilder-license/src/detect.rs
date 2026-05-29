@@ -136,7 +136,7 @@ fn is_license_candidate(path: &Path) -> bool {
     }
 
     let stem_root = name
-        .split(|c: char| c == '.' || c == '-')
+        .split(['.', '-'])
         .next()
         .unwrap_or(&name);
     matches!(
