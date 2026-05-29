@@ -500,7 +500,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "rule_propose",
                 "description":
-                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation: `mutation` is `{\"add_build_deps\": [\"name\"]}`.\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
+                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation, one of:\n   - `{\"add_build_deps\": [\"name\"]}` adds build deps.\n   - `{\"set_overrides_build_serial\": true}` stamps `[build] serial` (repro-retry).\n   - `{\"add_probe_args\": {\"cmake\": [\"-DBUILD_SHARED_LIBS=ON\"]}}` appends probe args (configure / cmake / meson flags); `set_probe_args` replaces instead. Probe key matches the probe name (autotools / cmake / meson / ...).\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1503,15 +1503,18 @@ fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             }
         }
         crate::model::RuleKind::Mutation => {
-            // Accept either recognized mutation body shape:
+            // Accept any recognized mutation body shape:
             //   {add_build_deps: [...]} / {set: {build_deps: [...]}}
             //   {set_overrides_build_serial: bool}
+            //   {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
             let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
             let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
-            if !deps_ok && !serial_ok {
+            let probe_args_ok = crate::runner::parse_rule_mutation_probe_args(&mutation).is_ok();
+            if !deps_ok && !serial_ok && !probe_args_ok {
                 return Err(
                     "mutation body: unrecognized shape; expected \
-                     {add_build_deps: [...]} or {set_overrides_build_serial: bool}"
+                     {add_build_deps: [...]}, {set_overrides_build_serial: bool}, \
+                     or {add_probe_args: {<probe>: [...]}}"
                         .to_string(),
                 );
             }
@@ -4302,6 +4305,20 @@ host_only = []
             "kind": "mutation",
             "condition": r#"{"verdict":"fail_compile","log_match":"readline/readline.h"}"#,
             "mutation": r#"{"add_build_deps":["readline"]}"#,
+        }));
+        let body = payload(&v);
+        assert_eq!(body["rule"]["kind"], "mutation");
+    }
+
+    #[test]
+    fn rule_propose_accepts_probe_args_body_under_mutation_kind() {
+        let j = fresh();
+        let v = call(&j, "rule_propose", json!({
+            "slug": "cmake-shared",
+            "description": "build cmake projects as shared libs",
+            "kind": "mutation",
+            "condition": r#"{"verdict":"fail_link"}"#,
+            "mutation": r#"{"add_probe_args":{"cmake":["-DBUILD_SHARED_LIBS=ON"]}}"#,
         }));
         let body = payload(&v);
         assert_eq!(body["rule"]["kind"], "mutation");

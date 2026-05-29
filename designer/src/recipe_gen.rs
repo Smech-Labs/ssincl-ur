@@ -390,6 +390,105 @@ pub fn set_overrides_build_serial(
     name: &str,
     serial: bool,
 ) -> Result<PathBuf, Error> {
+    let (candidate_dir, mut doc) = clone_and_load_overrides(dirs, src_recipe_dir, name)?;
+    let table = overrides_root_table(&mut doc, &candidate_dir)?;
+    let build = table
+        .entry("build".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+        field: "overrides.toml [build]",
+        reason: format!(
+            "[build] in {} is not a table",
+            candidate_dir.join("overrides.toml").display()
+        ),
+    })?;
+    build_tbl.insert("serial".to_string(), toml::Value::Boolean(serial));
+    write_overrides_doc(&candidate_dir, &doc)?;
+    Ok(candidate_dir)
+}
+
+/// Stamp `[probe_args].<probe>` into a fresh candidate's
+/// overrides.toml. Used by the `add_probe_args` / `set_probe_args`
+/// mutation rules to pass extra flags to a probe's primary
+/// invocation (autotools `configure`, the `cmake` command, etc).
+///
+/// `probe_args` maps a probe name (matching `Probe::name()`) to its
+/// argument list. When `replace` is true each probe's list is
+/// overwritten; otherwise the new args are appended to any existing
+/// list, dropping duplicates while preserving order (configure /
+/// cmake flag order can be significant, so we do not sort).
+///
+/// Mirrors `set_overrides_build_serial`: same existence gate, same
+/// clone-then-mutate-the-copy discipline, same idempotency (a
+/// candidate whose overrides already carry every requested arg
+/// re-emits byte-identical TOML in a fresh dir, which the runner's
+/// no-progress guard then catches).
+pub fn stamp_probe_args(
+    dirs: &DataDirs,
+    src_recipe_dir: &Path,
+    name: &str,
+    probe_args: &BTreeMap<String, Vec<String>>,
+    replace: bool,
+) -> Result<PathBuf, Error> {
+    let (candidate_dir, mut doc) = clone_and_load_overrides(dirs, src_recipe_dir, name)?;
+    let table = overrides_root_table(&mut doc, &candidate_dir)?;
+    let pa = table
+        .entry("probe_args".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let pa_tbl = pa.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+        field: "overrides.toml [probe_args]",
+        reason: format!(
+            "[probe_args] in {} is not a table",
+            candidate_dir.join("overrides.toml").display()
+        ),
+    })?;
+    for (probe, args) in probe_args {
+        let mut merged: Vec<String> = if replace {
+            Vec::new()
+        } else {
+            match pa_tbl.get(probe) {
+                Some(toml::Value::Array(existing)) => existing
+                    .iter()
+                    .map(|v| {
+                        v.as_str().map(str::to_string).ok_or(Error::ConfigInvalid {
+                            field: "overrides.toml [probe_args]",
+                            reason: "every existing entry must be a string".into(),
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(Error::ConfigInvalid {
+                        field: "overrides.toml [probe_args]",
+                        reason: format!("[probe_args].{probe} is not an array of strings"),
+                    });
+                }
+                None => Vec::new(),
+            }
+        };
+        for a in args {
+            if !merged.iter().any(|e| e == a) {
+                merged.push(a.clone());
+            }
+        }
+        pa_tbl.insert(
+            probe.clone(),
+            toml::Value::Array(merged.into_iter().map(toml::Value::String).collect()),
+        );
+    }
+    write_overrides_doc(&candidate_dir, &doc)?;
+    Ok(candidate_dir)
+}
+
+/// Existence-gate the source recipe, clone it into a fresh candidate
+/// dir, ensure `patches/series` exists, then read and parse the
+/// candidate's `overrides.toml` (defaulting to an empty table when
+/// the source carried none). Shared by every overrides-stamping
+/// mutation helper.
+fn clone_and_load_overrides(
+    dirs: &DataDirs,
+    src_recipe_dir: &Path,
+    name: &str,
+) -> Result<(PathBuf, toml::Value), Error> {
     // recipe.toml is the existence gate -- a candidate without
     // it isn't a real candidate.
     if !src_recipe_dir.join("recipe.toml").is_file() {
@@ -423,7 +522,7 @@ pub fn set_overrides_build_serial(
             )));
         }
     };
-    let mut doc: toml::Value = match existing.as_deref() {
+    let doc: toml::Value = match existing.as_deref() {
         Some(bytes) => {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::ConfigInvalid {
                 field: "overrides.toml",
@@ -436,28 +535,32 @@ pub fn set_overrides_build_serial(
         }
         None => toml::Value::Table(toml::value::Table::new()),
     };
-    let table = doc.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+    Ok((candidate_dir, doc))
+}
+
+fn overrides_root_table<'a>(
+    doc: &'a mut toml::Value,
+    candidate_dir: &Path,
+) -> Result<&'a mut toml::value::Table, Error> {
+    doc.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
         field: "overrides.toml",
-        reason: format!("{} root is not a table", overrides_path.display()),
-    })?;
-    let build = table
-        .entry("build".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
-    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
-        field: "overrides.toml [build]",
-        reason: format!("[build] in {} is not a table", overrides_path.display()),
-    })?;
-    build_tbl.insert("serial".to_string(), toml::Value::Boolean(serial));
+        reason: format!(
+            "{} root is not a table",
+            candidate_dir.join("overrides.toml").display()
+        ),
+    })
+}
+
+fn write_overrides_doc(candidate_dir: &Path, doc: &toml::Value) -> Result<(), Error> {
     write_atomic(
-        &overrides_path,
-        toml::to_string_pretty(&doc)
+        &candidate_dir.join("overrides.toml"),
+        toml::to_string_pretty(doc)
             .map_err(|e| Error::ConfigInvalid {
                 field: "overrides.toml",
                 reason: format!("serialize: {e}"),
             })?
             .as_bytes(),
-    )?;
-    Ok(candidate_dir)
+    )
 }
 
 pub fn add_build_dep(
@@ -903,6 +1006,133 @@ host_only = []
         assert_eq!(read(&out.join("sources.toml")),
                    "[[sources]]\nname=\"m4\"\n");
         assert_eq!(read(&out.join("patches/series")), "01-fix.patch\n");
+    }
+
+    fn probe_args_map(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        pairs
+            .iter()
+            .map(|(p, args)| {
+                (
+                    p.to_string(),
+                    args.iter().map(|a| a.to_string()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn overrides_doc(out: &Path) -> toml::Value {
+        toml::from_str(&read(&out.join("overrides.toml"))).unwrap()
+    }
+
+    fn probe_arg_list(doc: &toml::Value, probe: &str) -> Vec<String> {
+        doc["probe_args"][probe]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn stamp_probe_args_creates_section_when_overrides_absent() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+
+        let out = stamp_probe_args(
+            &dirs,
+            &src,
+            "m4",
+            &probe_args_map(&[("cmake", &["-DBUILD_SHARED_LIBS=ON"])]),
+            false,
+        )
+        .unwrap();
+        let doc = overrides_doc(&out);
+        assert_eq!(probe_arg_list(&doc, "cmake"), &["-DBUILD_SHARED_LIBS=ON"]);
+    }
+
+    #[test]
+    fn stamp_probe_args_append_merges_and_dedups_preserving_order() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        std::fs::write(
+            src.join("overrides.toml"),
+            "[probe_args]\nautotools = [\"--with-foo\"]\n",
+        )
+        .unwrap();
+
+        let out = stamp_probe_args(
+            &dirs,
+            &src,
+            "m4",
+            &probe_args_map(&[("autotools", &["--with-foo", "--disable-static"])]),
+            false,
+        )
+        .unwrap();
+        let doc = overrides_doc(&out);
+        assert_eq!(
+            probe_arg_list(&doc, "autotools"),
+            &["--with-foo", "--disable-static"]
+        );
+    }
+
+    #[test]
+    fn stamp_probe_args_replace_overwrites_existing_list() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        std::fs::write(
+            src.join("overrides.toml"),
+            "[probe_args]\nmeson = [\"-Dold=true\"]\n",
+        )
+        .unwrap();
+
+        let out = stamp_probe_args(
+            &dirs,
+            &src,
+            "m4",
+            &probe_args_map(&[("meson", &["-Dnew=false"])]),
+            true,
+        )
+        .unwrap();
+        let doc = overrides_doc(&out);
+        assert_eq!(probe_arg_list(&doc, "meson"), &["-Dnew=false"]);
+    }
+
+    #[test]
+    fn stamp_probe_args_idempotent_when_args_already_present() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        let map = probe_args_map(&[("cmake", &["-DX=1"])]);
+
+        let first = stamp_probe_args(&dirs, &src, "m4", &map, false).unwrap();
+        let second = stamp_probe_args(&dirs, &first, "m4", &map, false).unwrap();
+        assert!(recipe_contents_equal(&first, &second).unwrap());
+    }
+
+    #[test]
+    fn stamp_probe_args_rejects_missing_recipe_toml() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let err = stamp_probe_args(
+            &dirs,
+            &empty,
+            "m4",
+            &probe_args_map(&[("cmake", &["-DX=1"])]),
+            false,
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("no recipe.toml"));
     }
 
     #[test]

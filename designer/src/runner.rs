@@ -1399,6 +1399,8 @@ impl Runner {
         //   - {set_overrides_build_serial: true|false}
         //       -> set_overrides_build_serial (the repro-retry
         //          path)
+        //   - {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
+        //       -> stamp_probe_args (configure / cmake / meson flags)
         // Unknown shapes return Ok(None) so the next attempt
         // surfaces as a novel_failure rather than a silent miss.
         let mut current = std::path::PathBuf::from(src_recipe_path);
@@ -1417,6 +1419,17 @@ impl Runner {
                 &current,
                 &target.name,
                 serial,
+            )?;
+        } else if let Ok((replace, probe_args)) = parse_rule_mutation_probe_args(&rule.mutation) {
+            if probe_args.is_empty() {
+                return Ok(None);
+            }
+            current = crate::recipe_gen::stamp_probe_args(
+                &self.dirs,
+                &current,
+                &target.name,
+                &probe_args,
+                replace,
             )?;
         } else {
             return Ok(None);
@@ -2075,6 +2088,73 @@ pub(crate) fn parse_rule_mutation_set_serial(
             field: "rule.mutation",
             reason: "expected {set_overrides_build_serial: true|false}".into(),
         })
+}
+
+/// Parse a rule's `mutation` JSON into a per-probe args map plus a
+/// `replace` flag. Two shapes, distinguished only by merge
+/// semantics on the apply side:
+///
+/// - `{"add_probe_args": {"cmake": ["-DBUILD_SHARED_LIBS=ON"]}}`
+///   -> `(false, {cmake: [...]})`, args appended to the probe's
+///   existing list.
+/// - `{"set_probe_args": {"autotools": ["--disable-static"]}}`
+///   -> `(true, {autotools: [...]})`, the probe's list replaced.
+///
+/// The probe key matches `Probe::name()` ("autotools", "cmake",
+/// "meson", ...) and maps 1:1 onto the `[probe_args]` table the
+/// autobuilder already consumes. Each value must be an array of
+/// non-empty strings; an empty probe name or an empty arg string is
+/// rejected so a typo lands as an error rather than a rule that
+/// stamps garbage. An empty map parses (it is a no-op the apply
+/// path drops, mirroring `add_build_deps: []`).
+pub(crate) fn parse_rule_mutation_probe_args(
+    mutation_json: &str,
+) -> Result<(bool, std::collections::BTreeMap<String, Vec<String>>), Error> {
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    let (replace, table) = if let Some(t) = v.get("add_probe_args").and_then(|x| x.as_object()) {
+        (false, t)
+    } else if let Some(t) = v.get("set_probe_args").and_then(|x| x.as_object()) {
+        (true, t)
+    } else {
+        return Err(Error::ConfigInvalid {
+            field: "rule.mutation",
+            reason: "no recognized shape; expected {add_probe_args: {<probe>: [...]}} \
+                     or {set_probe_args: {<probe>: [...]}}"
+                .into(),
+        });
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (probe, val) in table {
+        if probe.is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "rule.mutation.probe_args",
+                reason: "probe name (key) must be non-empty".into(),
+            });
+        }
+        let arr = val.as_array().ok_or(Error::ConfigInvalid {
+            field: "rule.mutation.probe_args",
+            reason: "each probe's value must be an array of strings".into(),
+        })?;
+        let mut args = Vec::with_capacity(arr.len());
+        for a in arr {
+            let s = a.as_str().ok_or(Error::ConfigInvalid {
+                field: "rule.mutation.probe_args",
+                reason: "every arg must be a string".into(),
+            })?;
+            if s.is_empty() {
+                return Err(Error::ConfigInvalid {
+                    field: "rule.mutation.probe_args",
+                    reason: "arg strings must be non-empty".into(),
+                });
+            }
+            args.push(s.to_string());
+        }
+        out.insert(probe.clone(), args);
+    }
+    Ok((replace, out))
 }
 
 /// Freestanding auto-retire: callable with just a journal +
@@ -3289,6 +3369,60 @@ done.
         let m = r#"{"add_build_deps": [1, 2]}"#;
         let err = parse_rule_mutation_build_deps(m).unwrap_err();
         assert!(format!("{err}").contains("must be a string"));
+    }
+
+    #[test]
+    fn parse_probe_args_add_shape_is_append_mode() {
+        let m = r#"{"add_probe_args": {"cmake": ["-DBUILD_SHARED_LIBS=ON"], "autotools": ["--disable-static"]}}"#;
+        let (replace, map) = parse_rule_mutation_probe_args(m).unwrap();
+        assert!(!replace);
+        assert_eq!(map.get("cmake").unwrap(), &["-DBUILD_SHARED_LIBS=ON"]);
+        assert_eq!(map.get("autotools").unwrap(), &["--disable-static"]);
+    }
+
+    #[test]
+    fn parse_probe_args_set_shape_is_replace_mode() {
+        let m = r#"{"set_probe_args": {"meson": ["-Dfoo=enabled"]}}"#;
+        let (replace, map) = parse_rule_mutation_probe_args(m).unwrap();
+        assert!(replace);
+        assert_eq!(map.get("meson").unwrap(), &["-Dfoo=enabled"]);
+    }
+
+    #[test]
+    fn parse_probe_args_empty_map_parses_as_noop() {
+        let (replace, map) = parse_rule_mutation_probe_args(r#"{"add_probe_args": {}}"#).unwrap();
+        assert!(!replace);
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn parse_probe_args_rejects_unrecognized_shape() {
+        let err = parse_rule_mutation_probe_args(r#"{"add_build_deps": ["x"]}"#).unwrap_err();
+        assert!(format!("{err}").contains("no recognized shape"));
+    }
+
+    #[test]
+    fn parse_probe_args_rejects_non_array_value() {
+        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": "x"}}"#).unwrap_err();
+        assert!(format!("{err}").contains("array of strings"));
+    }
+
+    #[test]
+    fn parse_probe_args_rejects_non_string_arg() {
+        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": [1]}}"#).unwrap_err();
+        assert!(format!("{err}").contains("must be a string"));
+    }
+
+    #[test]
+    fn parse_probe_args_rejects_empty_arg_string() {
+        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"cmake": [""]}}"#).unwrap_err();
+        assert!(format!("{err}").contains("non-empty"));
+    }
+
+    #[test]
+    fn parse_probe_args_rejects_empty_probe_name() {
+        let err = parse_rule_mutation_probe_args(r#"{"add_probe_args": {"": ["-Dx"]}}"#).unwrap_err();
+        assert!(format!("{err}").contains("non-empty"));
     }
 
     // ---- end-to-end runner integration ----

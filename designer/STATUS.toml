@@ -4,6 +4,37 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: mutation grammar gains add_probe_args / set_probe_args --
+configure-options, CMake -D flags, meson -D options.
+
+A third RuleKind::Mutation body shape: {"add_probe_args": {"<probe>":
+[...]}} (append + dedup, order-preserving) and {"set_probe_args": ...}
+(replace). The probe key matches Probe::name() (autotools / cmake /
+meson / ...) and maps 1:1 onto autobuilder-core's existing
+overrides.toml [probe_args] table -- designer only learns to STAMP a
+shape the autobuilder already consumes; no recipe-shape logic added.
+
+recipe_gen::stamp_probe_args clones the candidate and merges into
+[probe_args].<probe> (mirrors set_overrides_build_serial; the shared
+clone+load+write-overrides steps were factored into helpers).
+runner::parse_rule_mutation_probe_args validates the body (non-empty
+probe name + arg strings; empty map is a parseable no-op). Wired into
+try_apply_curated_rule's dispatch chain (after build_deps + serial) and
+both rule_propose validation sites (mcp::tool_rule_propose and
+decision::propose_rule). The no-op no-progress guard still catches an
+all-present stamp.
+
+CROSS-LANE NOTE (maintainer): autobuilder-probe-meson does NOT yet
+consume env.probe_args -- `meson setup`
+(autobuilder-probe-meson/src/lib.rs) never chains them, so
+[probe_args].meson is written correctly but silently dropped at build
+time. autotools + cmake DO consume probe_args and work today. A
+one-line `.args(env.probe_args...)` addition in the meson probe closes
+it; left untouched (other component's lane).
+
+Tests: 8 parser cases + 5 stamper cases + 1 MCP accept case. Designer
+test count 503 -> 517. Build + test + clippy green on touched files.
+
 2026-05-29: `designer suggest` now requires --closure <closure>.
 
 The CLI built every NewSeedSuggestion with closure_id=None and
