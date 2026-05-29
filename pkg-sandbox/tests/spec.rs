@@ -4,7 +4,7 @@
 //! this file: a freshly-constructed `SandboxSpec::deny_all` allows
 //! nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pkg_sandbox::{
@@ -52,7 +52,7 @@ fn working_dir_must_be_absolute() {
     let mut spec = launchable();
     spec.working_dir = PathBuf::from("relative/path");
     match spec.validate().unwrap_err() {
-        Error::RelativePath(p) if p == PathBuf::from("relative/path") => {}
+        Error::RelativePath(p) if p == Path::new("relative/path") => {}
         other => panic!("expected RelativePath, got {other:?}"),
     }
 }
@@ -81,7 +81,7 @@ fn fs_allow_rejects_no_access_at_all() {
         },
     ));
     match spec.validate().unwrap_err() {
-        Error::ConflictingFsAccess(p) if p == PathBuf::from("/usr") => {}
+        Error::ConflictingFsAccess(p) if p == Path::new("/usr") => {}
         other => panic!("expected ConflictingFsAccess, got {other:?}"),
     }
 }
@@ -92,7 +92,7 @@ fn fs_allow_rejects_duplicate_paths() {
     spec.fs_allow.push(FsRule::new("/usr", FsAccess::RO));
     spec.fs_allow.push(FsRule::new("/usr", FsAccess::RW));
     match spec.validate().unwrap_err() {
-        Error::DuplicateFsRule(p) if p == PathBuf::from("/usr") => {}
+        Error::DuplicateFsRule(p) if p == Path::new("/usr") => {}
         other => panic!("expected DuplicateFsRule, got {other:?}"),
     }
 }
@@ -301,6 +301,7 @@ fn deny_all_is_structurally_default_deny() {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn fs_access_constants_match_their_intent() {
     assert!(FsAccess::RO.read && !FsAccess::RO.write && !FsAccess::RO.execute);
     assert!(FsAccess::RW.read && FsAccess::RW.write && !FsAccess::RW.execute);

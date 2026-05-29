@@ -31,9 +31,11 @@
 //! Multi-range maps require the setuid `newuidmap` / `newgidmap` helpers
 //! (shadow-utils) because they cover outside-uids the unprivileged
 //! process doesn't own. The host must have:
-//!   - `/etc/subuid` and `/etc/subgid` granting the caller a subordinate
-//!     range (typical default: 65536 contiguous uids).
-//!   - `newuidmap` and `newgidmap` installed and setuid-root.
+//!
+//! - `/etc/subuid` and `/etc/subgid` granting the caller a subordinate
+//!   range (typical default: 65536 contiguous uids).
+//! - `newuidmap` and `newgidmap` installed and setuid-root.
+//!
 //! When either is missing the launcher errors with
 //! `Error::NewuidmapUnavailable` rather than silently degrading.
 //!
@@ -568,11 +570,11 @@ fn build_pivot_root_spec(
 unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
     unsafe {
         let null_ptr = std::ptr::null::<libc::c_char>();
-        let tmpfs_fs = b"tmpfs\0".as_ptr() as *const libc::c_char;
-        let dev_source = b"/dev\0".as_ptr() as *const libc::c_char;
-        let proc_source = b"/proc\0".as_ptr() as *const libc::c_char;
-        let slash = b"/\0".as_ptr() as *const libc::c_char;
-        let oldroot_after_pivot = b"/oldroot\0".as_ptr() as *const libc::c_char;
+        let tmpfs_fs = c"tmpfs".as_ptr();
+        let dev_source = c"/dev".as_ptr();
+        let proc_source = c"/proc".as_ptr();
+        let slash = c"/".as_ptr();
+        let oldroot_after_pivot = c"/oldroot".as_ptr();
 
         let do_mount = |source: *const libc::c_char,
                         target: *const libc::c_char,
@@ -799,7 +801,7 @@ fn setup_namespaces(
             }
             // Make / private (recursively) so subsequent bind-mounts
             // don't propagate to the host. MS_REC|MS_PRIVATE on /.
-            let slash = b"/\0".as_ptr() as *const libc::c_char;
+            let slash = c"/".as_ptr();
             let null_ptr = std::ptr::null::<libc::c_char>();
             if libc::mount(
                 null_ptr,
@@ -834,59 +836,6 @@ fn setup_namespaces(
         netns_loopback::bring_up_lo()?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod sysroot_mount_tests {
-    use super::*;
-
-    #[test]
-    fn build_sysroot_mounts_skips_missing_subdirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        // Only `usr` exists; no `etc`.
-        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
-        assert_eq!(mounts.len(), 1);
-        let target = &mounts[0].target;
-        assert_eq!(*target.last().unwrap(), 0, "target must be NUL-terminated");
-        let target_str = std::str::from_utf8(&target[..target.len() - 1]).unwrap();
-        assert_eq!(target_str, "/usr");
-    }
-
-    #[test]
-    fn build_sysroot_mounts_returns_both_when_present() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
-        std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
-        let targets: Vec<String> = mounts
-            .iter()
-            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
-                .unwrap()
-                .to_string())
-            .collect();
-        assert_eq!(targets, vec!["/usr", "/etc"]);
-    }
-
-    #[test]
-    fn build_sysroot_mounts_returns_empty_when_no_subdirs_match() {
-        let tmp = tempfile::tempdir().unwrap();
-        // sysroot exists but contains no `usr` or `etc`.
-        let mounts = build_sysroot_mounts(tmp.path());
-        assert!(mounts.is_empty());
-    }
-
-    #[test]
-    fn build_sysroot_mounts_source_is_absolute_nul_terminated() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
-        let src = &mounts[0].source;
-        assert_eq!(*src.last().unwrap(), 0);
-        let src_str = std::str::from_utf8(&src[..src.len() - 1]).unwrap();
-        assert!(src_str.starts_with('/'));
-        assert!(src_str.ends_with("/usr"));
-    }
 }
 
 /// `pre_exec` variant for the multi-range path. Same shape as
@@ -955,7 +904,7 @@ unsafe fn multi_range_setup_namespaces(
             if libc::unshare(libc::CLONE_NEWNS) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let slash = b"/\0".as_ptr() as *const libc::c_char;
+            let slash = c"/".as_ptr();
             let null_ptr = std::ptr::null::<libc::c_char>();
             if libc::mount(
                 null_ptr,
@@ -1196,4 +1145,57 @@ unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<
     }
     unsafe { libc::close(fd) };
     Ok(())
+}
+
+#[cfg(test)]
+mod sysroot_mount_tests {
+    use super::*;
+
+    #[test]
+    fn build_sysroot_mounts_skips_missing_subdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Only `usr` exists; no `etc`.
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        assert_eq!(mounts.len(), 1);
+        let target = &mounts[0].target;
+        assert_eq!(*target.last().unwrap(), 0, "target must be NUL-terminated");
+        let target_str = std::str::from_utf8(&target[..target.len() - 1]).unwrap();
+        assert_eq!(target_str, "/usr");
+    }
+
+    #[test]
+    fn build_sysroot_mounts_returns_both_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        let targets: Vec<String> = mounts
+            .iter()
+            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
+                .unwrap()
+                .to_string())
+            .collect();
+        assert_eq!(targets, vec!["/usr", "/etc"]);
+    }
+
+    #[test]
+    fn build_sysroot_mounts_returns_empty_when_no_subdirs_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        // sysroot exists but contains no `usr` or `etc`.
+        let mounts = build_sysroot_mounts(tmp.path());
+        assert!(mounts.is_empty());
+    }
+
+    #[test]
+    fn build_sysroot_mounts_source_is_absolute_nul_terminated() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
+        let mounts = build_sysroot_mounts(tmp.path());
+        let src = &mounts[0].source;
+        assert_eq!(*src.last().unwrap(), 0);
+        let src_str = std::str::from_utf8(&src[..src.len() - 1]).unwrap();
+        assert!(src_str.starts_with('/'));
+        assert!(src_str.ends_with("/usr"));
+    }
 }

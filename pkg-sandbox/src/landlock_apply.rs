@@ -9,8 +9,7 @@
 //!
 //! - `read`    -> `AccessFs::from_read(abi)`   (READ_FILE + READ_DIR)
 //! - `write`   -> `AccessFs::from_write(abi)`  (WRITE_FILE + REMOVE_* +
-//!                                              MAKE_REG + MAKE_DIR +
-//!                                              MAKE_SYM + TRUNCATE on V3)
+//!   MAKE_REG + MAKE_DIR + MAKE_SYM + TRUNCATE on V3)
 //! - `execute` -> `AccessFs::Execute`
 //!
 //! ABI is currently fixed at V3 (kernel 6.2+). Older kernels return

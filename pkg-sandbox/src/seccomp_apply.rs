@@ -29,7 +29,7 @@ use crate::{Error, SyscallProfile};
 
 pub fn compile(profile: &SyscallProfile) -> Result<BpfProgram, Error> {
     let names: Vec<&str> = match profile {
-        SyscallProfile::Minimal => MINIMAL.iter().copied().collect(),
+        SyscallProfile::Minimal => MINIMAL.to_vec(),
         SyscallProfile::Build => MINIMAL.iter().chain(BUILD_EXTRA.iter()).copied().collect(),
         SyscallProfile::Custom(list) => list.iter().map(String::as_str).collect(),
     };
@@ -37,7 +37,7 @@ pub fn compile(profile: &SyscallProfile) -> Result<BpfProgram, Error> {
     let mut numbers: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
     for name in &names {
         let nr = name_to_nr(name).ok_or_else(|| Error::UnknownSyscall((*name).to_string()))?;
-        numbers.entry(nr as i64).or_default();
+        numbers.entry(nr).or_default();
     }
 
     let arch: TargetArch = std::env::consts::ARCH
