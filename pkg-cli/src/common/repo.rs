@@ -85,6 +85,17 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
     Ok(())
 }
 
+pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
+    let bytes = std::fs::read(path).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+        path: path.to_path_buf(),
+        source: Box::new(e),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,15 +208,4 @@ mod tests {
         let id = pkg_resolve::PackageId::new("libfoo", "main");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
-}
-
-pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
-    let bytes = std::fs::read(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
-        path: path.to_path_buf(),
-        source: Box::new(e),
-    })
 }
