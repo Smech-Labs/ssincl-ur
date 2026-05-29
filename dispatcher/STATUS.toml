@@ -2,8 +2,16 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-26"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: worker requests the debuginfo strip pass.
+
+Both RunConfig sites in worker_pipeline.rs now set
+`strip: autobuilder_core::StripPolicy::Separate`, so production
+builds strip ELF and emit a debuginfo subpackage. Safe pre-elfutils:
+a missing eu-strip is a soft warning and the build ships unstripped.
+See docs/design/debuginfo.md.
+
 2026-05-27: read-only convergence status endpoint.
 
 GET /api/v1/converge/status (Viewer) returns per-registry built /

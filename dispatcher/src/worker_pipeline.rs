@@ -530,6 +530,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
+            strip: autobuilder_core::StripPolicy::Separate,
         },
         Some(&privkey),
     )?;
@@ -588,6 +589,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
+            strip: autobuilder_core::StripPolicy::Separate,
         },
         Some(&privkey),
     )?;

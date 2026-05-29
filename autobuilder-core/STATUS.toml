@@ -4,6 +4,20 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-05-29"
 notes = """
+2026-05-29: RunConfig.strip wires the debuginfo strip pass.
+
+New `RunConfig.strip: StripPolicy` (re-exported from pkg-build),
+threaded through `execute_build_plans` into `pkg_build::run_with_strip`
+(replacing run_with_timeout_hostname). Production callers (dispatcher)
+pass `StripPolicy::Separate`; the scaffold/corpus integration tests
+pass `StripPolicy::Off` so they stay independent of whether the host
+ships eu-strip. With Separate, ELF is stripped and a `debuginfo`
+subpackage falls out of the existing classify rule
+(/usr/lib/debug/** -> debuginfo); build-ids land on the file entries.
+Until elfutils is in the buildroot a missing eu-strip is a soft
+warning (in the build log), so this is safe to leave on. See
+docs/design/debuginfo.md.
+
 2026-05-29: RESOLVED (design) -- derived-requires-from-directory-
 ownership retired. The seed-name leak below and the 2026-05-27
 ELF-NEEDED gap are both SUPERSEDED by docs/design/autobuilder.md

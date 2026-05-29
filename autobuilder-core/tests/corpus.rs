@@ -125,6 +125,7 @@ sha256 = "{sha}"
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
     FixtureRun {
@@ -511,6 +512,7 @@ sha256 = "{M4_SHA256}"
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
 

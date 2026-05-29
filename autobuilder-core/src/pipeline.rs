@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
-use pkg_build::{BuildOutput, Phase};
+use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
     Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
     PackageHeader, PayloadRef, Signature,
@@ -76,6 +76,13 @@ pub struct RunConfig {
     /// builds pass) prunes nothing. See `docs/design/autobuilder.md`
     /// "Directory ownership and derived requires".
     pub closure_manifests: Vec<pkg_format::Manifest>,
+    /// Whether the build strips ELF and emits a separate debug tree.
+    /// Production callers pass `StripPolicy::Separate`; until elfutils
+    /// is in the buildroot a missing eu-strip is a soft warning, so this
+    /// is safe to leave on. Tests pass `StripPolicy::Off` to stay
+    /// independent of whether the host happens to ship eu-strip. See
+    /// `docs/design/debuginfo.md`.
+    pub strip: StripPolicy,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -238,7 +245,7 @@ pub fn run(
         pkg_build::canonical_build_hostname(&id.name, &id.version, &id.release.to_string())
     });
     let outputs =
-        execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname)?;
+        execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname, config.strip)?;
     eprintln!(
         "autobuilder-core: build complete, {} probe(s) produced output:",
         outputs.len()
@@ -814,6 +821,7 @@ fn execute_build_plans(
     work_root: &PathBuf,
     phase_timeout: Option<std::time::Duration>,
     hostname: Option<String>,
+    strip: StripPolicy,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -829,11 +837,12 @@ fn execute_build_plans(
         // time the call returns. Just mark the probe boundary so
         // operators reading the log can see which probe owned the
         // phases that just ran.
-        let output = pkg_build::run_with_timeout_hostname(
+        let output = pkg_build::run_with_strip(
             plan,
             &staging,
             phase_timeout,
             hostname.clone(),
+            strip,
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {

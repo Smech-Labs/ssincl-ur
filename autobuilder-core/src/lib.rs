@@ -36,6 +36,7 @@ pub use overrides::{
     parse_overrides, parse_overrides_str,
 };
 pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
+pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use result::{BuildResult, Warning};
 pub use sources::{Source, SourcesToml, parse_sources, parse_sources_str};

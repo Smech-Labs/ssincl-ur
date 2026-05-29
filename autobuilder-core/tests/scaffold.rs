@@ -184,6 +184,7 @@ fn run_end_to_end_with_no_probes_fails_empty_install() {
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
 
     // No probe matched the source tree -> nothing installed. That is
@@ -228,7 +229,7 @@ sha256 = "{sha}"
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> =
         vec![Box::new(NoopProbe), Box::new(NoopProbe)];
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeDuplicateName { name }) => assert_eq!(name, "noop"),
@@ -309,6 +310,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -377,6 +379,7 @@ unused-probe = ["--should-not-reach-anyone"]
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -480,7 +483,7 @@ fn run_accepts_disjoint_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
 
@@ -501,7 +504,7 @@ fn run_rejects_overlapping_probe_owned_files() {
         }),
     ];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeOverlap {
             probe_a,
@@ -584,6 +587,7 @@ fn run_reaches_classify_after_install() {
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -620,6 +624,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -646,6 +651,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -722,6 +728,7 @@ fn closure_owned_dirs_are_pruned_and_requires_derived() {
         sysroot: None,
         identity_hint: Some(ident("filesystem")),
         closure_manifests: Vec::new(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
     let fs = run(&tree, &fs_probes, &fs_cfg, None).expect("filesystem build succeeds");
     // Sanity: filesystem's manifest does list the skeleton dirs (the
@@ -744,6 +751,7 @@ fn closure_owned_dirs_are_pruned_and_requires_derived() {
         sysroot: None,
         identity_hint: Some(ident("bzip2")),
         closure_manifests: fs.manifests.clone(),
+            strip: autobuilder_core::StripPolicy::Off,
     };
     let bz = run(&tree, &bz_probes, &bz_cfg, None).expect("bzip2 build succeeds");
     let m = &bz.manifests[0];
@@ -773,7 +781,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -810,7 +818,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let (pubkey, privkey) = pkg_sign::generate();
 
     let result = run(&tree, &probes, &config, Some(&privkey)).expect("run should succeed");
@@ -856,7 +864,7 @@ sha256 = "{sha}"
         name: "p_main",
         install_to: "usr/bin/marker",
     })];
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::MissingPackageMetadata { field }) => {
@@ -895,7 +903,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let result = run(&tree, &probes, &config, None).expect("URL fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -932,7 +940,7 @@ sha256 = "{sha}"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let result = run(&tree, &probes, &config, None).expect("tree-basename fallback should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
@@ -976,7 +984,7 @@ version = "1.2.3"
         install_to: "usr/bin/marker",
     })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "picked");
@@ -1003,7 +1011,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let probes: Vec<Box<dyn Probe>> = Vec::new();
-    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new()};
+    let config = RunConfig { work_root, cache_root, sysroot: None , identity_hint: None, closure_manifests: Vec::new(), strip: autobuilder_core::StripPolicy::Off,};
 
     match run(&tree, &probes, &config, None) {
         Err(Error::FetchHttp { url, .. }) => {
