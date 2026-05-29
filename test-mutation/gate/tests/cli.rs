@@ -113,8 +113,7 @@ fn verify_all_aggregates_across_crates() {
     write!(
         f_sign,
         r#"{{"outcomes":[{}]}}"#,
-        std::iter::repeat(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "CaughtMutant" }"#)
-            .take(18)
+        std::iter::repeat_n(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "CaughtMutant" }"#, 18)
             .chain(std::iter::once(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "MissedMutant" }"#))
             .collect::<Vec<_>>()
             .join(",")
@@ -125,8 +124,7 @@ fn verify_all_aggregates_across_crates() {
     write!(
         f_format,
         r#"{{"outcomes":[{}]}}"#,
-        std::iter::repeat(r#"{ "scenario": { "Mutant": { "package": "pkg-format" } }, "summary": "CaughtMutant" }"#)
-            .take(107)
+        std::iter::repeat_n(r#"{ "scenario": { "Mutant": { "package": "pkg-format" } }, "summary": "CaughtMutant" }"#, 107)
             .collect::<Vec<_>>()
             .join(",")
     )
