@@ -187,9 +187,7 @@ pub fn read_bundle_with<R: Read>(
         // Pre-flight the cumulative cap: even individually-OK
         // entries cannot sum to an OOM. checked_add catches the
         // u64 wraparound shape too.
-        let next_total = total_declared
-            .checked_add(declared)
-            .unwrap_or(u64::MAX);
+        let next_total = total_declared.saturating_add(declared);
         if next_total > options.max_total_bytes {
             return Err(Error::TotalBytesExceeded {
                 path,
