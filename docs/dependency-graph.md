@@ -16,6 +16,7 @@ Can all start on day one, in parallel.
 |---|---|---|
 | `pkg-format` | -- | M (4w) |
 | `pkg-sandbox` | rust-landlock, nix, seccompiler | M (4w) |
+| `pkg-strip` | object, eu-strip (elfutils, build-time) | S (2w) |
 | `pkg-lua` | lua-5.4 (vendored C library) | M (3w) |
 | `triggers-core` | -- | M (3w) |
 | `autobuilder-patch` | -- | S (2w) |
@@ -36,7 +37,7 @@ Can all start on day one, in parallel.
 | `pkg-payload` | pkg-format |
 | `pkg-state` | pkg-format |
 | `pkg-resolve` | pkg-format |
-| `pkg-build` (core) | pkg-format, pkg-sandbox |
+| `pkg-build` (core) | pkg-format, pkg-sandbox, pkg-strip |
 | `triggers-runner` | triggers-core, pkg-sandbox |
 | `autobuilder-classify` | pkg-format |
 
@@ -120,7 +121,7 @@ See [`design/buildroot.md`](design/buildroot.md) for the full hermetic-build mod
               |         |              |                     |
               |         |          triggers-core             |
               |         |                                    |
-              |         |              pkg-sandbox ----------+
+              |         |        pkg-sandbox, pkg-strip -----+
               |         |                  |                 |
               |         |                  v                 |
               |         |              pkg-build             |

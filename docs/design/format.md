@@ -59,6 +59,7 @@ sha256      = "..."
 size        = 123456
 uid         = 0     # optional, defaults to 0; capture from staging-tree inode
 gid         = 0
+build_id    = "abcdef0123...456"   # optional; emitted only for ELF carrying a build-id
 
 [[files]]
 path        = "/usr/lib64/libgcc_s.so"
@@ -100,6 +101,28 @@ package is `0:0`. The fields exist now so that when pkg-sandbox
 grows multi-range maps (driven by recipes that declare system
 users), staging captures real uid/gid from inode and they land
 in pkg-meta without any further schema work.
+
+## File-entry build-id
+
+A `Regular` file entry may carry an optional `build_id`: the
+lowercase-hex GNU build-id read from the ELF `.note.gnu.build-id`
+note. Unlike `uid`/`gid`, it is **not** defaulted -- the canonical
+writer emits the key only when the field is present, and a missing
+key parses back to absent. A non-ELF file, or an ELF with no
+build-id note, has no `build_id` line at all; an empty-string
+`build_id` is a wire-format error.
+
+The id is recorded on the **stripped runtime binary** (the file
+that ships in `main`/`libs`), not on the separated `.debug` file --
+the debug file's build-id is already encoded in its
+`/usr/lib/debug/.build-id/...` path. Recording it on the runtime
+binary is what lets a consumer map a build-id (from a core dump or
+a running process) back to the package that produced it, and is
+the foundation for a later build-id index and debuginfod endpoint.
+
+The strip pass that separates debug data and the `debuginfo`
+subpackage policy are specified in
+[`debuginfo.md`](debuginfo.md).
 
 ## Signature field shapes
 
