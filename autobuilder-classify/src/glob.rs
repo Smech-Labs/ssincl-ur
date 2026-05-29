@@ -97,10 +97,7 @@ fn match_segments(pat: &[Segment], path: &[&str]) -> Option<Option<String>> {
                     if first.is_empty() {
                         return None;
                     }
-                    match match_segments(rest_pat, rest_path) {
-                        None => None,
-                        Some(inner) => Some(inner.or_else(|| Some((*first).to_string()))),
-                    }
+                    match_segments(rest_pat, rest_path).map(|inner| inner.or_else(|| Some((*first).to_string())))
                 }
                 Segment::DoubleStar => unreachable!("handled above"),
             },
