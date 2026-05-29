@@ -161,8 +161,8 @@ fn shell_single_quote(s: &str) -> String {
 ///
 ///   2. Reproducibility defaults the probe injects on every build:
 ///
-///        CFLAGS    "-ffile-prefix-map=<src>=. -g -O2"
-///        CXXFLAGS  "-ffile-prefix-map=<src>=. -g -O2"
+///        CFLAGS    "-ffile-prefix-map=<src>=. -frandom-seed=0 -g -O2"
+///        CXXFLAGS  "-ffile-prefix-map=<src>=. -frandom-seed=0 -g -O2"
 ///        LDFLAGS   "-Wl,--build-id=sha1"
 ///
 ///      `-ffile-prefix-map` rewrites paths in DWARF debug info,
@@ -173,7 +173,14 @@ fn shell_single_quote(s: &str) -> String {
 ///      build hosts). `--build-id=sha1` content-hashes the linker
 ///      build-id note rather than seeding it from `/dev/urandom`,
 ///      so the note is deterministic and still useful for
-///      debuginfod lookup.
+///      debuginfod lookup. `-frandom-seed=0` pins gcc's internal
+///      random-bits source (used for symbol mangling, anonymous
+///      namespace IDs, and the `genchecksum`-fed
+///      `executable_checksum` blob baked into cc1) -- without it,
+///      gcc bootstraps non-byte-reproducibly even with
+///      SOURCE_DATE_EPOCH set, per the reproducible-builds.org
+///      randomness checklist. Same seed across files is safe: gcc
+///      mixes it with file content to derive per-source entropy.
 ///
 ///      `-g -O2` mirrors autotools' default; emitted only when the
 ///      user hasn't already set CFLAGS/CXXFLAGS via overrides.
@@ -188,6 +195,7 @@ fn shell_single_quote(s: &str) -> String {
 ///      cleaner shape: a per-recipe boolean in recipe.toml).
 fn compose_repro_env(source_tree: &Path, env: &BuildEnv) -> Vec<(String, String)> {
     let prefix_map = format!("-ffile-prefix-map={}=.", source_tree.display());
+    let random_seed = "-frandom-seed=0";
     let build_id = "-Wl,--build-id=sha1";
 
     // Split user extra_env into the three flag bags + everything else.
@@ -211,12 +219,12 @@ fn compose_repro_env(source_tree: &Path, env: &BuildEnv) -> Vec<(String, String)
     // baseline (`-g -O2`) so the build doesn't lose debug + opt
     // by virtue of us setting CFLAGS at all.
     let cflags = match user_cflags {
-        Some(uc) => format!("{prefix_map} {uc}"),
-        None => format!("{prefix_map} -g -O2"),
+        Some(uc) => format!("{prefix_map} {random_seed} {uc}"),
+        None => format!("{prefix_map} {random_seed} -g -O2"),
     };
     let cxxflags = match user_cxxflags {
-        Some(uc) => format!("{prefix_map} {uc}"),
-        None => format!("{prefix_map} -g -O2"),
+        Some(uc) => format!("{prefix_map} {random_seed} {uc}"),
+        None => format!("{prefix_map} {random_seed} -g -O2"),
     };
     let ldflags = match user_ldflags {
         Some(ul) => format!("{build_id} {ul}"),

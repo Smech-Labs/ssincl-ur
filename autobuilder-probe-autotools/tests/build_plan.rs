@@ -88,7 +88,7 @@ fn build_plan_injects_file_prefix_map_into_cflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CFLAGS")
         .expect("CFLAGS must be set");
-    assert_eq!(cflags.1, "-ffile-prefix-map=/src/foo=. -g -O2");
+    assert_eq!(cflags.1, "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -g -O2");
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn build_plan_injects_file_prefix_map_into_cxxflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -g -O2");
+    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -g -O2");
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn build_plan_user_cflags_are_appended_to_probe_default() {
     // user value second.
     assert_eq!(
         cflags.1,
-        "-ffile-prefix-map=/src/foo=. -Werror -fno-omit-frame-pointer"
+        "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -Werror -fno-omit-frame-pointer"
     );
     // The probe must NOT also emit a duplicate verbatim CFLAGS entry.
     let n = p.env.iter().filter(|(k, _)| k == "CFLAGS").count();
@@ -146,7 +146,7 @@ fn build_plan_user_cxxflags_are_appended_to_probe_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -Werror -std=c++20");
+    assert_eq!(cxxflags.1, "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -Werror -std=c++20");
     // User CXXFLAGS is composed, not passed through as a duplicate.
     let n = p.env.iter().filter(|(k, _)| k == "CXXFLAGS").count();
     assert_eq!(n, 1, "CXXFLAGS appears once, composed");
