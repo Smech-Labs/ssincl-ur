@@ -2,8 +2,46 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-26"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: in-sandbox strip pass wired in (StripPolicy).
+
+New run entry `run_with_strip(plan, staging, timeout, hostname,
+StripPolicy)`. `run_with_timeout_hostname` now delegates to it with
+StripPolicy::Off, so every existing caller (autobuilder-core, tests)
+is unchanged. StripPolicy is run-level, NOT a BuildPlan field --
+chosen to avoid touching the 19 BuildPlan construction sites across
+the probe crates; the autobuilder decides strip policy per run.
+
+When StripPolicy::Separate: between the last phase and walk_staging,
+src/strip.rs scans the staging tree (pkg-strip), and for each ELF
+runs eu-strip INSIDE the build sandbox (SandboxEuStrip: buildroot's
+/usr/bin/eu-strip, staging RW, uid namespace-root, net none, same
+work_dir pivot + sysroot as the phases). Debug data lands in
+/usr/lib/debug/<path>.debug with a /usr/lib/debug/.build-id/ab/...
+symlink; build-ids are stamped onto the emitted FileEntry via
+apply_build_ids. Ordering matters: strip mutates binaries, so it
+runs before the walk hashes them. Spec: docs/design/debuginfo.md.
+
+Bring-up safety: strip is OFF by default and eu-strip absence is a
+SOFT warning (probed via `eu-strip --version` in-sandbox; on miss,
+binaries ship unstripped, build-ids still recorded, no debuginfo,
+build stays green). No buildroot ships elfutils yet; flip the
+autobuilder to Separate + make absence hard-fail once it does.
+
+Tests (src/strip.rs): StripPolicy default Off, apply_build_ids
+stamps only matching regular files, strip_staging no-ops on an
+empty tree. New Error::Strip wraps pkg_strip::Error.
+
+Coverage gap (deferred): the in-sandbox path itself
+(SandboxEuStrip::separate / eu_strip_available, and the
+Separate-branch with non-empty staging) needs a real-kernel
+integration test with eu-strip + a real ELF in staging. Deferred
+with the rest of real-toolchain integration; the orchestration is
+covered by pkg-strip's MockSeparator suite, and apply_build_ids /
+empty-tree / default are unit-covered here.
+
+
 
 2026-05-26: stopped exporting ARFLAGS/AR_FLAGS from
 canonical_base_env(). The pins broke ncurses: its CF_AR_FLAGS

@@ -12,6 +12,7 @@ use crate::error::Error;
 use crate::output::{BuildOutput, EnvHash};
 use crate::plan::{BuildPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
+use crate::strip::{StripPolicy, apply_build_ids, strip_staging};
 use crate::uid::{current_user_identity, current_user_to_root};
 
 /// Default per-phase wall-clock cap. The pkg-sandbox launcher
@@ -67,6 +68,26 @@ pub fn run_with_timeout_hostname(
     staging: &Path,
     phase_timeout: Option<Duration>,
     hostname: Option<String>,
+) -> Result<BuildOutput, Error> {
+    run_with_strip(plan, staging, phase_timeout, hostname, StripPolicy::Off)
+}
+
+/// Like [`run_with_timeout_hostname`], but with an explicit [`StripPolicy`].
+///
+/// `StripPolicy::Separate` runs the strip pass between the install phase
+/// and the staging walk: ELF binaries are stripped and their debug data
+/// separated into `/usr/lib/debug` (see `docs/design/debuginfo.md`), and
+/// the build-ids are stamped onto the emitted file entries. The eu-strip
+/// separation runs inside the build sandbox against the buildroot's
+/// toolchain; a missing eu-strip is a soft warning in the log, not a
+/// failure. `StripPolicy::Off` (what the other entry points pass) skips
+/// the pass entirely.
+pub fn run_with_strip(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+    strip: StripPolicy,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
@@ -155,8 +176,30 @@ pub fn run_with_timeout_hostname(
     // install phase under multi-range either, so the file-set
     // captured here is identity-mapped anyway and uid translation
     // would be a no-op.
+    // Strip runs after the last phase and before the walk: stripping
+    // mutates binary content, so the per-file hashes the walk captures
+    // must describe the stripped binaries that actually ship.
+    let mut build_ids = std::collections::BTreeMap::new();
+    if matches!(strip, StripPolicy::Separate) {
+        let staging_in_sandbox = translate_to_in_sandbox(staging, plan.work_dir.as_deref());
+        let step = strip_staging(
+            staging,
+            &staging_in_sandbox,
+            plan.sysroot.as_deref(),
+            &combined,
+            plan.work_dir.as_deref(),
+            phase_timeout,
+            hostname.as_deref(),
+        )?;
+        for w in &step.warnings {
+            tee_to_stderr(&mut log, format!("WARNING: {w}\n").as_bytes());
+        }
+        build_ids = step.build_ids;
+    }
+
     let install_uid_map = current_user_to_root().ok();
-    let files = walk_staging(staging, install_uid_map.as_ref())?;
+    let mut files = walk_staging(staging, install_uid_map.as_ref())?;
+    apply_build_ids(&mut files, &build_ids);
 
     Ok(BuildOutput {
         staging: staging.to_path_buf(),
@@ -309,7 +352,7 @@ fn phase_spec(
 /// landlock paths in the post-pivot view while the staging tree
 /// the caller hands us stays a host path (the parent's
 /// `walk_staging` and `check_staging_empty` need that).
-fn translate_to_in_sandbox(host_path: &Path, work_dir: Option<&Path>) -> std::path::PathBuf {
+pub(crate) fn translate_to_in_sandbox(host_path: &Path, work_dir: Option<&Path>) -> std::path::PathBuf {
     if let Some(wd) = work_dir {
         if let Ok(rel) = host_path.strip_prefix(wd) {
             return std::path::Path::new("/build").join(rel);

@@ -13,6 +13,7 @@ description = "Build phase runner for urlinux: executes configure/build/check/in
 pkg-format = { path = "../pkg-format" }
 pkg-lua = { path = "../pkg-lua" }
 pkg-sandbox = { path = "../pkg-sandbox" }
+pkg-strip = { path = "../pkg-strip" }
 libc = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }

@@ -67,4 +67,6 @@ pub enum Error {
         "could not read /etc/subgid for current user ({reason}); install phase needs a subgid range -- see subgid(5)"
     )]
     SubgidMissing { reason: String },
+    #[error("strip pass failed: {0}")]
+    Strip(#[source] pkg_strip::Error),
 }

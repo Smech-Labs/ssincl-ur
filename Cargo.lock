@@ -2642,6 +2642,7 @@ dependencies = [
  "pkg-format",
  "pkg-lua",
  "pkg-sandbox",
+ "pkg-strip",
  "sha2",
  "tempfile",
  "thiserror 1.0.69",
