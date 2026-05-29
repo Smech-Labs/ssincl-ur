@@ -55,6 +55,7 @@ fn sample_manifest() -> Manifest {
                 size: 123456,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
             FileEntry::Directory(DirectoryEntry {
                 path: "/usr/share/doc/libgcc".into(),
@@ -236,6 +237,7 @@ fn file_entry_path_accessor_matches_variant() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     });
     let f2 = FileEntry::Symlink(SymlinkEntry {
         path: "/b".into(),
@@ -278,6 +280,7 @@ fn file_entry_uid_gid_round_trip_through_canonical() {
         size: 0,
         uid: 8,
         gid: 8,
+        build_id: None,
     }));
     m.files.push(FileEntry::Directory(DirectoryEntry {
         path: "/var/spool/mail".into(),
@@ -303,6 +306,106 @@ fn file_entry_uid_gid_round_trip_through_canonical() {
 }
 
 #[test]
+fn build_id_absent_parses_to_none_and_is_omitted_from_canonical() {
+    let mut m = sample_manifest();
+    m.files = vec![FileEntry::Regular(RegularFile {
+        path: "/usr/bin/foo".into(),
+        mode: 0o755,
+        sha256: "a".repeat(64),
+        size: 100,
+        uid: 0,
+        gid: 0,
+        build_id: None,
+    })];
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    assert!(!s.contains("build_id"), "absent build_id must not be emitted");
+    let m2 = pkg_format::parse(&bytes).expect("round-trip parse");
+    match &m2.files[0] {
+        FileEntry::Regular(r) => assert_eq!(r.build_id, None),
+        _ => panic!("expected Regular"),
+    }
+}
+
+#[test]
+fn build_id_present_round_trips_and_sorts_before_gid() {
+    let mut m = sample_manifest();
+    m.files = vec![FileEntry::Regular(RegularFile {
+        path: "/usr/bin/foo".into(),
+        mode: 0o755,
+        sha256: "a".repeat(64),
+        size: 100,
+        uid: 5,
+        gid: 7,
+        build_id: Some("abcdef0123456789".into()),
+    })];
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    let build_id_pos = s.find("build_id = ").expect("build_id emitted");
+    let gid_pos = s.find("gid = ").expect("gid emitted");
+    assert!(build_id_pos < gid_pos, "build_id must precede gid");
+    let m2 = pkg_format::parse(&bytes).expect("round-trip parse");
+    match &m2.files[0] {
+        FileEntry::Regular(r) => assert_eq!(r.build_id.as_deref(), Some("abcdef0123456789")),
+        _ => panic!("expected Regular"),
+    }
+}
+
+#[test]
+fn build_id_rejects_empty_uppercase_nonhex_and_odd_length() {
+    let base = |bid: &str| {
+        format!(
+            r#"
+[package]
+name = "x"
+subpkg = "main"
+version = "1"
+release = 1
+arch = "x86_64"
+[payload]
+algorithm = "tar.zst"
+sha256 = "{h}"
+size = 1
+[license]
+spdx = "MIT"
+[[files]]
+type = "regular"
+path = "/usr/bin/foo"
+mode = "0755"
+sha256 = "{h}"
+size = 1
+build_id = "{bid}"
+[signature]
+algorithm = "ed25519"
+public_key = "{pk}"
+value = "{v}"
+"#,
+            h = "a".repeat(64),
+            pk = "0".repeat(64),
+            v = "0".repeat(128),
+            bid = bid,
+        )
+    };
+    for bad in ["", "ABCD", "abcg", "abc"] {
+        let err = pkg_format::parse(base(bad).as_bytes()).expect_err("must reject");
+        assert!(
+            matches!(err, pkg_format::Error::InvalidBuildId { .. }),
+            "expected InvalidBuildId for {bad:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn build_id_accepts_valid_lowercase_hex() {
+    let mut m = sample_manifest();
+    if let FileEntry::Regular(r) = &mut m.files[1] {
+        r.build_id = Some("00ff20deadbeef".into());
+    }
+    let bytes = pkg_format::write(&m);
+    pkg_format::parse(&bytes).expect("valid build_id must parse");
+}
+
+#[test]
 fn canonical_bytes_emit_gid_before_mode_and_uid_after_type() {
     let mut m = sample_manifest();
     m.files.clear();
@@ -313,6 +416,7 @@ fn canonical_bytes_emit_gid_before_mode_and_uid_after_type() {
         size: 100,
         uid: 5,
         gid: 7,
+        build_id: None,
     }));
     let bytes = pkg_format::canonical_bytes(&m);
     let s = std::str::from_utf8(&bytes).unwrap();

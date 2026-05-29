@@ -346,6 +346,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             size: 42,
             uid: 8,
             gid: 8,
+            build_id: None,
         });
         let d = FileEntry::Directory(crate::DirectoryEntry {
             path: "/var/spool/mail".into(),

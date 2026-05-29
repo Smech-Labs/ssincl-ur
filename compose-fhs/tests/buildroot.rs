@@ -92,6 +92,7 @@ fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> 
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),
@@ -433,6 +434,7 @@ fn two_file_manifest(
         size: c2.len() as u64,
         uid: 0,
         gid: 0,
+        build_id: None,
     }));
     m
 }

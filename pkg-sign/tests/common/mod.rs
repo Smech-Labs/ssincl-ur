@@ -83,6 +83,7 @@ pub fn variant(idx: usize) -> Manifest {
                 size: 123456,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }));
             m.files.push(FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/lib64/libgcc_s.so".into(),
@@ -104,6 +105,7 @@ pub fn variant(idx: usize) -> Manifest {
                     size: i as u64 * 1024,
                     uid: 0,
                     gid: 0,
+                    build_id: None,
                 }));
             }
             m.deps
@@ -125,6 +127,7 @@ pub fn variant(idx: usize) -> Manifest {
                 size: 8192,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }));
         }
         _ => {}

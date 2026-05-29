@@ -174,6 +174,7 @@ fn missing_tar_entry_rejected() {
         size: 6,
         uid: 0,
         gid: 0,
+        build_id: None,
     }));
 
     let dest = tempdir().unwrap();

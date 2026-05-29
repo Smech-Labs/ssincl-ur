@@ -1234,6 +1234,7 @@ mod classify_outputs_tests {
             size: 0,
             uid: 0,
             gid: 0,
+            build_id: None,
         })
     }
 
@@ -1314,6 +1315,7 @@ mod check_install_nonempty_tests {
             size: 0,
             uid: 0,
             gid: 0,
+            build_id: None,
         })
     }
 

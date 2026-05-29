@@ -47,6 +47,7 @@ fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),
@@ -403,6 +404,7 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
         size: extra.len() as u64,
         uid: 0,
         gid: 0,
+        build_id: None,
     }));
     pre_install(state_root.path(), rootfs.path(), "/usr/bin/herd", exe, v1.clone());
     // pre_install only laid the /usr/bin/herd file; lay the second file too.

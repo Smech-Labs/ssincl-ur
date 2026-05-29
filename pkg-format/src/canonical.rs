@@ -115,11 +115,15 @@ fn write_files(out: &mut String, files: &[FileEntry]) {
         out.push_str("[[files]]\n");
         // Keys within each [[files]] entry are emitted in
         // alphabetical order so canonical bytes stay deterministic:
-        // gid < mode < path < sha256 < size < target < type < uid.
+        // build_id < gid < mode < path < sha256 < size < target < type < uid.
+        // build_id is omitted entirely when absent (Option::None).
         match f {
             FileEntry::Regular(r) => {
                 let mut mode = String::with_capacity(4);
                 let _ = write!(mode, "{:04o}", r.mode);
+                if let Some(id) = &r.build_id {
+                    write_kv_string(out, "build_id", id);
+                }
                 write_kv_int(out, "gid", r.gid as u64);
                 write_kv_string(out, "mode", &mode);
                 write_kv_string(out, "path", &r.path);

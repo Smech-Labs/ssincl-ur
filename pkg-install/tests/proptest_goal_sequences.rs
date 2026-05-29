@@ -118,6 +118,7 @@ fn build_and_register(id: u8, store: &MapStore) -> Manifest {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

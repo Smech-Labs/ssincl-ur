@@ -120,6 +120,8 @@ enum RawFileEntry {
         uid: u32,
         #[serde(default)]
         gid: u32,
+        #[serde(default)]
+        build_id: Option<String>,
     },
     #[serde(rename = "symlink")]
     Symlink {
@@ -284,10 +286,14 @@ impl RawFileEntry {
                 size,
                 uid,
                 gid,
+                build_id,
             } => {
                 validate::check_absolute_path(&format!("files[{path}].path"), &path)?;
                 let mode_n = validate::parse_mode(&format!("files[{path}].mode"), &mode)?;
                 validate::check_sha256(&format!("files[{path}].sha256"), &sha256)?;
+                if let Some(id) = &build_id {
+                    validate::check_build_id(&format!("files[{path}].build_id"), id)?;
+                }
                 Ok(FileEntry::Regular(RegularFile {
                     path,
                     mode: mode_n,
@@ -295,6 +301,7 @@ impl RawFileEntry {
                     size,
                     uid,
                     gid,
+                    build_id,
                 }))
             }
             RawFileEntry::Symlink {

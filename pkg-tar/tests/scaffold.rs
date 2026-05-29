@@ -36,6 +36,7 @@ fn dummy_manifest() -> Manifest {
             size: 4,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

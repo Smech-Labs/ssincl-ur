@@ -62,6 +62,7 @@ fn module_manifest(name: &str, modname: &str) -> pkg_format::Manifest {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     }));
     m
 }

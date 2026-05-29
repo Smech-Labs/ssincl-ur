@@ -2826,6 +2826,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-strip"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "object",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pkg-sysroot"
 version = "0.0.0"
 dependencies = [

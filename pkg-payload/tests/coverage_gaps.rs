@@ -441,6 +441,7 @@ fn manifest_path_with_double_slash_is_invalid() {
         size: 1,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     finalize_outer(&mut manifest, &payload);
     let dest = tempdir().unwrap();
@@ -515,6 +516,7 @@ fn writer_staging_size_mismatch() {
         size: 999, // wrong on purpose
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
@@ -549,6 +551,7 @@ fn hardlink_roundtrip_extracts_both_paths_with_shared_content() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
         FileEntry::Regular(RegularFile {
             path: "/b".into(),
@@ -557,6 +560,7 @@ fn hardlink_roundtrip_extracts_both_paths_with_shared_content() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
     ]);
     finalize_outer(&mut manifest, &payload);
@@ -594,6 +598,7 @@ fn hardlink_verify_only_accepts_well_formed_payload() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
         FileEntry::Regular(RegularFile {
             path: "/b".into(),
@@ -602,6 +607,7 @@ fn hardlink_verify_only_accepts_well_formed_payload() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
     ]);
     finalize_outer(&mut manifest, &payload);
@@ -625,6 +631,7 @@ fn hardlink_inconsistent_sha_rejected() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
         FileEntry::Regular(RegularFile {
             path: "/b".into(),
@@ -633,6 +640,7 @@ fn hardlink_inconsistent_sha_rejected() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
     ]);
     finalize_outer(&mut manifest, &payload);
@@ -663,6 +671,7 @@ fn hardlink_target_is_symlink_rejected() {
             size: 0,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
     ]);
     finalize_outer(&mut manifest, &payload);
@@ -695,6 +704,7 @@ fn hardlink_out_of_order_rejected() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
         FileEntry::Regular(RegularFile {
             path: "/b".into(),
@@ -703,6 +713,7 @@ fn hardlink_out_of_order_rejected() {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }),
     ]);
     finalize_outer(&mut manifest, &payload);

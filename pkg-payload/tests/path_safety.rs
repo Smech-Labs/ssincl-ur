@@ -15,6 +15,7 @@ fn invalid_manifest_path_rejected_in_writer() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
@@ -40,6 +41,7 @@ fn curdir_segment_in_manifest_rejected() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
@@ -61,6 +63,7 @@ fn curdir_segment_rejected_on_reader_upfront() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let dest = tempdir().unwrap();
     let err = open(&[][..], &manifest)
@@ -82,6 +85,7 @@ fn parent_dir_in_manifest_rejected() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();
@@ -188,6 +192,7 @@ fn root_path_for_regular_or_symlink_rejected() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })]);
     let mut buf: Vec<u8> = Vec::new();
     let err = write_payload(staging.path(), &manifest, &mut buf).unwrap_err();

@@ -88,6 +88,7 @@ fn manifest(name: &str, file_path: &str, content: &[u8]) -> Manifest {
             size: content.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

@@ -125,6 +125,7 @@ pub fn inject_license_install(
             size: bytes.len() as u64,
             uid: 0,
             gid: 0,
+            build_id: None,
         }));
 
         remap.insert(rel_path.clone(), install_path);

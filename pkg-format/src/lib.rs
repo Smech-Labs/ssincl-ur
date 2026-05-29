@@ -108,7 +108,8 @@ impl FileEntry {
 }
 
 /// Regular file entry: path, octal mode, sha256 over the file's
-/// contents in the payload, size, and owning uid/gid.
+/// contents in the payload, size, owning uid/gid, and an optional
+/// ELF build-id.
 ///
 /// `uid` and `gid` are numeric (resolved at staging time against
 /// the assembled sysroot's `sysusers.d` registry). Default `0` is
@@ -117,6 +118,12 @@ impl FileEntry {
 /// `0:0`. When pkg-sandbox grows multi-range uid maps (driven by
 /// `sysusers`-style recipes), staging captures the real values
 /// from inode and they land here verbatim.
+///
+/// `build_id` is the lowercase-hex GNU build-id read from the ELF
+/// `.note.gnu.build-id` note, `None` for non-ELF files or ELF
+/// without the note. Unlike uid/gid it is not defaulted on the
+/// wire -- the canonical writer emits the key only when present.
+/// See `docs/design/debuginfo.md`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegularFile {
     pub path: String,
@@ -125,6 +132,7 @@ pub struct RegularFile {
     pub size: u64,
     pub uid: u32,
     pub gid: u32,
+    pub build_id: Option<String>,
 }
 
 /// Symlink entry: link path, link target, and owning uid/gid.

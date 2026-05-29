@@ -184,6 +184,7 @@ fn visit(
                 size,
                 uid,
                 gid,
+                build_id: None,
             }));
         } else {
             return Err(Error::UnsupportedFileType {
@@ -451,6 +452,7 @@ mod tests {
                 size: 6,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
         ];
         assert_eq!(files_hash(&f1), files_hash(&f1));
@@ -473,6 +475,7 @@ mod tests {
                 size: 6,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
         ];
         let mut b = a.clone();
@@ -489,6 +492,7 @@ mod tests {
             size: 1,
             uid: 0,
             gid: 0,
+            build_id: None,
         })];
         let mut changed_path = base.clone();
         if let FileEntry::Regular(r) = &mut changed_path[0] {
@@ -571,6 +575,7 @@ mod tests {
                 size: 6,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
         ];
         let h = files_hash(&files);

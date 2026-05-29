@@ -2,8 +2,38 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-05-21"
+last_updated = "2026-05-29"
 notes = """
+2026-05-29: RegularFile gains optional build_id.
+
+`RegularFile` grows `build_id: Option<String>` -- the lowercase-hex
+GNU build-id read from an ELF `.note.gnu.build-id`. Unlike uid/gid
+it is NOT defaulted on the wire: the canonical writer emits the
+`build_id = "..."` key only when `Some`, and absence parses back to
+`None`. Sorts first in the per-entry alphabetical key order
+(build_id < gid < mode < path < sha256 < size < type < uid). Empty,
+uppercase, non-hex, or odd-length values are rejected at parse time
+via Error::InvalidBuildId; check_build_id in validate.rs.
+
+Recorded on stripped runtime binaries by the strip pass
+(docs/design/debuginfo.md); feeds a future build-id index /
+debuginfod. docs/design/format.md updated with the field and a
+"File-entry build-id" section.
+
+Schema additivity: this is a new pub field, so every in-tree
+`RegularFile { ... }` struct literal gained `build_id: None` in the
+same coordinated commit (42 files across the workspace; the one
+`..Default::default()` site needed no change). Existing pkg-meta and
+all canonical corpus fixtures are unchanged on the wire because
+build_id is omitted when None -- the pinned canonical_sha256 vectors
+still pass.
+
+Tests added in tests/units.rs (4 new, 47 total):
+  - build_id_absent_parses_to_none_and_is_omitted_from_canonical
+  - build_id_present_round_trips_and_sorts_before_gid
+  - build_id_rejects_empty_uppercase_nonhex_and_odd_length
+  - build_id_accepts_valid_lowercase_hex
+
 2026-05-21: FileEntry gains numeric uid + gid.
 
 `RegularFile`, `SymlinkEntry`, and `DirectoryEntry` each grow

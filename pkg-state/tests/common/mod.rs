@@ -69,6 +69,7 @@ pub fn regular(path: &str) -> FileEntry {
         size: 100,
         uid: 0,
         gid: 0,
+        build_id: None,
     })
 }
 

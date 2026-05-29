@@ -313,6 +313,7 @@ fn neg_tamper_add_file() {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     }));
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }

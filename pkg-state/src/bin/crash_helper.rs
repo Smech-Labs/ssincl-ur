@@ -67,6 +67,7 @@ fn manifest(name: &str, subpkg: &str) -> Manifest {
             size: 100,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

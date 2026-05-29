@@ -15,6 +15,7 @@ fn reg(path: &str) -> FileEntry {
         size: 0,
         uid: 0,
         gid: 0,
+        build_id: None,
     })
 }
 

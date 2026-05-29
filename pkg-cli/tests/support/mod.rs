@@ -39,6 +39,7 @@ pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
             size: 0,
             uid: 0,
             gid: 0,
+            build_id: None,
         })],
         signature: Signature {
             algorithm: "ed25519".into(),

@@ -202,6 +202,7 @@ fn source_tree_marshals_each_variant_under_a_nonempty_call_stack() {
                 size: 4096,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
             FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/bin/foo-alias".into(),
@@ -241,6 +242,7 @@ fn source_tree_marshals_each_variant() {
                 size: 4096,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             }),
             FileEntry::Symlink(SymlinkEntry {
                 path: "/usr/bin/foo-alias".into(),

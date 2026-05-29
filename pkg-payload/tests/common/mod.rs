@@ -66,6 +66,7 @@ pub fn regular(path: &str, mode: u32, content: &[u8]) -> FileEntry {
         size: content.len() as u64,
         uid: 0,
         gid: 0,
+        build_id: None,
     })
 }
 

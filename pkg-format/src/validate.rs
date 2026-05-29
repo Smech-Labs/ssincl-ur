@@ -190,6 +190,24 @@ pub(crate) fn check_signature_hex(
     Ok(())
 }
 
+pub(crate) fn check_build_id(context: &str, value: &str) -> Result<(), Error> {
+    if value.is_empty() || value.len() % 2 != 0 {
+        return Err(Error::InvalidBuildId {
+            context: context.into(),
+            value: value.into(),
+        });
+    }
+    for ch in value.chars() {
+        if !matches!(ch, '0'..='9' | 'a'..='f') {
+            return Err(Error::InvalidBuildId {
+                context: context.into(),
+                value: value.into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
     if value.is_empty() || value.contains('\0') {
         return Err(Error::InvalidPath {

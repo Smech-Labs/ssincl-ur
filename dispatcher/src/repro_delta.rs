@@ -276,6 +276,7 @@ mod tests {
                 size: 10,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             })],
             signature: Signature {
                 algorithm: "ed25519".into(),

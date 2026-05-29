@@ -46,6 +46,11 @@ pub enum Error {
 
     #[error("invalid payload algorithm {0:?}: only \"tar.zst\" is supported")]
     UnsupportedPayloadAlgorithm(String),
+
+    #[error(
+        "invalid build_id {value:?} at {context}: must be non-empty, even-length, lowercase hex"
+    )]
+    InvalidBuildId { context: String, value: String },
 }
 
 impl From<toml::de::Error> for Error {

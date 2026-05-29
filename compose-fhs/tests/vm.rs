@@ -104,6 +104,7 @@ fn regular(path: &str, content: &[u8], mode: u32) -> FileEntry {
         size: content.len() as u64,
         uid: 0,
         gid: 0,
+        build_id: None,
     })
 }
 

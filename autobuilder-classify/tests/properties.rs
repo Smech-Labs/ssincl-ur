@@ -41,6 +41,7 @@ fn file_strategy() -> impl Strategy<Value = FileEntry> {
                 size: 0,
                 uid: 0,
                 gid: 0,
+                build_id: None,
             })),
             Just(FileEntry::Symlink(SymlinkEntry {
                 path: p.clone(),
