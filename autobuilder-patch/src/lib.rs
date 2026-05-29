@@ -19,17 +19,14 @@ pub use series::parse_series;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum PatchStage {
     PreProbe,
+    #[default]
     Build,
     PostBuild,
 }
 
-impl Default for PatchStage {
-    fn default() -> Self {
-        PatchStage::Build
-    }
-}
 
 fn default_strip() -> u32 {
     1
