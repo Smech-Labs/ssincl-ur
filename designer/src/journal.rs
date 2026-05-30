@@ -10,10 +10,15 @@
 //!   `resolve_block`, `propose_promotion`, plus their `get_*` /
 //!   `list_*` counterparts) cover the design-loop hot path.
 //!
-//! All write methods are single-statement transactions in autocommit
-//! mode; the connection's WAL configuration makes that durable
-//! enough for our use case (one designer process, one writer at a
-//! time, designer-mcp readonly).
+//! Single-statement write methods rely on autocommit mode; compound
+//! writes that touch more than one row (`open_block`, `resolve_block`,
+//! `abandon_target_for_block`, `advance_target_state`,
+//! `decide_proposal`, `decide_suggestion`, `insert_curation_rule`)
+//! wrap their statements in an explicit `unchecked_transaction` +
+//! `commit` so a crash mid-write cannot leave the journal
+//! half-updated. The connection's WAL configuration makes both
+//! durable enough for our use case (one designer process, one writer
+//! at a time, designer-mcp readonly).
 
 use std::path::Path;
 
@@ -421,7 +426,8 @@ impl Journal {
         next: TargetState,
     ) -> Result<Target, Error> {
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
             params![next.as_str(), &now, id],
         )?;
@@ -429,8 +435,9 @@ impl Journal {
             return Err(Error::NotImplemented("target not found in advance_target_state"));
         }
         if matches!(next, TargetState::Proposed) {
-            self.auto_resolve_waiters_for(id)?;
+            self.auto_resolve_waiters_for(&tx, id)?;
         }
+        tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
         })
@@ -441,7 +448,11 @@ impl Journal {
     /// canonical resolution string) and return its parent target to
     /// `Building`. Called by `advance_target_state` when a target
     /// becomes `Proposed`.
-    fn auto_resolve_waiters_for(&self, target_id: &TargetId) -> Result<(), Error> {
+    fn auto_resolve_waiters_for(
+        &self,
+        tx: &Connection,
+        target_id: &TargetId,
+    ) -> Result<(), Error> {
         let now = now_rfc3339();
         let resolution = format!(
             "auto-resolved: dependency target {} reached Proposed",
@@ -451,7 +462,7 @@ impl Journal {
         // existing path so target.state and target.blocked_on stay
         // consistent.
         let waiter_ids: Vec<BlockId> = {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT id FROM blocks \
                  WHERE state = 'open' AND kind = 'waiting_on_target' \
                  AND waiting_for_target_id = ?1",
@@ -460,7 +471,7 @@ impl Journal {
                 .collect::<Result<Vec<_>, _>>()?
         };
         for bid in waiter_ids {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE blocks SET state = 'resolved', resolved_at = ?1, \
                                    resolved_by = 'designer', resolution = ?2 \
                  WHERE id = ?3",
@@ -470,7 +481,7 @@ impl Journal {
                 .get_block(&bid)?
                 .and_then(|b| b.target_id)
             {
-                self.conn.execute(
+                tx.execute(
                     "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                      WHERE id = ?3",
                     params![TargetState::Pending.as_str(), &now, &parent],
@@ -713,7 +724,8 @@ impl Journal {
             });
         }
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE seed_suggestions \
              SET state = ?1, decided_at = ?2, decided_by = ?3, decision_note = ?4 \
              WHERE id = ?5 AND state = 'pending'",
@@ -739,12 +751,13 @@ impl Journal {
                 _ => None,
             };
             if let Some(col) = column {
-                self.conn.execute(
+                tx.execute(
                     &format!("UPDATE knowledge_rules SET {col} = {col} + 1 WHERE id = ?1"),
                     params![rule_id],
                 )?;
             }
         }
+        tx.commit()?;
         Ok(row)
     }
 
@@ -1344,7 +1357,8 @@ impl Journal {
             });
         }
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
                                   decision_note = ?4 \
              WHERE id = ?5 AND state = 'pending'",
@@ -1360,11 +1374,12 @@ impl Journal {
             Error::NotImplemented("proposal disappeared between update and read")
         })?;
         if matches!(state, ProposalState::Rejected) {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
                 params![TargetState::Pending.as_str(), &now, &proposal.target_id],
             )?;
         }
+        tx.commit()?;
         Ok(proposal)
     }
 
@@ -1399,7 +1414,8 @@ impl Journal {
                 }
             }
         }
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO blocks (id, target_id, closure_id, kind, summary, detail, \
                                  attempts_ladder, state, created_at, resolved_at, \
                                  resolved_by, resolution, waiting_for_target_id) \
@@ -1419,12 +1435,13 @@ impl Journal {
         )?;
         // If the block is on a target, mark that target blocked.
         if let Some(tid) = new.target_id.as_ref() {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, blocked_on = ?2, updated_at = ?3 \
                  WHERE id = ?4",
                 params![TargetState::Blocked.as_str(), &id, &now, tid],
             )?;
         }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -1466,7 +1483,8 @@ impl Journal {
         resolution: &str,
     ) -> Result<Block, Error> {
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
                                resolution = ?3 \
              WHERE id = ?4 AND state = 'open'",
@@ -1489,12 +1507,13 @@ impl Journal {
             Error::NotImplemented("block disappeared between update and read")
         })?;
         if let Some(tid) = &block.target_id {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
                 params![TargetState::Pending.as_str(), &now, tid],
             )?;
         }
+        tx.commit()?;
         Ok(block)
     }
 
@@ -1709,7 +1728,8 @@ impl Journal {
         reason: &str,
     ) -> Result<Block, Error> {
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE blocks SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, \
                                resolution = ?3 \
              WHERE id = ?4 AND state = 'open'",
@@ -1725,12 +1745,13 @@ impl Journal {
             Error::NotImplemented("block disappeared between update and read")
         })?;
         if let Some(tid) = &block.target_id {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE targets SET state = ?1, blocked_on = NULL, updated_at = ?2 \
                  WHERE id = ?3",
                 params![TargetState::Abandoned.as_str(), &now, tid],
             )?;
         }
+        tx.commit()?;
         Ok(block)
     }
 }
@@ -2352,6 +2373,45 @@ mod tests {
     }
 
     #[test]
+    fn open_block_rolls_back_block_insert_when_target_update_fails() {
+        // Atomicity: open_block inserts the block row and flips the
+        // target to Blocked as one transaction. If the second write
+        // fails mid-method, the first must roll back -- no orphan
+        // block row, target untouched. A temp trigger that aborts the
+        // targets UPDATE stands in for a crash between the two writes.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let before = j.get_target(&t).unwrap().unwrap();
+        j.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_target_update \
+                 BEFORE UPDATE ON targets \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let err = j
+            .open_block(&NewBlock {
+                target_id: Some(t.clone()),
+                closure_id: None,
+                kind: BlockKind::NovelFailure,
+                summary: "configure fails".into(),
+                detail: "...".into(),
+                attempts_ladder: "[]".into(),
+                waiting_for_target_id: None,
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Sqlite(_)), "got {err:?}");
+        j.conn
+            .execute_batch("DROP TRIGGER fail_target_update;")
+            .unwrap();
+        assert_eq!(j.count("blocks").unwrap(), 0, "block insert must roll back");
+        let after = j.get_target(&t).unwrap().unwrap();
+        assert_eq!(after.state, before.state);
+        assert!(after.blocked_on.is_none());
+    }
+
+    #[test]
     fn resolve_block_returns_target_to_pending() {
         // After a block resolves, the target must be Pending so
         // the runner's pick_next_target sees it. Setting Building
@@ -2480,7 +2540,7 @@ mod tests {
     fn insert_basic_suggestion(j: &Journal, name: &str) -> SuggestionId {
         j.insert_suggestion(&NewSeedSuggestion {
             name: name.into(),
-            detail: format!("auto-discovered via pkg-meta deps.requires of m4"),
+            detail: "auto-discovered via pkg-meta deps.requires of m4".to_string(),
             source_kind: SuggestionSource::ClosureExpand,
             source_attempt_id: None,
             confidence: SuggestionConfidence::High,
