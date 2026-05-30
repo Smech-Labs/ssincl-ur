@@ -1496,7 +1496,7 @@
     root.appendChild(logSlot);
 
     try {
-      const [job, recipeMap, run] = await Promise.all([
+      const [job, recipeMap, run, scratchAttempt] = await Promise.all([
         api(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
         fetchRecipeNvrMap(),
         // Fetch the Run to learn if this job's build is a scratch
@@ -1509,6 +1509,12 @@
             ? api(`/api/v1/runs/${encodeURIComponent(j.run_id)}`).catch(() => null)
             : null)
           .catch(() => null),
+        // The Job's artifacts carry sha256 but no sizes; the matching
+        // scratch attempt carries compressed/uncompressed. Join them
+        // so the outputs table shows the same columns as the package
+        // and designer-target views. Best-effort -- sizes degrade to
+        // "--" when the scratch dir was swept.
+        fetchScratchAttempt(jobId),
       ]);
       // Rebuild the title now that we know the owning build id +
       // whether the run is scratch. "builds / <buildId> / job <jobId>"
@@ -1531,7 +1537,7 @@
       titleSlot.appendChild(document.createTextNode(" / job "));
       titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
       metaSlot.appendChild(renderJobMeta(job, recipeMap, run));
-      const outputs = renderJobOutputs(job);
+      const outputs = renderJobOutputs(job, scratchAttempt);
       if (outputs) outputsSlot.appendChild(outputs);
     } catch (e) {
       metaSlot.appendChild(renderError(e));
@@ -1607,75 +1613,144 @@
     return h("tr", null, h("th", null, k), h("td", null, v));
   }
 
-  // Render the per-subpackage outputs table for a finished job.
-  // Returns null when the job has no artifacts (still pending,
-  // failed before publish, or a dry run); callers should leave the
-  // pane empty in that case rather than rendering an empty heading.
-  // Rows are one ArtifactRef each, grouped by subpkg in stable
-  // input order, with the subpkg cell collapsed on repeats so a
-  // multi-arch subpackage reads as one block.
-  function renderJobOutputs(j) {
-    if (!j || !Array.isArray(j.artifacts) || j.artifacts.length === 0) {
+  // Best-effort lookup of one scratch attempt by job-id. Returns the
+  // attempt (with its packages + sizes) or null when scratch is not
+  // configured, the read fails, or the job's outputs were swept.
+  function fetchScratchAttempt(jobId) {
+    return fetch("/local/scratch", { headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => (d && d.attempts || []).find((a) => a.job_id === jobId) || null)
+      .catch(() => null);
+  }
+
+  // Per-job outputs table. Prefers the Job's own artifacts (they
+  // carry sha256) and fills compressed/uncompressed by joining the
+  // matching scratch attempt on (subpkg, arch). When the dispatcher
+  // returns no artifacts, falls back to the scratch packages alone
+  // (no sha256). Returns null when neither source has rows.
+  function renderJobOutputs(j, scratchAttempt) {
+    const artifacts = j && Array.isArray(j.artifacts) ? j.artifacts : [];
+    const sizes = new Map();
+    if (scratchAttempt && Array.isArray(scratchAttempt.packages)) {
+      for (const p of scratchAttempt.packages) {
+        sizes.set(`${p.subpkg}|${p.arch}`, p);
+      }
+    }
+    let rows;
+    if (artifacts.length) {
+      rows = artifacts.map((a) => {
+        const s = sizes.get(`${a.subpkg}|${a.arch}`);
+        const linkable = a.subpkg && a.name && a.version && a.release != null;
+        return {
+          subpkg: a.subpkg,
+          arch: a.arch,
+          version: a.version,
+          release: a.release,
+          compressed: s ? s.compressed : undefined,
+          uncompressed: s ? s.uncompressed : undefined,
+          sha256: a.sha256,
+          href: linkable
+            ? nvrHref(a.name, a.version, a.release, null, a.subpkg)
+            : null,
+        };
+      });
+    } else if (sizes.size) {
+      rows = scratchAttempt.packages.map((p) => ({
+        subpkg: p.subpkg,
+        arch: p.arch,
+        version: p.version,
+        release: p.release,
+        compressed: p.compressed,
+        uncompressed: p.uncompressed,
+        sha256: "",
+        href: null,
+      }));
+    } else {
       return null;
     }
-    const sorted = j.artifacts.slice().sort((a, b) => {
-      if (a.subpkg !== b.subpkg) return a.subpkg < b.subpkg ? -1 : 1;
-      return (a.arch || "") < (b.arch || "") ? -1 : 1;
-    });
-    const rows = [];
+    return h(
+      "div",
+      null,
+      h("h2", null, `outputs (${rows.length})`),
+      renderSubpkgOutputsTable(rows),
+    );
+  }
+
+  // Unified subpackage-outputs table shared by the job-detail,
+  // designer-target, and package-detail views. One row per
+  // (subpkg, arch) shard; the subpackage cell collapses on repeats
+  // so a multi-arch subpackage reads as one block. Columns are
+  // always subpackage | arch | v-r | compressed | uncompressed |
+  // sha256; a field the source lacks renders "--". `activeSubpkg`,
+  // when set, highlights matching rows (the package-detail page uses
+  // it to mark the row whose contents modal is open).
+  function renderSubpkgOutputsTable(rows, activeSubpkg) {
+    const sorted = rows.slice().sort(
+      (a, b) =>
+        subpackageOrder(a.subpkg) - subpackageOrder(b.subpkg) ||
+        a.subpkg.localeCompare(b.subpkg) ||
+        (a.arch || "").localeCompare(b.arch || ""),
+    );
+    const trs = [];
     let lastSub = null;
-    for (const a of sorted) {
-      const showSub = a.subpkg !== lastSub;
-      lastSub = a.subpkg;
+    for (const r of sorted) {
+      const showSub = r.subpkg !== lastSub;
+      lastSub = r.subpkg;
+      const isActive = activeSubpkg && r.subpkg === activeSubpkg;
       let subCell = "";
       if (showSub) {
-        const linkable =
-          a.subpkg && a.name && a.version && a.release != null;
-        subCell = linkable
+        subCell = r.href
           ? h(
               "a",
               {
-                class: "id-subpkg",
-                href: nvrHref(a.name, a.version, a.release, null, a.subpkg),
+                class: isActive ? "id-subpkg active" : "id-subpkg",
+                href: r.href,
               },
-              a.subpkg,
+              r.subpkg,
             )
-          : a.subpkg;
+          : r.subpkg;
       }
-      rows.push(
+      trs.push(
         h(
           "tr",
-          null,
+          { class: isActive ? "active" : null },
           h("td", { class: "subpkg" }, subCell),
-          h("td", null, a.arch || "--"),
+          h("td", null, r.arch || "--"),
           h(
             "td",
-            { class: "sha", title: a.sha256 || "" },
-            (a.sha256 || "--").slice(0, 12),
+            null,
+            r.version != null && r.release != null
+              ? `${r.version}-${r.release}`
+              : "--",
+          ),
+          h("td", null, fmtBytes(r.compressed)),
+          h("td", null, fmtBytes(r.uncompressed)),
+          h(
+            "td",
+            { class: "sha", title: r.sha256 || "" },
+            r.sha256 ? r.sha256.slice(0, 12) : "--",
           ),
         ),
       );
     }
     return h(
-      "div",
-      null,
-      h("h2", null, `outputs (${j.artifacts.length})`),
+      "table",
+      { class: "packages" },
       h(
-        "table",
-        { class: "packages" },
+        "thead",
+        null,
         h(
-          "thead",
+          "tr",
           null,
-          h(
-            "tr",
-            null,
-            h("th", null, "subpackage"),
-            h("th", null, "arch"),
-            h("th", null, "sha256"),
-          ),
+          h("th", null, "subpackage"),
+          h("th", null, "arch"),
+          h("th", null, "v-r"),
+          h("th", null, "compressed"),
+          h("th", null, "uncompressed"),
+          h("th", null, "sha256"),
         ),
-        h("tbody", null, rows),
       ),
+      h("tbody", null, trs),
     );
   }
 
@@ -3590,76 +3665,19 @@
         `(scratch attempt has no '${t.name}' packages)`,
       );
     }
-    // Group by subpkg to collapse multi-arch rows.
-    const bySub = new Map();
-    for (const p of ours) {
-      if (!bySub.has(p.subpkg)) bySub.set(p.subpkg, []);
-      bySub.get(p.subpkg).push(p);
-    }
-    const subs = [...bySub.keys()].sort(
-      (a, b) => subpackageOrder(a) - subpackageOrder(b) || a.localeCompare(b),
-    );
-    const rows = [];
-    for (const sub of subs) {
-      const arches = bySub.get(sub).sort(
-        (a, b) => a.arch.localeCompare(b.arch),
-      );
-      const first = arches[0];
-      rows.push(
-        h(
-          "tr",
-          null,
-          h(
-            "td",
-            { class: "subpkg" },
-            h(
-              "a",
-              {
-                class: "id-subpkg",
-                href:
-                  `#/designer/targets/${encodeURIComponent(targetId)}` +
-                  `?scratch=${encodeURIComponent(jobId)}&subpkg=${encodeURIComponent(sub)}`,
-              },
-              sub,
-            ),
-          ),
-          h(
-            "td",
-            null,
-            arches.map((a) => a.arch).join(", "),
-          ),
-          h("td", null, `${first.version}-${first.release}`),
-          h(
-            "td",
-            null,
-            fmtBytes(arches.reduce((n, a) => n + (a.compressed || 0), 0)),
-          ),
-          h(
-            "td",
-            null,
-            fmtBytes(arches.reduce((n, a) => n + (a.uncompressed || 0), 0)),
-          ),
-        ),
-      );
-    }
-    return h(
-      "table",
-      { class: "packages" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "subpackage"),
-          h("th", null, "arch"),
-          h("th", null, "v-r"),
-          h("th", null, "compressed"),
-          h("th", null, "uncompressed"),
-        ),
-      ),
-      h("tbody", null, rows),
-    );
+    const rows = ours.map((p) => ({
+      subpkg: p.subpkg,
+      arch: p.arch,
+      version: p.version,
+      release: p.release,
+      compressed: p.compressed,
+      uncompressed: p.uncompressed,
+      sha256: "",
+      href:
+        `#/designer/targets/${encodeURIComponent(targetId)}` +
+        `?scratch=${encodeURIComponent(jobId)}&subpkg=${encodeURIComponent(p.subpkg)}`,
+    }));
+    return renderSubpkgOutputsTable(rows);
   }
 
   // -- View: audit ---------------------------------------------------
@@ -3967,7 +3985,7 @@
     for (const p of packages || []) {
       for (const sub of p.subpackages || []) {
         for (const v of sub.versions || []) {
-          const key = `${p.name} ${v.version} ${v.release}`;
+          const key = `${p.name}|${v.version}|${v.release}`;
           let b = byKey.get(key);
           if (!b) {
             b = {
@@ -4221,64 +4239,25 @@
         ),
       ),
     );
-    // One table for the whole build. Each row is one (subpkg,
-    // arch) shard; subpackage column repeats only when it
-    // changes. Ordering: main first, locale (lang/*) last
-    // (extractBuild has already applied this).
+    // One table for the whole build, one row per (subpkg, arch)
+    // shard via the shared outputs renderer. Ordering (main first,
+    // locale lang/* last) is reapplied there by subpackageOrder.
     const rows = [];
-    let lastSub = null;
     build.subpackages.forEach((sub) => {
       sub.arches.forEach((v) => {
-        const showSub = sub.name !== lastSub;
-        lastSub = sub.name;
-        const isActive = activeSubpkg && sub.name === activeSubpkg;
-        const subCell = showSub
-          ? h(
-              "a",
-              {
-                class: isActive ? "id-subpkg active" : "id-subpkg",
-                href: nvrHref(name, version, release, repo, sub.name),
-              },
-              sub.name,
-            )
-          : "";
-        rows.push(
-          h(
-            "tr",
-            { class: isActive ? "active" : null },
-            h("td", { class: "subpkg" }, subCell),
-            h("td", null, v.arch),
-            h("td", null, fmtBytes(v.compressed)),
-            h("td", null, fmtBytes(v.uncompressed)),
-            h(
-              "td",
-              { class: "sha", title: v.sha256 || "" },
-              (v.sha256 || "--").slice(0, 12),
-            ),
-          ),
-        );
+        rows.push({
+          subpkg: sub.name,
+          arch: v.arch,
+          version: v.version,
+          release: v.release,
+          compressed: v.compressed,
+          uncompressed: v.uncompressed,
+          sha256: v.sha256,
+          href: nvrHref(name, version, release, repo, sub.name),
+        });
       });
     });
-    wrap.appendChild(
-      h(
-        "table",
-        { class: "packages" },
-        h(
-          "thead",
-          null,
-          h(
-            "tr",
-            null,
-            h("th", null, "subpackage"),
-            h("th", null, "arch"),
-            h("th", null, "compressed"),
-            h("th", null, "uncompressed"),
-            h("th", null, "sha256"),
-          ),
-        ),
-        h("tbody", null, rows),
-      ),
-    );
+    wrap.appendChild(renderSubpkgOutputsTable(rows, activeSubpkg));
     return wrap;
   }
 

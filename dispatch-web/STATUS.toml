@@ -5,6 +5,18 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-05-30"
 notes = """
+2026-05-30: unify the three subpackage-outputs tables (job-detail,
+designer-target, package-detail) into one shared
+renderSubpkgOutputsTable, columns subpackage | arch | v-r |
+compressed | uncompressed | sha256. The job-detail outputs table
+previously showed only subpackage/arch/sha256 (no v-r, no sizes);
+its artifacts carry sha256 but no sizes, so viewJobDetail now also
+fetches /local/scratch and joins the matching attempt on
+(subpkg|arch) to fill compressed/uncompressed (best-effort, "--"
+when swept). Designer-target view stops collapsing/ summing across
+arches -- one row per (subpkg, arch) like the other two. sha256
+renders "--" where the source lacks it (scratch). bundle.js only.
+
 2026-05-30: subpackage tables show payload sizes, not the
 pkg-meta file size. The packages-detail and designer build-
 outputs tables displayed the pkg-meta's own byte length (TUF
