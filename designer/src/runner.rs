@@ -3119,7 +3119,7 @@ recipe_path = "/abs/b"
         )
         .expect("should match");
         // captures[0] = whole match, captures[1] = first group.
-        assert_eq!(m.captures.get(0).map(String::as_str), Some("cannot find -lreadline"));
+        assert_eq!(m.captures.first().map(String::as_str), Some("cannot find -lreadline"));
         assert_eq!(m.captures.get(1).map(String::as_str), Some("readline"));
     }
 

@@ -178,9 +178,7 @@ pub fn handle_line(ctx: &Context<'_>, line: &str) -> Option<String> {
     let params = parsed.get("params").cloned().unwrap_or(Value::Null);
 
     // Notifications have no `id` field. We accept them silently.
-    if id.is_none() {
-        return None;
-    }
+    id.as_ref()?;
     let id = id.unwrap();
 
     let outcome = match method {

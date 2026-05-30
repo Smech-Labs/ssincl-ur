@@ -986,10 +986,8 @@ fn approve_proposal(
     note: Option<&str>,
 ) -> String {
     let Some(root) = canonical_root else {
-        return format!(
-            "approve failed: canonical_recipes_root not configured in \
-             data/designer/config.toml (configure it and reopen the TUI)"
-        );
+        return "approve failed: canonical_recipes_root not configured in \
+             data/designer/config.toml (configure it and reopen the TUI)".to_string();
     };
     match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
         Ok(outcome) => {
