@@ -1,16 +1,24 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use serde::Deserialize;
 
 use crate::error::Error;
 
-/// `sources.toml` -- the list of upstream sources to fetch.
+/// `sources.toml` -- the list of sources to materialize into the work
+/// tree.
 ///
 /// The wire form is `[[source]]` array-of-tables. Each entry carries
-/// a stable `name` (used for diagnostics + dedup), an http(s) `url`,
-/// a 64-hex `sha256`, and an optional `unpack_to` (relative path
-/// inside the source root, defaulting to `.`).
+/// a stable `name` (used for diagnostics + dedup), an `unpack_to`
+/// (relative path inside the source root, defaulting to `.`), and a
+/// location that is either **remote** (`url` + `sha256`) or
+/// **in-tree** (`path`, relative to the recipe root). Remote sources
+/// are fetched + hash-verified + unpacked; in-tree sources are copied
+/// directly out of the recipe -- the path every "virtual" package
+/// (filesystem, os-release, sysusers, ...) takes, with no fake
+/// tarball, no placeholder URL, and no primed cache blob.
 ///
 /// Order is preserved -- it's the fetch + unpack order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +29,33 @@ pub struct SourcesToml {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub name: String,
-    pub url: String,
+    /// Content identity. For remote sources this is the declared
+    /// `sha256` (also the fetch cache key). For in-tree sources it is
+    /// a deterministic content digest of the source dir, filled in by
+    /// `parse_sources` (which knows the recipe root); `parse_sources_str`
+    /// alone leaves it empty.
     pub sha256: String,
     pub unpack_to: PathBuf,
+    pub origin: SourceOrigin,
+}
+
+impl Source {
+    /// The remote fetch URL, or `None` for an in-tree source.
+    pub fn remote_url(&self) -> Option<&str> {
+        match &self.origin {
+            SourceOrigin::Remote { url } => Some(url),
+            SourceOrigin::InTree { .. } => None,
+        }
+    }
+}
+
+/// Where a source's bytes come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceOrigin {
+    /// Fetched from an http(s) URL and verified against `Source::sha256`.
+    Remote { url: String },
+    /// Copied from a recipe-relative directory. No fetch, no network.
+    InTree { path: PathBuf },
 }
 
 #[derive(Deserialize)]
@@ -37,8 +69,12 @@ struct RawSourcesToml {
 #[serde(deny_unknown_fields)]
 struct RawSource {
     name: String,
-    url: String,
-    sha256: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     unpack_to: Option<String>,
 }
@@ -48,7 +84,18 @@ pub fn parse_sources(path: &Path) -> Result<SourcesToml, Error> {
         path: path.to_path_buf(),
         source,
     })?;
-    parse_sources_str(&text)
+    let mut parsed = parse_sources_str(&text)?;
+    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    for s in &mut parsed.sources {
+        if let SourceOrigin::InTree { path: rel } = &s.origin {
+            let dir = root.join(rel);
+            if !dir.is_dir() {
+                return Err(Error::IntreeSourceMissing { path: dir });
+            }
+            s.sha256 = intree_content_digest(&dir)?;
+        }
+    }
+    Ok(parsed)
 }
 
 pub fn parse_sources_str(text: &str) -> Result<SourcesToml, Error> {
@@ -68,29 +115,121 @@ pub fn parse_sources_str(text: &str) -> Result<SourcesToml, Error> {
         if !seen.insert(s.name.clone()) {
             return Err(Error::SourcesDuplicateName { name: s.name });
         }
-        if !is_http_url(&s.url) {
-            return Err(Error::SourcesUrlInvalid { name: s.name });
-        }
-        if !is_sha256_hex(&s.sha256) {
-            return Err(Error::SourcesShaInvalid { name: s.name });
-        }
-        let unpack_to = match s.unpack_to {
+        let unpack_to = match &s.unpack_to {
             Some(p) => {
-                if !is_safe_relative(&p) {
-                    return Err(Error::SourcesUnpackToInvalid { name: s.name, path: p });
+                if !is_safe_relative(p) {
+                    return Err(Error::SourcesUnpackToInvalid {
+                        name: s.name,
+                        path: p.clone(),
+                    });
                 }
                 PathBuf::from(p)
             }
             None => PathBuf::from("."),
         };
+        let (sha256, origin) = match (s.path, s.url, s.sha256) {
+            (Some(p), None, None) => {
+                if !is_safe_relative(&p) {
+                    return Err(Error::SourcesPathInvalid { name: s.name, path: p });
+                }
+                // sha256 is computed by parse_sources, which has the root.
+                (String::new(), SourceOrigin::InTree { path: PathBuf::from(p) })
+            }
+            (None, Some(url), Some(sha)) => {
+                if !is_http_url(&url) {
+                    return Err(Error::SourcesUrlInvalid { name: s.name });
+                }
+                if !is_sha256_hex(&sha) {
+                    return Err(Error::SourcesShaInvalid { name: s.name });
+                }
+                (sha, SourceOrigin::Remote { url })
+            }
+            (Some(_), _, _) => return Err(Error::SourcesLocAmbiguous { name: s.name }),
+            (None, _, _) => return Err(Error::SourcesLocIncomplete { name: s.name }),
+        };
         sources.push(Source {
             name: s.name,
-            url: s.url,
-            sha256: s.sha256,
+            sha256,
             unpack_to,
+            origin,
         });
     }
     Ok(SourcesToml { sources })
+}
+
+/// Deterministic content digest of an in-tree source directory.
+///
+/// Walks `dir` depth-first, sorts entries by relative path, and folds
+/// each file's relative path, exec bit, and bytes (and each symlink's
+/// target) into a single sha256. Stable across machines and runs so it
+/// can stand in for a remote source's pinned `sha256` as the recipe's
+/// content identity. Changing any shipped byte changes the digest.
+pub fn intree_content_digest(dir: &Path) -> Result<String, Error> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_intree(dir, dir, &mut entries)?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    for (rel, record) in entries {
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update((record.len() as u64).to_le_bytes());
+        hasher.update(&record);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn collect_intree(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), Error> {
+    let read = std::fs::read_dir(dir).map_err(|source| Error::Read {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    for entry in read {
+        let entry = entry.map_err(|source| Error::Read {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let ft = entry.file_type().map_err(|source| Error::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned();
+        if ft.is_dir() {
+            collect_intree(root, &path, out)?;
+        } else if ft.is_symlink() {
+            let target = std::fs::read_link(&path).map_err(|source| Error::Read {
+                path: path.clone(),
+                source,
+            })?;
+            let mut rec = b"L".to_vec();
+            rec.extend_from_slice(target.to_string_lossy().as_bytes());
+            out.push((rel, rec));
+        } else {
+            let bytes = std::fs::read(&path).map_err(|source| Error::Read {
+                path: path.clone(),
+                source,
+            })?;
+            let mut rec = vec![if is_executable(&path) { b'X' } else { b'F' }];
+            rec.extend_from_slice(&bytes);
+            out.push((rel, rec));
+        }
+    }
+    Ok(())
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 fn is_http_url(s: &str) -> bool {
@@ -165,6 +304,168 @@ unpack_to = "vendor/b"
     #[test]
     fn empty_sources_rejected() {
         assert!(matches!(parse_sources_str(""), Err(Error::SourcesEmpty)));
+    }
+
+    #[test]
+    fn remote_source_has_remote_origin() {
+        let text = format!(
+            r#"
+[[source]]
+name = "main"
+url = "https://example.org/a.tar.gz"
+sha256 = "{VALID_SHA}"
+"#
+        );
+        let s = parse_sources_str(&text).unwrap();
+        assert_eq!(
+            s.sources[0].origin,
+            SourceOrigin::Remote {
+                url: "https://example.org/a.tar.gz".into()
+            }
+        );
+        assert_eq!(s.sources[0].remote_url(), Some("https://example.org/a.tar.gz"));
+    }
+
+    #[test]
+    fn intree_source_parses_without_url_or_sha() {
+        let text = r#"
+[[source]]
+name = "main"
+path = "source"
+"#;
+        let s = parse_sources_str(text).unwrap();
+        assert_eq!(
+            s.sources[0].origin,
+            SourceOrigin::InTree {
+                path: PathBuf::from("source")
+            }
+        );
+        // parse_sources_str has no root, so the digest is left empty.
+        assert_eq!(s.sources[0].sha256, "");
+        assert_eq!(s.sources[0].remote_url(), None);
+    }
+
+    #[test]
+    fn intree_with_url_is_ambiguous() {
+        let text = format!(
+            r#"
+[[source]]
+name = "main"
+path = "source"
+url = "https://example.org/a.tar.gz"
+sha256 = "{VALID_SHA}"
+"#
+        );
+        match parse_sources_str(&text) {
+            Err(Error::SourcesLocAmbiguous { name }) => assert_eq!(name, "main"),
+            other => panic!("expected ambiguous, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_missing_sha_is_incomplete() {
+        let text = r#"
+[[source]]
+name = "main"
+url = "https://example.org/a.tar.gz"
+"#;
+        match parse_sources_str(text) {
+            Err(Error::SourcesLocIncomplete { name }) => assert_eq!(name, "main"),
+            other => panic!("expected incomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn source_with_no_location_is_incomplete() {
+        let text = r#"
+[[source]]
+name = "main"
+"#;
+        match parse_sources_str(text) {
+            Err(Error::SourcesLocIncomplete { name }) => assert_eq!(name, "main"),
+            other => panic!("expected incomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn intree_absolute_path_rejected() {
+        let text = r#"
+[[source]]
+name = "main"
+path = "/etc"
+"#;
+        match parse_sources_str(text) {
+            Err(Error::SourcesPathInvalid { name, path }) => {
+                assert_eq!(name, "main");
+                assert_eq!(path, "/etc");
+            }
+            other => panic!("expected path invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_sources_fills_intree_digest_from_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("source")).unwrap();
+        std::fs::write(root.join("source/Makefile"), b"all:\n\techo hi\n").unwrap();
+        std::fs::write(
+            root.join("sources.toml"),
+            "[[source]]\nname = \"main\"\npath = \"source\"\n",
+        )
+        .unwrap();
+
+        let s = parse_sources(&root.join("sources.toml")).unwrap();
+        let digest = &s.sources[0].sha256;
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Recomputing directly matches what parse_sources stored.
+        assert_eq!(digest, &intree_content_digest(&root.join("source")).unwrap());
+    }
+
+    #[test]
+    fn parse_sources_missing_intree_dir_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("sources.toml"),
+            "[[source]]\nname = \"main\"\npath = \"source\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            parse_sources(&tmp.path().join("sources.toml")),
+            Err(Error::IntreeSourceMissing { .. })
+        ));
+    }
+
+    #[test]
+    fn intree_digest_is_deterministic_and_content_sensitive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("source");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("Makefile"), b"install:\n\ttrue\n").unwrap();
+
+        let a = intree_content_digest(&dir).unwrap();
+        let b = intree_content_digest(&dir).unwrap();
+        assert_eq!(a, b, "same bytes -> same digest");
+
+        std::fs::write(dir.join("Makefile"), b"install:\n\tfalse\n").unwrap();
+        let c = intree_content_digest(&dir).unwrap();
+        assert_ne!(a, c, "changed bytes -> changed digest");
+    }
+
+    #[test]
+    fn intree_digest_tracks_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("source");
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("gen.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let plain = intree_content_digest(&dir).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = intree_content_digest(&dir).unwrap();
+        assert_ne!(plain, exec, "exec bit is part of the identity");
     }
 
     #[test]

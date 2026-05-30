@@ -896,7 +896,10 @@ mod tests {
             .expect("autobuilder-core must accept designer's candidate dir");
         assert_eq!(tree.sources.sources.len(), 1);
         assert_eq!(tree.sources.sources[0].name, "m4");
-        assert_eq!(tree.sources.sources[0].url, "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz");
+        assert_eq!(
+            tree.sources.sources[0].remote_url(),
+            Some("https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz")
+        );
         assert_eq!(
             tree.sources.sources[0].sha256,
             "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
@@ -956,7 +959,7 @@ mod tests {
         let dir = write_stub(&dirs, &recipe).unwrap();
         let tree = autobuilder_core::UpstreamTree::load(&dir)
             .expect("toml-serialized stub must parse despite backslash/newline/quote");
-        assert_eq!(tree.sources.sources[0].url, url);
+        assert_eq!(tree.sources.sources[0].remote_url(), Some(url));
     }
 
     #[test]

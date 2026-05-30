@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::error::Error;
-use crate::sources::{Source, SourcesToml};
+use crate::sources::{Source, SourceOrigin, SourcesToml};
 
 /// On-disk path for the content-addressed archive cache.
 ///
@@ -64,6 +64,10 @@ pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
 /// hash-verified, and atomically renamed into the canonical
 /// `cache_path` location.
 ///
+/// Only remote sources are fetchable; an in-tree source reaching
+/// here (it never should -- the pipeline copies those directly) is a
+/// caller bug and surfaces as `Error::SourcesLocIncomplete`.
+///
 /// Network access happens via `ureq::get(url).call()` followed by a
 /// streaming copy into the tempfile; the body is hashed on the way
 /// past so the verify-after-download pass is the same code path
@@ -88,8 +92,16 @@ pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
         source,
     })?;
 
+    let url = match &source.origin {
+        SourceOrigin::Remote { url } => url,
+        SourceOrigin::InTree { .. } => {
+            return Err(Error::SourcesLocIncomplete {
+                name: source.name.clone(),
+            });
+        }
+    };
     let tmp = shard.join(format!("{}.partial", &source.sha256));
-    download_to(&source.url, &tmp)?;
+    download_to(url, &tmp)?;
     verify(&tmp, &source.sha256).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
@@ -219,9 +231,11 @@ mod tests {
 
         let src = Source {
             name: "main".into(),
-            url: "https://example.invalid/should-not-be-called".into(),
             sha256: sha.clone(),
             unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::Remote {
+                url: "https://example.invalid/should-not-be-called".into(),
+            },
         };
 
         let p = fetch(&src, tmp.path()).unwrap();
@@ -243,9 +257,11 @@ mod tests {
 
         let src = Source {
             name: "main".into(),
-            url: "https://127.0.0.1:1/will-fail".into(),
             sha256: sha,
             unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::Remote {
+                url: "https://127.0.0.1:1/will-fail".into(),
+            },
         };
 
         match fetch(&src, tmp.path()) {
@@ -272,15 +288,19 @@ mod tests {
             sources: vec![
                 Source {
                     name: "first".into(),
-                    url: "https://example.invalid/a".into(),
                     sha256: sha_a.clone(),
                     unpack_to: PathBuf::from("."),
+                    origin: SourceOrigin::Remote {
+                        url: "https://example.invalid/a".into(),
+                    },
                 },
                 Source {
                     name: "second".into(),
-                    url: "https://example.invalid/b".into(),
                     sha256: sha_b.clone(),
                     unpack_to: PathBuf::from("vendor/b"),
+                    origin: SourceOrigin::Remote {
+                        url: "https://example.invalid/b".into(),
+                    },
                 },
             ],
         };

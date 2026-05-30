@@ -21,9 +21,10 @@ use crate::result::Warning;
 
 use crate::dispatch::{ProbePlan, detect_applying, filter_disabled};
 use crate::error::Error;
-use crate::fetch::fetch_all;
+use crate::fetch::fetch;
 use crate::probe::{BuildEnv, Probe};
 use crate::result::BuildResult;
+use crate::sources::SourceOrigin;
 use crate::tree::UpstreamTree;
 use crate::unpack::unpack;
 
@@ -168,33 +169,47 @@ pub fn run(
         source,
     })?;
 
-    let fetched = fetch_all(&tree.sources, &config.cache_root)?;
-    eprintln!("autobuilder-core: fetched {} source(s):", fetched.len());
-    for (source, archive_path) in &fetched {
-        eprintln!(
-            "  + {} {} sha256={} -> {}",
-            source.name,
-            source.url,
-            source.sha256,
-            archive_path.display()
-        );
-    }
+    eprintln!(
+        "autobuilder-core: materializing {} source(s):",
+        tree.sources.sources.len()
+    );
     let mut stripped_prefix: Option<String> = None;
-    for (source, archive_path) in &fetched {
+    for source in &tree.sources.sources {
         let dest = config.work_root.join(&source.unpack_to);
-        let prefix = unpack(archive_path, &dest)?;
-        eprintln!(
-            "autobuilder-core: unpacked {} -> {}{}",
-            source.name,
-            dest.display(),
-            prefix
-                .as_deref()
-                .map(|p| format!(" (stripped prefix {p}/)"))
-                .unwrap_or_default()
-        );
-        // Capture the prefix of the first source only -- the primary
-        // tarball drives package identity. Secondary sources (auxiliary
-        // archives) shouldn't shadow it.
+        let prefix = match &source.origin {
+            SourceOrigin::Remote { url } => {
+                let archive = fetch(source, &config.cache_root)?;
+                let prefix = unpack(&archive, &dest)?;
+                eprintln!(
+                    "  + {} {} sha256={} -> {}{}",
+                    source.name,
+                    url,
+                    source.sha256,
+                    dest.display(),
+                    prefix
+                        .as_deref()
+                        .map(|p| format!(" (stripped prefix {p}/)"))
+                        .unwrap_or_default()
+                );
+                prefix
+            }
+            SourceOrigin::InTree { path } => {
+                let src_dir = tree.root.join(path);
+                copy_tree(&src_dir, &dest)?;
+                eprintln!(
+                    "  + {} (in-tree {}) digest={} -> {}",
+                    source.name,
+                    src_dir.display(),
+                    source.sha256,
+                    dest.display()
+                );
+                None
+            }
+        };
+        // Capture the prefix of the first primary source only -- it
+        // drives package identity. Secondary sources (auxiliary
+        // archives) shouldn't shadow it. In-tree sources have no
+        // stripped prefix.
         if stripped_prefix.is_none() && source.unpack_to == std::path::PathBuf::from(".") {
             stripped_prefix = prefix;
         }
@@ -389,6 +404,62 @@ pub struct PackageIdentity {
     pub arch: String,
 }
 
+/// Recursively copy an in-tree source directory into the work tree.
+///
+/// Files keep their permission bits (so a script's exec bit survives)
+/// but get their mtime normalized to the epoch, mirroring the
+/// deterministic-tar unpack path so an in-tree build is as
+/// reproducible as a tarball one. Symlinks are recreated verbatim.
+fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
+    fs::create_dir_all(dest).map_err(|source| Error::Read {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let read = fs::read_dir(src).map_err(|source| Error::Read {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    for entry in read {
+        let entry = entry.map_err(|source| Error::Read {
+            path: src.to_path_buf(),
+            source,
+        })?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let ft = entry.file_type().map_err(|source| Error::Read {
+            path: from.clone(),
+            source,
+        })?;
+        if ft.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if ft.is_symlink() {
+            let target = fs::read_link(&from).map_err(|source| Error::Read {
+                path: from.clone(),
+                source,
+            })?;
+            std::os::unix::fs::symlink(&target, &to).map_err(|source| Error::Read {
+                path: to.clone(),
+                source,
+            })?;
+        } else {
+            fs::copy(&from, &to).map_err(|source| Error::Read {
+                path: from.clone(),
+                source,
+            })?;
+            let f = fs::File::open(&to).map_err(|source| Error::Read {
+                path: to.clone(),
+                source,
+            })?;
+            f.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .map_err(|source| Error::Read {
+                    path: to.clone(),
+                    source,
+                })?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolve package identity. Per-field precedence:
 ///
 ///   1. `RunConfig.identity_hint` (urlinux's `recipe.toml`-derived
@@ -429,7 +500,10 @@ fn resolve_package_identity(
     let url_parsed = sources
         .sources
         .first()
-        .and_then(|s| parse_name_version_from_url(&s.url));
+        .and_then(|s| match &s.origin {
+            SourceOrigin::Remote { url } => parse_name_version_from_url(url),
+            SourceOrigin::InTree { .. } => None,
+        });
 
     // Prefer the unpacked top-level prefix recorded by the unpack
     // stage (e.g. `hello-1.0.0` stripped from `hello-1.0.0/...`).
@@ -1018,6 +1092,56 @@ fn collect_build_plans(
 }
 
 #[cfg(test)]
+mod copy_tree_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn copies_files_dirs_and_symlinks_with_normalized_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("Makefile"), b"all:\n").unwrap();
+        let script = src.join("sub/gen.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("Makefile", src.join("link")).unwrap();
+
+        let dest = tmp.path().join("work");
+        copy_tree(&src, &dest).unwrap();
+
+        assert_eq!(std::fs::read(dest.join("Makefile")).unwrap(), b"all:\n");
+        assert_eq!(std::fs::read(dest.join("sub/gen.sh")).unwrap(), b"#!/bin/sh\n");
+        // Exec bit survives the copy.
+        let mode = std::fs::metadata(dest.join("sub/gen.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0);
+        // Symlink recreated as a symlink pointing at the same target.
+        let meta = std::fs::symlink_metadata(dest.join("link")).unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_link(dest.join("link")).unwrap(),
+            std::path::PathBuf::from("Makefile")
+        );
+        // mtime normalized to the epoch for determinism.
+        let mtime = std::fs::metadata(dest.join("Makefile"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(mtime, std::time::SystemTime::UNIX_EPOCH);
+    }
+
+    #[test]
+    fn missing_source_dir_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let res = copy_tree(&tmp.path().join("nope"), &tmp.path().join("work"));
+        assert!(matches!(res, Err(Error::Read { .. })));
+    }
+}
+
+#[cfg(test)]
 mod identity_tests {
     use super::*;
 
@@ -1029,9 +1153,11 @@ mod identity_tests {
         let sources = crate::sources::SourcesToml {
             sources: vec![crate::sources::Source {
                 name: "primary".into(),
-                url: "https://example.com/decoy-99.0.0.tar.gz".into(),
                 sha256: "aa".repeat(32),
                 unpack_to: std::path::PathBuf::from("."),
+                origin: SourceOrigin::Remote {
+                    url: "https://example.com/decoy-99.0.0.tar.gz".into(),
+                },
             }],
         };
         let pkg = PackageOverrides {
@@ -1065,9 +1191,11 @@ mod identity_tests {
         let sources = crate::sources::SourcesToml {
             sources: vec![crate::sources::Source {
                 name: "primary".into(),
-                url: "https://example.com/foo-1.0.0.tar.gz".into(),
                 sha256: "aa".repeat(32),
                 unpack_to: std::path::PathBuf::from("."),
+                origin: SourceOrigin::Remote {
+                    url: "https://example.com/foo-1.0.0.tar.gz".into(),
+                },
             }],
         };
         let pkg = PackageOverrides {

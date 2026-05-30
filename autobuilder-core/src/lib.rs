@@ -39,6 +39,8 @@ pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
 pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use result::{BuildResult, Warning};
-pub use sources::{Source, SourcesToml, parse_sources, parse_sources_str};
+pub use sources::{
+    Source, SourceOrigin, SourcesToml, intree_content_digest, parse_sources, parse_sources_str,
+};
 pub use tree::{LuaScript, UpstreamTree};
 pub use unpack::{ArchiveFormat, detect_format, unpack};

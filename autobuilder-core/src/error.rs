@@ -44,6 +44,24 @@ pub enum Error {
     )]
     SourcesUnpackToInvalid { name: String, path: String },
 
+    #[error(
+        "sources.toml: source {name:?} sets both an in-tree path and a remote url/sha256; pick one"
+    )]
+    SourcesLocAmbiguous { name: String },
+
+    #[error(
+        "sources.toml: source {name:?} must declare either path (in-tree) or url+sha256 (remote)"
+    )]
+    SourcesLocIncomplete { name: String },
+
+    #[error(
+        "sources.toml: source {name:?} path {path:?} must be a relative path with no parent components"
+    )]
+    SourcesPathInvalid { name: String, path: String },
+
+    #[error("sources.toml: in-tree source dir {path} not found")]
+    IntreeSourceMissing { path: PathBuf },
+
     #[error("overrides.toml: env key {key:?} contains '=' or NUL")]
     OverridesEnvKeyInvalid { key: String },
 
