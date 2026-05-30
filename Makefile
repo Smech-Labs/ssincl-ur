@@ -290,10 +290,12 @@ designer-init:
 
 # --- prime-recipes: (re)register data/recipes/dev into the cache ----
 #
-# Walk every recipe under data/recipes/dev/recipes/*, build a
-# deterministic tar.zst from its source/ (or fetch the pinned upstream
-# tarball), prime the content-addressed cache, write each sources.toml,
-# and regenerate registry.toml from the full set. Shared by init and
+# Walk every recipe under data/recipes/dev/recipes/*. A recipe with a
+# source/ dir gets an in-tree sources.toml (path = "source"); autobuilder-
+# core copies that dir into the build tree directly, so there's nothing to
+# pack or cache. A recipe with a pinned upstream tarball gets fetched into
+# the content-addressed cache. Either way each sources.toml is written and
+# registry.toml regenerated from the full set. Shared by init and
 # seed-recipes so registration logic lives in one place.
 
 prime-recipes:
@@ -317,25 +319,16 @@ prime-recipes:
 	    fi
 	    local sha
 	    if [ -d "$$src_dir" ]; then
-	        local stage; stage="$$(mktemp -d)"
-	        local top="$$recipe-$$version"
-	        mkdir "$$stage/$$top"
-	        cp -a "$$src_dir/." "$$stage/$$top/"
-	        (cd "$$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner \
-	            --mtime='@0' --format=ustar -cf "$$stage/payload.tar" "$$top/")
-	        zstd -q -f -19 "$$stage/payload.tar" -o "$$stage/payload.tar.zst"
-	        sha="$$(sha256sum "$$stage/payload.tar.zst" | cut -d' ' -f1)"
-	        local shard="$(CACHE_ROOT)/$${sha:0:2}/$${sha:2:2}"
-	        mkdir -p "$$shard"
-	        cp "$$stage/payload.tar.zst" "$$shard/$$sha"
-	        rm -rf "$$stage"
+	        # In-tree source: autobuilder-core copies source/ straight
+	        # into the build tree (Source::origin = InTree) and derives
+	        # the recipe's content identity itself. No tarball, no primed
+	        # cache blob, no placeholder URL -- just point at the dir.
 	        atomic_write "[[source]]
 	name = \"main\"
-	url = \"https://example.invalid/$$recipe-$$version.tar.zst\"
-	sha256 = \"$$sha\"
+	path = \"source\"
 	unpack_to = \".\"
 	" "$$sources_toml"
-	        echo "  recipe: $$recipe-$$version  sha256:$${sha:0:12}...  (in-tree source)"
+	        echo "  recipe: $$recipe-$$version  (in-tree source)"
 	    elif [ -f "$$sources_toml" ]; then
 	        sha="$$(read_toml_field sha256 "$$sources_toml")"
 	        local url; url="$$(read_toml_field url "$$sources_toml")"
@@ -413,15 +406,15 @@ seed-recipes: designer-init
 	base_stage = "stage0"
 	[[seeds]]
 	name = "filesystem"
-	upstream = "https://example.invalid/filesystem-0.1.0.tar.zst"
+	upstream = "intree:filesystem"
 	recipe_path = "$(RECIPES)/recipes/filesystem"
 	[[seeds]]
 	name = "os-release"
-	upstream = "https://example.invalid/os-release-0.1.0.tar.zst"
+	upstream = "intree:os-release"
 	recipe_path = "$(RECIPES)/recipes/os-release"
 	[[seeds]]
 	name = "sysusers"
-	upstream = "https://example.invalid/sysusers-0.1.0.tar.zst"
+	upstream = "intree:sysusers"
 	recipe_path = "$(RECIPES)/recipes/sysusers"
 	' "$(DATA_ROOT)/closures/stage1.toml"
 	out="$$("$(REPO)/target/debug/designer" load-closure "$(DESIGNER)" "$(DATA_ROOT)/closures/stage1.toml" 2>&1)" || true
