@@ -596,27 +596,27 @@ fn extract_directory(
     Ok(())
 }
 
-/// Walk the manifest's Directory entries and apply their declared
-/// modes via `set_permissions`. Runs after the tar iteration AND
-/// after `guard.commit_all`, when no more writes into the dest tree
-/// are pending. Two ordering rules matter:
-///
-/// 1. Deepest-first. A restrictive parent (`/var 0500`) would block
-///    a later chmod inside it (`/var/spool/mail`) if we did parents
-///    first; chmodding leaves first means parents stay permissive
-///    until their last child has settled.
-/// 2. Skip the dest itself (manifest "/" -> empty rel). The dest
-///    mode is the caller's responsibility, not pkg-payload's --
-///    pkg-sysroot extracts many packages into one sysroot and we
-///    must not lock down the sysroot from package #1 before #2
-///    extracts. If a downstream consumer (compose-fhs) wants the
-///    manifest's root mode applied at materialization time, it
-///    reads the FileEntry and does the chmod itself.
-///
-/// (See `collect_directory_modes` for the walk that builds the
-/// pending list; see `apply_pending_dir_chmods` for the public
-/// applier that callers like pkg-sysroot use to apply all
-/// pending chmods across many extractions in one final pass.)
+// Walk the manifest's Directory entries and apply their declared
+// modes via `set_permissions`. Runs after the tar iteration AND
+// after `guard.commit_all`, when no more writes into the dest tree
+// are pending. Two ordering rules matter:
+//
+// 1. Deepest-first. A restrictive parent (`/var 0500`) would block
+//    a later chmod inside it (`/var/spool/mail`) if we did parents
+//    first; chmodding leaves first means parents stay permissive
+//    until their last child has settled.
+// 2. Skip the dest itself (manifest "/" -> empty rel). The dest
+//    mode is the caller's responsibility, not pkg-payload's --
+//    pkg-sysroot extracts many packages into one sysroot and we
+//    must not lock down the sysroot from package #1 before #2
+//    extracts. If a downstream consumer (compose-fhs) wants the
+//    manifest's root mode applied at materialization time, it
+//    reads the FileEntry and does the chmod itself.
+//
+// (See `collect_directory_modes` for the walk that builds the
+// pending list; see `apply_pending_dir_chmods` for the public
+// applier that callers like pkg-sysroot use to apply all
+// pending chmods across many extractions in one final pass.)
 
 /// Map an `AlreadyExists` io::Error from the staging step to the
 /// typed `StalePayloadTmp` variant. Every extract_X path stages
