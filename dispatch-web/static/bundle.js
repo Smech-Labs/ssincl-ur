@@ -2002,6 +2002,28 @@
       wrap.appendChild(h("h2", null, "overrides.toml"));
       wrap.appendChild(h("pre", { class: "toml" }, d.overrides_toml));
     }
+    if (d.files && d.files.length) {
+      wrap.appendChild(h("h2", null, "files"));
+      for (const f of d.files) {
+        const fileBody = f.text != null
+          ? h("pre", { class: "toml" }, f.text)
+          : h("p", { class: "note" }, f.note || "not shown");
+        wrap.appendChild(
+          h(
+            "details",
+            { class: "recipe-file", open: f.name.startsWith("patches/") },
+            h(
+              "summary",
+              null,
+              h("span", { class: "recipe-file-name" }, f.name),
+              " ",
+              h("span", { class: "recipe-file-size" }, `(${f.bytes} B)`),
+            ),
+            fileBody,
+          ),
+        );
+      }
+    }
     return wrap;
   }
 
