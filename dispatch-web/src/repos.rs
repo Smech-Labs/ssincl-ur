@@ -311,7 +311,10 @@ fn parse_name_sub(path: &str) -> Option<(&str, String)> {
     if sub_segs.is_empty() {
         return None;
     }
-    Some((name, sub_segs.join("/")))
+    // Decode the repo_layout-encoded subpkg so the distinct-pair count
+    // matches /local/scratch and /local/packages semantics.
+    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
+    Some((name, sub))
 }
 
 #[cfg(test)]

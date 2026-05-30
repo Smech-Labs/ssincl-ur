@@ -272,7 +272,10 @@ fn parse_target_path(path: &str) -> Option<(&str, String, &str, &str, &str)> {
     if sub_segs.is_empty() {
         return None;
     }
-    let sub = sub_segs.join("/");
+    // On disk the subpkg components are repo_layout-encoded
+    // (lang/en\x40boldquot); the wire/SPA speaks the logical name
+    // (lang/en@boldquot). Decode so it matches /local/scratch.
+    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
     if [name, sub.as_str(), ver, rel, arch].iter().any(|s| s.is_empty()) {
         return None;
     }
@@ -494,6 +497,20 @@ mod tests {
         assert_eq!(name, "m4");
         assert_eq!(sub, "lang/bg");
         assert_eq!((ver, rel, arch), ("1.4.19", "1", "x86_64"));
+    }
+
+    #[test]
+    fn parse_target_path_decodes_locale_modifier_subpkg() {
+        // On disk the subpkg dir is repo_layout-encoded; the wire/SPA
+        // must surface the logical lang/en@boldquot so its contents
+        // link round-trips through the renderer (which re-encodes).
+        let on_disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
+        assert_eq!(on_disk, "lang/en\\x40boldquot");
+        let path = format!("pkgs/elfutils/{on_disk}/0.190/1/x86_64/pkg-meta");
+        let (name, sub, ver, rel, arch) = parse_target_path(&path).unwrap();
+        assert_eq!(name, "elfutils");
+        assert_eq!(sub, "lang/en@boldquot");
+        assert_eq!((ver, rel, arch), ("0.190", "1", "x86_64"));
     }
 
     #[test]
