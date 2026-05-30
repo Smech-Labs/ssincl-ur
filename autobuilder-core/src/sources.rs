@@ -11,9 +11,10 @@ use crate::error::Error;
 /// tree.
 ///
 /// The wire form is `[[source]]` array-of-tables. Each entry carries
-/// a stable `name` (used for diagnostics + dedup), an `unpack_to`
-/// (relative path inside the source root, defaulting to `.`), and a
-/// location that is either **remote** (`url` + `sha256`) or
+/// an optional `name` (a dedup/diagnostic label, defaulting to
+/// `"main"`), an optional `unpack_to` (relative path inside the source
+/// root, defaulting to `.`), and a location that is either **remote**
+/// (`url` + `sha256`) or
 /// **in-tree** (`path`, relative to the recipe root). Remote sources
 /// are fetched + hash-verified + unpacked; in-tree sources are copied
 /// directly out of the recipe -- the path every "virtual" package
@@ -68,7 +69,8 @@ struct RawSourcesToml {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSource {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
@@ -109,17 +111,20 @@ pub fn parse_sources_str(text: &str) -> Result<SourcesToml, Error> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut sources = Vec::with_capacity(raw.source.len());
     for s in raw.source {
-        if s.name.is_empty() {
+        // `name` is just a dedup/diagnostic label; a single-source
+        // recipe needn't spell it out. Defaults to "main".
+        let name = s.name.unwrap_or_else(|| "main".to_string());
+        if name.is_empty() {
             return Err(Error::SourcesNameEmpty);
         }
-        if !seen.insert(s.name.clone()) {
-            return Err(Error::SourcesDuplicateName { name: s.name });
+        if !seen.insert(name.clone()) {
+            return Err(Error::SourcesDuplicateName { name });
         }
         let unpack_to = match &s.unpack_to {
             Some(p) => {
                 if !is_safe_relative(p) {
                     return Err(Error::SourcesUnpackToInvalid {
-                        name: s.name,
+                        name,
                         path: p.clone(),
                     });
                 }
@@ -130,25 +135,25 @@ pub fn parse_sources_str(text: &str) -> Result<SourcesToml, Error> {
         let (sha256, origin) = match (s.path, s.url, s.sha256) {
             (Some(p), None, None) => {
                 if !is_safe_relative(&p) {
-                    return Err(Error::SourcesPathInvalid { name: s.name, path: p });
+                    return Err(Error::SourcesPathInvalid { name, path: p });
                 }
                 // sha256 is computed by parse_sources, which has the root.
                 (String::new(), SourceOrigin::InTree { path: PathBuf::from(p) })
             }
             (None, Some(url), Some(sha)) => {
                 if !is_http_url(&url) {
-                    return Err(Error::SourcesUrlInvalid { name: s.name });
+                    return Err(Error::SourcesUrlInvalid { name });
                 }
                 if !is_sha256_hex(&sha) {
-                    return Err(Error::SourcesShaInvalid { name: s.name });
+                    return Err(Error::SourcesShaInvalid { name });
                 }
                 (sha, SourceOrigin::Remote { url })
             }
-            (Some(_), _, _) => return Err(Error::SourcesLocAmbiguous { name: s.name }),
-            (None, _, _) => return Err(Error::SourcesLocIncomplete { name: s.name }),
+            (Some(_), _, _) => return Err(Error::SourcesLocAmbiguous { name }),
+            (None, _, _) => return Err(Error::SourcesLocIncomplete { name }),
         };
         sources.push(Source {
-            name: s.name,
+            name,
             sha256,
             unpack_to,
             origin,
@@ -343,6 +348,41 @@ path = "source"
         // parse_sources_str has no root, so the digest is left empty.
         assert_eq!(s.sources[0].sha256, "");
         assert_eq!(s.sources[0].remote_url(), None);
+    }
+
+    #[test]
+    fn bare_intree_source_defaults_name_and_unpack_to() {
+        // The whole point of the one-liner: no name, no unpack_to.
+        let text = r#"
+[[source]]
+path = "source"
+"#;
+        let s = parse_sources_str(text).unwrap();
+        assert_eq!(s.sources.len(), 1);
+        assert_eq!(s.sources[0].name, "main");
+        assert_eq!(s.sources[0].unpack_to, PathBuf::from("."));
+        assert_eq!(
+            s.sources[0].origin,
+            SourceOrigin::InTree {
+                path: PathBuf::from("source")
+            }
+        );
+    }
+
+    #[test]
+    fn two_unnamed_sources_collide_on_default_name() {
+        // Both default to "main" -> the dedup guard catches it.
+        let text = r#"
+[[source]]
+path = "a"
+
+[[source]]
+path = "b"
+"#;
+        match parse_sources_str(text) {
+            Err(Error::SourcesDuplicateName { name }) => assert_eq!(name, "main"),
+            other => panic!("expected duplicate name, got {other:?}"),
+        }
     }
 
     #[test]

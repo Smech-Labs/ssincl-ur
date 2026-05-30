@@ -324,9 +324,7 @@ prime-recipes:
 	        # the recipe's content identity itself. No tarball, no primed
 	        # cache blob, no placeholder URL -- just point at the dir.
 	        atomic_write "[[source]]
-	name = \"main\"
 	path = \"source\"
-	unpack_to = \".\"
 	" "$$sources_toml"
 	        echo "  recipe: $$recipe-$$version  (in-tree source)"
 	    elif [ -f "$$sources_toml" ]; then

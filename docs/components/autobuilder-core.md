@@ -82,18 +82,19 @@ location:
 ```toml
 # remote: fetched from the network, verified against the pinned hash
 [[source]]
-name = "main"
 url = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
 sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
 
 # in-tree: authored inside the recipe, copied straight into the build
 [[source]]
-name = "main"
 path = "source"          # recipe-relative dir; no url, no sha256
 ```
 
 An entry declares **either** `url` + `sha256` (remote) **or** `path`
-(in-tree); mixing them, or declaring neither, is a parse error. In-tree
+(in-tree); mixing them, or declaring neither, is a parse error. `name`
+(a dedup/diagnostic label, default `"main"`) and `unpack_to` (default
+`"."`) are both optional, so the in-tree form above is the whole entry --
+a virtual package's `sources.toml` is the single line `path = "source"`. In-tree
 sources are how "virtual" packages -- `filesystem`, `os-release`,
 `sysusers`, and the like -- ship hand-authored content (a Makefile,
 config files) with no upstream tarball. There is no placeholder URL, no
