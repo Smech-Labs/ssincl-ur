@@ -584,6 +584,13 @@ async fn serve_local_package_contents(
             }
         }
     };
+    if !is_safe_pkg_component(&name) || !is_safe_pkg_component(&version) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "package-contents",
+            &format!("invalid package coordinate '{name}'/'{version}'"),
+        );
+    }
     let Ok(release_n) = release.parse::<u32>() else {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -862,6 +869,19 @@ fn is_safe_repo_name(name: &str) -> bool {
         && !name.starts_with('.')
 }
 
+/// Server-side guard for the `{name}` / `{version}` URL path segments,
+/// which axum percent-decodes before this handler sees them. Refuse
+/// traversal, separators, hidden, and empty so the raw segments cannot
+/// escape stage_root in the `pkgs/<name>/.../<version>/...` joins.
+fn is_safe_pkg_component(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains('/')
+        && !s.contains('\\')
+        && s != "."
+        && s != ".."
+        && !s.starts_with('.')
+}
+
 async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
     let Some(root) = ls.root.as_deref() else {
         return json_error_static(
@@ -1108,6 +1128,25 @@ mod tests {
         assert!(!is_safe_repo_name("."));
         assert!(!is_safe_repo_name(".."));
         assert!(!is_safe_repo_name(".hidden"));
+    }
+
+    #[test]
+    fn safe_pkg_component_accepts_names_and_versions() {
+        assert!(is_safe_pkg_component("gawk"));
+        assert!(is_safe_pkg_component("lib-foo_bar"));
+        assert!(is_safe_pkg_component("1.2.3"));
+        assert!(is_safe_pkg_component("4.5.2-1+git")); // typical version forms
+    }
+
+    #[test]
+    fn safe_pkg_component_rejects_traversal_and_separators() {
+        assert!(!is_safe_pkg_component(""));
+        assert!(!is_safe_pkg_component(".."));
+        assert!(!is_safe_pkg_component("../../etc"));
+        assert!(!is_safe_pkg_component("a/b"));
+        assert!(!is_safe_pkg_component("a\\b"));
+        assert!(!is_safe_pkg_component("."));
+        assert!(!is_safe_pkg_component(".hidden"));
     }
 
     #[test]
