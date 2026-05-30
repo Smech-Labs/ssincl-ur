@@ -25,7 +25,8 @@ use std::sync::Arc;
 use autobuilder_api::{
     ApiError, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
     ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest, RecipeDetail,
-    RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunId, TokenClaims,
+    RecipeFile, RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunId,
+    TokenClaims,
     Trigger,
 };
 use axum::{
@@ -902,6 +903,55 @@ mod tests {
     }
 
     #[test]
+    fn read_recipe_files_collects_patches_and_skips_rendered_tomls() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("recipe.toml"), "x").unwrap();
+        std::fs::write(root.join("sources.toml"), "x").unwrap();
+        std::fs::write(root.join("overrides.toml"), "x").unwrap();
+        std::fs::create_dir(root.join("patches")).unwrap();
+        std::fs::write(root.join("patches").join("series"), "0001-a.patch\n").unwrap();
+        std::fs::write(root.join("patches").join("0001-a.patch"), "--- a\n+++ b\n").unwrap();
+        std::fs::create_dir(root.join("source")).unwrap();
+        std::fs::write(root.join("source").join("Makefile"), "all:\n").unwrap();
+
+        let files = read_recipe_files(root);
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["patches/0001-a.patch", "patches/series", "source/Makefile"]
+        );
+        let patch = files.iter().find(|f| f.name == "patches/0001-a.patch").unwrap();
+        assert_eq!(patch.text.as_deref(), Some("--- a\n+++ b\n"));
+        assert!(patch.note.is_none());
+    }
+
+    #[test]
+    fn read_recipe_file_notes_binary_and_too_large() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("blob.bin"), [0xFFu8, 0xFE, 0x00]).unwrap();
+        std::fs::write(root.join("big.txt"), vec![b'a'; (MAX_RECIPE_FILE_BYTES + 1) as usize])
+            .unwrap();
+
+        let bin = read_recipe_file(root, &root.join("blob.bin")).unwrap();
+        assert!(bin.text.is_none());
+        assert!(bin.note.unwrap().contains("binary"));
+
+        let big = read_recipe_file(root, &root.join("big.txt")).unwrap();
+        assert!(big.text.is_none());
+        assert!(big.note.unwrap().contains("too large"));
+    }
+
+    #[test]
+    fn read_recipe_file_excludes_rendered_tomls() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("recipe.toml"), "x").unwrap();
+        assert!(read_recipe_file(root, &root.join("recipe.toml")).is_none());
+    }
+
+    #[test]
     fn next_complete_lines_handles_invalid_utf8_via_lossy() {
         // 0xFF is not valid UTF-8; lossy conversion replaces it.
         let buf = [b'a', 0xFFu8, b'\n'];
@@ -1005,6 +1055,7 @@ async fn get_registry_recipe(
     let sources_toml = std::fs::read_to_string(recipe_dir.join("sources.toml")).unwrap_or_default();
     let overrides_toml = std::fs::read_to_string(recipe_dir.join("overrides.toml")).ok();
     let patches = read_patch_series(&recipe_dir.join("patches"));
+    let files = read_recipe_files(&recipe_dir);
     let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
         ApiErr::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1020,6 +1071,7 @@ async fn get_registry_recipe(
         sources_toml,
         overrides_toml,
         patches,
+        files,
     }))
 }
 
@@ -1082,6 +1134,81 @@ fn read_patch_series(patches_dir: &std::path::Path) -> Vec<String> {
                 .unwrap_or_default()
         })
         .collect()
+}
+
+/// Per-file display cap. A recipe's largest text artifact in
+/// practice is a patch; an upstream-key.asc or a stray binary
+/// should not be slurped into a JSON response, so anything past
+/// this is reported by size with no `text`.
+const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
+
+/// Every regular file under `recipe_dir` except the three TOMLs the
+/// `RecipeDetail` already carries verbatim (recipe.toml,
+/// sources.toml, overrides.toml), with content. Recurses into
+/// subdirectories (patches/, source/); symlinks and specials are
+/// skipped (a directory traversal can't escape via a link). Read
+/// errors drop the offending file rather than failing the whole
+/// view -- the recipe is still browsable. Sorted by relative path.
+fn read_recipe_files(recipe_dir: &std::path::Path) -> Vec<RecipeFile> {
+    let mut out = Vec::new();
+    collect_recipe_files(recipe_dir, recipe_dir, &mut out);
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn collect_recipe_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<RecipeFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_recipe_files(root, &path, out);
+        } else if kind.is_file() {
+            if let Some(f) = read_recipe_file(root, &path) {
+                out.push(f);
+            }
+        }
+        // Symlinks / specials are intentionally skipped.
+    }
+}
+
+fn read_recipe_file(root: &std::path::Path, path: &std::path::Path) -> Option<RecipeFile> {
+    let name = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if matches!(name.as_str(), "recipe.toml" | "sources.toml" | "overrides.toml") {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let len = bytes.len() as u64;
+    if len > MAX_RECIPE_FILE_BYTES {
+        return Some(RecipeFile {
+            name,
+            bytes: len,
+            text: None,
+            note: Some(format!("{len} bytes; too large to display inline")),
+        });
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(RecipeFile {
+            name,
+            bytes: len,
+            text: Some(text),
+            note: None,
+        }),
+        Err(_) => Some(RecipeFile {
+            name,
+            bytes: len,
+            text: None,
+            note: Some(format!("binary file ({len} bytes)")),
+        }),
+    }
 }
 
 #[derive(Deserialize)]
