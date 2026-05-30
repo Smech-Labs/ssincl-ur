@@ -43,5 +43,9 @@ pub struct PatchEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PatchSeries {
+    // Absent or empty `patches` parses to no patches: an empty series
+    // file legitimately means "this recipe ships no patches" (e.g. the
+    // empty scaffold `designer redo` drops into a candidate dir).
+    #[serde(default)]
     pub patches: Vec<PatchEntry>,
 }

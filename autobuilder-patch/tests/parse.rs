@@ -27,6 +27,24 @@ file = "0001-foo.patch"
 }
 
 #[test]
+fn empty_series_file_parses_to_no_patches() {
+    // An empty series file means "no patches" -- e.g. the empty scaffold
+    // `designer redo` drops into a candidate dir. Must not error.
+    let dir = tempfile::tempdir().unwrap();
+    let series = series_in(dir.path(), "");
+    let parsed = parse_series(&series).unwrap();
+    assert!(parsed.patches.is_empty());
+}
+
+#[test]
+fn whitespace_only_series_parses_to_no_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let series = series_in(dir.path(), "\n  \n# a comment\n");
+    let parsed = parse_series(&series).unwrap();
+    assert!(parsed.patches.is_empty());
+}
+
+#[test]
 fn all_three_stages_parse() {
     let dir = tempfile::tempdir().unwrap();
     let series = series_in(

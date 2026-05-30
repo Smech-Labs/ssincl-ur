@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-patch.md"
 progress_pct = 100
-last_updated = "2026-05-21"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: PatchSeries.patches gains #[serde(default)] -- an empty (or
+patches-key-absent) series file now parses to no patches instead of
+erroring with "missing field `patches`".
+
+Surfaced when `designer redo` cloned a patch-less recipe (the in-tree
+virtual packages filesystem/os-release/sysusers/hello): redo writes an
+empty patches/series scaffold, which parse_series then rejected, blocking
+the build at autobuilder-core's UpstreamTree::load. An empty series file
+legitimately means "no patches", so the parser tolerates it now. Round-trip
+identity holds (serialize still emits `patches = []`).
+
+Tests: +2 in tests/parse.rs (empty file; whitespace+comment-only file).
+Full suite green. Takes effect once the running dispatcher is rebuilt/
+restarted; the four already-blocked candidates were unblocked out-of-band
+by writing `patches = []` into their series files.
+
 2026-05-21: rollback failures during apply_stage now surface as
 Error::RollbackIncomplete instead of being swallowed.
 
