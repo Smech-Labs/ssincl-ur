@@ -323,13 +323,30 @@ pub struct RecipeSummary {
     pub has_patches: bool,
 }
 
+/// One file inside a recipe directory, projected for inline
+/// display. `text` carries the content when the file is UTF-8 and
+/// within the server's per-file cap; otherwise `text` is None and
+/// `note` says why (too large, or binary).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecipeFile {
+    /// Path relative to the recipe directory, forward-slash
+    /// separated, e.g. `patches/0001-foo.patch` or `source/Makefile`.
+    pub name: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Detailed view of one recipe.
 ///
 /// Raw TOML contents are passed through verbatim so the consumer
 /// (web UI, CLI, etc.) can render or parse with its own tooling.
-/// Patches are listed by filename only; their contents can be
-/// large and a separate endpoint is reserved for serving them
-/// when that need lands.
+/// `patches` lists patch filenames in series order; `files` carries
+/// every other file under the recipe directory (patches, in-tree
+/// sources, upstream keys) with content, so a reviewer can read a
+/// recipe in full without a second round-trip.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecipeDetail {
     pub name: RecipeName,
@@ -348,6 +365,11 @@ pub struct RecipeDetail {
     /// non-comment lines). Empty when the recipe carries no patches.
     #[serde(default)]
     pub patches: Vec<String>,
+    /// Every file under the recipe directory except the three TOMLs
+    /// rendered verbatim above (recipe.toml, sources.toml,
+    /// overrides.toml), with content. Sorted by relative path.
+    #[serde(default)]
+    pub files: Vec<RecipeFile>,
 }
 
 /// Topologically ordered partition of a registry's recipes.

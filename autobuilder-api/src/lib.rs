@@ -37,7 +37,7 @@ pub use paths::{
 };
 pub use types::{
     ArtifactRef, BuildMode, Job, JobFailureKind, JobId, JobState, JobSubmitRequest, RecipeDetail,
-    RecipeName,
+    RecipeFile, RecipeName,
     RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
     StageRepoIndex, StageRepoName, Trigger,
 };
