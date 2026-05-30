@@ -270,9 +270,10 @@ where
         let uid_ranges = spec.uid_map.uid_ranges.clone();
         let gid_ranges = spec.uid_map.gid_ranges.clone();
         let helper = thread::spawn(move || -> Result<(), Error> {
-            // pid_rd holds the parent's read end; pid_wr's child copy
-            // gets closed by exec (CLOEXEC). We close the parent's
-            // unused proceed_rd via the move/drop pattern.
+            // read_child_pid consumes and closes pid_rd. The child's copy
+            // of pid_wr closes at exec (CLOEXEC); the parent's own copies
+            // of pid_wr / proceed_rd are closed post-spawn (see above), so
+            // read_child_pid observes EOF if the child dies before writing.
             let pid = read_child_pid(pid_rd)?;
             invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, false)?;
             invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, true)?;
