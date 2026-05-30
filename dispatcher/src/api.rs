@@ -729,7 +729,7 @@ async fn job_log_stream(
     for line in bytes.split_inclusive(|&b| b == b'\n') {
         let line_offset = offset;
         offset += line.len() as u64;
-        let visible = q.after.map_or(true, |c| line_offset > c);
+        let visible = q.after.is_none_or(|c| line_offset > c);
         if !visible {
             continue;
         }
@@ -943,7 +943,7 @@ async fn refresh_registry(
     // autobuilder_deps::load parses registry.toml + every recipe's
     // sources.toml and cross-checks; an error here means the on-disk
     // registry is malformed.
-    autobuilder_deps::load(&cfg.local_path).map_err(|e| Error::Deps(e))?;
+    autobuilder_deps::load(&cfg.local_path).map_err(Error::Deps)?;
     audit_action(
         &app,
         &claims,

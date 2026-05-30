@@ -169,15 +169,14 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &publish_target,
             &job.run_id,
         )
-        .map_err(|e| {
+        .inspect_err(|e| {
             // Classify before propagating so the executor's
             // transition to JobState::Failed lands on a row
             // that already carries the failure_kind. Designer
             // reads this to distinguish FailRepro from
             // FailCompile.
-            let kind = classify_pipeline_error(&e);
+            let kind = classify_pipeline_error(e);
             let _ = store.set_job_failure_kind(&job_id, kind);
-            e
         })?;
         if !published.is_empty() {
             eprintln!(
