@@ -1,0 +1,194 @@
+# Toolchain and compiler flags
+
+The build target a distribution commits to is a contract: the minimum
+CPU every package is allowed to assume, the optimization posture, and
+the hardening floor. urlinux is greenfield with no legacy install base,
+so the contract is chosen for 2026-era hardware, not 2003 compatibility.
+
+This document is authoritative for the flag policy. `pkg-build` and the
+build-system probes follow it; recipe overrides extend it but never
+relax the hardening floor.
+
+## Decisions at a glance
+
+| Axis | Decision |
+|--|--|
+| Minimum ISA | **x86-64-v2** (SSE4.2, Nehalem 2009+) |
+| Default optimization | **`-O2`** + `-fno-semantic-interposition`, hardening floor |
+| Aggressive opt (`-O3`/LTO/PGO) | **per-recipe opt-in only** |
+| Multilib (32-bit) | **none** -- pure 64-bit LP64 |
+| Optimized library variants | **glibc-hwcaps v3/v4: architect now, build later** |
+
+## Minimum ISA: x86-64-v2
+
+The floor is `x86-64-v2`: the psABI microarchitecture level adding
+CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3, SSSE3, SSE4.1, and SSE4.2 on top of
+baseline x86-64. First shipped on Intel Nehalem (2009) and AMD Bulldozer
+(2011).
+
+```
+-march=x86-64-v2
+```
+
+Rationale:
+
+- v1 (K8/Prescott, 2003) is pointless ballast. A from-scratch distro has
+  zero users on pre-SSE4.2 silicon to protect.
+- v3 (Haswell/AVX2, 2013) as a *floor* is too aggressive -- it excludes
+  Sandy/Ivy Bridge, the entire Bulldozer family, and every Atom before
+  Gracemont (2021). Fedora explicitly calls a v3 floor "not tenable" for
+  a general distribution. We chase v3 speed through optional variants
+  (below), not by raising the floor.
+- v2 is the industry-converging floor (RHEL 9, openSUSE Leap, Arch under
+  discussion) and is exactly where Clear Linux's own hard SSE4.2
+  requirement sits.
+
+### Consequence for Atom / embedded SoCs
+
+The v2 floor drops only the *ancient* Atoms -- Bonnell and Saltwell
+(2008-2012 netbook cores, no SSE4.2). It keeps Silvermont (2013),
+Airmont, Goldmont, Tremont, and Gracemont -- every Atom SoC anyone is
+realistically deploying today. Dropping pre-2013 Atom is a free
+consequence of the floor, not a separate policy. A v3 floor would have
+cut nearly all Atom in the field; another reason v2 is the right line.
+
+## Optimization posture
+
+Two tiers. A conservative, reproducible, widely-tested global default,
+and a surgical per-recipe opt-in for hot packages -- the Clear Linux
+playbook applied selectively rather than blanket.
+
+### Global default
+
+```
+-O2 -fno-semantic-interposition
+```
+
+- `-O2` is the universal default across Fedora, RHEL, Arch, and Gentoo.
+  Blanket `-O3` (Clear Linux's default) regresses a non-trivial set of
+  packages, inflates size, and demands a QA fleet we do not have early.
+- `-fno-semantic-interposition` is the one aggressive Clear Linux flag
+  worth making global: it lets the compiler assume our own symbols are
+  not interposed at runtime, a real codegen win with no semantic change
+  for the way urlinux links.
+
+### Hardening floor (non-negotiable, global)
+
+```
+-D_FORTIFY_SOURCE=3
+-fstack-protector-strong
+-fstack-clash-protection
+-fcf-protection=full
+-fPIE / -fPIC          (PIE for executables, PIC for shared objects)
+-Wl,-z,relro -Wl,-z,now
+```
+
+These match modern Fedora's hardening set. Recipe overrides may add to
+the flag set but may not remove a hardening flag; a recipe that needs to
+(e.g. a package that breaks under FORTIFY) records an explicit,
+reviewed exception rather than silently dropping the flag.
+
+### Per-recipe opt-in (hot packages only)
+
+Surgical, declared per recipe, never global:
+
+- `-O3` and the Clear Linux speed set: `-falign-functions=32`.
+- `-flto` / `-ffat-lto-objects` link-time optimization (with the
+  `gcc-ar`/`gcc-ranlib`/`gcc-nm` wrapper swap LTO requires).
+- PGO (`-fprofile-generate` then `-fprofile-use`) and AutoFDO
+  (`-fauto-profile`).
+
+The recipe schema grows a place to declare an optimization tier so these
+are data, not ad-hoc shell in a recipe.
+
+### Explicitly not global
+
+`-ffast-math`, `-fno-math-errno`, `-fno-trapping-math`, `-funroll-loops`.
+These change observable floating-point behavior or bloat code and break
+real packages. Available as per-recipe opt-in for packages that document
+they tolerate relaxed FP semantics; never on the global line.
+
+### Interaction with the reproducibility gate
+
+Flags are injected by *appending* to recipe `CFLAGS` / `CXXFLAGS` /
+`RUSTFLAGS`, never by reserving the whole variable (see
+[`build.md`](build.md#build-path-canonicalization)). Build-path
+determinism stays the job of the sandbox `/build` pivot; the
+`-ffile-prefix-map` family remains complementary, not load-bearing.
+`-frandom-seed`, when a package needs it, is derived deterministically
+from the recipe NVR. LTO is reproducible under the gate but doubles
+build time; that cost is part of why LTO is opt-in.
+
+### Rust
+
+`RUSTFLAGS` gets the parallel treatment. Pin the codegen target to the
+v2 floor:
+
+```
+-C target-cpu=x86-64-v2
+```
+
+`-C target-feature` opt-ins for hot crates are the per-recipe analogue of
+`-O3`. Reproducibility requires care with `codegen-units` and any
+embedded build paths; the `/build` pivot covers the latter.
+
+## -mtune target
+
+Independent of the v2 floor. The global default is:
+
+```
+-mtune=generic
+```
+
+`-mtune` does not change which instructions are emitted (that is
+`-march`); it only biases scheduling. `generic` is Arch's safe choice and
+avoids pessimizing any one core family. We chase newer-core speed through
+the hwcaps variants below, not by biasing the baseline build toward a
+specific recent core. (Clear Linux tunes for haswell/skylake; we
+deliberately keep the baseline neutral because the variant builds are
+where that bias belongs.)
+
+## Multilib: none
+
+urlinux is pure 64-bit LP64. No 32-bit (i686) toolchain, no
+`/usr/lib32`, no parallel 32-bit library tree.
+
+- It is nearly forced by the layout: urlinux is `/usr`-native with
+  `/lib64` and `/sbin` as filesystem-package symlinks (see the usr-merge
+  work). Multilib needs a parallel 32-bit `/usr/lib` tree that fights
+  that directly.
+- It would double every library build and double the reproducibility
+  surface, for the sole benefit of legacy wine / steam / 32-bit games.
+- Even Fedora is retiring 32-bit. A 2026 greenfield distro has no reason
+  to carry it.
+
+## Optimized library variants (glibc-hwcaps)
+
+Clear Linux's performance story is building the same library more than
+once -- generic, AVX2 (`-march=haswell`), AVX512
+(`-march=skylake-avx512`) -- and letting the dynamic linker pick the best
+at load time via `glibc-hwcaps` plus function multi-versioning. The
+hwcaps directories map onto the same psABI levels as our floor:
+`/usr/lib64/glibc-hwcaps/x86-64-v3/` and `.../x86-64-v4/`.
+
+Posture: **architect now, build later.**
+
+- The naming scheme and per-subpackage arch detection
+  ([`arch.md`](arch.md)) already accommodate variant `.so` slots; reserve
+  them so adding variant builds later is not a schema change.
+- Defer actually emitting v3/v4 builds until the baseline v2 pipeline is
+  green end-to-end. Building three copies of every library before the
+  single-copy path is solid is premature. Same posture as the aarch64
+  defer.
+- When enabled, a v3/v4 variant is an additional output of the same
+  recipe targeting a higher `-march`, materialized into the hwcaps
+  directory -- not a separate recipe.
+
+## See also
+
+- [`build.md`](build.md) -- sandbox, phases, reproducibility gate, the
+  `/build` pivot and flag-append rule this policy rides on.
+- [`arch.md`](arch.md) -- per-subpackage arch detection; the variant
+  slots the hwcaps decision reserves.
+- [`distribution-principles.md`](distribution-principles.md) -- the
+  /usr-native layout that forecloses multilib.
