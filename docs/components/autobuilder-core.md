@@ -74,9 +74,48 @@ Tests in this crate pass small stub probe sets directly, so the
 end-to-end pipeline is exercised without depending on real probe
 crates.
 
+## Sources: remote and in-tree
+
+`sources.toml` is an array of `[[source]]` entries, each with a typed
+location:
+
+```toml
+# remote: fetched from the network, verified against the pinned hash
+[[source]]
+name = "main"
+url = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
+sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
+
+# in-tree: authored inside the recipe, copied straight into the build
+[[source]]
+name = "main"
+path = "source"          # recipe-relative dir; no url, no sha256
+```
+
+An entry declares **either** `url` + `sha256` (remote) **or** `path`
+(in-tree); mixing them, or declaring neither, is a parse error. In-tree
+sources are how "virtual" packages -- `filesystem`, `os-release`,
+`sysusers`, and the like -- ship hand-authored content (a Makefile,
+config files) with no upstream tarball. There is no placeholder URL, no
+manually primed cache blob: the pipeline copies `source/` into the work
+tree directly (permissions preserved, mtimes normalized to the epoch).
+
+`Source::sha256` is populated for both kinds and is the recipe's content
+identity (the `registry.toml` pin cross-checks against it). For a remote
+source it is the declared hash; for an in-tree source it is a
+deterministic content digest of the source dir (`intree_content_digest`),
+recomputed at load -- so editing the content re-identifies the recipe
+with no manual pin upkeep.
+
+At least one source is required. A recipe with zero sources is a hard
+error today; a truly sourceless package (content generated entirely by a
+build script) is a possible future extension of this same typed-location
+model.
+
 ## Key invariants
 
-- Sources fetched once, hash-verified before unpack.
+- Remote sources fetched once, hash-verified before unpack; in-tree
+  sources copied from the recipe, content-digested for identity.
 - All probes run; their owned-file sets must not overlap (overlap = error, override resolves).
   When an upstream ships two build systems whose probes both `applies()` and claim the same staged paths, the recipe resolves with `overrides.toml`:
 
