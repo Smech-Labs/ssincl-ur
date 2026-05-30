@@ -14,6 +14,7 @@
 //! debug-section split is delegated to a [`Separator`]. The wiring into
 //! pkg-build's build phase is the remaining step.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -131,6 +132,13 @@ pub fn strip_tree(
 /// debug data into `/usr/lib/debug/<path>.debug`, then -- when a build-id
 /// is present -- create the `/usr/lib/debug/.build-id/<ab>/<rest>.debug`
 /// symlink pointing back at it.
+///
+/// The build-id is a content hash, so byte-identical binaries installed
+/// under several names (e.g. glibc's `getconf` spec helpers) share one.
+/// Their per-path `.debug` files land at distinct paths, but the
+/// build-id-keyed symlink is created once -- the first entry in iteration
+/// order wins. `scan` returns entries sorted by install path, so the
+/// winning target is deterministic for the production caller.
 pub fn strip_entries(
     staging: &Path,
     entries: &[ElfScan],
@@ -138,6 +146,7 @@ pub fn strip_entries(
     config: &StripConfig,
 ) -> Result<StripOutcome, Error> {
     let mut outcome = StripOutcome::default();
+    let mut linked: BTreeSet<String> = BTreeSet::new();
     for e in entries {
         let debug_rel = debug_file_path(&e.install_path);
         let debug_abs = under(staging, &debug_rel);
@@ -147,12 +156,15 @@ pub fn strip_entries(
 
         match &e.build_id {
             Some(id) => match build_id_link_path(id) {
-                Some(link_rel) => {
+                Some(link_rel) if linked.insert(id.clone()) => {
                     let link_abs = under(staging, &link_rel);
                     create_parent(&link_abs)?;
                     symlink_file(&build_id_link_target(&e.install_path), &link_abs)?;
                     outcome.debug_files.push(link_rel);
                 }
+                // Already linked this build-id: a duplicate binary. The
+                // existing symlink resolves to an identical .debug.
+                Some(_) => {}
                 None => outcome.warnings.push(StripWarning {
                     install_path: e.install_path.clone(),
                     message: format!("build-id {id:?} too short for a .build-id symlink"),

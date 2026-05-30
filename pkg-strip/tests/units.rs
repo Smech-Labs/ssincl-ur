@@ -146,6 +146,56 @@ fn strip_entries_with_build_id_writes_debug_and_symlink() {
 }
 
 #[test]
+fn strip_entries_shares_one_symlink_across_identical_build_ids() {
+    // glibc installs the same getconf binary under several names; they
+    // share a content-hash build-id. The per-path .debug files are
+    // distinct, but the .build-id symlink must be created once -- a second
+    // attempt previously failed EEXIST and crashed the whole strip pass.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::create_dir_all(root.path().join("usr/libexec/getconf")).unwrap();
+    fs::write(root.path().join("usr/bin/getconf"), b"\x7fELF\x02bin").unwrap();
+    fs::write(
+        root.path().join("usr/libexec/getconf/POSIX_V7_LP64_OFF64"),
+        b"\x7fELF\x02bin",
+    )
+    .unwrap();
+
+    // Sorted scan order: /usr/bin/getconf precedes the libexec copy.
+    let entries = vec![
+        ElfScan { install_path: "/usr/bin/getconf".into(), build_id: Some("ff432c".into()) },
+        ElfScan {
+            install_path: "/usr/libexec/getconf/POSIX_V7_LP64_OFF64".into(),
+            build_id: Some("ff432c".into()),
+        },
+    ];
+    let outcome =
+        strip_entries(root.path(), &entries, &MockSeparator::new(), &StripConfig::default())
+            .expect("shared build-id must not collide");
+
+    assert_eq!(outcome.warnings, vec![]);
+    assert_eq!(outcome.stripped.len(), 2, "both binaries stripped");
+
+    // Both per-path debug files exist.
+    assert!(root.path().join("usr/lib/debug/usr/bin/getconf.debug").is_file());
+    assert!(
+        root.path()
+            .join("usr/lib/debug/usr/libexec/getconf/POSIX_V7_LP64_OFF64.debug")
+            .is_file()
+    );
+
+    // Exactly one .build-id symlink, pointing at the first (sorted) install.
+    let link = root.path().join("usr/lib/debug/.build-id/ff/432c.debug");
+    let target = fs::read_link(&link).expect("symlink created once");
+    assert_eq!(target.to_str().unwrap(), "../../usr/bin/getconf.debug");
+    assert_eq!(
+        outcome.debug_files.iter().filter(|p| p.contains("/.build-id/")).count(),
+        1,
+        "build-id symlink recorded once"
+    );
+}
+
+#[test]
 fn strip_entries_without_build_id_warns_and_skips_symlink() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("usr/bin")).unwrap();

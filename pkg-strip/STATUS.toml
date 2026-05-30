@@ -2,8 +2,21 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 60
-last_updated = "2026-05-29"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: strip_entries dedups the .build-id symlink by build-id.
+
+Byte-identical binaries installed under several names (glibc's getconf
+spec helpers: /usr/bin/getconf + /usr/libexec/getconf/{XBS5,POSIX_V6,
+POSIX_V7}_LP64_OFF64) share a content-hash build-id. strip_entries
+created the /usr/lib/debug/.build-id/<ab>/<rest>.debug symlink once per
+ELF, so the second copy failed EEXIST and crashed the whole strip pass
+(surfaced as a glibc FailCompile once eu-strip became available on the
+host). Now the symlink is created once -- first entry in iteration
+order wins; scan() returns install-path-sorted entries so the target is
+deterministic. Per-path .debug files are still written for every copy.
+Regression test: strip_entries_shares_one_symlink_across_identical_build_ids.
+
 2026-05-29: strip_tree / strip_entries implemented.
 
 The debug-tree orchestration is no longer a stub. strip_tree(staging,
@@ -20,10 +33,11 @@ EuStripSeparator added: the default Separator shelling out to
 eu-strip. pkg-build will supply its own sandboxed Separator; the
 trait keeps the process boundary injectable. New Error::Separator.
 
-Tests (15 total, tests/units.rs): build-id symlink path + target,
+Tests (16 total, tests/units.rs): build-id symlink path + target,
 debug-file write, missing-build-id warn + symlink skip, short-build-id
-warn, config silencing. MockSeparator stands in for eu-strip so the
-orchestration is covered without the real tool.
+warn, config silencing, shared-build-id symlink dedup. MockSeparator
+stands in for eu-strip so the orchestration is covered without the
+real tool.
 
 Still open:
   - Wire strip_tree into pkg-build between install and walk_staging,
