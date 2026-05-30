@@ -711,7 +711,7 @@ async fn job_log_stream(
     }
 
     let path = crate::worker_subprocess::log_path_for_job(&app.state_dir, &job_id);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match tokio::fs::read(&path).await {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
