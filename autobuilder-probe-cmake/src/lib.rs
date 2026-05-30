@@ -49,9 +49,16 @@ impl Probe for CmakeProbe {
             .arg(format!("-DCMAKE_INSTALL_LIBDIR={}", env.libdir))
             .args(env.probe_args.iter().cloned());
 
+        // -j4 mirrors autotools' conservative default (parallel enough
+        // to cut wall-clock, not so parallel it OOMs on large recipes);
+        // the repro-retry-serial mutation rule forces -j1 to defeat
+        // parallel-build nondeterminism on a FailRepro verdict.
+        let jobs = if env.serial { "1" } else { "4" };
         let build = Command::new("/usr/bin/cmake")
             .arg("--build")
-            .arg(source_tree.join("build").to_string_lossy().to_string());
+            .arg(source_tree.join("build").to_string_lossy().to_string())
+            .arg("-j")
+            .arg(jobs);
 
         let install = Command::new("/usr/bin/cmake")
             .arg("--install")

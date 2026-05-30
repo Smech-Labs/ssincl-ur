@@ -109,7 +109,8 @@ fn build_phase_invokes_usr_bin_make() {
     match &p.phases[0] {
         Phase::Build(cmd) => {
             assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
-            assert!(cmd.args.is_empty());
+            // Parallel by default; probe_args is empty here.
+            assert_eq!(cmd.args, vec!["-j4".to_string()]);
         }
         other => panic!("expected Build, got {other:?}"),
     }
@@ -133,14 +134,60 @@ fn install_phase_invokes_make_install() {
 #[test]
 fn build_phase_threads_probe_args() {
     let mut e = env();
-    e.probe_args = vec!["-j4".into(), "V=1".into()];
+    e.probe_args = vec!["V=1".into(), "all".into()];
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     match &p.phases[0] {
         Phase::Build(cmd) => {
-            assert_eq!(cmd.args, vec!["-j4".to_string(), "V=1".to_string()]);
+            // Injected -j4 default precedes operator probe_args.
+            assert_eq!(
+                cmd.args,
+                vec!["-j4".to_string(), "V=1".to_string(), "all".to_string()]
+            );
         }
         other => panic!("expected Build, got {other:?}"),
     }
+}
+
+#[test]
+fn build_phase_omits_j_when_serial() {
+    let mut e = env();
+    e.serial = true;
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    match &p.phases[0] {
+        Phase::Build(cmd) => assert!(
+            !cmd.args.iter().any(|a| a.starts_with("-j")),
+            "serial build must omit -j; got {:?}",
+            cmd.args
+        ),
+        other => panic!("expected Build, got {other:?}"),
+    }
+}
+
+#[test]
+fn install_phase_never_parallel() {
+    // -j is build-only; a parallel `make install` can race on shared dirs.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    match &p.phases[1] {
+        Phase::Install(cmd) => assert!(
+            !cmd.args.iter().any(|a| a.starts_with("-j")),
+            "install must not be parallel; got {:?}",
+            cmd.args
+        ),
+        other => panic!("expected Install, got {other:?}"),
+    }
+}
+
+#[test]
+fn plan_layers_extra_env_after_source_date_epoch() {
+    let mut e = env();
+    e.extra_env = vec![("CC".to_string(), "gcc".to_string())];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    assert_eq!(p.env[0].0, "SOURCE_DATE_EPOCH");
+    assert!(
+        p.env.iter().any(|(k, v)| k == "CC" && v == "gcc"),
+        "extra_env must reach plan_env; got {:?}",
+        p.env
+    );
 }
 
 #[test]

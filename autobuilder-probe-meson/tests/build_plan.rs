@@ -141,3 +141,32 @@ fn setup_phase_threads_env_libdir() {
     assert!(cmd.args.iter().any(|a| a == "--libdir=lib"));
     assert!(!cmd.args.iter().any(|a| a == "--libdir=lib64"));
 }
+
+#[test]
+fn compile_parallel_by_default_serial_forces_single_job() {
+    // Default: ninja parallel, no explicit -j pinned.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    assert!(
+        !cmd.args.iter().any(|a| a == "-j"),
+        "default must not pin jobs; got {:?}",
+        cmd.args
+    );
+
+    let mut e = env();
+    e.serial = true;
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    let j = cmd
+        .args
+        .iter()
+        .position(|a| a == "-j")
+        .expect("-j must be present when serial");
+    assert_eq!(cmd.args[j + 1], "1");
+}

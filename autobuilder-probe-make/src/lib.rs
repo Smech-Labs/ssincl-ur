@@ -83,7 +83,19 @@ impl Probe for MakeProbe {
         // phase invokes make install. DESTDIR must be passed on the
         // command line: Makefiles that contain `DESTDIR =` shadow the
         // env value pkg-build's install-phase env layer provides.
-        let make = Command::new("/usr/bin/make").args(env.probe_args.iter().cloned());
+        // Parallel by default (-j4, mirroring autotools' conservative
+        // choice); the repro-retry-serial mutation rule forces serial to
+        // defeat parallel-build nondeterminism on a FailRepro verdict.
+        // Build-only, like the flags below: a parallel `make install`
+        // can race on shared install directories.
+        let parallel_args: Vec<String> = if env.serial {
+            Vec::new()
+        } else {
+            vec!["-j4".to_string()]
+        };
+        let make = Command::new("/usr/bin/make")
+            .args(parallel_args)
+            .args(env.probe_args.iter().cloned());
         // Plain Makefiles don't persist configuration the way
         // `configure` does -- a variable assignment only affects the
         // single make invocation it's passed to. So variable-style
@@ -105,18 +117,20 @@ impl Probe for MakeProbe {
             .arg(format!("DESTDIR={}", env.staging.display()))
             .arg("install");
 
-        // SOURCE_DATE_EPOCH is the one repro-relevant env variable
-        // that plain make recipes care about (gzipped man pages,
-        // tar timestamps, ar archive members). The autotools probe
-        // additionally injects CFLAGS / LDFLAGS for compiler-driven
-        // reproducibility, but plain-Makefile recipes don't have
-        // a CC step the autobuilder controls -- they're typically
-        // installer scripts that just lay down config files. If a
-        // recipe needs CC flags it supplies its own.
-        let plan_env = vec![(
+        // SOURCE_DATE_EPOCH first (gzipped man pages, tar timestamps,
+        // ar archive members), then operator-supplied extra_env from
+        // overrides.toml (CC, CFLAGS, ...), matching the layering every
+        // other probe uses. Unlike autotools, this probe injects no
+        // CFLAGS/LDFLAGS repro defaults of its own: plain-Makefile
+        // recipes have no autobuilder-controlled CC step, so a recipe
+        // that needs compiler flags supplies them via extra_env.
+        let mut plan_env: Vec<(String, String)> = vec![(
             "SOURCE_DATE_EPOCH".to_string(),
             env.source_date_epoch.to_string(),
         )];
+        for (k, v) in &env.extra_env {
+            plan_env.push((k.clone(), v.clone()));
+        }
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),

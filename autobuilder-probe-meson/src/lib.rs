@@ -52,10 +52,20 @@ impl Probe for MesonProbe {
             .arg("--wrap-mode=nodownload")
             .args(env.probe_args.iter().cloned());
 
-        let compile = Command::new("/usr/bin/meson")
-            .arg("compile")
-            .arg("-C")
-            .arg(&build_dir);
+        // `meson compile` drives ninja, which is parallel by default.
+        // The repro-retry-serial mutation rule forces single-job to
+        // defeat parallel-build nondeterminism on a FailRepro verdict.
+        let compile = {
+            let c = Command::new("/usr/bin/meson")
+                .arg("compile")
+                .arg("-C")
+                .arg(&build_dir);
+            if env.serial {
+                c.arg("-j").arg("1")
+            } else {
+                c
+            }
+        };
 
         let install = Command::new("/usr/bin/meson")
             .arg("install")

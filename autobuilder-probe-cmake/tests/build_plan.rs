@@ -155,3 +155,32 @@ fn configure_phase_threads_env_libdir() {
             .any(|a| a == "-DCMAKE_INSTALL_LIBDIR=lib64")
     );
 }
+
+#[test]
+fn build_phase_parallel_by_default_serial_forces_single_job() {
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    let cmd = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    let j = cmd
+        .args
+        .iter()
+        .position(|a| a == "-j")
+        .expect("-j must be present");
+    assert_eq!(cmd.args[j + 1], "4");
+
+    let mut e = env();
+    e.serial = true;
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    let cmd = match &p.phases[1] {
+        Phase::Build(c) => c,
+        _ => unreachable!(),
+    };
+    let j = cmd
+        .args
+        .iter()
+        .position(|a| a == "-j")
+        .expect("-j must be present");
+    assert_eq!(cmd.args[j + 1], "1");
+}
