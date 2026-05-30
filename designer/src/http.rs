@@ -48,6 +48,16 @@ pub struct ApiState {
 }
 
 impl ApiState {
+    /// Acquire the single-writer journal, recovering from a poisoned
+    /// lock rather than panicking. A panic in a prior decision would
+    /// otherwise poison the Mutex and take every subsequent handler --
+    /// and the whole worker pool -- down. The journal wraps a rusqlite
+    /// connection whose writes are individually transactional, so the
+    /// recovered guard is safe to use.
+    fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
+        self.journal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn decision_ctx<'a>(&'a self, journal: &'a Journal) -> DecisionCtx<'a> {
         DecisionCtx {
             journal,
@@ -213,7 +223,7 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     };
     let note = opt_str(body, "note");
     let id = ProposalId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     let out = match decision::decide_proposal(
         &state.decision_ctx(&journal),
         &id,
@@ -299,7 +309,7 @@ fn block_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value)
         }
     };
     let id = BlockId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     let out = match decision::resolve_block(&state.decision_ctx(&journal), &id, parsed, &claims.sub) {
         Ok(o) => o,
         Err(e) => return e.into(),
@@ -325,7 +335,7 @@ fn suggestion_accept(state: &ApiState, claims: &TokenClaims, id: &str, body: &Va
     let note = opt_str(body, "note");
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let id = SuggestionId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     let out = match decision::accept_suggestion(
         &state.decision_ctx(&journal),
         &id,
@@ -360,7 +370,7 @@ fn suggestion_accept(state: &ApiState, claims: &TokenClaims, id: &str, body: &Va
 fn suggestion_reject(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
     let note = opt_str(body, "note");
     let id = SuggestionId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     let out = match decision::reject_suggestion(
         &state.decision_ctx(&journal),
         &id,
@@ -408,7 +418,7 @@ fn rule_propose(state: &ApiState, _claims: &TokenClaims, body: &Value) -> HttpRe
         Err(r) => return r,
     };
     let budget_class = opt_str(body, "budget_class");
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::propose_rule(
         &state.decision_ctx(&journal),
         slug,
@@ -425,7 +435,7 @@ fn rule_propose(state: &ApiState, _claims: &TokenClaims, body: &Value) -> HttpRe
 
 fn rule_promote(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
     let id = RuleId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::promote_rule(&state.decision_ctx(&journal), &id, &claims.sub) {
         Ok(out) => HttpResponse::ok(json!({
             "rule": rule_json(&out.rule),
@@ -441,7 +451,7 @@ fn rule_graduate(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value)
         Err(r) => return r,
     };
     let id = RuleId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::graduate_rule(&state.decision_ctx(&journal), &id, &claims.sub, &new_mutation) {
         Ok(out) => HttpResponse::ok(json!({
             "rule": rule_json(&out.rule),
@@ -457,7 +467,7 @@ fn rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -
         Err(r) => return r,
     };
     let id = RuleId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::retire_rule(&state.decision_ctx(&journal), &id, &claims.sub, &reason) {
         Ok(out) => HttpResponse::ok(json!({
             "rule": rule_json(&out.rule),
@@ -493,7 +503,7 @@ fn curation_rule_add(state: &ApiState, claims: &TokenClaims, body: &Value) -> Ht
         Ok(k) => k,
         Err(msg) => return HttpResponse::err(400, format!("kind: {msg}")),
     };
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::add_curation_rule(
         &state.decision_ctx(&journal),
         NewCurationRule {
@@ -520,7 +530,7 @@ fn curation_rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: 
         Err(r) => return r,
     };
     let id = CurationRuleId::from(id);
-    let journal = state.journal.lock().unwrap();
+    let journal = state.journal();
     match decision::retire_curation_rule(&state.decision_ctx(&journal), &id, &claims.sub, &note) {
         Ok(out) => HttpResponse::ok(json!({
             "rule": curation_rule_json(&out.rule),
@@ -595,7 +605,12 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
                 let mut body = String::new();
                 let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
 
-                let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+                let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_request(&state, &method, &url, auth.as_deref(), &body)
+                }))
+                .unwrap_or_else(|_| {
+                    HttpResponse::err(500, "internal error: request handler panicked")
+                });
                 let data = resp.body.to_string();
                 let header = tiny_http::Header::from_bytes(
                     &b"Content-Type"[..],
