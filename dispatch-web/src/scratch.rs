@@ -57,7 +57,10 @@ pub struct ScratchPkg {
     pub version: String,
     pub release: String,
     pub arch: String,
-    pub size: u64,
+    /// `pkg-data` tar.zst blob size (`[payload].size`).
+    pub compressed: u64,
+    /// Unpacked payload size: sum of every regular file's recorded size.
+    pub uncompressed: u64,
 }
 
 pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
@@ -156,14 +159,15 @@ fn read_pkg(job_root: &Path, path: &Path) -> Option<ScratchPkg> {
     // speaks), so a locale-modifier slice round-trips when its link is
     // followed.
     let t = repo_layout::parse_pkgs_target_key(&key)?;
-    let size = fs::metadata(path).ok()?.len();
+    let (compressed, uncompressed) = crate::packages::payload_sizes(path);
     Some(ScratchPkg {
         name: t.name,
         subpkg: t.subpkg,
         version: t.version,
         release: t.release,
         arch: t.arch,
-        size,
+        compressed,
+        uncompressed,
     })
 }
 
@@ -175,6 +179,54 @@ mod tests {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
+
+    // Valid pkg-meta: compressed payload (`[payload].size`) = 2907,
+    // one regular file of 12345 bytes (plus a zero-size directory) so
+    // the uncompressed total is 12345.
+    const VALID_PKG_META: &[u8] = br#"[package]
+name    = "tar"
+subpkg  = "lang/fr"
+version = "1.35"
+release = 1
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 2907
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "NOASSERTION"
+files = []
+
+[[files]]
+mode = "0755"
+path = "/usr/share"
+type = "directory"
+
+[[files]]
+type   = "regular"
+mode   = "0644"
+path   = "/usr/share/locale/fr/LC_MESSAGES/tar.mo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size   = 12345
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#;
 
     #[test]
     fn rejects_missing_scratch_root() {
@@ -207,7 +259,7 @@ mod tests {
         );
         write(
             &job.join("pkgs/tar/lang/fr/1.35/1/x86_64/pkg-meta"),
-            b"tar-fr",
+            VALID_PKG_META,
         );
         let v = load_view(tmp.path()).unwrap();
         assert_eq!(v.totals.attempts, 1);
@@ -229,7 +281,11 @@ mod tests {
         assert_eq!(lang_pkg.version, "1.35");
         assert_eq!(lang_pkg.release, "1");
         assert_eq!(lang_pkg.arch, "x86_64");
-        assert_eq!(lang_pkg.size, 6);
+        // Sizes come from the pkg-meta payload, not the file's own
+        // byte length: compressed = `[payload].size`, uncompressed =
+        // sum of the regular-file sizes in `[[files]]`.
+        assert_eq!(lang_pkg.compressed, 2907);
+        assert_eq!(lang_pkg.uncompressed, 12345);
     }
 
     #[test]

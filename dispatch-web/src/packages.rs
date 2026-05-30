@@ -97,7 +97,10 @@ pub struct VersionView {
     pub version: String,
     pub release: String,
     pub arch: String,
-    pub size: u64,
+    /// `pkg-data` tar.zst blob size (`[payload].size`).
+    pub compressed: u64,
+    /// Unpacked payload size: sum of every regular file's recorded size.
+    pub uncompressed: u64,
     pub sha256: String,
 }
 
@@ -119,9 +122,31 @@ struct TargetsSigned {
 #[derive(Debug, Deserialize)]
 struct TargetMeta {
     #[serde(default)]
-    length: u64,
-    #[serde(default)]
     hashes: BTreeMap<String, String>,
+}
+
+/// Read a pkg-meta and return its `(compressed, uncompressed)` payload
+/// bytes: `[payload].size` is the tar.zst `pkg-data` blob; the
+/// uncompressed total is the sum of every regular file's recorded
+/// size in the `[[files]]` table. Best-effort -- an unreadable or
+/// unparseable pkg-meta yields `(0, 0)` so one bad shard never fails
+/// the whole catalog view.
+pub(crate) fn payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
+    let Ok(bytes) = std::fs::read(pkg_meta_path) else {
+        return (0, 0);
+    };
+    let Ok(m) = pkg_format::parse(&bytes) else {
+        return (0, 0);
+    };
+    let uncompressed = m
+        .files
+        .iter()
+        .filter_map(|f| match f {
+            pkg_format::FileEntry::Regular(r) => Some(r.size),
+            _ => None,
+        })
+        .sum();
+    (m.payload.size, uncompressed)
 }
 
 /// One stage repo's metadata dir + the logical name to tag rows
@@ -141,7 +166,7 @@ pub fn load_view(repos: &[RepoSpec<'_>]) -> Result<PackagesView, String> {
     for spec in repos {
         let (incl, parsed) = read_repo(spec)?;
         repos_included.push(incl);
-        absorb(parsed, spec.name, &mut grouped, &mut skipped_targets);
+        absorb(parsed, spec.name, spec.metadata_dir, &mut grouped, &mut skipped_targets);
     }
     Ok(finalise(repos_included, grouped, skipped_targets))
 }
@@ -172,13 +197,21 @@ fn read_repo(spec: &RepoSpec<'_>) -> Result<(RepoInclusionView, TargetsFile), St
 fn absorb(
     file: TargetsFile,
     repo: &str,
+    metadata_dir: &Path,
     grouped: &mut BTreeMap<String, BTreeMap<String, Vec<VersionView>>>,
     skipped: &mut u64,
 ) {
+    // pkg-meta files live beside the metadata dir at
+    // `<stage_root>/<target-key>`, where the target key already encodes
+    // the on-disk subpkg form -- join it verbatim.
+    let stage_root = metadata_dir.parent();
     for (path, meta) in file.signed.targets {
         match repo_layout::parse_pkgs_target_key(&path) {
             Some(t) => {
                 let sha256 = meta.hashes.get("sha256").cloned().unwrap_or_default();
+                let (compressed, uncompressed) = stage_root
+                    .map(|root| payload_sizes(&root.join(&path)))
+                    .unwrap_or((0, 0));
                 grouped
                     .entry(t.name)
                     .or_default()
@@ -189,7 +222,8 @@ fn absorb(
                         version: t.version,
                         release: t.release,
                         arch: t.arch,
-                        size: meta.length,
+                        compressed,
+                        uncompressed,
                         sha256,
                     });
             }
@@ -265,6 +299,61 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("targets.json"), body).unwrap();
     }
+
+    // Valid pkg-meta: compressed payload (`[payload].size`) = 2907,
+    // two regular files (12345 + 100) plus a zero-size directory, so
+    // the uncompressed total is 12445.
+    const VALID_PKG_META: &[u8] = br#"[package]
+name    = "hello"
+subpkg  = "main"
+version = "1.0.0"
+release = 1
+arch    = "x86_64"
+
+[payload]
+algorithm = "tar.zst"
+sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
+size      = 2907
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx  = "NOASSERTION"
+files = []
+
+[[files]]
+mode = "0755"
+path = "/usr/bin"
+type = "directory"
+
+[[files]]
+type   = "regular"
+mode   = "0755"
+path   = "/usr/bin/hello"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size   = 12345
+
+[[files]]
+type   = "regular"
+mode   = "0644"
+path   = "/usr/share/doc/hello/README"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size   = 100
+
+[signature]
+algorithm  = "ed25519"
+public_key = "0000000000000000000000000000000000000000000000000000000000000000"
+value      = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"#;
 
     const TARGETS_M4: &str = r#"{
       "signed": {
@@ -471,6 +560,56 @@ mod tests {
         let elfutils = v.packages.iter().find(|p| p.name == "elfutils").unwrap();
         let sub_names: Vec<&str> = elfutils.subpackages.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(sub_names, vec!["lang/en@boldquot"]);
+    }
+
+    #[test]
+    fn version_sizes_come_from_pkg_meta_payload() {
+        // Lay out a real stage repo: metadata dir beside the pkgs
+        // tree, so `metadata_dir.parent()` resolves the pkg-meta.
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_root = tmp.path().join("stage-dev");
+        let metadata_dir = stage_root.join("metadata");
+        let key = "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta";
+        write_targets(
+            &metadata_dir,
+            &format!(
+                r#"{{"signed":{{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{{"{key}":{{"length":917,"hashes":{{"sha256":"aa"}}}}}}}},"signatures":[]}}"#
+            ),
+        );
+        let pkg_meta = stage_root.join(key);
+        std::fs::create_dir_all(pkg_meta.parent().unwrap()).unwrap();
+        std::fs::write(&pkg_meta, VALID_PKG_META).unwrap();
+
+        let v = load_view(&[RepoSpec {
+            name: "stage-dev",
+            metadata_dir: &metadata_dir,
+        }])
+        .unwrap();
+        let ver = &v.packages[0].subpackages[0].versions[0];
+        // compressed = `[payload].size`; uncompressed = 12345 + 100
+        // (the regular files; the directory contributes nothing). The
+        // TUF `length` (917, the pkg-meta file's own size) is no
+        // longer surfaced.
+        assert_eq!(ver.compressed, 2907);
+        assert_eq!(ver.uncompressed, 12445);
+    }
+
+    #[test]
+    fn missing_pkg_meta_yields_zero_sizes_not_an_error() {
+        // targets.json references a target whose pkg-meta is absent on
+        // disk -- the view still loads, with (0, 0) sizes for that
+        // shard rather than failing the whole catalog.
+        let tmp = tempfile::tempdir().unwrap();
+        write_targets(tmp.path(), TARGETS_M4);
+        let v = load_view(&[RepoSpec {
+            name: "stage-dev",
+            metadata_dir: tmp.path(),
+        }])
+        .unwrap();
+        let hello = v.packages.iter().find(|p| p.name == "hello").unwrap();
+        let ver = &hello.subpackages[0].versions[0];
+        assert_eq!(ver.compressed, 0);
+        assert_eq!(ver.uncompressed, 0);
     }
 
     #[test]

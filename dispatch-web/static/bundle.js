@@ -3629,7 +3629,16 @@
             arches.map((a) => a.arch).join(", "),
           ),
           h("td", null, `${first.version}-${first.release}`),
-          h("td", null, fmtBytes(arches.reduce((n, a) => n + (a.size || 0), 0))),
+          h(
+            "td",
+            null,
+            fmtBytes(arches.reduce((n, a) => n + (a.compressed || 0), 0)),
+          ),
+          h(
+            "td",
+            null,
+            fmtBytes(arches.reduce((n, a) => n + (a.uncompressed || 0), 0)),
+          ),
         ),
       );
     }
@@ -3645,7 +3654,8 @@
           h("th", null, "subpackage"),
           h("th", null, "arch"),
           h("th", null, "v-r"),
-          h("th", null, "size"),
+          h("th", null, "compressed"),
+          h("th", null, "uncompressed"),
         ),
       ),
       h("tbody", null, rows),
@@ -4238,7 +4248,8 @@
             { class: isActive ? "active" : null },
             h("td", { class: "subpkg" }, subCell),
             h("td", null, v.arch),
-            h("td", null, fmtBytes(v.size)),
+            h("td", null, fmtBytes(v.compressed)),
+            h("td", null, fmtBytes(v.uncompressed)),
             h(
               "td",
               { class: "sha", title: v.sha256 || "" },
@@ -4260,7 +4271,8 @@
             null,
             h("th", null, "subpackage"),
             h("th", null, "arch"),
-            h("th", null, "size"),
+            h("th", null, "compressed"),
+            h("th", null, "uncompressed"),
             h("th", null, "sha256"),
           ),
         ),

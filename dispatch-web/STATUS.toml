@@ -3,8 +3,22 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-05-29"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: subpackage tables show payload sizes, not the
+pkg-meta file size. The packages-detail and designer build-
+outputs tables displayed the pkg-meta's own byte length (TUF
+targets.json length / scratch fs metadata len) in one "size"
+column. Replaced with two columns: "compressed" ([payload].size,
+the tar.zst pkg-data blob) and "uncompressed" (sum of the
+regular-file sizes in the pkg-meta [[files]] table).
+VersionView/ScratchPkg now carry compressed+uncompressed (wire
+field rename); both parse the on-disk pkg-meta via a shared
+packages::payload_sizes helper (best-effort, (0,0) on a missing/
+unparseable shard). bundle.js tables+headers updated. Tests: +2
+packages (payload sizes, missing pkg-meta), scratch size test
+now asserts compressed/uncompressed.
+
 2026-05-29: fix contents fetch for gettext locale-modifier
 subpackages (lang/en@boldquot).
 
