@@ -48,6 +48,9 @@ pub enum Error {
     #[error("outer payload size mismatch: manifest declares {expected}, payload was {actual}")]
     OuterSizeMismatch { expected: u64, actual: u64 },
 
+    #[error("outer payload exceeds declared size: manifest declares {declared}, observed at least {observed} before refusing to read further")]
+    OuterSizeExceeded { declared: u64, observed: u64 },
+
     #[error("outer payload sha256 mismatch: expected {expected}, got {actual}")]
     OuterSha256Mismatch { expected: String, actual: String },
 

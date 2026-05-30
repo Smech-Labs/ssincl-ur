@@ -95,14 +95,14 @@ fn trailing_bytes_past_zstd_frame_are_rejected() {
     let dest = tempdir().unwrap();
     let err = open(&buf[..], &manifest).extract_to(dest.path()).unwrap_err();
     match err {
-        Error::OuterSizeMismatch { expected, actual } => {
-            assert_eq!(expected, manifest.payload.size);
+        Error::OuterSizeExceeded { declared, observed } => {
+            assert_eq!(declared, manifest.payload.size);
             assert!(
-                actual > expected,
-                "actual ({actual}) must exceed declared ({expected}) -- the trailer is unaccounted bytes"
+                observed > declared,
+                "observed ({observed}) must exceed declared ({declared}) -- the trailer is unaccounted bytes"
             );
         }
-        other => panic!("expected OuterSizeMismatch for trailer, got {other:?}"),
+        other => panic!("expected OuterSizeExceeded for trailer, got {other:?}"),
     }
     assert_eq!(count_dest_files(dest.path()), 0, "no files committed on trailer");
 }

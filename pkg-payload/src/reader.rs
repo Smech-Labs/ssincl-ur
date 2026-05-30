@@ -164,8 +164,9 @@ fn process<R: Read>(
     // past manifest.payload.size; that refusal can surface as io::Error
     // at EITHER stage (the iteration's buffered reads, or the explicit
     // post-frame drain below) depending on how the BufReader fills
-    // line up with the frame end. We translate the overflow signal
-    // into OuterSizeMismatch in one place after both stages have run.
+    // line up with the frame end. OuterHasher records the trip in one
+    // typed flag, which we read into OuterSizeExceeded after both
+    // stages have run.
     let iter_result: Result<(), Error> = (|| {
         let mut tar = tar::Archive::new(&mut decoder);
         for entry in tar.entries()? {
@@ -203,15 +204,17 @@ fn process<R: Read>(
     // seeing them. The trailer now feeds OuterHasher and the
     // size/digest checks below catch it.
     let drain_result = std::io::copy(&mut outer, &mut std::io::sink());
-    let (digest, count) = outer.finalize();
+    let (digest, count, overflow) = outer.finalize();
 
-    let iter_overflow =
-        matches!(&iter_result, Err(Error::Io(e)) if outer_overflow_error(e));
-    let drain_overflow = matches!(&drain_result, Err(e) if outer_overflow_error(e));
-    if iter_overflow || drain_overflow {
-        return Err(Error::OuterSizeMismatch {
-            expected: manifest.payload.size,
-            actual: manifest.payload.size.saturating_add(1),
+    // OuterHasher refused to count past the declared cap at either
+    // stage (the iteration's buffered reads or the post-frame drain).
+    // It records the byte count seen at the moment it tripped; report
+    // that truthful lower bound rather than the under-read mismatch
+    // below (whose `actual` is a measured full count).
+    if let Some(observed) = overflow {
+        return Err(Error::OuterSizeExceeded {
+            declared: manifest.payload.size,
+            observed,
         });
     }
 
@@ -628,19 +631,6 @@ fn translate_stale_tmp(tmp: &Path, e: std::io::Error) -> Error {
     } else {
         Error::Io(e)
     }
-}
-
-/// True when the `io::Error` was produced by `OuterHasher::read`
-/// refusing to count past its declared cap. OuterHasher returns
-/// `InvalidData` with a fixed message in that case; the message is
-/// the canonical signal because the inner reader has no way to
-/// distinguish "user said it's too big" from a generic
-/// InvalidData. Brittle by string match, but the string is owned
-/// by this crate (in `outer.rs`) and would be updated in lockstep
-/// if it ever changes.
-fn outer_overflow_error(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::InvalidData
-        && e.to_string().contains("payload exceeds declared")
 }
 
 fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
