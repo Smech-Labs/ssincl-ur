@@ -95,6 +95,62 @@ pub fn pkgs_target_key(
     )
 }
 
+/// Parsed components of a [`pkgs_target_key`] / [`pkgs_path`] leaf.
+/// `subpkg` is the *logical* name (already run back through
+/// [`decode_subpkg_path`]); the other fields are verbatim path
+/// segments (release stays a string -- callers that need a number
+/// parse it themselves, matching the historical view parsers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkgsTarget {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: String,
+    pub arch: String,
+}
+
+/// Inverse of [`pkgs_target_key`]: parse a forward-slash
+/// `pkgs/<name>/<sub...>/<version>/<release>/<arch>/pkg-meta` key back
+/// into its components, decoding the subpkg to its logical form. The
+/// subpkg is variable-length (a namespaced subpkg such as `lang/en`
+/// contributes an extra component), so the three trailing positional
+/// segments (version / release / arch) are anchored from the
+/// `pkg-meta` leaf and everything between `<name>` and them is the
+/// subpkg. Returns `None` for any other shape, an empty positional
+/// segment, or a subpkg that fails [`decode_subpkg_path`].
+pub fn parse_pkgs_target_key(key: &str) -> Option<PkgsTarget> {
+    let segs: Vec<&str> = key.split('/').collect();
+    if segs.first().copied()? != "pkgs" {
+        return None;
+    }
+    if segs.last().copied()? != "pkg-meta" {
+        return None;
+    }
+    // pkgs / name / sub / version / release / arch / pkg-meta = 7 min.
+    if segs.len() < 7 {
+        return None;
+    }
+    let arch = segs[segs.len() - 2];
+    let release = segs[segs.len() - 3];
+    let version = segs[segs.len() - 4];
+    let name = segs[1];
+    let sub_segs = &segs[2..segs.len() - 4];
+    if sub_segs.is_empty() {
+        return None;
+    }
+    let subpkg = decode_subpkg_path(&sub_segs.join("/")).ok()?;
+    if [name, version, release, arch].iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(PkgsTarget {
+        name: name.to_string(),
+        subpkg,
+        version: version.to_string(),
+        release: release.to_string(),
+        arch: arch.to_string(),
+    })
+}
+
 /// Path-safe encoding of a subpkg name's `/`-separated components.
 ///
 /// The logical subpkg name carries POSIX locale chars (`@`, `.`) and,
@@ -412,6 +468,53 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn parse_pkgs_target_key_round_trips_forward_encoder() {
+        for (name, sub, ver, rel, arch) in [
+            ("gcc", "libs", "14.2.0", 3u64, "x86_64"),
+            ("m4", "lang/bg", "1.4.19", 1, "x86_64"),
+            ("attr", "lang/en@boldquot", "2.5.2", 1, "noarch"),
+        ] {
+            let key = pkgs_target_key(name, sub, ver, rel, arch);
+            let t = parse_pkgs_target_key(&key).expect("parse round-trip");
+            assert_eq!(
+                t,
+                PkgsTarget {
+                    name: name.to_string(),
+                    subpkg: sub.to_string(),
+                    version: ver.to_string(),
+                    release: rel.to_string(),
+                    arch: arch.to_string(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn parse_pkgs_target_key_decodes_locale_modifier_subpkg() {
+        let on_disk = encode_subpkg_path("lang/en@boldquot");
+        assert_eq!(on_disk, "lang/en\\x40boldquot");
+        let t = parse_pkgs_target_key(&format!(
+            "pkgs/attr/{on_disk}/2.5.2/1/noarch/pkg-meta"
+        ))
+        .unwrap();
+        assert_eq!(t.subpkg, "lang/en@boldquot");
+        assert_eq!(t.name, "attr");
+        assert_eq!((t.version.as_str(), t.release.as_str(), t.arch.as_str()), ("2.5.2", "1", "noarch"));
+    }
+
+    #[test]
+    fn parse_pkgs_target_key_rejects_wrong_shape() {
+        assert!(parse_pkgs_target_key("pkgs/a/main/1/1/x86_64/junk").is_none());
+        assert!(parse_pkgs_target_key("pkgs/a/main/1/1/x86_64").is_none());
+        assert!(parse_pkgs_target_key("composer/x").is_none());
+        assert!(parse_pkgs_target_key("pkgs/bad-shape").is_none());
+        // Empty positional segment (a `//` in the key) is rejected.
+        assert!(parse_pkgs_target_key("pkgs/a/main//1/x86_64/pkg-meta").is_none());
+        // A subpkg the encoder would never emit (unescaped `@`) fails decode.
+        assert!(parse_pkgs_target_key("pkgs/a/lang@bad/1/1/x86_64/pkg-meta").is_none());
     }
 
     #[test]
