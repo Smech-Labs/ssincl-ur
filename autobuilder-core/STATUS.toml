@@ -2,8 +2,44 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-29"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: typed source origin -- remote vs in-tree (no more fake tarballs).
+
+Source gained `origin: SourceOrigin::{ Remote { url }, InTree { path } }`.
+Remote is the existing fetch+verify+unpack path; InTree copies the recipe's
+source/ dir straight into the work tree (copy_tree: perms preserved, mtime
+normalized to the epoch, symlinks recreated). Retires the "virtual package"
+hack where filesystem/os-release/sysusers/hello each shipped a
+https://example.invalid placeholder URL plus a manually-primed content-
+addressed cache blob (a deterministic tar.zst packed by `make prime-recipes`)
+that existed only to be unpacked back into a Makefile.
+
+Source::sha256 stays populated for both kinds so downstream consumers
+(autobuilder-deps registry pins, dispatcher::worker_pipeline) are untouched:
+remote keeps its declared hash (also the cache key); in-tree gets a
+deterministic content digest of the source dir (intree_content_digest, new
+public fn), recomputed at load so editing the content re-identifies the
+recipe with no manual pin upkeep. "At least one source" kept, so sources[0]
+assumptions hold; a truly-zero-source package is deferred future work.
+
+Wire form: [[source]] is `url`+`sha256` (remote) XOR `path` (in-tree);
+mixed -> SourcesLocAmbiguous, neither -> SourcesLocIncomplete. New public
+surface: SourceOrigin, Source::remote_url(), intree_content_digest. New
+errors: SourcesLocAmbiguous, SourcesLocIncomplete, SourcesPathInvalid,
+IntreeSourceMissing.
+
+Tests: +11 in sources.rs (in-tree parse, ambiguous/incomplete/path-invalid,
+digest determinism + content/exec sensitivity, parse_sources fills digest
+from disk, missing-dir error), +2 copy_tree tests in pipeline.rs. Full suite
+green (175 lib + 24 scaffold). Verified the real filesystem recipe loads with
+InTree origin + 64-hex digest.
+
+Cross-lane: designer/src/recipe_gen.rs had 2 test assertions reading
+Source.url; updated to Source::remote_url() in the same commit so main stays
+green. Makefile prime-recipes / seed-recipes + the data/ recipe sources.toml
+migrated to path-form (data/ is gitignored). Maintainer-directed.
+
 2026-05-29: RunConfig.strip wires the debuginfo strip pass.
 
 New `RunConfig.strip: StripPolicy` (re-exported from pkg-build),
