@@ -253,11 +253,20 @@ where
     // proceed_pipe. A helper thread in the parent does the helper
     // invocation and writes the signal. Single-range skips all of
     // this and writes uid_map / gid_map from the child directly.
+    // The parent's copies of the child-side idmap-sync pipe ends are
+    // unused after the fork: the child inherits its own copies and closes
+    // them at exec via O_CLOEXEC. They are raw fds with no Drop, so record
+    // them here and close them explicitly post-spawn. Otherwise every
+    // multi-range spawn leaks two fds, and a long strip pass (one spawn per
+    // ELF, hundreds of files) exhausts RLIMIT_NOFILE and deadlocks.
+    let mut parent_unused_child_fds: Vec<libc::c_int> = Vec::new();
     let helper_handle = if needs_helpers {
         let (pid_rd, pid_wr) = create_pipe()?;
         let (proceed_rd, proceed_wr) = create_pipe()?;
         let pid_wr_for_child = pid_wr;
         let proceed_rd_for_child = proceed_rd;
+        parent_unused_child_fds.push(pid_wr);
+        parent_unused_child_fds.push(proceed_rd);
         let uid_ranges = spec.uid_map.uid_ranges.clone();
         let gid_ranges = spec.uid_map.gid_ranges.clone();
         let helper = thread::spawn(move || -> Result<(), Error> {
@@ -322,6 +331,13 @@ where
     };
 
     let spawn_result = std_cmd.spawn();
+    // Post-fork: the child has its own copies of the child-side idmap-sync
+    // pipe ends, so close the parent's now-unused copies (see above). Safe
+    // whether spawn succeeded or failed; pid_rd / proceed_wr are already
+    // closed by the helper thread.
+    for fd in parent_unused_child_fds {
+        unsafe { libc::close(fd) };
+    }
     // Whether spawn succeeded or failed, the helper thread must run to
     // completion (it may be blocked on a pipe). Join it and propagate
     // any helper error, taking precedence over a spawn error caused by

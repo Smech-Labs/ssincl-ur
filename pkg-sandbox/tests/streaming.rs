@@ -113,6 +113,100 @@ impl Write for SharedVec {
     }
 }
 
+fn current_user_name() -> Option<String> {
+    let uid = unsafe { libc::getuid() };
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in passwd.lines() {
+        let f: Vec<&str> = line.split(':').collect();
+        if f.len() >= 3 && f[2] == uid.to_string() {
+            return Some(f[0].to_string());
+        }
+    }
+    None
+}
+
+fn read_first_subid(path: &str, id: u32, name: Option<&str>) -> Option<(u32, u32)> {
+    for line in std::fs::read_to_string(path).ok()?.lines() {
+        let mut it = line.split(':');
+        let who = it.next()?;
+        let start: u32 = it.next()?.parse().ok()?;
+        let count: u32 = it.next()?.parse().ok()?;
+        if who == id.to_string() || Some(who) == name {
+            return Some((start, count));
+        }
+    }
+    None
+}
+
+/// Two-range uid/gid map mirroring the production build sandbox (uid->0
+/// plus a subuid range). `None` when this host has no subuid entry for the
+/// current user, in which case the multi-range path can't be exercised.
+fn multi_range_uidmap() -> Option<UidMap> {
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let name = current_user_name();
+    let (su_start, su_count) = read_first_subid("/etc/subuid", uid, name.as_deref())?;
+    let (sg_start, sg_count) = read_first_subid("/etc/subgid", gid, name.as_deref())?;
+    Some(UidMap {
+        uid_ranges: vec![
+            IdRange { inside: 0, outside: uid, count: 1 },
+            IdRange { inside: 1, outside: su_start, count: su_count },
+        ],
+        gid_ranges: vec![
+            IdRange { inside: 0, outside: gid, count: 1 },
+            IdRange { inside: 1, outside: sg_start, count: sg_count },
+        ],
+    })
+}
+
+fn count_open_fds() -> usize {
+    std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0)
+}
+
+#[test]
+fn streaming_multi_range_does_not_leak_fds() {
+    // The multi-range idmap-helper path creates two coordination pipes per
+    // spawn; the parent's child-side ends used to leak (raw fds, no Drop),
+    // exhausting RLIMIT_NOFILE after a few hundred spawns -- which is exactly
+    // what the strip pass (one spawn per ELF) triggered on glibc. Loop the
+    // path and assert the fd count stays bounded.
+    skip_unless_userns!();
+    let Some(uidmap) = multi_range_uidmap() else {
+        eprintln!("skipping: no /etc/subuid+subgid entry for current user");
+        return;
+    };
+    let spec = |m: &UidMap| {
+        let mut s = shell_spec();
+        s.uid_map = m.clone();
+        s
+    };
+    // Confirm the newuidmap/newgidmap helpers actually work here; skip
+    // rather than fail where they're absent.
+    if spawn_command_streaming(spec(&uidmap), Command::new("/usr/bin/true"), SharedVec::new(), SharedVec::new()).is_err() {
+        eprintln!("skipping: multi-range idmap helpers unavailable");
+        return;
+    }
+
+    let before = count_open_fds();
+    for _ in 0..40 {
+        let st = spawn_command_streaming(
+            spec(&uidmap),
+            Command::new("/usr/bin/true"),
+            SharedVec::new(),
+            SharedVec::new(),
+        )
+        .unwrap();
+        assert!(st.success(), "multi-range /usr/bin/true failed: {st:?}");
+    }
+    let after = count_open_fds();
+    // Pre-fix this grew ~2 fds/spawn (~80 across 40). Allow small slack for
+    // runtime bookkeeping, but nothing resembling a per-spawn leak.
+    assert!(
+        after <= before + 8,
+        "fd count grew {before} -> {after} across 40 multi-range spawns: pipe fds are leaking",
+    );
+}
+
 #[test]
 fn streaming_captures_full_byte_count() {
     // Round-trip equivalent of the buffered case: 300 KB through the sink.
