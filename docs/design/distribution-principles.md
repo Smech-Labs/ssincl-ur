@@ -159,6 +159,24 @@ Recipes that produce /bin/<x> get classified to /usr/bin/<x>;
 the symlink is a runtime concern of compose-fhs, not a recipe
 concern.
 
+### `sbin-distinct`. /usr/sbin is a real directory; sbin is not merged into bin.
+
+**Why:** /usr-merge collapses /bin into /usr/bin, but the bin/sbin
+split is orthogonal and worth keeping. /usr/sbin holds
+administrative tools that require root (often CAP_SYS_ADMIN) and
+have no purpose on an unprivileged user's $PATH; keeping them off
+the default user PATH is a small but real least-surprise and safety
+win. The split is widely mismanaged upstream (binaries land on the
+wrong side), but that is a reason to classify carefully, not to drop
+the distinction.
+
+**Applies to:** the filesystem recipe ships /usr/sbin as a real
+directory and /sbin -> /usr/sbin (never /usr/sbin -> /usr/bin).
+Recipes install admin tools under /usr/sbin (e.g. glibc's ldconfig
+and sln via rootsbindir=/usr/sbin). The classifier keeps the
+/usr/sbin/** -> main rule; /usr/sbin is a distinct path, not a
+symlink into /usr/bin.
+
 ---
 
 ## Kernel
