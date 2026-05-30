@@ -46,6 +46,9 @@ pub(crate) fn entry_digest(entry: &FileEntry) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use pkg_build::{BuildOutput, EnvHash};
     use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
 
     use super::*;
@@ -111,6 +114,41 @@ mod tests {
             gid: 0,
         });
         assert_ne!(entry_digest(&a), entry_digest(&b));
+    }
+
+    // Drift guard: entry_digest hand-copies pkg-build's per-entry encoding,
+    // which is pub(crate) there. For a single entry, files_hash sorts a
+    // 1-element list (no-op) and emits exactly that entry's encoding with no
+    // extra framing, so files_hash([e]) == entry_digest(e) iff the two
+    // encodings still agree. This fails the build if pkg-build's encoding drifts.
+    fn aggregate_of_one(entry: &FileEntry) -> [u8; 32] {
+        BuildOutput {
+            staging: PathBuf::new(),
+            files: vec![entry.clone()],
+            log: Vec::new(),
+            env_hash: EnvHash([0u8; 32]),
+        }
+        .files_hash()
+    }
+
+    #[test]
+    fn matches_pkg_build_per_entry_encoding() {
+        let regular = regular("usr/bin/foo", 0o755, 12, "deadbeef");
+        let symlink = FileEntry::Symlink(SymlinkEntry {
+            path: "usr/lib/libfoo.so".into(),
+            target: "libfoo.so.1".into(),
+            uid: 0,
+            gid: 0,
+        });
+        let directory = FileEntry::Directory(DirectoryEntry {
+            path: "var/lib/foo".into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        });
+        for entry in [&regular, &symlink, &directory] {
+            assert_eq!(entry_digest(entry), aggregate_of_one(entry));
+        }
     }
 
     #[test]
