@@ -146,46 +146,23 @@ fn collect_pkg_metas(
 
 fn read_pkg(job_root: &Path, path: &Path) -> Option<ScratchPkg> {
     let rel = path.strip_prefix(job_root).ok()?;
-    let segs: Vec<&str> = rel
+    let key = rel
         .iter()
         .filter_map(|s| s.to_str())
-        .collect();
-    // Expect at least: pkgs / name / sub / ver / rel / arch / pkg-meta = 7
-    if segs.first().copied()? != "pkgs" {
-        return None;
-    }
-    if segs.last().copied()? != "pkg-meta" {
-        return None;
-    }
-    if segs.len() < 7 {
-        return None;
-    }
-    let arch = segs[segs.len() - 2];
-    let rel_str = segs[segs.len() - 3];
-    let ver = segs[segs.len() - 4];
-    let name = segs[1];
-    let sub_segs = &segs[2..segs.len() - 4];
-    if sub_segs.is_empty() {
-        return None;
-    }
-    // On disk the subpkg components are repo_layout-encoded
-    // (lang/en\x40boldquot); the SPA and the contents endpoint speak
-    // the logical name (lang/en@boldquot). Decode here so a
-    // locale-modifier slice round-trips when its link is followed.
-    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
-    if [name, sub.as_str(), ver, rel_str, arch]
-        .iter()
-        .any(|s| s.is_empty())
-    {
-        return None;
-    }
+        .collect::<Vec<_>>()
+        .join("/");
+    // repo-layout owns the pkg-meta key shape and the subpkg decode (the
+    // on-disk lang/en\x40boldquot -> logical lang/en@boldquot the SPA
+    // speaks), so a locale-modifier slice round-trips when its link is
+    // followed.
+    let t = repo_layout::parse_pkgs_target_key(&key)?;
     let size = fs::metadata(path).ok()?.len();
     Some(ScratchPkg {
-        name: name.to_string(),
-        subpkg: sub,
-        version: ver.to_string(),
-        release: rel_str.to_string(),
-        arch: arch.to_string(),
+        name: t.name,
+        subpkg: t.subpkg,
+        version: t.version,
+        release: t.release,
+        arch: t.arch,
         size,
     })
 }

@@ -286,35 +286,13 @@ fn tally(targets: &BTreeMap<String, serde_json::Value>) -> (u64, u64, u64) {
     let mut name_sub = BTreeSet::new();
     let mut versions: u64 = 0;
     for path in targets.keys() {
-        if let Some((name, sub)) = parse_name_sub(path) {
-            names.insert(name.to_string());
-            name_sub.insert(format!("{name}\u{1f}{sub}"));
+        if let Some(t) = repo_layout::parse_pkgs_target_key(path) {
+            name_sub.insert(format!("{}\u{1f}{}", t.name, t.subpkg));
+            names.insert(t.name);
             versions += 1;
         }
     }
     (names.len() as u64, name_sub.len() as u64, versions)
-}
-
-fn parse_name_sub(path: &str) -> Option<(&str, String)> {
-    let segs: Vec<&str> = path.split('/').collect();
-    if segs.first().copied()? != "pkgs" {
-        return None;
-    }
-    if segs.last().copied()? != "pkg-meta" {
-        return None;
-    }
-    if segs.len() < 7 {
-        return None;
-    }
-    let name = segs[1];
-    let sub_segs = &segs[2..segs.len() - 4];
-    if sub_segs.is_empty() {
-        return None;
-    }
-    // Decode the repo_layout-encoded subpkg so the distinct-pair count
-    // matches /local/scratch and /local/packages semantics.
-    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
-    Some((name, sub))
 }
 
 #[cfg(test)]

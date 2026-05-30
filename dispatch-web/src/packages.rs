@@ -176,19 +176,19 @@ fn absorb(
     skipped: &mut u64,
 ) {
     for (path, meta) in file.signed.targets {
-        match parse_target_path(&path) {
-            Some((name, sub, ver, rel, arch)) => {
+        match repo_layout::parse_pkgs_target_key(&path) {
+            Some(t) => {
                 let sha256 = meta.hashes.get("sha256").cloned().unwrap_or_default();
                 grouped
-                    .entry(name.to_string())
+                    .entry(t.name)
                     .or_default()
-                    .entry(sub)
+                    .entry(t.subpkg)
                     .or_default()
                     .push(VersionView {
                         repo: repo.to_string(),
-                        version: ver.to_string(),
-                        release: rel.to_string(),
-                        arch: arch.to_string(),
+                        version: t.version,
+                        release: t.release,
+                        arch: t.arch,
                         size: meta.length,
                         sha256,
                     });
@@ -242,44 +242,6 @@ fn finalise(
         totals,
         skipped_targets,
     }
-}
-
-/// Parse `pkgs/<name>/<sub...>/<ver>/<rel>/<arch>/pkg-meta`.
-/// The subpackage segment is variable-length: callers like the
-/// translation slices use `lang/<locale>` as the subpackage,
-/// producing one extra path component. We anchor on the leaf
-/// (`pkg-meta`) and the three positional segments before it
-/// (arch / release / version), so anything in the middle becomes
-/// `<name>/<sub joined by "/">`. Returns None for any other shape.
-fn parse_target_path(path: &str) -> Option<(&str, String, &str, &str, &str)> {
-    let segs: Vec<&str> = path.split('/').collect();
-    if segs.first().copied()? != "pkgs" {
-        return None;
-    }
-    if segs.last().copied()? != "pkg-meta" {
-        return None;
-    }
-    // Minimum shape: pkgs / name / sub / ver / rel / arch / pkg-meta
-    // = 7 segments. Extra middle segments belong to the subpackage.
-    if segs.len() < 7 {
-        return None;
-    }
-    let arch = segs[segs.len() - 2];
-    let rel = segs[segs.len() - 3];
-    let ver = segs[segs.len() - 4];
-    let name = segs[1];
-    let sub_segs = &segs[2..segs.len() - 4];
-    if sub_segs.is_empty() {
-        return None;
-    }
-    // On disk the subpkg components are repo_layout-encoded
-    // (lang/en\x40boldquot); the wire/SPA speaks the logical name
-    // (lang/en@boldquot). Decode so it matches /local/scratch.
-    let sub = repo_layout::decode_subpkg_path(&sub_segs.join("/")).ok()?;
-    if [name, sub.as_str(), ver, rel, arch].iter().any(|s| s.is_empty()) {
-        return None;
-    }
-    Some((name, sub, ver, rel, arch))
 }
 
 /// Derive a logical repo name from a stage repo's metadata dir path.
@@ -484,33 +446,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_target_path_rejects_wrong_leaf() {
-        assert!(parse_target_path("pkgs/a/main/1/1/x86_64/junk").is_none());
-        assert!(parse_target_path("pkgs/a/main/1/1/x86_64").is_none());
-        assert!(parse_target_path("composer/x").is_none());
-    }
-
-    #[test]
-    fn parse_target_path_accepts_multi_segment_subpackage() {
-        let (name, sub, ver, rel, arch) =
-            parse_target_path("pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta").unwrap();
-        assert_eq!(name, "m4");
-        assert_eq!(sub, "lang/bg");
-        assert_eq!((ver, rel, arch), ("1.4.19", "1", "x86_64"));
-    }
-
-    #[test]
-    fn parse_target_path_decodes_locale_modifier_subpkg() {
-        // On disk the subpkg dir is repo_layout-encoded; the wire/SPA
-        // must surface the logical lang/en@boldquot so its contents
-        // link round-trips through the renderer (which re-encodes).
+    fn locale_modifier_subpkg_surfaces_as_logical_name() {
+        // The target-key shape and subpkg decode are exercised in
+        // repo-layout; here we only confirm the packages view runs the
+        // on-disk repo_layout-encoded subpkg back through the decoder so
+        // a contents link round-trips through the renderer.
         let on_disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
         assert_eq!(on_disk, "lang/en\\x40boldquot");
-        let path = format!("pkgs/elfutils/{on_disk}/0.190/1/x86_64/pkg-meta");
-        let (name, sub, ver, rel, arch) = parse_target_path(&path).unwrap();
-        assert_eq!(name, "elfutils");
-        assert_eq!(sub, "lang/en@boldquot");
-        assert_eq!((ver, rel, arch), ("0.190", "1", "x86_64"));
+        // The on-disk form carries a literal backslash; escape it for the
+        // JSON string literal in targets.json.
+        let on_disk_json = on_disk.replace('\\', "\\\\");
+        let tmp = tempfile::tempdir().unwrap();
+        write_targets(
+            tmp.path(),
+            &format!(
+                r#"{{"signed":{{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{{"pkgs/elfutils/{on_disk_json}/0.190/1/x86_64/pkg-meta":{{"length":12,"hashes":{{"sha256":"aa"}}}}}}}},"signatures":[]}}"#
+            ),
+        );
+        let v = load_view(&[RepoSpec {
+            name: "stage-dev",
+            metadata_dir: tmp.path(),
+        }])
+        .unwrap();
+        let elfutils = v.packages.iter().find(|p| p.name == "elfutils").unwrap();
+        let sub_names: Vec<&str> = elfutils.subpackages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(sub_names, vec!["lang/en@boldquot"]);
     }
 
     #[test]
