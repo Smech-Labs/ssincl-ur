@@ -8,11 +8,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use autobuilder_core::{LuaScript, SourcesToml, UpstreamTree};
 use autobuilder_deps::{
     BuildOrder, RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
 };
-use autobuilder_patch::PatchSeries;
+
+mod common;
+use common::stub_tree;
 
 fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
     RecipeRef {
@@ -20,13 +21,7 @@ fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
         version: "1.0".into(),
         release: 0,
         sha256: "0".repeat(64),
-        tree: UpstreamTree {
-            root: PathBuf::from(format!("/tmp/{name}")),
-            sources: SourcesToml { sources: Vec::new() },
-            overrides: Default::default(),
-            patches: PatchSeries { patches: Vec::new() },
-            lua: Option::<LuaScript>::None,
-        },
+        tree: stub_tree(&format!("/tmp/{name}"), name),
         build_deps_needed: needed.iter().map(|s| (*s).into()).collect(),
         build_deps_host_only: Vec::new(),
         stage_min: Stage::MIN_DEFAULT,

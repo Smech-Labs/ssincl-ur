@@ -4,7 +4,7 @@ use std::str::FromStr;
 use crate::Error;
 
 /// Bootstrap-chain stage pin. Recipes may declare `stage_min` and/or
-/// `stage_max` in their `overrides.toml [stage]` table. Stages are
+/// `stage_max` in their `recipe.toml [stage]` table. Stages are
 /// totally ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {

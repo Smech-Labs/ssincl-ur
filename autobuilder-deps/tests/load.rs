@@ -21,10 +21,10 @@ fn write(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-/// Write a recipe directory at `recipes/<name>/`. `name` /
-/// `version` go into `recipe.toml`; `sha256` goes into the primary
-/// source in `sources.toml`. `recipe_extra` is appended to
-/// `recipe.toml` (e.g. `[build_deps]` / `[stage]` blocks).
+/// Write a recipe directory at `recipes/<name>/` with a single
+/// `recipe.toml` containing [recipe] + a primary [[source]].
+/// `recipe_extra` is appended (e.g. `[build_deps]` / `[stage]`
+/// blocks).
 fn write_recipe(root: &Path, name: &str, version: &str, sha256: &str, recipe_extra: &str) {
     let dir = root.join("recipes").join(name);
     write(
@@ -35,21 +35,15 @@ name = "{name}"
 version = "{version}"
 release = 1
 license_hint = "GPL-3.0-or-later"
-{recipe_extra}"#
-        ),
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
+
+[[source]]
 name = "main"
 url = "https://example.invalid/{name}.tar.gz"
 sha256 = "{sha256}"
 unpack_to = "."
-"#
+{recipe_extra}"#
         ),
     );
-    // overrides.toml is optional now; omit it.
 }
 
 fn write_registry(root: &Path, manifest: &str) {
@@ -175,17 +169,6 @@ path = "recipes/m4"
     );
     // Create the directory but no recipe.toml inside.
     fs::create_dir_all(root.join("recipes/m4")).unwrap();
-    write(
-        &root.join("recipes/m4/sources.toml"),
-        &format!(
-            r#"[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "{SHA_A}"
-unpack_to = "."
-"#
-        ),
-    );
     match load(root) {
         Err(Error::RecipeTomlMissing { path }) => {
             assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
@@ -211,17 +194,6 @@ path = "recipes/m4"
     );
     fs::create_dir_all(root.join("recipes/m4")).unwrap();
     write(&root.join("recipes/m4/recipe.toml"), "this = not = valid\n");
-    write(
-        &root.join("recipes/m4/sources.toml"),
-        &format!(
-            r#"[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "{SHA_A}"
-unpack_to = "."
-"#
-        ),
-    );
     match load(root) {
         Err(Error::Parse { path, .. }) => {
             assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
@@ -252,16 +224,13 @@ path = "recipes/m4"
     let dir = root.join("recipes/m4");
     write(
         &dir.join("recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "m4"
 version = "1.4.19"
 release = 1
-"#,
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
+
+[[source]]
 name = "main"
 url = "https://example.invalid/m4.tar.gz"
 sha256 = "{SHA_A}"
@@ -270,13 +239,10 @@ unpack_to = "."
         ),
     );
     match load(root) {
-        Err(Error::Parse { path, .. }) => {
-            assert!(
-                path.ends_with("recipes/m4/recipe.toml"),
-                "path = {path}"
-            );
+        Err(Error::LicenseHintMissing { name, .. }) => {
+            assert_eq!(name, "m4");
         }
-        other => panic!("expected Parse (missing field) on recipe.toml, got {other:?}"),
+        other => panic!("expected LicenseHintMissing on recipe.toml, got {other:?}"),
     }
 }
 
@@ -300,17 +266,14 @@ path = "recipes/m4"
     let dir = root.join("recipes/m4");
     write(
         &dir.join("recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "m4"
 version = "1.4.19"
 release = 1
 license_hint = ""
-"#,
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
+
+[[source]]
 name = "main"
 url = "https://example.invalid/m4.tar.gz"
 sha256 = "{SHA_A}"
@@ -503,17 +466,14 @@ path = "recipes/m4b"
     let dir = root.join("recipes/m4b");
     write(
         &dir.join("recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "m4a"
 version = "1.4.21"
 release = 1
 license_hint = "GPL-3.0-or-later"
-"#,
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
+
+[[source]]
 name = "main"
 url = "https://example.invalid/m4.tar.gz"
 sha256 = "{SHA_B}"
