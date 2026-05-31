@@ -416,32 +416,39 @@ pub fn build_recipe_view(attempt: &Attempt) -> (String, String) {
     }
     let mut buf = String::new();
 
-    for name in ["recipe.toml", "sources.toml"] {
-        let p = path.join(name);
-        buf.push_str(&format!("=== {name} ===\n"));
-        match std::fs::read_to_string(&p) {
-            Ok(s) => {
-                buf.push_str(&s);
-                if !s.ends_with('\n') {
-                    buf.push('\n');
-                }
-            }
-            Err(e) => buf.push_str(&format!("(read failed: {e})\n")),
-        }
-        buf.push('\n');
-    }
-
-    let series = path.join("patches").join("series");
-    buf.push_str("=== patches/series ===\n");
-    match std::fs::read_to_string(&series) {
-        Ok(s) if s.trim().is_empty() => buf.push_str("(no patches)\n"),
+    let p = path.join("recipe.toml");
+    buf.push_str("=== recipe.toml ===\n");
+    match std::fs::read_to_string(&p) {
         Ok(s) => {
             buf.push_str(&s);
             if !s.ends_with('\n') {
                 buf.push('\n');
             }
         }
-        Err(_) => buf.push_str("(no patches/series file)\n"),
+        Err(e) => buf.push_str(&format!("(read failed: {e})\n")),
+    }
+    buf.push('\n');
+
+    let patches_dir = path.join("patches");
+    buf.push_str("=== patches/ ===\n");
+    match std::fs::read_dir(&patches_dir) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().ok().is_some_and(|t| t.is_file()))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            if names.is_empty() {
+                buf.push_str("(no patches)\n");
+            } else {
+                names.sort();
+                for n in names {
+                    buf.push_str(&n);
+                    buf.push('\n');
+                }
+            }
+        }
+        Err(_) => buf.push_str("(no patches/ directory)\n"),
     }
 
     (title, buf)
@@ -1861,15 +1868,14 @@ mod tests {
         std::fs::write(
             dir.join("recipe.toml"),
             format!(
-                "[package]\nname = \"{name}\"\nversion = \"1.0\"\n\n\
-                 [source]\nupstream = \"https://example.com/{name}.tar.gz\"\n\n\
-                 [build_deps]\nneeded = []\n"
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.com/{name}.tar.gz\"\nsha256 = \"{}\"\n\n\
+                 [build_deps]\nneeded = []\n",
+                "a".repeat(64),
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("sources.toml"), "sources = []\n").unwrap();
         std::fs::create_dir_all(dir.join("patches")).unwrap();
-        std::fs::write(dir.join("patches/series"), "").unwrap();
         dir
     }
 
@@ -2135,10 +2141,9 @@ mod tests {
         std::fs::create_dir_all(&candidate).unwrap();
         std::fs::write(
             candidate.join("recipe.toml"),
-            "[recipe]\nname = \"hello\"\nversion = \"1.0\"\nrelease = 1\n",
+            "[recipe]\nname = \"hello\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n",
         )
         .unwrap();
-        std::fs::write(candidate.join("sources.toml"), "sources = []\n").unwrap();
 
         // Canonical tree the operator promotes into.
         let canon = tmp.path().join("recipes/dev");
@@ -2296,13 +2301,12 @@ mod tests {
     }
 
     #[test]
-    fn build_recipe_view_dumps_recipe_sources_and_patches() {
+    fn build_recipe_view_dumps_recipe_and_patches() {
         use crate::id::AttemptId;
         let tmp = tempfile::tempdir().unwrap();
         let dir = write_minimal_recipe(tmp.path(), "m4");
-        // Sprinkle a patch into the series file to prove patches/series
-        // shows up verbatim.
-        std::fs::write(dir.join("patches/series"), "fix-glibc.patch\n").unwrap();
+        // Sprinkle a patch into patches/ to prove it shows up.
+        std::fs::write(dir.join("patches/fix-glibc.patch"), "diff").unwrap();
 
         let a = Attempt {
             id: AttemptId::from("x"),
@@ -2325,9 +2329,7 @@ mod tests {
         assert!(title.contains("recipe view"));
         assert!(body.contains("=== recipe.toml ==="));
         assert!(body.contains("name = \"m4\""));
-        assert!(body.contains("=== sources.toml ==="));
-        assert!(body.contains("sources = []"));
-        assert!(body.contains("=== patches/series ==="));
+        assert!(body.contains("=== patches/ ==="));
         assert!(body.contains("fix-glibc.patch"));
     }
 
@@ -2335,7 +2337,7 @@ mod tests {
     fn build_recipe_view_tolerates_missing_files() {
         use crate::id::AttemptId;
         let tmp = tempfile::tempdir().unwrap();
-        // Empty directory -- no recipe.toml, no sources.toml, no patches/.
+        // Empty directory -- no recipe.toml, no patches/.
         let a = Attempt {
             id: AttemptId::from("x"),
             target_id: crate::id::TargetId::from("t"),
@@ -2356,7 +2358,7 @@ mod tests {
         let (_, body) = build_recipe_view(&a);
         assert!(body.contains("=== recipe.toml ==="));
         assert!(body.contains("(read failed"));
-        assert!(body.contains("(no patches/series file)"));
+        assert!(body.contains("(no patches/ directory)"));
     }
 
     #[test]

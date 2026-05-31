@@ -2605,11 +2605,10 @@ mod tests {
 
     /// Set up a journal + filesystem suitable for the approve
     /// path: a candidate recipe dir with the minimum file set
-    /// `promote_proposal` requires (`recipe.toml`, `sources.toml`,
-    /// `patches/series`), a canonical root with `registry.toml`,
-    /// and a proposal pointing at the candidate. Returns the
-    /// tempdir (keepalive), the canonical root, the proposal id,
-    /// and the target id.
+    /// `promote_proposal` requires (a single `recipe.toml`), a
+    /// canonical root with `registry.toml`, and a proposal pointing
+    /// at the candidate. Returns the tempdir (keepalive), the
+    /// canonical root, the proposal id, and the target id.
     fn seed_approve_setup(
         j: &Journal,
         name: &str,
@@ -2625,12 +2624,12 @@ mod tests {
         std::fs::create_dir_all(&cand).unwrap();
         std::fs::write(
             cand.join("recipe.toml"),
-            format!("[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\n"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n"
+            ),
         )
         .unwrap();
-        std::fs::write(cand.join("sources.toml"), "sources = []\n").unwrap();
         std::fs::create_dir_all(cand.join("patches")).unwrap();
-        std::fs::write(cand.join("patches/series"), "patches = []\n").unwrap();
         // Canonical root.
         let canon = tmp.path().join("canonical");
         std::fs::create_dir_all(canon.join("recipes")).unwrap();
@@ -3236,19 +3235,26 @@ mod tests {
         std::fs::create_dir_all(dir.join("patches")).unwrap();
         std::fs::write(
             dir.join("recipe.toml"),
-            r#"[recipe]
+            &format!(
+                r#"[recipe]
 name = "m4"
 version = "1.4.19"
 release = 1
 description = "GNU m4"
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{}"
 
 [build_deps]
 needed = ["zlib"]
 host_only = []
 "#,
+                "a".repeat(64),
+            ),
         ).unwrap();
-        std::fs::write(dir.join("sources.toml"), b"[[sources]]\nname=\"m4\"\n").unwrap();
-        std::fs::write(dir.join("patches").join("series"), b"").unwrap();
     }
 
     fn ctx_with_dirs<'a>(j: &'a Journal, tmp: &tempfile::TempDir) -> (Context<'a>, crate::layout::DataDirs) {

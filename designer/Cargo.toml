@@ -52,7 +52,7 @@ tempfile = "3"
 pgp = { version = "0.14", default-features = false }
 rand = "0.8"
 smallvec = "1"
-# Test-only: parse designer-generated sources.toml through
+# Test-only: parse designer-generated recipe.toml through
 # autobuilder-core's actual parser so the recipe-shape contract
 # is enforced by the consumer side, not just a literal-string
 # assertion that can drift.

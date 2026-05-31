@@ -3451,19 +3451,26 @@ done.
         std::fs::create_dir_all(dir.join("patches")).unwrap();
         std::fs::write(
             dir.join("recipe.toml"),
-            r#"[recipe]
+            &format!(
+                r#"[recipe]
 name = "m4"
 version = "1.4.19"
 release = 1
 description = "GNU m4"
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{}"
 
 [build_deps]
 needed = ["zlib"]
 host_only = []
 "#,
+                "a".repeat(64),
+            ),
         ).unwrap();
-        std::fs::write(dir.join("sources.toml"), b"").unwrap();
-        std::fs::write(dir.join("patches").join("series"), b"").unwrap();
         dir
     }
 
@@ -5711,20 +5718,27 @@ ar cru libbz2.a blocksort.o huffman.o
         std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
         std::fs::write(
             recipe_dir.join("recipe.toml"),
-            r#"[recipe]
+            &format!(
+                r#"[recipe]
 name = "bar"
 version = "1.0"
 release = 1
 description = "bar"
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/bar.tar.gz"
+sha256 = "{}"
 
 [build_deps]
 needed = []
 host_only = []
 "#,
+                "a".repeat(64),
+            ),
         )
         .unwrap();
-        std::fs::write(recipe_dir.join("sources.toml"), b"").unwrap();
-        std::fs::write(recipe_dir.join("patches").join("series"), b"").unwrap();
         (journal, dirs, closure_id, recipe_dir, stage_root)
     }
 
