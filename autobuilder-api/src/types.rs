@@ -342,12 +342,13 @@ pub struct RecipeFile {
 /// Detailed view of one recipe.
 ///
 /// In the single-file recipe format, `recipe_toml` carries the
-/// entire declarative shape (identity + `[[source]]` + `[[patch]]`
-/// + the stable tables). `patches` lists patch filenames in apply
-/// order, derived from the recipe's `[[patch]]` blocks; `files`
-/// carries every other file under the recipe directory (patch
-/// blobs, in-tree sources, upstream keys) with content, so a
-/// reviewer can read a recipe in full without a second round-trip.
+/// entire declarative shape: identity, the `[[source]]` and
+/// `[[patch]]` arrays-of-tables, and the stable tables. `patches`
+/// lists patch filenames in apply order, derived from the recipe's
+/// `[[patch]]` blocks; `files` carries every other file under the
+/// recipe directory (patch blobs, in-tree sources, upstream keys)
+/// with content, so a reviewer can read a recipe in full without a
+/// second round-trip.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecipeDetail {
     pub name: RecipeName,
