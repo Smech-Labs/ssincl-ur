@@ -1,18 +1,15 @@
 #![forbid(unsafe_code)]
 //! Autobuilder pipeline orchestrator for urlinux.
 //!
-//! Reads a per-upstream git tree (`sources.toml`, `overrides.toml`,
-//! `patches/`, optional `overrides.lua`), runs the
+//! Reads a per-upstream recipe directory (`recipe.toml` plus
+//! optional sidecars: `patches/`, `overrides.lua`,
+//! `upstream-key.asc`), runs the
 //! fetch -> verify -> unpack -> patch -> probe -> build -> classify
 //! -> emit pipeline, and returns signed `pkg-meta` manifests + their
 //! `pkg-data` payloads.
 //!
-//! Status: scaffold. Public types and the `Probe` trait are fixed so
-//! downstream consumers (autobuilder-probe-* crates, the runner, the
-//! signing farm controller) can compile against them; `run()` itself
-//! returns `Error::NotImplemented` until each pipeline stage lands.
-//!
-//! Authoritative spec: `docs/components/autobuilder-core.md`.
+//! Authoritative spec: `docs/design/recipes.md` (the file shape) and
+//! `docs/design/autobuilder.md` (pipeline semantics).
 
 mod arch_detect;
 mod dispatch;
@@ -23,6 +20,7 @@ mod overrides;
 mod ownership;
 mod pipeline;
 mod probe;
+mod recipe;
 mod result;
 mod sources;
 mod tree;
@@ -31,16 +29,15 @@ mod unpack;
 pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
-pub use overrides::{
-    BuildDepsOverrides, BuildOverrides, OverridesToml, PackageOverrides, StageOverrides,
-    parse_overrides, parse_overrides_str,
-};
+pub use overrides::OverridesToml;
 pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
 pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
-pub use result::{BuildResult, Warning};
-pub use sources::{
-    Source, SourceOrigin, SourcesToml, intree_content_digest, parse_sources, parse_sources_str,
+pub use recipe::{
+    Abi, BuildDeps, BuildSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes, RecipeHeader,
+    RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
 };
+pub use result::{BuildResult, Warning};
+pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};
 pub use unpack::{ArchiveFormat, detect_format, unpack};

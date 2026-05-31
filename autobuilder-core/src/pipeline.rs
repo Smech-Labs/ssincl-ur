@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use crate::overrides::PackageOverrides;
+use crate::recipe::RecipeHeader;
 use crate::result::Warning;
 
 use crate::dispatch::{ProbePlan, detect_applying, filter_disabled};
@@ -64,10 +64,8 @@ pub struct RunConfig {
     /// Caller-supplied package identity, e.g. parsed from urlinux's
     /// `recipe.toml`. When present, this is the top-precedence
     /// source for name / version / release / arch -- the resolver
-    /// returns it as-is and skips the overrides.toml / URL /
-    /// tree-basename fallback chain. The dispatcher passes recipe.toml's
-    /// `[recipe]` block through here; tests typically leave it
-    /// `None` to exercise the fallback path.
+    /// returns it as-is. Otherwise identity is taken from the
+    /// recipe's own `[recipe]` block, which is required.
     pub identity_hint: Option<PackageIdentity>,
     /// Manifests of the build closure -- the packages assembled into
     /// `sysroot`. Used at manifest-emit to build the directory-
@@ -139,10 +137,9 @@ pub struct RunConfig {
 ///      subpackage's `.pkg-data` blob.
 ///  13. Emit one `Manifest` and one `(payload_path, bytes)` per
 ///      classified subpackage. Package identity comes from the
-///      `[package]` section of overrides.toml (the version
-///      resolution chain -- probes, URL parse, tree basename --
-///      is not wired yet; missing fields error with
-///      `Error::MissingPackageMetadata`). Payload bytes are
+///      `[recipe]` block of recipe.toml. The recipe is the
+///      canonical source of identity; the caller may override via
+///      `RunConfig.identity_hint`. Payload bytes are
 ///      `pkg-payload::write_payload`'s tar.zst output.
 ///  14. Signing: when `signing_key` is `Some`, each emitted manifest
 ///      is signed via `pkg_sign::sign` over its canonical bytes;
@@ -305,11 +302,12 @@ pub fn run(
 
     let identity = resolve_package_identity(
         &tree.sources,
-        &tree.overrides.package,
+        &tree.recipe.recipe,
         &config.work_root,
         stripped_prefix.as_deref(),
         config.identity_hint.as_ref(),
     )?;
+    let _ = stripped_prefix;
     eprintln!(
         "autobuilder-core: package identity {}-{}-{}.{}",
         identity.name, identity.version, identity.release, identity.arch
@@ -462,153 +460,36 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
 
 /// Resolve package identity. Per-field precedence:
 ///
-///   1. `RunConfig.identity_hint` (urlinux's `recipe.toml`-derived
-///      identity, threaded in by the dispatcher). Returned as-is
-///      when set -- the recipe-shape file is the canonical source
-///      of truth and no other slot in the chain should second-guess
-///      it.
-///   2. Explicit `overrides.toml [package]` field (always wins when
-///      set -- the maintainer's nudge beats any heuristic).
-///   3. URL parse of the first source's archive filename
-///      (e.g. `foo-1.2.3.tar.gz` -> `("foo", "1.2.3")`).
-///   4. Tree-basename parse of the single top-level directory the
-///      unpack stage created under `work_root` (same `<name>-<version>`
-///      shape as upstream tarballs).
-///   5. Hard `Error::MissingPackageMetadata`.
+///   1. `RunConfig.identity_hint` (caller-supplied identity threaded
+///      in by the dispatcher). Returned as-is when set.
+///   2. The recipe's own `[recipe]` block. This is the canonical
+///      source of identity in the single-file recipe format -- name,
+///      version, release are required there, so we never have to
+///      guess.
 ///
-/// Probe-reported metadata (the leftmost slot in the maintainer-
-/// approved chain documented in STATUS) is not wired: probes don't
-/// have a version-reporting capability today. When they do, this
-/// function gains a probe-output parameter and a slot between
-/// override and URL-parse.
+/// The URL-parse / tree-basename fallback chain is gone: a recipe
+/// always carries identity in `[recipe]`, so there is nothing to
+/// fall back to.
 ///
-/// `release` defaults to 1, `arch` defaults to `"x86_64"`; both are
-/// override-only -- neither URL nor tree-basename carry that info.
+/// `release` is the integer from `[recipe].release`. `arch` is
+/// `[recipe].arch` when set; otherwise `"x86_64"` (the only target
+/// urlinux ships today).
 fn resolve_package_identity(
-    sources: &crate::sources::SourcesToml,
-    package: &PackageOverrides,
-    work_root: &Path,
-    unpacked_basename: Option<&str>,
+    _sources: &crate::sources::SourcesToml,
+    recipe: &RecipeHeader,
+    _work_root: &Path,
+    _unpacked_basename: Option<&str>,
     identity_hint: Option<&PackageIdentity>,
 ) -> Result<PackageIdentity, Error> {
-    // urlinux's recipe.toml is the canonical source of identity when
-    // the caller supplies one. Skip the heuristic chain entirely so
-    // the recipe-shape file is never second-guessed.
     if let Some(hint) = identity_hint {
         return Ok(hint.clone());
     }
-    let url_parsed = sources
-        .sources
-        .first()
-        .and_then(|s| match &s.origin {
-            SourceOrigin::Remote { url } => parse_name_version_from_url(url),
-            SourceOrigin::InTree { .. } => None,
-        });
-
-    // Prefer the unpacked top-level prefix recorded by the unpack
-    // stage (e.g. `hello-1.0.0` stripped from `hello-1.0.0/...`).
-    // Fall back to scanning work_root for a single top-level dir
-    // (handles zip archives + the no-strip case).
-    let tree_basename = unpacked_basename
-        .map(|s| s.to_string())
-        .or_else(|| work_root_unpacked_basename(work_root));
-    let tree_parsed = tree_basename
-        .as_deref()
-        .and_then(parse_name_version_from_filename);
-
-    let name = package
-        .name
-        .clone()
-        .or_else(|| url_parsed.as_ref().map(|(n, _)| n.clone()))
-        .or_else(|| tree_parsed.as_ref().map(|(n, _)| n.clone()))
-        .ok_or(Error::MissingPackageMetadata { field: "name" })?;
-    let version = package
-        .version
-        .clone()
-        .or_else(|| url_parsed.as_ref().map(|(_, v)| v.clone()))
-        .or_else(|| tree_parsed.as_ref().map(|(_, v)| v.clone()))
-        .ok_or(Error::MissingPackageMetadata { field: "version" })?;
-    let release = package.release.unwrap_or(1);
-    let arch = package.arch.clone().unwrap_or_else(|| "x86_64".to_string());
     Ok(PackageIdentity {
-        name,
-        version,
-        release,
-        arch,
+        name: recipe.name.clone(),
+        version: recipe.version.clone(),
+        release: recipe.release,
+        arch: recipe.arch.clone().unwrap_or_else(|| "x86_64".to_string()),
     })
-}
-
-/// Parse `<name>-<version>` from an archive URL by stripping known
-/// archive extensions and finding the rightmost `-` whose right side
-/// begins with an ASCII digit (version starts with a number). Returns
-/// `None` if the URL has no path segment or the filename doesn't
-/// match a `name-version.ext` shape.
-fn parse_name_version_from_url(url: &str) -> Option<(String, String)> {
-    let last_segment = url.rsplit('/').next()?;
-    parse_name_version_from_filename(last_segment)
-}
-
-/// Parse `<name>-<version>` from a filename or directory basename
-/// shaped like upstream tarball releases: `foo-1.2.3.tar.gz`,
-/// `libpcre2-10.42.tar.xz`, `gcc-13.2.0` (already unpacked dir).
-fn parse_name_version_from_filename(filename: &str) -> Option<(String, String)> {
-    let stripped = strip_archive_ext(filename);
-    let bytes = stripped.as_bytes();
-    for (i, &b) in bytes.iter().enumerate().rev() {
-        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let name = &stripped[..i];
-            let version = &stripped[i + 1..];
-            if !name.is_empty() && !version.is_empty() {
-                return Some((name.to_string(), version.to_string()));
-            }
-        }
-    }
-    None
-}
-
-/// Common archive extensions stripped before parsing a `name-version`
-/// shape out of an upstream tarball filename. Order matters: longer
-/// compound extensions (`.tar.gz`) must be tried before their inner
-/// piece (`.tar`).
-fn strip_archive_ext(name: &str) -> &str {
-    const EXTS: &[&str] = &[
-        ".tar.gz",
-        ".tar.xz",
-        ".tar.zst",
-        ".tar.bz2",
-        ".tar.lz",
-        ".tar.lzma",
-        ".tgz",
-        ".txz",
-        ".tbz2",
-        ".tar",
-        ".zip",
-    ];
-    for ext in EXTS {
-        if let Some(s) = name.strip_suffix(ext) {
-            return s;
-        }
-    }
-    name
-}
-
-/// Best-effort: if `work_root` contains exactly one visible top-level
-/// directory (i.e. the unpacked archive's root), return its name.
-/// `staging/` is the pipeline's own build-time scratch and is
-/// skipped, as are dotfiles.
-fn work_root_unpacked_basename(work_root: &Path) -> Option<String> {
-    let entries = fs::read_dir(work_root).ok()?;
-    let mut dirs: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().ok().is_some_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| !n.starts_with('.') && n != "staging")
-        .collect();
-    if dirs.len() == 1 {
-        Some(dirs.pop().unwrap())
-    } else {
-        None
-    }
 }
 
 /// Build one Manifest + one payload blob per subpackage.
@@ -858,7 +739,7 @@ fn discover_licenses(source_tree: &PathBuf) -> Result<LicenseReport, Error> {
 ///
 /// The classifier is built from `autobuilder_classify::default_classifier()`
 /// layered with per-package `ClassifyOverrides` (from
-/// `overrides.toml`). The result is keyed by subpackage name
+/// recipe.toml `[classify]`). The result is keyed by subpackage name
 /// (`"libs"`, `"devel"`, `"lang/de_DE"`, ...); the package name
 /// is folded in at the manifest-emit stage, not here.
 ///
@@ -1145,215 +1026,52 @@ mod copy_tree_tests {
 mod identity_tests {
     use super::*;
 
+    fn hdr(name: &str, version: &str, release: u32, arch: Option<&str>) -> RecipeHeader {
+        RecipeHeader {
+            name: name.to_string(),
+            version: version.to_string(),
+            release,
+            description: String::new(),
+            license_hint: "MIT".to_string(),
+            arch: arch.map(String::from),
+        }
+    }
+
     #[test]
-    fn resolve_identity_hint_wins_over_everything() {
-        // The hint is the dispatcher's recipe.toml-derived identity.
-        // It must be returned as-is even when overrides / URL parse /
-        // tree basename would each propose a different value.
-        let sources = crate::sources::SourcesToml {
-            sources: vec![crate::sources::Source {
-                name: "primary".into(),
-                sha256: "aa".repeat(32),
-                unpack_to: std::path::PathBuf::from("."),
-                origin: SourceOrigin::Remote {
-                    url: "https://example.com/decoy-99.0.0.tar.gz".into(),
-                },
-            }],
-        };
-        let pkg = PackageOverrides {
-            name: Some("override-name".into()),
-            version: Some("override-version".into()),
-            release: Some(7),
-            arch: Some("override-arch".into()),
-        };
+    fn resolve_identity_hint_wins_over_recipe() {
+        let sources = crate::sources::SourcesToml::default();
         let hint = PackageIdentity {
             name: "libxcrypt".into(),
             version: "4.5.2".into(),
             release: 2,
             arch: "x86_64".into(),
         };
+        let header = hdr("decoy", "9.9.9", 1, None);
         let tmp = tempfile::tempdir().unwrap();
-        let got = resolve_package_identity(
-            &sources,
-            &pkg,
-            tmp.path(),
-            Some("decoy-99.0.0"),
-            Some(&hint),
-        )
-        .unwrap();
+        let got = resolve_package_identity(&sources, &header, tmp.path(), None, Some(&hint))
+            .unwrap();
         assert_eq!(got, hint);
     }
 
     #[test]
-    fn resolve_identity_none_hint_falls_back_to_chain() {
-        // Without a hint, overrides.toml still wins per the existing
-        // chain.
-        let sources = crate::sources::SourcesToml {
-            sources: vec![crate::sources::Source {
-                name: "primary".into(),
-                sha256: "aa".repeat(32),
-                unpack_to: std::path::PathBuf::from("."),
-                origin: SourceOrigin::Remote {
-                    url: "https://example.com/foo-1.0.0.tar.gz".into(),
-                },
-            }],
-        };
-        let pkg = PackageOverrides {
-            name: Some("override-name".into()),
-            version: Some("9.9.9".into()),
-            release: Some(3),
-            arch: Some("riscv64".into()),
-        };
+    fn resolve_identity_uses_recipe_when_no_hint() {
+        let sources = crate::sources::SourcesToml::default();
+        let header = hdr("gcc", "14.2.0", 3, None);
         let tmp = tempfile::tempdir().unwrap();
-        let got =
-            resolve_package_identity(&sources, &pkg, tmp.path(), None, None).unwrap();
-        assert_eq!(got.name, "override-name");
-        assert_eq!(got.version, "9.9.9");
+        let got = resolve_package_identity(&sources, &header, tmp.path(), None, None).unwrap();
+        assert_eq!(got.name, "gcc");
+        assert_eq!(got.version, "14.2.0");
         assert_eq!(got.release, 3);
-        assert_eq!(got.arch, "riscv64");
+        assert_eq!(got.arch, "x86_64");
     }
 
     #[test]
-    fn strip_archive_ext_recognizes_compound_tar_variants() {
-        assert_eq!(strip_archive_ext("foo-1.2.tar.gz"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tar.xz"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tar.zst"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tar.bz2"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tar.lz"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tgz"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.zip"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.tar"), "foo-1.2");
-    }
-
-    #[test]
-    fn strip_archive_ext_leaves_unknown_extensions_intact() {
-        assert_eq!(strip_archive_ext("foo-1.2"), "foo-1.2");
-        assert_eq!(strip_archive_ext("foo-1.2.exotic"), "foo-1.2.exotic");
-    }
-
-    #[test]
-    fn parse_filename_extracts_name_and_version_for_simple_case() {
-        assert_eq!(
-            parse_name_version_from_filename("foo-1.2.3.tar.gz"),
-            Some(("foo".to_string(), "1.2.3".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_filename_handles_hyphens_in_name() {
-        // libpcre2-10.42 -- the rightmost '-' followed by a digit wins,
-        // leaving the dash inside the name alone.
-        assert_eq!(
-            parse_name_version_from_filename("libpcre2-10.42.tar.xz"),
-            Some(("libpcre2".to_string(), "10.42".to_string()))
-        );
-        assert_eq!(
-            parse_name_version_from_filename("qt-base-6.5.0.tar.xz"),
-            Some(("qt-base".to_string(), "6.5.0".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_filename_returns_none_without_version_dash() {
-        assert_eq!(parse_name_version_from_filename("README.txt"), None);
-        assert_eq!(parse_name_version_from_filename("plainname.tar.gz"), None);
-    }
-
-    #[test]
-    fn parse_filename_trailing_dash_is_none_not_panic() {
-        // The dash is the last byte: i + 1 == len. The bounds guard
-        // must keep us from indexing bytes[i + 1]; weakening it
-        // (< -> <=, or i + 1 -> i - 1 / i) would index out of range.
-        assert_eq!(parse_name_version_from_filename("foo-"), None);
-    }
-
-    #[test]
-    fn parse_filename_empty_name_is_none() {
-        // Leading dash + digit: version is "1" but the name is empty.
-        // Both halves must be non-empty (&&, not ||) to accept.
-        assert_eq!(parse_name_version_from_filename("-1"), None);
-    }
-
-    #[test]
-    fn parse_filename_returns_none_when_version_does_not_start_with_digit() {
-        // No '-' is followed by a digit, so we never split.
-        assert_eq!(parse_name_version_from_filename("foo-bar.tar.gz"), None);
-    }
-
-    #[test]
-    fn parse_filename_skips_dashes_followed_by_non_digit() {
-        // `foo-bar-2.0` -> the second '-' is the version split, name='foo-bar'.
-        assert_eq!(
-            parse_name_version_from_filename("foo-bar-2.0.tar.gz"),
-            Some(("foo-bar".to_string(), "2.0".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_filename_handles_no_extension_case() {
-        // Already-unpacked directory basename.
-        assert_eq!(
-            parse_name_version_from_filename("gcc-13.2.0"),
-            Some(("gcc".to_string(), "13.2.0".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_url_takes_last_path_segment() {
-        assert_eq!(
-            parse_name_version_from_url("https://example.org/dl/foo-1.2.3.tar.gz"),
-            Some(("foo".to_string(), "1.2.3".to_string()))
-        );
-        assert_eq!(
-            parse_name_version_from_url("https://example.org/releases/v2/libfoo-2.10.tar.xz"),
-            Some(("libfoo".to_string(), "2.10".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_url_returns_none_for_unparseable_segment() {
-        assert_eq!(
-            parse_name_version_from_url("https://example.org/dl/index.html"),
-            None
-        );
-    }
-
-    #[test]
-    fn work_root_basename_finds_single_unpacked_directory() {
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir(t.path().join("foo-1.2.3")).unwrap();
-        assert_eq!(
-            work_root_unpacked_basename(t.path()),
-            Some("foo-1.2.3".to_string())
-        );
-    }
-
-    #[test]
-    fn work_root_basename_skips_staging_and_dotfiles() {
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir(t.path().join("staging")).unwrap();
-        fs::create_dir(t.path().join(".cache")).unwrap();
-        fs::create_dir(t.path().join("foo-1.0")).unwrap();
-        assert_eq!(
-            work_root_unpacked_basename(t.path()),
-            Some("foo-1.0".to_string())
-        );
-    }
-
-    #[test]
-    fn work_root_basename_returns_none_when_ambiguous() {
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir(t.path().join("foo-1.0")).unwrap();
-        fs::create_dir(t.path().join("bar-2.0")).unwrap();
-        assert_eq!(work_root_unpacked_basename(t.path()), None);
-    }
-
-    #[test]
-    fn work_root_basename_returns_none_for_missing_dir() {
-        assert_eq!(
-            work_root_unpacked_basename(Path::new("/nonexistent-path-for-test-12345")),
-            None
-        );
+    fn resolve_identity_honours_arch_override_in_recipe() {
+        let sources = crate::sources::SourcesToml::default();
+        let header = hdr("kernel", "6.6", 1, Some("aarch64"));
+        let tmp = tempfile::tempdir().unwrap();
+        let got = resolve_package_identity(&sources, &header, tmp.path(), None, None).unwrap();
+        assert_eq!(got.arch, "aarch64");
     }
 }
 

@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and opens PRs against per-upstream git trees with bumped `sources.toml`. Fully automated; humans review the resulting PR diffs.
+Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and opens PRs against per-upstream git trees with a bumped `recipe.toml` (the [recipe] version + release and the primary [[source]] url + sha256, all in one contiguous diff at the top of the file). Fully automated; humans review the resulting PR diffs.
 
 ## Position in architecture
 

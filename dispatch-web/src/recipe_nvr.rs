@@ -120,9 +120,9 @@ pub struct RecipeFile {
 }
 
 /// Every readable file under a recipe directory, for the proposal
-/// reviewer. Sorted with the well-known recipe files first
-/// (recipe.toml, sources.toml, overrides.toml) then the rest
-/// alphabetically.
+/// reviewer. Sorted with `recipe.toml` first, then the rest
+/// alphabetically (patch blobs under `patches/`, `upstream-key.asc`,
+/// in-tree source dirs).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecipeBundle {
     pub dir: String,
@@ -159,9 +159,7 @@ pub fn load_recipe_bundle(recipe_dir: &Path) -> Result<RecipeBundle, String> {
 fn recipe_file_rank(name: &str) -> u8 {
     match name {
         "recipe.toml" => 0,
-        "sources.toml" => 1,
-        "overrides.toml" => 2,
-        _ => 3,
+        _ => 1,
     }
 }
 
@@ -339,23 +337,15 @@ mod tests {
         let dir = tmp.path().join("bzip2");
         std::fs::create_dir_all(dir.join("patches")).unwrap();
         write_recipe(&dir, "bzip2", "1.0.8", 1);
-        std::fs::write(dir.join("sources.toml"), "[[source]]\nname = \"bzip2\"\n").unwrap();
-        std::fs::write(dir.join("overrides.toml"), "[build]\nserial = true\n").unwrap();
-        std::fs::write(dir.join("patches").join("series"), "0001-x.patch\n").unwrap();
+        std::fs::write(dir.join("upstream-key.asc"), "-----BEGIN PGP-----\n").unwrap();
         std::fs::write(dir.join("patches").join("0001-x.patch"), "--- a\n+++ b\n").unwrap();
 
         let bundle = load_recipe_bundle(&dir).unwrap();
         let names: Vec<&str> = bundle.files.iter().map(|f| f.name.as_str()).collect();
-        // Well-known files first, in fixed order, then patches/ alpha.
+        // recipe.toml first, then the rest alphabetically.
         assert_eq!(
             names,
-            vec![
-                "recipe.toml",
-                "sources.toml",
-                "overrides.toml",
-                "patches/0001-x.patch",
-                "patches/series",
-            ]
+            vec!["recipe.toml", "patches/0001-x.patch", "upstream-key.asc"]
         );
         let recipe = &bundle.files[0];
         assert!(recipe.text.as_deref().unwrap().contains("[recipe]"));

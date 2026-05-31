@@ -204,7 +204,7 @@ mutation = '''
 {
   "emit_patch_hint": {
     "summary": "repro gate failed; '${ar}' creates an archive with flags '${flags}' lacking the deterministic 'D' modifier",
-    "detail": "The build is non-reproducible and the build log shows a static archive created via '${ar} ${flags} ...'. GNU ar without the 'D' modifier writes the current mtime, uid, and gid into each .a member header, so two builds of the same source differ byte-for-byte. Fix at the source: patch the Makefile (or the project's ARFLAGS) so ar is invoked with the deterministic modifier -- e.g. flags '${flags}' -> 'D${flags}', or set ARFLAGS=Dcr. Drop the patch under patches/ and add it to patches/series, then resolve this block with Retry. If the archive flags already include an uppercase 'D', the non-determinism is elsewhere (embedded timestamps, build paths, __DATE__/__TIME__) -- abandon this hint and inspect the repro diff directly."
+    "detail": "The build is non-reproducible and the build log shows a static archive created via '${ar} ${flags} ...'. GNU ar without the 'D' modifier writes the current mtime, uid, and gid into each .a member header, so two builds of the same source differ byte-for-byte. Fix at the source: patch the Makefile (or the project's ARFLAGS) so ar is invoked with the deterministic modifier -- e.g. flags '${flags}' -> 'D${flags}', or set ARFLAGS=Dcr. Drop the patch under patches/ and add a `[[patch]]` entry to recipe.toml, then resolve this block with Retry. If the archive flags already include an uppercase 'D', the non-determinism is elsewhere (embedded timestamps, build paths, __DATE__/__TIME__) -- abandon this hint and inspect the repro diff directly."
   }
 }
 '''

@@ -954,12 +954,12 @@ async fn serve_local_recipe_toml(Query(q): Query<RecipeNvrQuery>) -> Response {
 }
 
 /// GET /local/recipe-files?path=<absolute dir> -- read every file
-/// under a candidate / recipe directory (recipe.toml, sources.toml,
-/// overrides.toml, patches/*, upstream-key.asc, ...) and return them
-/// as JSON for the designer target page's proposal inspector. The
-/// SPA can't read the dispatch host's filesystem itself; a designer
-/// proposal's recipe lives under data/designer/candidates/ outside
-/// any registry, so this is the only way to review it in full.
+/// under a candidate / recipe directory (recipe.toml, patches/*,
+/// upstream-key.asc, ...) and return them as JSON for the designer
+/// target page's proposal inspector. The SPA can't read the
+/// dispatch host's filesystem itself; a designer proposal's recipe
+/// lives under data/designer/candidates/ outside any registry, so
+/// this is the only way to review it in full.
 async fn serve_local_recipe_files(Query(q): Query<RecipeNvrQuery>) -> Response {
     let p = Path::new(&q.path);
     match load_recipe_bundle(p) {

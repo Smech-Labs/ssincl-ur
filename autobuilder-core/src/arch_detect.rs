@@ -14,7 +14,7 @@ use pkg_format::FileEntry;
 ///
 /// `merged_root` is the staging tree the pipeline already
 /// materializes for `pkg-payload`; `target_arch` is the package's
-/// declared arch (from `recipe.toml` / `overrides.toml`, defaulted to
+/// declared arch (from `recipe.toml`'s `[recipe].arch`, defaulted to
 /// the build host's arch upstream).
 pub fn subpackage_arch(files: &[FileEntry], merged_root: &Path, target_arch: &str) -> String {
     for entry in files {

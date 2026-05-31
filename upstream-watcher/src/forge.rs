@@ -1,7 +1,8 @@
 //! Forge-PR abstraction.
 //!
 //! Once a bump has been prepared (new branch with a modified
-//! `sources.toml` committed and pushed to the upstream-tree remote),
+//! `recipe.toml` -- the version, release, and primary `[[source]]`
+//! url/sha256 -- committed and pushed to the upstream-tree remote),
 //! the watcher asks a [`Forge`] to open a pull request. The trait
 //! is intentionally narrow: the forge sees the branch names, the
 //! title, and the body -- it does not touch the working tree.

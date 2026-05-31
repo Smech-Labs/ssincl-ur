@@ -43,9 +43,13 @@ pub struct PatchEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PatchSeries {
-    // Absent or empty `patches` parses to no patches: an empty series
-    // file legitimately means "this recipe ships no patches" (e.g. the
-    // empty scaffold `designer redo` drops into a candidate dir).
-    #[serde(default)]
+    // The `[[patch]]` array-of-tables, in apply order. Absent or
+    // empty parses to no patches.
+    //
+    // The serde key is `patch` (singular) to match the canonical
+    // shape declared in docs/design/recipes.md: every recipe writes
+    // `[[patch]]` blocks. The Rust field stays plural-noun
+    // (`patches`) because callers iterate it as a collection.
+    #[serde(default, rename = "patch")]
     pub patches: Vec<PatchEntry>,
 }

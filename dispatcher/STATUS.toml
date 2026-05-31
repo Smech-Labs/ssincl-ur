@@ -2,8 +2,17 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-29"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: GET /registries/{name}/recipes/{recipe} drops the
+retired sources_toml + overrides_toml fields on RecipeDetail.
+recipe.toml is the single declarative file in the new format and
+carries [[source]]/[[patch]]/the override tables. `patches` is
+derived from recipe.toml's [[patch]] array via a small inline
+parser (no more reading patches/series). `files` excludes
+recipe.toml only; the SPA's recipe-detail view in dispatch-web
+renders the single recipe.toml plus the file list.
+
 2026-05-29: strip toolchain injected at the run level.
 
 The strip pass needs /usr/bin/eu-strip in every build sysroot, but a

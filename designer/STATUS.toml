@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-29"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: write_stub + every per-recipe mutation helper
+(add_build_dep, stamp_probe_args, set_overrides_build_serial)
+emit one recipe.toml in canonical R1 order via write_recipe_doc,
+rather than the old multi-file split. Sections are serialized
+one-at-a-time into a single document so the order is dictated
+by CANONICAL_SECTION_ORDER ([recipe] -> [[source]] -> [[patch]]
+-> [build_deps] -> ...), regardless of the toml crate's
+alphabetical sub-table emission. Unknown sections sort
+alphabetically and follow. review.rs's recipe view lists patches/
+as a directory of filenames instead of patches/series content.
+
 2026-05-29: redo can advance a promoted package (supersede in place).
 
 Previously a promoted target was a dead end: `redo` inserted a fresh

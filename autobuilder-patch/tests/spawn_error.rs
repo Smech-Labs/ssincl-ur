@@ -21,7 +21,7 @@ fn spawn_error_when_patch_tool_missing() {
     fs::write(
         &series,
         r#"
-[[patches]]
+[[patch]]
 file = "p.patch"
 "#,
     )

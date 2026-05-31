@@ -459,12 +459,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("recipe.toml"),
-            format!("[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\n"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n"
+            ),
         )
         .unwrap();
-        fs::write(dir.join("sources.toml"), "sources = []\n").unwrap();
         fs::create_dir_all(dir.join("patches")).unwrap();
-        fs::write(dir.join("patches/series"), "fix-1.patch\n").unwrap();
         fs::write(dir.join("patches/fix-1.patch"), "--- a/x\n+++ b/x\n").unwrap();
         dir
     }
@@ -533,13 +533,12 @@ mod tests {
         assert!(outcome.proposal_approved);
         assert!(outcome.target_promoted);
         assert!(outcome.registry_updated);
-        // Recipe + sources + patches/series + patches/fix-1.patch.
-        assert_eq!(outcome.files_copied, 4);
+        // Recipe + patches/fix-1.patch.
+        assert_eq!(outcome.files_copied, 2);
 
         // Canonical tree mirrors the candidate.
         assert!(canon.join("recipes/m4/recipe.toml").is_file());
-        assert!(canon.join("recipes/m4/sources.toml").is_file());
-        assert!(canon.join("recipes/m4/patches/series").is_file());
+        assert!(!canon.join("recipes/m4/sources.toml").exists());
         assert!(canon.join("recipes/m4/patches/fix-1.patch").is_file());
 
         // Registry now lists the recipe.

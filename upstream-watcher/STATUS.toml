@@ -2,8 +2,16 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 40
-last_updated = "2026-05-15"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: docstrings and crate description re-targeted at
+recipe.toml. In the single-file recipe format the bumper rewrites
+the [recipe] version + release and the primary [[source]] url +
+sha256 -- one contiguous diff at the top of recipe.toml -- rather
+than touching a separate sources.toml. No code changes; this
+crate's poll/forge surface is shape-only and the bump-implementor
+that comes later will write recipe.toml directly.
+
 2026-05-15: Joined the workspace.
 
 Temporary [workspace] block dropped (commit aa62efa) and the

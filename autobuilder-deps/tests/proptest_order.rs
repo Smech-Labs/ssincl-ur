@@ -16,13 +16,14 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use autobuilder_core::{LuaScript, SourcesToml, UpstreamTree};
 use autobuilder_deps::{
     RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
 };
-use autobuilder_patch::PatchSeries;
 use proptest::collection::vec;
 use proptest::prelude::*;
+
+mod common;
+use common::stub_tree;
 
 fn recipe(name: String, deps: Vec<String>) -> RecipeRef {
     RecipeRef {
@@ -30,13 +31,7 @@ fn recipe(name: String, deps: Vec<String>) -> RecipeRef {
         version: "1.0".into(),
         release: 0,
         sha256: "0".repeat(64),
-        tree: UpstreamTree {
-            root: PathBuf::from(format!("/tmp/{name}")),
-            sources: SourcesToml { sources: Vec::new() },
-            overrides: Default::default(),
-            patches: PatchSeries { patches: Vec::new() },
-            lua: Option::<LuaScript>::None,
-        },
+        tree: stub_tree(&format!("/tmp/{name}"), &name),
         build_deps_needed: deps.iter().map(|s| RecipeName::from(s.as_str())).collect(),
         build_deps_host_only: Vec::new(),
         stage_min: Stage::MIN_DEFAULT,

@@ -351,15 +351,14 @@ mod tests {
         std::fs::write(
             dir.join("recipe.toml"),
             format!(
-                "[package]\nname = \"{name}\"\nversion = \"1.0\"\n\n\
-                 [source]\nupstream = \"https://example.com/{name}.tar.gz\"\n\n\
-                 [build_deps]\nneeded = []\n"
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.com/{name}.tar.gz\"\nsha256 = \"{}\"\n\n\
+                 [build_deps]\nneeded = []\n",
+                "a".repeat(64),
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("sources.toml"), "sources = []\n").unwrap();
         std::fs::create_dir_all(dir.join("patches")).unwrap();
-        std::fs::write(dir.join("patches/series"), "").unwrap();
         dir
     }
 

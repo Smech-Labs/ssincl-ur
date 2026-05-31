@@ -4,6 +4,14 @@ spec = "docs/components/autobuilder-patch.md"
 progress_pct = 100
 last_updated = "2026-05-30"
 notes = """
+2026-05-30: PatchSeries serde field renamed via `rename = "patch"`
+so the wire-form is `[[patch]]` (singular, matching docs/design/
+recipes.md). parse_series is still available as a standalone
+reader; the canonical declaration lives in recipe.toml's [[patch]]
+array which autobuilder-core projects through patch_series_for_apply
+into the same PatchSeries shape apply_stage already consumed.
+Legacy `[[patches]]` is a loud parse error.
+
 2026-05-30: PatchSeries.patches gains #[serde(default)] -- an empty (or
 patches-key-absent) series file now parses to no patches instead of
 erroring with "missing field `patches`".

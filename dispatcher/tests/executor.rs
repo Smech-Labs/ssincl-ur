@@ -64,17 +64,6 @@ path = "recipes/bash"
         ("bash", "5.2", vec!["m4", "perl"]),
     ] {
         let dir = root.join("recipes").join(name);
-        write(
-            &dir.join("sources.toml"),
-            &format!(
-                r#"[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-"#
-            ),
-        );
         let needed = deps
             .iter()
             .map(|d| format!("\"{d}\""))
@@ -88,6 +77,12 @@ name = "{name}"
 version = "{version}"
 release = 1
 license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/{name}.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
 
 [build_deps]
 needed = [{needed}]

@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use autobuilder_core::UpstreamTree;
+use autobuilder_core::{
+    Abi as CoreAbi, BuildDeps as CoreBuildDeps, RecipeToml as CoreRecipeToml,
+    StageRange as CoreStage, UpstreamTree, parse_recipe,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Stage};
@@ -32,52 +35,47 @@ impl From<&str> for RecipeName {
     }
 }
 
-/// Parsed `recipe.toml` -- a recipe's identity card.
+/// autobuilder-deps' view of a parsed `recipe.toml` -- a recipe's
+/// identity card plus the build/stage/abi blocks the DAG needs.
 ///
-/// Mirrors the schema in `docs/design/recipes.md`. The recipe owns
-/// its own n-v-r and build_deps; the registry that references this
-/// recipe may optionally pin against these values.
-#[derive(Debug, Clone, Deserialize)]
+/// The unified parser lives in autobuilder-core
+/// ([`autobuilder_core::RecipeToml`]); this struct is the slice
+/// `autobuilder-deps` consumes, projected at load time. Other
+/// tables (`[[source]]`, `[[patch]]`, `[env]`, ...) are reachable
+/// via the same parse through `UpstreamTree::load`.
+#[derive(Debug, Clone)]
 pub struct RecipeToml {
     pub recipe: RecipeHeader,
-    #[serde(default)]
     pub build_deps: RecipeBuildDeps,
-    #[serde(default)]
     pub stage: RecipeStage,
-    #[serde(default)]
     pub abi: RecipeAbi,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct RecipeHeader {
     pub name: String,
     pub version: String,
     pub release: u64,
-    #[serde(default)]
     pub description: String,
     /// SPDX license expression. Required: a recipe whose
     /// `recipe.toml` omits this field (or sets it to an empty
-    /// string) is rejected by [`read_recipe_toml`] /
-    /// [`load`]. autobuilder-license still scans the source tree
-    /// on every build and may emit a refinement proposal, but the
-    /// recipe must declare *something* up front so unlicensed
-    /// stubs cannot enter the canonical tree.
+    /// string) is rejected by the parser. autobuilder-license
+    /// still scans the source tree on every build and may emit a
+    /// refinement proposal, but the recipe must declare
+    /// *something* up front so unlicensed stubs cannot enter the
+    /// canonical tree.
     pub license_hint: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct RecipeBuildDeps {
-    #[serde(default)]
     pub needed: Vec<String>,
-    #[serde(default)]
     pub host_only: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct RecipeStage {
-    #[serde(default)]
     pub min: Option<String>,
-    #[serde(default)]
     pub max: Option<String>,
 }
 
@@ -90,12 +88,55 @@ pub struct RecipeStage {
 /// updates) where every consumer must rebuild even though the
 /// soname is unchanged. The `reason` is recorded in the rebuild
 /// job's audit trail.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct RecipeAbi {
-    #[serde(default)]
     pub force_rebuild_consumers: bool,
-    #[serde(default)]
     pub reason: Option<String>,
+}
+
+impl From<CoreRecipeToml> for RecipeToml {
+    fn from(r: CoreRecipeToml) -> Self {
+        let core_release: u64 = r.recipe.release.into();
+        RecipeToml {
+            recipe: RecipeHeader {
+                name: r.recipe.name,
+                version: r.recipe.version,
+                release: core_release,
+                description: r.recipe.description,
+                license_hint: r.recipe.license_hint,
+            },
+            build_deps: RecipeBuildDeps::from(r.build_deps),
+            stage: RecipeStage::from(r.stage),
+            abi: RecipeAbi::from(r.abi),
+        }
+    }
+}
+
+impl From<CoreBuildDeps> for RecipeBuildDeps {
+    fn from(b: CoreBuildDeps) -> Self {
+        RecipeBuildDeps {
+            needed: b.needed,
+            host_only: b.host_only,
+        }
+    }
+}
+
+impl From<CoreStage> for RecipeStage {
+    fn from(s: CoreStage) -> Self {
+        RecipeStage {
+            min: s.min,
+            max: s.max,
+        }
+    }
+}
+
+impl From<CoreAbi> for RecipeAbi {
+    fn from(a: CoreAbi) -> Self {
+        RecipeAbi {
+            force_rebuild_consumers: a.force_rebuild_consumers,
+            reason: a.reason,
+        }
+    }
 }
 
 /// One recipe in a loaded registry.
@@ -179,7 +220,7 @@ pub struct RegistryRecipeEntry {
     /// Required when `RegistryHeader::require_pins` is true.
     #[serde(default)]
     pub version: Option<String>,
-    /// Optional pin against `sources.toml`'s primary source sha256.
+    /// Optional pin against recipe.toml's primary `[[source]]` sha256.
     /// Required when `RegistryHeader::require_pins` is true.
     #[serde(default)]
     pub sha256: Option<String>,
@@ -225,31 +266,40 @@ pub trait ClosureResolver {
 /// Public so external tools (a recipe linter, a scratch-build
 /// driver in the dispatcher) can read a recipe's identity card
 /// without going through the full [`load`] registry walk.
+///
+/// Delegates parsing to the unified autobuilder-core parser, then
+/// projects to autobuilder-deps' identity-card view.
 pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error> {
     let p = recipe_dir.join("recipe.toml");
-    let text = std::fs::read_to_string(&p).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::RecipeTomlMissing {
-                path: p.display().to_string(),
-            }
-        } else {
-            Error::Read {
-                path: p.display().to_string(),
-                source: e,
-            }
-        }
-    })?;
-    let parsed: RecipeToml = toml::from_str(&text).map_err(|source| Error::Parse {
-        path: p.display().to_string(),
-        source,
-    })?;
-    if parsed.recipe.license_hint.trim().is_empty() {
-        return Err(Error::LicenseHintMissing {
-            name: parsed.recipe.name.clone(),
+    if !p.exists() {
+        return Err(Error::RecipeTomlMissing {
             path: p.display().to_string(),
         });
     }
-    Ok(parsed)
+    let parsed = parse_recipe(recipe_dir).map_err(|e| map_core_error(e, &p))?;
+    Ok(RecipeToml::from(parsed))
+}
+
+/// Map autobuilder-core's error shapes onto autobuilder-deps' own
+/// surface. Most variants stay opaque under `Core(..)`; we surface
+/// `LicenseHintMissing` and `Parse` because tests + UI distinguish
+/// them.
+fn map_core_error(e: autobuilder_core::Error, recipe_toml: &Path) -> Error {
+    match e {
+        autobuilder_core::Error::RecipeLicenseHintMissing { name } => Error::LicenseHintMissing {
+            name,
+            path: recipe_toml.display().to_string(),
+        },
+        autobuilder_core::Error::Parse { path, source } => Error::Parse {
+            path: path.display().to_string(),
+            source,
+        },
+        autobuilder_core::Error::Read { path, source } => Error::Read {
+            path: path.display().to_string(),
+            source,
+        },
+        other => Error::Core(other),
+    }
 }
 
 /// Load a registry from disk. Reads `registry.toml`, then for each
@@ -262,7 +312,7 @@ pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error> {
 /// 3. If the entry carries a `version` pin, cross-checks against
 ///    `recipe.toml`'s `[recipe].version`; mismatch -> `VersionMismatch`.
 /// 4. If the entry carries a `sha256` pin, cross-checks against the
-///    primary source's `sha256` in `sources.toml`; mismatch ->
+///    primary `[[source]].sha256` in recipe.toml; mismatch ->
 ///    `Sha256Mismatch`.
 /// 5. If the registry's `require_pins = true` and either pin is
 ///    absent on this entry, errors with `PinRequired`.
@@ -338,7 +388,7 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         }
 
         let tree = UpstreamTree::load(&recipe_root)?;
-        // autobuilder-core rejects an empty sources.toml, so by the
+        // autobuilder-core rejects a recipe with no [[source]], so by the
         // time UpstreamTree::load has returned Ok there is at least
         // one source.
         let primary = &tree.sources.sources[0];

@@ -100,14 +100,19 @@ fn run_fixture(fixture: &Fixture, probes: Vec<Box<dyn Probe>>) -> FixtureRun {
     let archive = build_tar_gz(fixture);
     let sha = plant_cache(&cache_root, &archive);
 
-    // URL is unused for cache hits, but `sources.toml` requires
-    // a syntactically valid http(s) URL. Use a `.invalid` host so
+    // URL is unused for cache hits, but `[[source]]` requires a
+    // syntactically valid http(s) URL. Use a `.invalid` host so
     // a (mis)configured fetch would fail loudly rather than reach
     // a real server.
     write(
-        &tree_root.join("sources.toml"),
+        &tree_root.join("recipe.toml"),
         &format!(
-            r#"
+            r#"[recipe]
+name = "{name}"
+version = "{ver}"
+release = 1
+license_hint = "MIT"
+
 [[source]]
 name = "main"
 url = "https://example.invalid/dl/{name}-{ver}.tar.gz"
@@ -493,9 +498,14 @@ fn corpus_real_m4_autotools_end_to_end() {
     plant_cache(&cache_root, &archive_bytes);
 
     write(
-        &tree_root.join("sources.toml"),
+        &tree_root.join("recipe.toml"),
         &format!(
-            r#"
+            r#"[recipe]
+name = "m4"
+version = "1.4.21"
+release = 1
+license_hint = "GPL-3.0-or-later"
+
 [[source]]
 name = "main"
 url = "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz"

@@ -45,7 +45,7 @@ pub enum Error {
     },
 
     #[error(
-        "registry recipe {name}: registry.toml sha256 pin {registry} != sources.toml primary sha256 {sources}"
+        "registry recipe {name}: registry.toml sha256 pin {registry} != recipe.toml primary [[source]].sha256 {sources}"
     )]
     Sha256Mismatch {
         name: String,

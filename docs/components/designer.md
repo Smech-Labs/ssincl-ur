@@ -101,9 +101,9 @@ tier has a different gate:
 | 3    | Rust changes (probes, autobuilder-core, pkg-sandbox, ...) | Block-and-wait; human + Claude Code session resolves |
 
 **Tier 1 (autonomous)** covers the iteration inner loop: write
-`recipe.toml` / `sources.toml` / `overrides.toml` / `patches/` to
-a candidate directory, dispatch a scratch build, observe verdict,
-mutate, repeat. Cap is the per-target attempt budget
+`recipe.toml` plus optional `patches/` blobs to a candidate
+directory, dispatch a scratch build, observe verdict, mutate,
+repeat. Cap is the per-target attempt budget
 ([Attempt budget](#attempt-budget)). Tier 1 writes never touch
 files outside `data/designer/`.
 
@@ -342,9 +342,8 @@ data/designer/
     journal.sqlite-shm
     candidates/<name>/<attempt-id>/
         recipe.toml
-        sources.toml
-        overrides.toml
-        patches/
+        patches/                # patch blobs referenced by [[patch]]
+        upstream-key.asc        # optional
     work/                      # transient; ULID-named scratch
     logs/                      # full build logs (the journal stores
                                # only excerpts; pointers to files here)
@@ -806,8 +805,8 @@ d        add deny-rule from current suggestion (prompts for
          in the same transaction). Suggestion-only.
 w        withdraw the current proposal (soft revoke; target
          state untouched). Proposal-only.
-v        open the full recipe view (recipe.toml + sources.toml +
-         patches/series) for the proposal's winning attempt.
+v        open the full recipe view (recipe.toml + the patches/
+         directory listing) for the proposal's winning attempt.
          j/k or PgUp/PgDn scroll, g/G or Home/End jump to
          start/end; Esc / q return to the list. Read-only;
          the file content is read from disk at the moment v

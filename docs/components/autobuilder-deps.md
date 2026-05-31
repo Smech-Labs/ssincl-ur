@@ -61,10 +61,11 @@ pub enum Stage {
 }
 
 /// Load a registry from disk: read registry.toml, parse each
-/// recipe's recipe.toml / sources.toml / overrides.toml, and (when
-/// `registry.require_pins` is true) cross-check the registry's
-/// `[[recipe]]` version + sha256 pins against the recipe's own
-/// `recipe.toml` and primary source. Mismatch is a hard error.
+/// recipe's single `recipe.toml` (via autobuilder-core's unified
+/// parser), and (when `registry.require_pins` is true) cross-check
+/// the registry's `[[recipe]]` version + sha256 pins against the
+/// recipe's own `[recipe]` block and primary `[[source]]`.
+/// Mismatch is a hard error.
 ///
 /// When `[registry].required_in_closure` is set (typical urlinux
 /// value: `"filesystem"`), `load()` also asserts that every non-
@@ -139,7 +140,8 @@ skip the resolver entirely.
 - **Unit:**
   - Topological sort: linear chains, diamonds, multi-source DAGs.
   - Cycle detection (recipe A needs B needs A).
-  - Cross-check failures (registry version != sources.toml version).
+  - Cross-check failures (registry pin != recipe.toml version /
+    primary `[[source]].sha256`).
   - Stage compatibility errors.
   - Deterministic layer ordering.
   - `required_in_closure` enforcement: absent-field back-compat,

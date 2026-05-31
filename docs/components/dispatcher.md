@@ -19,14 +19,14 @@ What's shipped (in-tree, end-to-end-tested):
 - **TokenVerifier** -- `PasetoTokenVerifier` v4 public + role hierarchy + scope glob.
 - **SigningService** -- `HotSigningService` (in-memory Ed25519 keys per role; production swap target documented).
 - **LayerExecutor** -- walks runs through layers, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
-- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml + sources.toml + optional overrides.toml + patch series listing), `POST /registries/{name}/refresh`, `GET /audit` (Viewer-readable in v0; see note below)).
+- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /audit` (Viewer-readable in v0; see note below)).
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
 - **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
 - **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo.
 
 What's deferred to MVP:
 
-- Full real worker pipeline: sources fetch via `sources.toml` URLs (verify sha256), `pkg-sandbox` setup, `autobuilder-core` phase runner, real reproducibility gate, `autobuilder-classify` subpackages, `autobuilder-license` discovery, real `pkg-format` canonical-bytes manifest, real `SigningService` signing.
+- Full real worker pipeline: sources fetch via recipe.toml `[[source]]` URLs (verify sha256), `pkg-sandbox` setup, `autobuilder-core` phase runner, real reproducibility gate, `autobuilder-classify` subpackages, `autobuilder-license` discovery, real `pkg-format` canonical-bytes manifest, real `SigningService` signing.
 - Multi-key TUF root (offline-held root delegates to hot signer). v0 self-bootstraps single-key Root.
 - inotify-based live tail for `/log` (currently 200ms file-poll).
 - Daemon-side `WorkerMode::Subprocess` as default (currently `Noop`; flips when the real pipeline lands).
@@ -531,7 +531,7 @@ re-classified.
 [per-layer loop]
     spawn N worker subprocesses (one per recipe in this layer)
         each worker:
-            fetch inputs (sources.toml + tarballs verified by sha256)
+            fetch inputs (recipe.toml `[[source]]` + tarballs verified by sha256)
             materialise buildroot from prior stage repo
             invoke autobuilder-core (configure/build/check/install)
             run reproducibility gate (two builds, byte-compare)
