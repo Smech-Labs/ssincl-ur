@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-05-21"
+last_updated = "2026-05-30"
 notes = """
+2026-05-30: read_recipe_toml now delegates to autobuilder-core's
+unified parser (autobuilder_core::parse_recipe) and projects the
+[recipe]/[build_deps]/[stage]/[abi] slice into the identity-card
+shape this crate exposes. RecipeToml/RecipeHeader/RecipeBuildDeps/
+RecipeStage/RecipeAbi keep their names and field layout, but no
+longer carry their own deny_unknown_fields serde structs --
+schema ownership lives one crate up.
+
 2026-05-21: required_in_closure assertion added to load().
 
 New `RegistryHeader::required_in_closure: Option<String>` field

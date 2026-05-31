@@ -5,6 +5,14 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-05-30"
 notes = """
+2026-05-30: drop sources.toml / overrides.toml special-cases.
+recipe.toml is now the only well-known file the recipe-detail
+view promotes to the top of the list; everything else
+(patches/*.patch, upstream-key.asc, in-tree source/) sorts
+alphabetically. SPA bundle.js renders just `[h2 recipe.toml]`
++ the file list -- the two retired sections are gone from the
+RecipeDetail wire shape.
+
 2026-05-30: unify the three subpackage-outputs tables (job-detail,
 designer-target, package-detail) into one shared
 renderSubpkgOutputsTable, columns subpackage | arch | v-r |
