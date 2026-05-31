@@ -25,8 +25,8 @@ audit and easy to reason about.
 Tier 2. Used by:
 
 - **`designer`** -- `designer add-seed --from-url` writes a stub
-  recipe and needs the fetched bytes' sha256 + size to fill in
-  `sources.toml`.
+  recipe and needs the fetched bytes' sha256 + size to fill into
+  the recipe's `[[source]]` block.
 - **`upstream-watcher`** (future) -- verify a freshly-discovered
   tarball before opening a PR.
 - **`pkg-build`** (future) -- replace the bespoke fetch step in
@@ -139,8 +139,8 @@ operator: designer add-seed _scratchpad foo \
 designer:
   - looks up host in data/designer/upstream/policy.toml
   - calls pkg_fetch::fetch with KnownSha256 { sha256 }
-  - on Ok: writes data/designer/candidates/foo/<ulid>/
-                {recipe.toml, sources.toml} with the returned sha256+size
+  - on Ok: writes data/designer/candidates/foo/<ulid>/recipe.toml
+            with the returned sha256+size in the `[[source]]` block
             inserts target row with recipe_path = that directory
   - on Err: surfaces a typed error; no target row, no candidate dir
 ```

@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-probe) -> probe -> patch (build) -> build -> patch (post-build) -> classify -> emit signed manifests. Reads the per-upstream git tree (`recipe.toml`, `sources.toml`, `overrides.toml`, `patches/`, optional `overrides.lua`).
+Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-probe) -> probe -> patch (build) -> build -> patch (post-build) -> classify -> emit signed manifests. Reads the per-upstream recipe directory (a single `recipe.toml` plus sidecars: `patches/`, optional `overrides.lua`, optional `upstream-key.asc`).
 
 ## Position in architecture
 
@@ -18,9 +18,10 @@ Orchestrates the autobuilder pipeline: fetch -> verify -> unpack -> patch (pre-p
 ```rust
 pub struct UpstreamTree {
     pub root: PathBuf,
-    pub sources: SourcesToml,
-    pub overrides: OverridesToml,
-    pub patches: PatchSeries,
+    pub recipe: RecipeToml,        // the parsed recipe.toml
+    pub sources: SourcesToml,      // projection of [[source]]
+    pub overrides: OverridesToml,  // projection of [deps]/[env]/[probes]/...
+    pub patches: PatchSeries,      // projection of [[patch]]
     pub lua: Option<LuaScript>,
 }
 
@@ -76,8 +77,8 @@ crates.
 
 ## Sources: remote and in-tree
 
-`sources.toml` is an array of `[[source]]` entries, each with a typed
-location:
+The recipe's `[[source]]` array-of-tables (in recipe.toml) carries
+one entry per source, each with a typed location:
 
 ```toml
 # remote: fetched from the network, verified against the pinned hash
@@ -94,12 +95,13 @@ An entry declares **either** `url` + `sha256` (remote) **or** `path`
 (in-tree); mixing them, or declaring neither, is a parse error. `name`
 (a dedup/diagnostic label, default `"main"`) and `unpack_to` (default
 `"."`) are both optional, so the in-tree form above is the whole entry --
-a virtual package's `sources.toml` is the single line `path = "source"`. In-tree
-sources are how "virtual" packages -- `filesystem`, `os-release`,
-`sysusers`, and the like -- ship hand-authored content (a Makefile,
-config files) with no upstream tarball. There is no placeholder URL, no
-manually primed cache blob: the pipeline copies `source/` into the work
-tree directly (permissions preserved, mtimes normalized to the epoch).
+a virtual package's primary source is the single line `path = "source"`.
+In-tree sources are how "virtual" packages -- `filesystem`,
+`os-release`, `sysusers`, and the like -- ship hand-authored content (a
+Makefile, config files) with no upstream tarball. There is no
+placeholder URL, no manually primed cache blob: the pipeline copies
+`source/` into the work tree directly (permissions preserved, mtimes
+normalized to the epoch).
 
 `Source::sha256` is populated for both kinds and is the recipe's content
 identity (the `registry.toml` pin cross-checks against it). For a remote
@@ -118,7 +120,7 @@ model.
 - Remote sources fetched once, hash-verified before unpack; in-tree
   sources copied from the recipe, content-digested for identity.
 - All probes run; their owned-file sets must not overlap (overlap = error, override resolves).
-  When an upstream ships two build systems whose probes both `applies()` and claim the same staged paths, the recipe resolves with `overrides.toml`:
+  When an upstream ships two build systems whose probes both `applies()` and claim the same staged paths, the recipe resolves with a `[probes]` block in `recipe.toml`:
 
   ```toml
   [probes]

@@ -24,7 +24,7 @@ Frontend (TypeScript + framework). Shares components with `manifest-diff-ui`.
 
 ## Required features
 
-- Submission form: URL, optional justification, optional `recipe.toml` / `overrides.toml` content.
+- Submission form: URL, optional justification, optional `recipe.toml` content.
 - Autobuilder invocation status: queued / running / done / failed.
 - Resulting manifest preview (using manifest-diff-ui's components in "new package" mode).
 - Maintainer accept / reject flow (for accept: creates a new git tree from the submission).
