@@ -89,7 +89,7 @@ SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
 export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
-        seed-recipes seed-suggest init import-stage0 mcp install-units enable restart build \
+        seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
         web-auth-token designer-token gpg-cache-bootstrap clean-work clean
 
 # --- help (default) --------------------------------------------------
@@ -742,6 +742,9 @@ enable: install-units
 
 restart:
 	systemctl --user restart $(UNIT_NAMES)
+
+shutdown:
+	systemctl --user stop $(UNIT_NAMES)
 
 # --- gpg-cache-bootstrap: prime the upstream-resolver's pubkey cache --
 #
