@@ -684,15 +684,16 @@ mcp: build
 # --- web approval token ---------------------------------------------
 # Mint a per-user PASETO for the dispatch-web Designer approval surface
 # and print it on stdout (diagnostics go to stderr, so the token pipes
-# cleanly). Paste it into the Designer page's token bar. Overridable:
-#   make web-auth-token WEB_AUTH_ROLE=admin WEB_AUTH_SUB=alice WEB_AUTH_EXP=3600
+# cleanly). Paste it into the Designer page's token bar. Defaults to an
+# admin token valid for 100 days. Overridable:
+#   make web-auth-token WEB_AUTH_ROLE=curator WEB_AUTH_SUB=alice WEB_AUTH_EXP=3600
 # Curator covers proposals / suggestions / blocks / curation; admin is
 # additionally needed for rule promote / graduate / retire. The seed
 # is the prod auth seed if present, else the dev seed -- matching how
 # designer-api resolves its verification key.
-WEB_AUTH_ROLE ?= curator
+WEB_AUTH_ROLE ?= admin
 WEB_AUTH_SUB  ?= $(USER)
-WEB_AUTH_EXP  ?= 86400
+WEB_AUTH_EXP  ?= 8640000
 
 web-auth-token: build
 	@seed=""
