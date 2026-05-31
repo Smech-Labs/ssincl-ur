@@ -343,7 +343,8 @@ impl Journal {
     /// here -- a re-open is an explicit operator action.
     pub fn reopen_target(&self, id: &TargetId, recipe_path: &str) -> Result<Target, Error> {
         let now = now_rfc3339();
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE targets SET state = ?1, blocked_on = NULL, attempts_used = 0, \
                     recipe_path = ?2, updated_at = ?3 WHERE id = ?4",
             params![TargetState::Pending.as_str(), recipe_path, &now, id],
@@ -354,6 +355,24 @@ impl Journal {
                 reason: format!("target {} not found", id.as_str()),
             });
         }
+        // A pending proposal is only valid while its target sits in
+        // `proposed`. Re-iterating the recipe supersedes it: withdraw
+        // any pending proposal so the target never carries two live
+        // proposals (which lets an operator approve a stale recipe
+        // whose artifact was built from a now-replaced candidate).
+        tx.execute(
+            "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                  decision_note = ?4 \
+             WHERE target_id = ?5 AND state = 'pending'",
+            params![
+                ProposalState::Withdrawn.as_str(),
+                &now,
+                "system:reopen",
+                "superseded by recipe re-iteration",
+                id
+            ],
+        )?;
+        tx.commit()?;
         self.get_target(id)?
             .ok_or_else(|| Error::NotImplemented("target disappeared between update and read"))
     }
@@ -2099,6 +2118,55 @@ mod tests {
             rerow.recipe_path.as_deref(),
             Some("data/designer/candidates/attr/NEWULID")
         );
+    }
+
+    #[test]
+    fn reopen_target_supersedes_pending_proposal() {
+        // Re-iterating a recipe must withdraw any pending proposal for
+        // the target, so it never carries two live proposals (one of
+        // which would point at a now-replaced candidate).
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "data/designer/candidates/attr/OLDULID".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "old".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+
+        j.reopen_target(&t, "data/designer/candidates/attr/NEWULID").unwrap();
+
+        let after = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Withdrawn);
+        assert_eq!(after.decided_by.as_deref(), Some("system:reopen"));
+        assert_eq!(
+            after.decision_note.as_deref(),
+            Some("superseded by recipe re-iteration")
+        );
+        assert!(after.decided_at.is_some());
+    }
+
+    #[test]
+    fn reopen_target_without_pending_proposal_is_a_noop_on_proposals() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        j.advance_target_state(&t, TargetState::Promoted).unwrap();
+        // No proposal exists; reopen must still succeed cleanly.
+        let rerow = j
+            .reopen_target(&t, "data/designer/candidates/attr/NEWULID")
+            .unwrap();
+        assert_eq!(rerow.state, TargetState::Pending);
+        assert!(j.list_proposals_by_state(ProposalState::Withdrawn).unwrap().is_empty());
     }
 
     #[test]

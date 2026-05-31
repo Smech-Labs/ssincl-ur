@@ -2,8 +2,30 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-30"
+last_updated = "2026-05-31"
 notes = """
+2026-05-31: reopen_target supersedes a pending proposal. `redo` (and
+any re-iteration calling reopen_target) reset the target to Pending but
+left an existing pending proposal untouched, so a target could carry
+two live proposals at once -- an operator could approve the stale one,
+whose winning attempt's candidate recipe may since have been replaced
+(recipe-on-disk drifting from the repro-gated artifact). reopen_target
+now runs in a transaction and withdraws any pending proposal for the
+target (state=withdrawn, decided_by="system:reopen", decision_note=
+"superseded by recipe re-iteration") before reopening. A pending
+proposal is only valid while the target sits in `proposed`, and this is
+the sole path that re-iterates while one is pending (reject already
+flips the proposal to rejected first). Tests:
+reopen_target_supersedes_pending_proposal,
+reopen_target_without_pending_proposal_is_a_noop_on_proposals. 522 -> 524.
+
+NOTE (maintainer): the deeper integrity gap remains -- promote.rs still
+copies the winning candidate's recipe.toml verbatim with no hash pin
+binding it to the repro-gated artifact. This guard removes the only
+in-tree path that produced the drift; a content-hash pin at
+attempt-dispatch + verify-at-promote (deferred) would close the general
+hand-edit / concurrent-edit drift class.
+
 2026-05-30: write_stub + every per-recipe mutation helper
 (add_build_dep, stamp_probe_args, set_overrides_build_serial)
 emit one recipe.toml in canonical R1 order via write_recipe_doc,
