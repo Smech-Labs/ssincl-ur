@@ -324,8 +324,8 @@ tripped the rule. `summary` is required; `detail` defaults to a
 synthesized line citing the rule slug + verdict.
 
 The block surfaces to the Claude/MCP session via `block_inspect`.
-The session writes the patch, lists it in `patches/series`, and
-resolves the block with `Retry`. This is the "point Claude at the
+The session writes the patch, lists it in the recipe's `[[patch]]`
+array, and resolves the block with `Retry`. This is the "point Claude at the
 exact problem, bypass the troubleshooting" path: the rule has already
 done the diagnosis, so the session skips straight to authoring the
 fix.
@@ -624,7 +624,7 @@ pattern    = "(?P<ar>\\b[\\w-]*ar) (?P<flags>[a-zA-CE-Z]*c[a-zA-CE-Z]*) "
 
 [emit_patch_hint]
 summary = "repro gate failed; '${ar}' creates an archive with flags '${flags}' lacking the deterministic 'D' modifier"
-detail  = "GNU ar without 'D' embeds mtime/uid/gid in member headers. Patch the Makefile (or ARFLAGS) so ar uses 'D${flags}', drop the patch under patches/ and add it to patches/series, then resolve with Retry. If the flags already include an uppercase 'D', the non-determinism is elsewhere -- abandon this hint and inspect the repro diff."
+detail  = "GNU ar without 'D' embeds mtime/uid/gid in member headers. Patch the Makefile (or ARFLAGS) so ar uses 'D${flags}', drop the patch under patches/ and add a [[patch]] entry to recipe.toml, then resolve with Retry. If the flags already include an uppercase 'D', the non-determinism is elsewhere -- abandon this hint and inspect the repro diff."
 ```
 
 This is the first `emit_patch_hint` rule and the first scoped to

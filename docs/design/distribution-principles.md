@@ -19,7 +19,7 @@ slug is the stable reference.
 
 When a principle and an upstream convention disagree, the
 principle wins. Carry a patch. Note it in the recipe's
-`overrides.toml`. If the patch is large or the upstream gap is
+`recipe.toml`. If the patch is large or the upstream gap is
 permanent, surface it as a block.
 
 ---
@@ -217,7 +217,7 @@ that needs them):
 - `kernel-edge` -- bleeding-edge rc kernels for hardware enablement testing.
 
 Each stream is a recipe like any other, with its own
-`recipe.toml`, its own `sources.toml`, its own config delta
+`recipe.toml`, its own `[[source]]` block, its own config delta
 ([`kernel-config-per-stream`](#kernel-config-per-stream)), and
 its own release cadence.
 
@@ -312,7 +312,7 @@ CDN-natural.
 **Applies to:** every recipe. Recipes that name an upstream
 with `-` in its name must pick a single canonical replacement
 (usually concatenation; sometimes `_`). Document the rename in
-`overrides.toml`.
+`recipe.toml`.
 
 ### `classify-mechanical`. Subpackage split is mechanical, not editorial.
 
@@ -321,8 +321,8 @@ doc / main) is fixed and applied uniformly. Editorial
 subpackage splits create exceptions that compose-time conflict
 checking can't easily reason about.
 
-**Applies to:** every recipe. Overrides in `overrides.toml
-[classify]` exist for genuine ambiguity (e.g., a binary that
+**Applies to:** every recipe. Overrides in the recipe's
+`[classify]` table exist for genuine ambiguity (e.g., a binary that
 lives at `/usr/libexec/` and is properly `main`, not `devel`),
 not for "I think this should be a different package."
 

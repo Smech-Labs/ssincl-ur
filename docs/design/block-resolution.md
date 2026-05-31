@@ -257,7 +257,7 @@ defer-and-remediate).
 
 - [`orchestration.md`](orchestration.md) -- dispatcher and the build pipeline.
 - [`recipes.md`](recipes.md) -- recipe.toml, registry shape.
-- [`autobuilder.md`](autobuilder.md) -- sources.toml, patches/series, the patch applier.
+- [`autobuilder.md`](autobuilder.md) -- source fetch, patch staging, the patch applier.
 - [`rbac.md`](rbac.md) -- actor stamping and operator roles.
 - [`trust.md`](trust.md) -- per-recipe signatures, no central keyring.
 - [`../components/dispatch-web.md`](../components/dispatch-web.md) -- the web component.

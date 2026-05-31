@@ -150,7 +150,7 @@ endpoint but not the keys themselves.
 ```
 1. Upstream releases a new tarball.
 2. upstream-watcher opens a PR against the relevant urlinux-pkg-<name>
-   recipe repo (bumping sources.toml).
+   recipe repo (bumping recipe.toml's [recipe] version + [[source]]).
 3. PR review + merge in the recipe repo.
 4. Recipe-registry CI updates registry.toml version + sha256 (or, in
    the federated shape, bumps the [[recipe]] ref).

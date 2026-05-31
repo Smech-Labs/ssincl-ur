@@ -6,44 +6,21 @@ This document covers the **per-package** pipeline (one tarball in, one signed ma
 
 ## Per-upstream git tree
 
-Each upstream package lives in its own git repo with this layout:
+Each upstream package is a recipe: a directory containing a single
+`recipe.toml` plus sidecar blobs (patch files under `patches/`, an
+optional `overrides.lua`, an optional `upstream-key.asc`). In the
+federated layout each such directory is its own git repo; in the
+local bootstrap registry they sit under `recipes/`.
 
-```
-<upstream>/
-+-- recipe.toml          # identity (name/version/release) + build_deps + stage
-+-- sources.toml         # list of N sources (URLs + sha256 + unpack_to)
-+-- overrides.toml       # deltas: probe args, classify, license hints
-+-- patches/
-|   +-- series           # ordered list of patches with stage annotations
-|   +-- 0001-fix-cfg.patch
-|   +-- 0002-flaky.patch
-|   +-- ...
-+-- overrides.lua        # optional Lua escape hatch (see below)
-```
-
-This doc is authoritative for `sources.toml`, `patches/series`, and
-`overrides.lua`. `recipe.toml` (recipe identity + build deps + stage)
-and the registry shape live in [`recipes.md`](recipes.md). The split
-keeps "how do I fetch and patch sources" (here) separate from "what
-am I" (recipes.md).
-
-`sources.toml`:
-
-```toml
-[[source]]
-name      = "main"
-url       = "https://ftp.gnu.org/gnu/gcc/gcc-13.2.0/gcc-13.2.0.tar.xz"
-sha256    = "..."
-unpack_to = "."
-
-[[source]]
-name      = "gmp"
-url       = "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz"
-sha256    = "..."
-unpack_to = "gcc-13.2.0/gmp"
-```
-
-Multi-source first-class: equal footing, no "primary + extras" asymmetry.
+[`recipes.md`](recipes.md) is authoritative for the entire
+`recipe.toml` format -- identity, `[[source]]`, `[[patch]]`,
+`[build_deps]`, `[stage]`, and the override tables -- and for the
+registry shape. This document is authoritative for what those fields
+*mean to the pipeline*: how sources are fetched, how probes consume
+the tree, how patches stage, and how manifests are emitted. Sources
+are multi-source first-class -- equal footing, no "primary + extras"
+asymmetry -- with each `[[source]]` either remote (fetched +
+hash-verified) or in-tree (copied from the recipe directory).
 
 ## Pipeline
 
@@ -58,7 +35,7 @@ fetch sources -> verify sha256 -> unpack -> apply pre-probe patches ->
 
 Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle.
 
-Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe runs, multiple can apply. Their owned-file sets must not overlap; overlap is a compose-time error that an `overrides.toml` entry resolves.
+Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe runs, multiple can apply. Their owned-file sets must not overlap; overlap is a compose-time error that a recipe's `[probes].disabled` entry resolves (naming the losing probe).
 
 Polyglot projects (Cargo workspace + Python wrapper + C library + docs) light up multiple probes and produce subpackages spanning all of them, automatically.
 
@@ -81,23 +58,14 @@ Per-package overrides can replace specific rules. Nested subpackages (`lang/de_D
 
 ## Patches
 
-Three stages, declared per-patch in `patches/series`:
-
-```toml
-[[patches]]
-file = "0001-fix-configure.patch"
-stage = "pre-probe"    # before probe detection; can retarget build system
-
-[[patches]]
-file = "0002-disable-flaky-test.patch"
-stage = "build"        # after detection, before build phase (default)
-
-[[patches]]
-file = "0003-install-fix.patch"
-stage = "post-build"   # between build and install
-```
-
-Default unannotated patches are `build`. Series order preserved within each stage.
+Three apply stages: `pre-probe` (before probe detection; can retarget
+the build system), `build` (after detection, before the build phase;
+the default for an unannotated patch), and `post-build` (between build
+and install). Patches are declared per-entry in the recipe's
+`[[patch]]` array; array order is the apply order within each stage.
+The `[[patch]]` declaration shape (`file`, `stage`, `strip`) is
+specified in [`recipes.md`](recipes.md); apply semantics are owned by
+[`autobuilder-patch`](../components/autobuilder-patch.md).
 
 ## Lua escape hatch
 
@@ -109,7 +77,7 @@ Per-file SPDX matching via askalono. Aggregated to package-level SPDX expression
 
 ## Upstream tracking
 
-A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: open a PR against the per-upstream git tree bumping `sources.toml`. CI runs the autobuilder; the manifest-diff UI shows what would change. Maintainer reviews, merges, signing farm publishes.
+A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: open a PR against the per-upstream git tree bumping the recipe's `[recipe]` version and the `[[source]]` url + sha256 (a contiguous diff at the top of `recipe.toml`). CI runs the autobuilder; the manifest-diff UI shows what would change. Maintainer reviews, merges, signing farm publishes.
 
 ## Directory co-ownership and runtime requires
 
@@ -162,8 +130,9 @@ a seed/from-source swap never dangles.
    a generator, never a special case in the core. No generator beyond
    DT_NEEDED is implemented at MVP; this fixes the shape so the others
    slot in without reworking the model.
-3. **Operator-declared.** `overrides.extra_requires` carries edges no
-   generator can see -- a runtime dlopen, a hard data dependency.
+3. **Operator-declared.** The recipe's `[deps].extra_requires` carries
+   edges no generator can see -- a runtime dlopen, a hard data
+   dependency.
 
 Because requires key off capabilities the provider declares (a soname,
 a module name) rather than build-time package names, the dangling-name

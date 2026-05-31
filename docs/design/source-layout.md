@@ -41,14 +41,13 @@ Each upstream software project being packaged for urlinux gets its own git repo.
 
 ```
 urlinux-pkg-<name>/
-+-- recipe.toml          # name, version, release, build_deps, stage
-+-- sources.toml         # upstream URLs, hashes, version detection
-+-- overrides.toml       # deltas: probe args, classify, license hints
++-- recipe.toml          # the entire recipe: identity + [[source]] +
+|                        #   [[patch]] + build_deps + stage + overrides
 +-- patches/
-|   +-- series           # ordered patch list with declared stages
-|   +-- 0001-*.patch
+|   +-- 0001-*.patch     # patch blobs referenced by [[patch]]
 |   +-- ...
 +-- overrides.lua        # optional Lua escape hatch
++-- upstream-key.asc     # optional OpenPGP pubkey for source sig verify
 +-- STATUS.toml          # phase, last-built version, blockers (same protocol as toolchain)
 +-- README.md            # human-readable notes about this package
 ```
@@ -72,7 +71,7 @@ urlinux-pkg-<name>/
 
 Loosely, by convention:
 
-- The toolchain monorepo defines the recipe schema (see [`recipes.md`](recipes.md): `recipe.toml` + [`autobuilder.md`](autobuilder.md): `sources.toml`, `overrides.toml`, patch series format).
+- The toolchain monorepo defines the recipe schema (see [`recipes.md`](recipes.md) for the `recipe.toml` format; [`autobuilder.md`](autobuilder.md) for what its fields mean to the pipeline).
 - Recipe repos follow that schema. The autobuilder validates conformance when it builds them; nonconformance fails CI on the recipe repo.
 - The `upstream-watcher` service holds the registry of recipe repos and what to poll for each.
 - Recipe repos do not depend on the toolchain as a submodule. They consume the toolchain via the published autobuilder binary or a pinned version reference.

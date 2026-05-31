@@ -155,12 +155,13 @@ Reproducibility verified as a CI gate -- every test build runs N times, byte-com
 
 ## Autobuilder
 
-Per-upstream git tree:
+Per-upstream git tree -- a single `recipe.toml` plus sidecar blobs.
+See [`design/recipes.md`](design/recipes.md) for the format. `recipe.toml` carries, in order:
 
-- `recipe.toml` -- recipe identity (name, version, release) and `[build_deps]`. See [`design/recipes.md`](design/recipes.md).
-- `sources.toml` -- list of N sources, each `{name, url, sha256, unpack_to?}`.
-- `overrides.toml` -- deltas: per-probe args, classify hints, license hints.
-- `patches/` -- unified diffs with declared stage (`pre-probe` / `build` / `post-build`).
+- `[recipe]` -- identity (name, version, release, license_hint).
+- `[[source]]` -- N sources, each remote (`{name, url, sha256, unpack_to?}`) or in-tree (`{name, path, unpack_to?}`).
+- `[[patch]]` -- unified diffs (under `patches/`) with declared stage (`pre-probe` / `build` / `post-build`).
+- the stable tables -- `[build_deps]`, `[stage]`, and per-probe / classify / build / env overrides.
 
 Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover, non-overlapping)** -> build -> classify outputs into subpackages -> emit signed manifests.
 

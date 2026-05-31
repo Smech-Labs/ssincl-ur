@@ -10,9 +10,9 @@ gcc/doc/13.2.0/1/noarch/pkg-meta
 
 The autobuilder picks each subpackage's arch from its file contents,
 not from the build host's `uname -m` or the package-level `arch`
-declared in `overrides.toml`. The package-level value remains, but
-acts as the *target arch* for arch-specific subpackages -- it is not
-copied verbatim onto every emitted subpackage.
+declared in the recipe's `[recipe]` table. The package-level value
+remains, but acts as the *target arch* for arch-specific subpackages
+-- it is not copied verbatim onto every emitted subpackage.
 
 This document specifies the detection rule.
 
@@ -43,8 +43,7 @@ file list match any of the [arch-specific magic-byte
 signatures](#arch-specific-magic-bytes) below.
 
 Otherwise, the subpackage inherits the package-level target arch
-(today: the value of `[package].arch` in `overrides.toml`, defaulted
-to `x86_64`).
+(today: the value of `[recipe].arch`, defaulted to `x86_64`).
 
 Detection runs on the merged staging tree the pipeline already
 materializes for `pkg-payload`. The cost is one open + 16-byte
@@ -104,12 +103,12 @@ not emit foreign-arch binaries.
 
 ## Override path
 
-`overrides.toml` keeps its package-level `[package].arch` field
-unchanged. It now means "target arch for arch-specific
-subpackages." Per-subpackage forcing -- "ship this subpackage as
-noarch even though it has one stray ELF binary I'm aware of" -- is
-out of scope for v1 and added as `[[classify.arch]]` rows later if
-a real recipe needs it.
+The recipe's `[recipe].arch` field is optional and unchanged in
+meaning: it is the "target arch for arch-specific subpackages."
+Per-subpackage forcing -- "ship this subpackage as noarch even
+though it has one stray ELF binary I'm aware of" -- is out of scope
+for v1 and added as `[[classify.arch]]` rows later if a real recipe
+needs it.
 
 ## Pipeline change
 

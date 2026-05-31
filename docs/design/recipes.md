@@ -7,165 +7,328 @@ bootstrap closure, a stage1 rebuild, a stable channel).
 
 Two design rules drive the shape of this doc:
 
-1. **A recipe answers "what am I" on its own.** Its name, version,
-   release, build-time dependencies, and stage pin live inside the
-   recipe directory. A recipe can be built without any registry
-   context -- a designer drops a recipe tree anywhere on disk and the
-   dispatcher can build it directly.
+1. **A recipe answers "what am I" on its own.** Everything the build
+   needs -- identity, sources, patches, build deps, stage pin,
+   overrides -- lives in a single `recipe.toml` in the recipe
+   directory. A recipe can be built without any registry context: a
+   designer drops a recipe tree anywhere on disk and the dispatcher
+   builds it directly.
 2. **A registry is curation policy, not definition.** The registry
    says "I include these recipes," optionally pinning each one at a
    specific version + content sha. Pinning is *required* for signed
    registries (so the signature attests to the exact build set);
    *optional* for dev/scratch registries (so iteration is cheap).
 
-Anything about source-fetch + patches + Lua scripting lives in
-[`autobuilder.md`](autobuilder.md). That doc is authoritative for
-`sources.toml`, `patches/series`, and `overrides.lua`; this doc owns
-`recipe.toml` (recipe-level identity + deps + stage) and the
-registry shape.
+This doc is authoritative for the entire `recipe.toml` format --
+identity, sources, patches, deps, stage, and overrides. The
+autobuilder's runtime semantics (fetch, probes, classify, the Lua
+escape hatch) live in [`autobuilder.md`](autobuilder.md); that doc
+describes *what the fields mean to the pipeline*, this one describes
+*the file*.
 
 ## Recipe layout
 
+A recipe is one TOML file plus a small set of sidecar blobs:
+
 ```
 <recipe-dir>/
-+-- recipe.toml          # identity + build_deps + stage
-+-- sources.toml         # how to fetch sources (autobuilder.md)
-+-- overrides.toml       # probe_args, build, classify, license overrides
-+-- patches/series       # patch ordering (autobuilder.md)
-+-- overrides.lua        # optional Lua hook (autobuilder.md)
++-- recipe.toml          # the entire recipe: identity + sources +
+|                        #   patches + deps + stage + overrides
++-- patches/             # patch blobs referenced by [[patch]] (optional)
+|   +-- 0001-fix.patch
+|   +-- 0002-portability.patch
++-- overrides.lua        # optional Lua escape hatch (autobuilder.md)
++-- upstream-key.asc     # optional OpenPGP pubkey for source sig verify
 +-- STATUS.toml          # recipe lifecycle status (optional in dev)
 ```
 
-A directory matching this layout is a recipe. No registry membership
-is required to build it -- see [Scratch builds](#scratch-builds)
-below. Registries (next section) reference recipes by path and
-optionally pin them.
+Only `recipe.toml` is required. The sidecars are non-TOML content
+(patch diffs, a Lua script, an armored pubkey) or per-recipe
+lifecycle state -- none of it belongs inside the recipe document.
+A directory containing a `recipe.toml` is a recipe; no registry
+membership is required to build it (see [Scratch builds](#scratch-builds)).
+
+This is a deliberate consolidation. Earlier iterations split the
+recipe across `recipe.toml` + `sources.toml` + `overrides.toml` +
+`patches/series`, inheriting autospec's multi-file shape. That split
+cut along a "what am I vs how to fetch" axis that cross-cut the real
+churn boundary, duplicated identity across files (`[package]` in
+`overrides.toml` shadowed `[recipe]`), and forced the
+upstream-watcher bot and the recipe generator to edit several files
+per version bump. One file, with a strict section order that pins
+the churn to the top, replaces all of it.
 
 ## `recipe.toml`
 
-The recipe's identity card.
+### Strict section order
+
+Sections appear in exactly this order, top to bottom:
+
+```
+1. [recipe]      identity (name, version, release, license)
+2. [[source]]    where the bytes come from               <- churn
+3. [[patch]]     patch series, in apply order             <- churn
+4. the rest      [build_deps], [stage], [abi], [deps],
+                 [probes], [probe_args], [build],
+                 [classify], [env]  -- stable
+```
+
+The order is not cosmetic; four rules make it load-bearing:
+
+- **R1 -- Fixed order, every writer.** Both the `pkg-cli` generator
+  and the `upstream-watcher` bot emit sections in this order. A
+  version bump then produces a small contiguous diff at the top of
+  the file instead of a reshuffle, and the reproducibility gate has
+  a single canonical serialization to check against.
+- **R2 -- No top-level bare keys.** Every field sits under a table
+  header (`[recipe]`, `[build_deps]`, ...). This is what makes R1
+  safe: `[[source]]` and `[[patch]]` are arrays-of-tables sitting in
+  the *middle* of the file, and in TOML a bare key written after an
+  array-of-tables silently attaches to the last array element rather
+  than to where the author meant it. With no top-level bare keys
+  anywhere, a following `[table]` header always starts a fresh table
+  and nothing can be captured. The loader rejects a top-level bare
+  key outright.
+- **R3 -- Each array-of-tables is one contiguous run.** All
+  `[[source]]` blocks together, then all `[[patch]]` blocks together.
+  TOML appends every `[[source]]` it sees to the same array
+  regardless of distance, so interleaving them with other sections is
+  legal but corrupts intent; the format forbids it.
+- **R4 -- `[[patch]]` array index is apply order.** Position is
+  semantically real here (it is the only place in the file where it
+  is). Writers append; they never reorder. Stage is a *filter* over
+  this ordering, not a sort key.
+
+Churn lives in sections 1-3: `version`/`release` in `[recipe]`, the
+source `url`/`sha256` in `[[source]]`, and the occasional patch
+rebase in `[[patch]]`. Section 4 is what a human authored once and
+rarely revisits.
+
+### `[recipe]` -- identity
 
 ```toml
 [recipe]
-name    = "hello"
-version = "1.0.0"
-release = 1
-
-# Optional: short human description. Not used by the build system.
-description = "GNU hello, the world's most overengineered greeter"
-
-# Required: SPDX license expression. The recipe must declare
-# something up front -- an unlicensed stub is rejected by
-# autobuilder-deps' loader. autobuilder-license still scans the
-# source tree on every build and may emit a refinement proposal
-# (e.g. spotting an LGPL bundle inside a BSD-declared recipe);
-# the hint is the operator-authoritative starting point.
+name         = "hello"
+version      = "1.0.0"
+release      = 1
+description  = "GNU hello, the world's most overengineered greeter"
 license_hint = "GPL-3.0-or-later"
-
-[build_deps]
-# Names match the `name` field of the manifests this depends on.
-# Versions are NOT pinned at the recipe level -- the runner resolves
-# against the registry's pin set (or the scratch closure).
-needed = [
-    "gcc",
-    "binutils",
-    "make",
-    "glibc-devel",
-    "m4",
-]
-
-# Optional. Build-time tools that must be installed in the sandbox
-# rootfs but must NOT propagate as Requires on the produced
-# manifests. Use sparingly -- almost everything belongs in `needed`.
-# Canonical example: autoreconf-generation tools used to regenerate
-# configure before the build phase. The configure output is in the
-# tarball, so the produced binaries don't link to autotools, and
-# autotools should not become an install-time Requires.
-host_only = [
-    "autoconf",
-    "automake",
-    "libtool",
-]
-
-# Optional. Pins the recipe to a stage in the bootstrap chain.
-# Most recipes leave this unset.
-[stage]
-min = "stage0"   # built only against seed (or later) sysroot
-max = "stage2"   # rebuild stops here; stage3 doesn't re-run unless changed
-
-# Optional. Operator-declared ABI-rebuild override. Consumed by
-# autobuilder-rebuild per `docs/design/abi-rebuild.md`. Default is
-# false; setting it true forces every downstream consumer to be
-# rebuilt regardless of soname state (used for non-soname ABI
-# breaks: C++ STL flips, Rust crate metadata changes, header-only
-# library updates).
-[abi]
-force_rebuild_consumers = true
-reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 ```
-
-### `[recipe]` semantics
 
 - `name`, `version`, `release` are the recipe's identity. They appear
   verbatim on the produced pkg-meta manifests' `[package]` block.
 - `release` is an integer that increments when the recipe changes
-  without an upstream version bump (the same convention as RPM's
-  Release tag).
-- `description` is advisory; `license_hint` is required (the
-  loader rejects a recipe with the field missing or empty).
+  without an upstream version bump (same convention as RPM's Release).
+- `description` is advisory. `license_hint` is required (a SPDX
+  expression; the loader rejects a recipe with the field missing or
+  empty). autobuilder-license still scans the source tree on every
+  build and may emit a refinement proposal; the hint is the
+  operator-authoritative starting point.
+- `arch` is an optional override (string). Omit it -- the pipeline
+  resolves architecture from the build target. Set it only for a
+  recipe that is genuinely arch-locked.
 
-### `[build_deps]` semantics
+### `[[source]]` -- where the bytes come from
 
-- `needed` is a flat list of urlinux package names. Subpackage
-  selection is implicit -- the runner pulls `main` plus any subpackage
-  required to satisfy DT_NEEDED / probe-input expectations (see
-  `pkg-resolve` for the resolution algorithm; recipes do not specify
-  subpackages).
-- `host_only` is identical in *staging* behaviour to `needed`; the
-  difference is purely manifest-side. The autobuilder must NOT emit
-  `Requires` entries for `host_only` deps.
-- An empty or missing `[build_deps]` table means "no urlinux
-  build-time deps." This is rare in practice (even `make` needs `cc`
-  somewhere) but valid for leaf bootstrap targets that the seed
-  sysroot provides.
-- The recipe declares the *minimal* set. The runner expands it by
-  walking pkg-resolve closures of the listed packages.
-- DAG edges are drawn from both `needed` and `host_only`. The
-  distinction is only about *runtime* deps on the produced output,
-  not about build ordering.
+An array-of-tables; order is the fetch + unpack order. Multi-source
+is first-class -- no "primary + extras" asymmetry. Each source is
+either **remote** (fetched + hash-verified) or **in-tree** (copied
+out of the recipe directory, no network).
 
-### `[stage]` semantics
+```toml
+# Remote source: fetched, verified against sha256, unpacked.
+[[source]]
+name      = "main"
+url       = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
+sha256    = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
+unpack_to = "."
 
-- Defaults: `min = "stage0"`, `max = "native"`. Most recipes leave
-  this unset.
-- Only the toolchain core (binutils, gcc, glibc, libstdc++) needs
-  explicit stage pinning, because those are the recipes that close
-  the fixed-point proof (stage1 == stage2). See
-  [`bootstrap.md`](bootstrap.md) if/when written.
-- Allowed values, increasing: `stage0` (seed-sysroot only), `stage1`
-  (seed-built native), `stage2` (stage1-built native, used for
-  fixed-point comparison), `native` (steady-state; everything past
-  stage2).
+# A second remote source unpacked into a subdirectory.
+[[source]]
+name      = "gmp"
+url       = "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz"
+sha256    = "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+unpack_to = "gmp"
+```
 
-### `[abi]` semantics
+```toml
+# In-tree source: copied from a recipe-relative directory. No fetch,
+# no fake URL, no primed cache. The path every "virtual" package
+# (filesystem, os-release, sysusers, ...) takes.
+[[source]]
+name      = "main"
+path      = "source"
+unpack_to = "."
+```
 
-- `force_rebuild_consumers` defaults to `false`. The conservative
-  soname-based trigger in `autobuilder-rebuild` covers the common
-  case; setting this `true` says "every consumer of any soname I
-  provide must rebuild even though the soname is unchanged."
-- Use only for non-soname ABI breaks: C++ STL ABI flips, Rust
-  crate-metadata changes, header-only library updates, kernel
-  module ABI breaks, Python C-extension ABI shifts. These are
-  cases where the binary contract changed but the soname is the
-  same name.
-- `reason` is a short free-form string recorded verbatim in the
-  rebuild jobs' audit trail (`cause` field). Helpful for
-  operators reviewing later: a `force_rebuild_consumers = true`
-  with no `reason` is a discoverability problem.
-- The recipe-level knob is intentionally blunt. The planned
-  follow-on `autobuilder-abi-symbols` filter prunes the blast
-  radius by inspecting which symbols a given consumer actually
-  references; see [`abi-rebuild.md`](abi-rebuild.md).
+- `name` (optional, default `"main"`) -- a dedup/diagnostic label.
+- `unpack_to` (optional, default `"."`) -- relative path inside the
+  source root the bytes land at.
+- A remote source carries `url` + `sha256`; an in-tree source carries
+  `path` (relative to the recipe root). A source declares one shape
+  or the other, never both.
+
+### `[[patch]]` -- patch series
+
+An array-of-tables, one block per patch, in apply order (R4). Omit
+the section entirely for a recipe that ships no patches.
+
+```toml
+[[patch]]
+file  = "0001-add-bootstrap-makefile.patch"
+stage = "pre-probe"
+strip = 1
+
+[[patch]]
+file  = "0002-portability.patch"
+stage = "build"
+strip = 1
+```
+
+- `file` -- the patch filename, resolved relative to the recipe's
+  `patches/` directory. (`file = "0001-x.patch"` is
+  `<recipe>/patches/0001-x.patch`.) Blobs stay cornered under
+  `patches/`; the recipe document references them by name.
+- `stage` (default `"build"`) -- one of `pre-probe` (before
+  build-system autodetect), `build` (between probe and build phase),
+  `post-build` (after build). Within a stage, patches apply in array
+  order.
+- `strip` (default `1`) -- the `patch -p<N>` strip count.
+
+A single patch failure is a hard error: any patches already applied
+in that stage are reverse-applied so the source tree is left in its
+pre-call state. Patch authoring conventions are owned by
+[`autobuilder-patch`](../components/autobuilder-patch.md); this doc
+owns only the declaration shape.
+
+### The stable tables
+
+Everything below is section 4 -- authored once, rarely touched on a
+version bump. All tables are optional; order among them is fixed per
+R1 as listed here.
+
+```toml
+[build_deps]
+# urlinux package names installed in the sandbox rootfs before probes
+# run. `needed` also surfaces as Requires on the produced manifests;
+# `host_only` does not (build-time tools that must not propagate --
+# e.g. autoreconf-generation tools). DAG edges are drawn from both.
+needed    = ["filesystem", "gcc", "binutils", "make"]
+host_only = ["autoconf", "automake", "libtool"]
+
+[stage]
+# Optional pin into the bootstrap chain. Most recipes leave this
+# unset. Only the toolchain core (binutils, gcc, glibc, libstdc++)
+# needs it, to close the fixed-point proof (stage1 == stage2).
+# Allowed, increasing: stage0, stage1, stage2, native.
+# Defaults: min = "stage0", max = "native".
+min = "stage0"
+max = "stage2"
+
+[abi]
+# Operator-declared ABI-rebuild override (autobuilder-rebuild, see
+# abi-rebuild.md). Default false. true forces every downstream
+# consumer to rebuild regardless of soname state -- for non-soname
+# ABI breaks (C++ STL flips, Rust crate-metadata, header-only libs).
+# `reason` is recorded verbatim in the rebuild jobs' audit trail.
+force_rebuild_consumers = true
+reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
+
+[deps]
+# Extra runtime relationships the autodep pass cannot infer.
+# Use sparingly -- prefer letting ELF-NEEDED autodep do the work.
+extra_requires  = []
+extra_conflicts = []
+
+[probes]
+# Probe names to skip even when their applies() predicate is true on
+# this tree. Resolves the "two probes claim the same staged path"
+# overlap error by naming the loser. Names matching no applying probe
+# are silently ignored.
+disabled = ["autotools"]
+
+[probe_args]
+# Per-probe extra arguments, appended verbatim to that probe's
+# Configure-phase command. Keyed by probe name.
+autotools = ["--disable-multilib", "--enable-languages=c,c++"]
+
+[build]
+# serial (default false): omit -jN, build sequentially. The designer
+#   flips this on a FailRepro verdict to test whether parallel make
+#   caused the non-determinism.
+# timeout_secs: raise pkg-build's per-phase wall-clock cap (2h
+#   default). Applies to every phase. Zero is rejected at parse time.
+serial       = true
+timeout_secs = 172800
+
+[classify]
+# Prepend classify rules ahead of the defaults. Each rule routes a
+# path pattern to a subpackage target. Rarely needed.
+prepend = [
+    { pattern = "usr/lib/foo/plugins/*.so", target = "plugins" },
+]
+
+[env]
+# Build environment overrides. Each key REPLACES (does not append to)
+# the value the probe would otherwise set, so re-state the probe's
+# defaults you want to keep. Reproducibility-reserved keys (LANG, TZ,
+# PATH, DESTDIR, SOURCE_DATE_EPOCH) are rejected at parse time.
+CFLAGS = "-ffile-prefix-map=/build=. -g -O2 -Wno-error=incompatible-pointer-types"
+```
+
+`[env]` is a plain table (keyed `KEY = "value"` pairs), not an
+array-of-tables: env vars are keyed and order-independent, so keeping
+it a table leaves `[[patch]]` as the only array-of-tables whose
+ordering carries meaning.
+
+### A complete complex recipe
+
+```toml
+[recipe]
+name         = "gcc"
+version      = "14.2.0"
+release      = 2
+description  = "GNU Compiler Collection"
+license_hint = "GPL-3.0-or-later WITH GCC-exception-3.1"
+
+[[source]]
+name      = "gcc"
+url       = "https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"
+sha256    = "a7b3c1f2e0c1bf3b1cd619d9c8b1a8a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4"
+unpack_to = "."
+
+[[patch]]
+file  = "0001-usr-native-dynamic-linker.patch"
+stage = "pre-probe"
+strip = 1
+
+[[patch]]
+file  = "0002-deterministic-ar.patch"
+stage = "build"
+strip = 1
+
+[build_deps]
+needed    = ["filesystem", "binutils", "gmp", "mpfr", "mpc", "isl"]
+host_only = ["autoconf", "automake", "libtool"]
+
+[stage]
+min = "stage0"
+max = "stage2"
+
+[abi]
+force_rebuild_consumers = true
+reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
+
+[probe_args]
+autotools = ["--disable-multilib", "--enable-languages=c,c++"]
+
+[build]
+serial       = true
+timeout_secs = 172800
+
+[env]
+CFLAGS = "-ffile-prefix-map=/build=. -g -O2"
+```
 
 ## Recipe registry
 
@@ -179,8 +342,6 @@ and content shas.
 +-- recipes/
 |   +-- m4/                # one recipe per directory (or remote ref)
 |   |   +-- recipe.toml
-|   |   +-- sources.toml
-|   |   +-- overrides.toml
 |   |   +-- patches/
 |   +-- make/
 |   +-- ...
@@ -197,15 +358,16 @@ description = "Self-rebuilding bootstrap closure, fc43-seed -> stage1"
 seed        = "bootstrap-assets@2026-05-15"  # or a sha
 stage_max   = "stage2"
 
-# Whether `[[recipe]]` entries must carry `version + sha256` pins.
+# Whether [[recipe]] entries must carry version + sha256 pins.
 # Signed registries require it; dev/scratch registries don't.
 require_pins = true
 
 [[recipe]]
 path    = "recipes/m4"
-# Required when `require_pins = true`; optional otherwise.
-# When present, the runner cross-checks against the recipe's
-# `recipe.toml` (version) and `sources.toml`'s primary `sha256`.
+# Required when require_pins = true; optional otherwise. When present,
+# the runner cross-checks against the recipe's recipe.toml: `version`
+# against [recipe].version, `sha256` against the recipe's primary
+# source (the [[source]] named "main", or the sole source).
 # Mismatch is a hard error.
 version = "1.4.21"
 sha256  = "..."
@@ -216,13 +378,12 @@ version = "4.4.1"
 sha256  = "..."
 ```
 
-The `[[recipe]]` entries name only `path` (the location of the
-recipe within or referenced by this registry). All other identity
-fields come from the recipe's own `recipe.toml`. The optional
-`version` / `sha256` fields are **pins**: the registry attests
-"I expect this recipe at exactly this version and these source
-bytes." If `require_pins = true`, the registry refuses to validate
-without them.
+The `[[recipe]]` entries name only `path` (the location of the recipe
+within or referenced by this registry). All identity fields come from
+the recipe's own `recipe.toml`. The optional `version` / `sha256`
+fields are **pins**: the registry attests "I expect this recipe at
+exactly this version and these source bytes." If `require_pins = true`,
+the registry refuses to validate without them.
 
 ### Pinning discipline
 
@@ -293,25 +454,24 @@ a real registry once it's good." Scratch outputs are not promoted.
 
 Given a registry, the runner produces a build set by:
 
-1. **Parse** every recipe's `recipe.toml` and `sources.toml`.
-   When `require_pins = true`, cross-check the pinned `version` /
-   `sha256` in each registry `[[recipe]]` entry against the
-   recipe's own files. Mismatch is a hard error.
-2. **Build the DAG.** Edges come from `recipe.toml [build_deps]`
-   (both `needed` and `host_only`). Cycles are an error.
-3. **Topo-sort** into parallel layers. Recipes in the same layer
-   have no inter-recipe build dependency and can build in parallel.
-4. **Per-layer:** invoke `autobuilder-core` once per recipe.
-   Inputs: the recipe tree, the seed sysroot (for stage0) or the
-   layer-prior manifests + payloads. Output: signed `.pkg-meta` +
-   `.pkg-data` files.
-5. **Publish** layer outputs to the stage repo before starting
-   the next layer.
+1. **Parse** every recipe's `recipe.toml`. When `require_pins = true`,
+   cross-check the pinned `version` / `sha256` in each registry
+   `[[recipe]]` entry against the recipe's own `[recipe]` and primary
+   `[[source]]`. Mismatch is a hard error.
+2. **Build the DAG.** Edges come from `[build_deps]` (both `needed`
+   and `host_only`). Cycles are an error.
+3. **Topo-sort** into parallel layers. Recipes in the same layer have
+   no inter-recipe build dependency and can build in parallel.
+4. **Per-layer:** invoke `autobuilder-core` once per recipe. Inputs:
+   the recipe tree, the seed sysroot (for stage0) or the layer-prior
+   manifests + payloads. Output: signed `.pkg-meta` + `.pkg-data`.
+5. **Publish** layer outputs to the stage repo before starting the
+   next layer.
 
-For a scratch build, steps 2-3 collapse: the build set is one
-recipe. Step 1's pin cross-check is skipped (no registry). Step 4
-resolves `[build_deps]` against the scratch stage repo's existing
-contents; missing deps fail fast.
+For a scratch build, steps 2-3 collapse: the build set is one recipe.
+Step 1's pin cross-check is skipped (no registry). Step 4 resolves
+`[build_deps]` against the scratch stage repo's existing contents;
+missing deps fail fast.
 
 Step 2-3 is the responsibility of [`autobuilder-deps`](../components/autobuilder-deps.md).
 Step 4-5 is the responsibility of the runner (the existing
@@ -319,106 +479,67 @@ Step 4-5 is the responsibility of the runner (the existing
 
 ## Skeleton recipe
 
-Empty recipes are not interesting; near-empty ones are. The
-skeleton:
-
-```
-recipes/<name>/
-+-- recipe.toml          # name + version + release + (empty) build_deps
-+-- sources.toml         # one [[source]] block with TODO url + sha256
-+-- overrides.toml       # empty tables: [probe_args], [classify]
-+-- patches/series       # empty file
-+-- STATUS.toml          # phase = "scaffolded" (optional in dev)
-```
-
-`recipe.toml` skeleton:
+A generator (out of scope here; fits `pkg-cli`) populates this from an
+upstream URL + sha256, optionally seeded from an existing fc43 `.spec`
+file's `BuildRequires:` lines.
 
 ```toml
 [recipe]
-name    = "<name>"
-version = "<upstream-version>"
-release = 1
+name         = "<name>"
+version      = "<upstream-version>"
+release      = 1
+license_hint = "<SPDX-expression>"
 
-# Built-time package deps. Leave empty for leaf targets satisfied
-# by the seed sysroot alone.
-[build_deps]
-needed = []
-```
-
-`sources.toml` skeleton:
-
-```toml
 [[source]]
 name      = "main"
 url       = "TODO"
 sha256    = "TODO"
 unpack_to = "."
+
+[build_deps]
+needed = []
 ```
 
-`overrides.toml` skeleton:
-
-```toml
-# Per-probe argument injection.
-[probe_args]
-# autotools = ["--disable-static"]
-# cmake     = ["-DBUILD_TESTING=OFF"]
-
-# Build-system knobs.
-# [build]
-# serial       = true     # omit -jN, run the build sequentially
-# timeout_secs = 172800   # raise pkg-build's per-phase wall-clock cap
-
-# Classify overrides -- rarely needed.
-# [classify]
-
-# Per-source SPDX hints -- rarely needed.
-# [license]
-```
-
-The `[build]` table tunes how probes drive the underlying build
-system. `serial` (default false) forces probes to omit `-jN` and
-build sequentially; the autobuilder flips it on a `FailRepro`
-verdict to test whether parallel make caused the non-determinism.
-`timeout_secs` overrides pkg-build's per-phase wall-clock cap (a 2h
-default; the sandbox SIGKILLs the phase when it expires). Omit it
-unless a recipe's build phase legitimately outruns the default --
-gcc's full 3-stage bootstrap, which compares stage2 against stage3
-serially, needs hours. A zero value is rejected at parse time. The
-cap applies to every phase, not just build.
-
-A generator tool (out of scope for this doc; nicely fits into
-`pkg-cli`) populates this skeleton from an upstream URL + sha256
-pair, optionally seeded from an existing fc43 `.spec` file's
-`BuildRequires:` lines.
+A leaf recipe satisfied entirely by the seed sysroot can stop there:
+no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
 
 ## Anti-patterns
 
-- **Putting `name` / `version` / `release` in the registry
-  manifest instead of `recipe.toml`.** The recipe owns its
-  identity. The registry only references and (optionally) pins.
-- **Versions in `[build_deps]`.** Resolution against the
-  registry's pin set is the answer. Pinning at the recipe level
-  fragments the build graph and prevents coherent rebuilds.
-- **Recipes referencing other recipes by path.** Recipes name
-  urlinux package names; the runner translates names -> manifests
-  -> sandbox rootfs. A recipe must not need to know where another
-  recipe's tree lives on disk.
-- **Stage pins on non-toolchain recipes.** The stage system
-  exists to close the toolchain fixed point. Pinning a leaf
-  application to a stage is almost always wrong; if you think you
-  need it, the answer is probably a build-deps fix.
-- **A registry that lists recipes by glob.** Explicit
-  `[[recipe]]` entries keep inclusion explicit and surface
-  half-finished recipes at registry-validation time.
-- **Promoting scratch outputs into a production stage repo.**
-  Scratch builds are local-trust artefacts; their signing key (if
-  any) is not on the production trust root. Surface the
-  separation in the stage repo naming and tooling, not in
-  operator discipline.
+- **Putting `name` / `version` / `release` in the registry manifest
+  instead of `recipe.toml`.** The recipe owns its identity. The
+  registry only references and (optionally) pins.
+- **A second identity table.** There is exactly one identity block,
+  `[recipe]`. Do not reintroduce a `[package]` table -- that
+  duplication is the leak the single-file consolidation removed.
+- **Versions in `[build_deps]`.** Resolution against the registry's
+  pin set is the answer. Pinning at the recipe level fragments the
+  build graph and prevents coherent rebuilds.
+- **Top-level bare keys.** Every field under a header (R2). A bare
+  key is a parse-time rejection; left unchecked it would silently
+  attach to the preceding `[[source]]` or `[[patch]]`.
+- **Reordering `[[patch]]` to "tidy" a diff.** Array order is apply
+  order (R4). Reordering changes build behaviour.
+- **Sections out of the canonical order (R1).** Even though TOML
+  tolerates it, the generator and bot emit one order; an
+  out-of-order file produces noisy diffs and trips the repro gate's
+  serialization check.
+- **Recipes referencing other recipes by path.** Recipes name urlinux
+  package names; the runner translates names -> manifests -> sandbox
+  rootfs. A recipe must not need to know where another recipe's tree
+  lives on disk.
+- **Stage pins on non-toolchain recipes.** The stage system exists to
+  close the toolchain fixed point. Pinning a leaf application to a
+  stage is almost always wrong; the answer is probably a build-deps
+  fix.
+- **A registry that lists recipes by glob.** Explicit `[[recipe]]`
+  entries keep inclusion explicit and surface half-finished recipes
+  at registry-validation time.
+- **Promoting scratch outputs into a production stage repo.** Scratch
+  builds are local-trust artefacts; their signing key (if any) is not
+  on the production trust root.
 - **Mixing local and federated entries in one registry.** Each
-  `[[recipe]]` must be one shape; mixing breaks the runner's
-  shape detection and makes registry validation harder for no
-  real benefit. Mirrored by the same rule for image registries.
+  `[[recipe]]` must be one shape; mixing breaks the runner's shape
+  detection.
 
 ## Relationship to bootstrap-assets
 
@@ -433,12 +554,16 @@ re-prove the bootstrap from scratch.
 ## What's deliberately not here
 
 - **Inter-stage caching.** Stage1 builds against the seed; stage2
-  rebuilds from stage1 outputs; stage3 from stage2. Bytes vs bytes
+  rebuilds from stage1 outputs; stage3 from stage2. Bytes-vs-bytes
   comparison stage2 == stage3 is the fixed-point proof. Mechanism
   belongs in the runner doc, not here.
 - **Patch authoring conventions.** `autobuilder-patch` owns patch
-  series semantics; this doc only points at the directory.
-- **License-data registries.** `autobuilder-license` owns aggregation;
-  no recipe-level license overrides are spec'd here (per-source SPDX
-  hints land via `overrides.toml [license]` in a later iteration if
-  needed).
+  series apply semantics; this doc owns only the `[[patch]]`
+  declaration shape.
+- **The Lua escape hatch.** `overrides.lua` stays a sidecar script
+  file; its Rust->Lua surface and size budget are owned by
+  [`autobuilder.md`](autobuilder.md).
+- **License-data registries.** `autobuilder-license` owns aggregation.
+  A `[license]` table for per-source SPDX hints is reserved for a
+  later iteration and is not part of the live schema yet.
+</content>

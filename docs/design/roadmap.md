@@ -44,13 +44,13 @@ Deliverable: builder produces byte-identical artifacts across rebuilds.
 
 Goal: per-upstream git trees, autodiscovery, no hand-written build configs for common cases.
 
-- Per-upstream layout finalized: `recipe.toml`, `sources.toml`, `overrides.toml`, `patches/`.
+- Per-upstream layout finalized: a single `recipe.toml` plus `patches/` blobs.
 - Build-system probes: autotools / cmake / meson / cargo (~70% of common upstreams).
 - Functional-split via path-glob classify rules.
 - License discovery via askalono.
 - Test against 50+ real upstream projects; iterate classify rules.
 
-Deliverable: bumping a package version becomes "edit `sources.toml`, run autobuilder, review diff, sign."
+Deliverable: bumping a package version becomes "edit `recipe.toml`'s top sections, run autobuilder, review diff, sign."
 
 ## Phase 4 -- Composition backends (weeks 34-40)
 
