@@ -4,6 +4,31 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-05-31"
 notes = """
+2026-05-31: clone_dir_contents preserves exec bits; recipe equality is
+mode-aware. redo_from_recipe / add_build_dep clone a recipe tree via
+clone_dir_contents, which read + write_atomic'd every file -- writing
+0644 and DROPPING executable bits. A recipe with a vendored executable
+(the dev `hello` recipe's hand-rolled `configure`, or any build-invoked
+helper script) lost +x on every clone, so the materialized
+/build/configure failed with "Permission denied" (exit 126) and the
+recipe could never build through redo. Worse, autobuilder-core's source
+digest keys on the exec bit, so the stripped clone carried a different
+source identity than the original. Fix: clone_dir_contents now
+set_permissions from the source metadata after write_atomic. Companion:
+recipe_contents_equal / collect_recipe_files record the exec bit per
+file (the same X/F unit the digest uses), so the no-progress guard is no
+longer blind to a mutation that only flips +x. Tests:
+redo_from_recipe_preserves_executable_bit,
+recipe_contents_equal_detects_exec_bit_difference. 524 -> 526.
+
+Surfaced reworking the dev `hello` recipe for the out-of-tree (VPATH)
+probe switch (commit 19fe6c5): hello's hand-rolled configure read
+Makefile.in from cwd, not $srcdir. The configure/Makefile.in srcdir fix
+is a recipe-source change (human-gated; candidate 01KSZSQP0R, release
+4). NOTE (maintainer): the same VPATH-fragile configure is mirrored in
+dispatcher/tests/worker_pipeline.rs::hello_autotools_tar_zst (other
+lane) -- it has the same latent bug if built out-of-tree.
+
 2026-05-31: reopen_target supersedes a pending proposal. `redo` (and
 any re-iteration calling reopen_target) reset the target to Pending but
 left an existing pending proposal untouched, so a target could carry

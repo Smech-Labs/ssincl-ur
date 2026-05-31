@@ -25,6 +25,7 @@
 //! mutated `toml::Value`.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use ulid::Ulid;
@@ -524,6 +525,12 @@ fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
         } else if kind.is_file() {
             let bytes = std::fs::read(&from)?;
             write_atomic(&to, &bytes)?;
+            // Preserve the source mode -- a vendored executable (a
+            // hand-rolled `configure`, helper scripts the build
+            // invokes) must stay +x, and autobuilder-core's source
+            // digest tracks the exec bit, so a clone that drops it
+            // produces a different source identity.
+            std::fs::set_permissions(&to, entry.metadata()?.permissions())?;
         }
     }
     Ok(())
@@ -540,7 +547,7 @@ pub(crate) fn recipe_contents_equal(a: &Path, b: &Path) -> Result<bool, Error> {
 fn collect_recipe_files(
     dir: &Path,
     rel: PathBuf,
-    out: &mut BTreeMap<PathBuf, Vec<u8>>,
+    out: &mut BTreeMap<PathBuf, (bool, Vec<u8>)>,
 ) -> Result<(), Error> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -550,7 +557,12 @@ fn collect_recipe_files(
         if kind.is_dir() {
             collect_recipe_files(&from, rel_child, out)?;
         } else if kind.is_file() {
-            out.insert(rel_child, std::fs::read(&from)?);
+            // Track the exec bit alongside content: a mutation that
+            // only flips +x (or a clone that drops it) is a real
+            // change, since autobuilder-core's source digest keys on
+            // it. Compares by the same X/F unit the digest uses.
+            let exec = entry.metadata()?.permissions().mode() & 0o111 != 0;
+            out.insert(rel_child, (exec, std::fs::read(&from)?));
         }
     }
     Ok(())
@@ -1124,6 +1136,27 @@ needed = "not an array"
     }
 
     #[test]
+    fn redo_from_recipe_preserves_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+        std::fs::create_dir_all(src.join("source")).unwrap();
+        let configure = src.join("source/configure");
+        std::fs::write(&configure, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&configure, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = redo_from_recipe(&dirs, "m4", &src).unwrap();
+
+        let mode = std::fs::metadata(out.join("source/configure"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "cloned configure lost +x (mode {mode:o})");
+    }
+
+    #[test]
     fn redo_from_recipe_rejects_missing_recipe_toml() {
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
@@ -1376,5 +1409,27 @@ needed = "not an array"
         std::fs::write(b.join("recipe.toml"), b"name = \"m4\"\n").unwrap();
         std::fs::write(b.join("upstream-key.asc"), b"key\n").unwrap();
         assert!(!recipe_contents_equal(&a, &b).unwrap());
+    }
+
+    #[test]
+    fn recipe_contents_equal_detects_exec_bit_difference() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("configure"), b"#!/bin/sh\n").unwrap();
+        std::fs::write(b.join("configure"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(a.join("configure"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(b.join("configure"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(recipe_contents_equal(&a, &b).unwrap(), "same bytes + mode");
+
+        // Identical bytes, only the exec bit flips -> a real change.
+        std::fs::set_permissions(b.join("configure"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(!recipe_contents_equal(&a, &b).unwrap(), "exec-bit-only diff");
     }
 }
