@@ -1032,6 +1032,580 @@ path = "source"
     }
 
     #[test]
+    fn read_error_when_recipe_toml_absent() {
+        let (_td, root) = minimal_recipe_dir();
+        match parse_recipe(&root) {
+            Err(Error::Read { path, .. }) => {
+                assert!(path.ends_with("recipe.toml"));
+            }
+            other => panic!("expected Read error for missing file, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_recipe_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = ""
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::RecipeNameEmpty)));
+    }
+
+    #[test]
+    fn empty_recipe_version_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = ""
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::RecipeVersionEmpty)));
+    }
+
+    #[test]
+    fn build_deps_empty_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build_deps]
+needed = ["gcc", ""]
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::BuildDepsNameEmpty)));
+    }
+
+    #[test]
+    fn stage_empty_string_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[stage]
+min = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::StageValueEmpty)));
+    }
+
+    #[test]
+    fn build_timeout_zero_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+timeout_secs = 0
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::BuildTimeoutZero)));
+    }
+
+    #[test]
+    fn probe_args_empty_probe_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probe_args]
+"" = ["--x"]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ProbeArgsProbeEmpty)
+        ));
+    }
+
+    #[test]
+    fn probe_args_empty_arg_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probe_args]
+cmake = ["-DFOO=1", ""]
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::ProbeArgsArgEmpty { probe }) => assert_eq!(probe, "cmake"),
+            other => panic!("expected ProbeArgsArgEmpty, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn probes_disabled_empty_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probes]
+disabled = ["meson", ""]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ProbesDisabledNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_empty_pattern_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[classify]
+prepend = [{{ pattern = "", target = "main" }}]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ClassifyPatternEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_empty_target_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[classify]
+prepend = [{{ pattern = "/x/**", target = "" }}]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ClassifyTargetEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_locale_rule_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[classify]
+prepend = [{{ pattern = "/usr/share/translations/<L>/**", target = "lang", locale = true }}]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.classify.prepend.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_source_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://a/a.tar.gz"
+sha256 = "{SHA}"
+
+[[source]]
+name = "main"
+url = "https://b/b.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesDuplicateName { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesDuplicateName, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_source_name_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = ""
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::SourcesNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn unpack_to_absolute_path_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "/etc"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesUnpackToInvalid { path, .. }) => assert_eq!(path, "/etc"),
+            other => panic!("expected SourcesUnpackToInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn intree_absolute_path_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+path = "/etc"
+"#,
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesPathInvalid { path, .. }) => assert_eq!(path, "/etc"),
+            other => panic!("expected SourcesPathInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn source_with_path_and_url_is_ambiguous() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+path = "source"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesLocAmbiguous { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesLocAmbiguous, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn source_with_no_location_is_incomplete() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+"#,
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesLocIncomplete { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesLocIncomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_http_url_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "ftp://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesUrlInvalid { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesUrlInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_sha256_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "abcd"
+"#,
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesShaInvalid { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesShaInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn patch_file_empty_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[patch]]
+file = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::PatchFileEmpty)));
+    }
+
+    #[test]
+    fn patch_file_with_parent_traversal_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[patch]]
+file = "../escape.patch"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::PatchFileInvalid { file }) => assert_eq!(file, "../escape.patch"),
+            other => panic!("expected PatchFileInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn env_key_invalid_chars_rejected() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[env]
+"A=B" = "x"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::EnvKeyInvalid { key }) => assert_eq!(key, "A=B"),
+            other => panic!("expected EnvKeyInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn intree_source_missing_dir_errors() {
         let (_td, root) = minimal_recipe_dir();
         write(
