@@ -453,7 +453,7 @@ seed-recipes: designer-init
 # so re-running without the skip would duplicate targets).
 
 STAGE1_SEEDS := acl attr bash binutils bison bzip2 coreutils cpp dbus \
-                diffutils e2fsprogs expat file findutils flex gawk gcc \
+                diffutils e2fsprogs elfutils expat file findutils flex gawk gcc \
                 gettext glibc gmp grep gzip iana-etc isl kbd kernel-headers \
                 kmod libcap libgcc libxcrypt m4 make mpc mpfr ncurses patch \
                 perl pkgconf procps-ng readline sed shadow tar texinfo xz \
