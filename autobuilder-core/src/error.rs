@@ -22,84 +22,95 @@ pub enum Error {
     #[error("upstream tree {root}: required file {path} not found")]
     TreeMissingRequired { root: PathBuf, path: PathBuf },
 
-    #[error("sources.toml: at least one [[source]] entry is required")]
+    #[error("recipe.toml: [recipe].name must be non-empty")]
+    RecipeNameEmpty,
+
+    #[error("recipe.toml: [recipe].version must be non-empty")]
+    RecipeVersionEmpty,
+
+    #[error("recipe.toml: [recipe].arch, when set, must be non-empty")]
+    RecipeArchEmpty,
+
+    #[error("recipe {name:?}: [recipe].license_hint is required (empty or absent)")]
+    RecipeLicenseHintMissing { name: String },
+
+    #[error("recipe.toml: at least one [[source]] entry is required")]
     SourcesEmpty,
 
-    #[error("sources.toml: source name {name:?} is duplicated")]
+    #[error("recipe.toml: [[source]] name {name:?} is duplicated")]
     SourcesDuplicateName { name: String },
 
-    #[error("sources.toml: source name must be non-empty")]
+    #[error("recipe.toml: [[source]] name must be non-empty")]
     SourcesNameEmpty,
 
-    #[error("sources.toml: source {name:?} url must be a non-empty http(s) URL")]
+    #[error("recipe.toml: [[source]] {name:?} url must be a non-empty http(s) URL")]
     SourcesUrlInvalid { name: String },
 
     #[error(
-        "sources.toml: source {name:?} sha256 must be 64 lowercase hex characters"
+        "recipe.toml: [[source]] {name:?} sha256 must be 64 lowercase hex characters"
     )]
     SourcesShaInvalid { name: String },
 
     #[error(
-        "sources.toml: source {name:?} unpack_to {path:?} must be a relative path with no parent components"
+        "recipe.toml: [[source]] {name:?} unpack_to {path:?} must be a relative path with no parent components"
     )]
     SourcesUnpackToInvalid { name: String, path: String },
 
     #[error(
-        "sources.toml: source {name:?} sets both an in-tree path and a remote url/sha256; pick one"
+        "recipe.toml: [[source]] {name:?} sets both an in-tree path and a remote url/sha256; pick one"
     )]
     SourcesLocAmbiguous { name: String },
 
     #[error(
-        "sources.toml: source {name:?} must declare either path (in-tree) or url+sha256 (remote)"
+        "recipe.toml: [[source]] {name:?} must declare either path (in-tree) or url+sha256 (remote)"
     )]
     SourcesLocIncomplete { name: String },
 
     #[error(
-        "sources.toml: source {name:?} path {path:?} must be a relative path with no parent components"
+        "recipe.toml: [[source]] {name:?} path {path:?} must be a relative path with no parent components"
     )]
     SourcesPathInvalid { name: String, path: String },
 
-    #[error("sources.toml: in-tree source dir {path} not found")]
+    #[error("recipe.toml: in-tree source dir {path} not found")]
     IntreeSourceMissing { path: PathBuf },
 
-    #[error("overrides.toml: env key {key:?} contains '=' or NUL")]
-    OverridesEnvKeyInvalid { key: String },
+    #[error("recipe.toml: [[patch]] file must be non-empty")]
+    PatchFileEmpty,
 
-    #[error("overrides.toml: env key {key:?} appears more than once")]
-    OverridesEnvDuplicate { key: String },
+    #[error(
+        "recipe.toml: [[patch]] file {file:?} must be a relative path with no parent components"
+    )]
+    PatchFileInvalid { file: String },
 
-    #[error("overrides.toml: classify rule pattern is empty")]
-    OverridesClassifyPatternEmpty,
+    #[error("recipe.toml: [env] key {key:?} contains '=' or NUL")]
+    EnvKeyInvalid { key: String },
 
-    #[error("overrides.toml: classify rule target is empty")]
-    OverridesClassifyTargetEmpty,
+    #[error("recipe.toml: [env] key {key:?} is reproducibility-reserved (LANG/TZ/PATH/DESTDIR/SOURCE_DATE_EPOCH)")]
+    EnvKeyReserved { key: String },
 
-    #[error("overrides.toml: [probe_args] key (probe name) must be non-empty")]
-    OverridesProbeArgsProbeEmpty,
+    #[error("recipe.toml: [classify] rule pattern is empty")]
+    ClassifyPatternEmpty,
 
-    #[error("overrides.toml: [probe_args].{probe:?} contains an empty argument string")]
-    OverridesProbeArgsArgEmpty { probe: String },
+    #[error("recipe.toml: [classify] rule target is empty")]
+    ClassifyTargetEmpty,
 
-    #[error("overrides.toml: [probes].disabled entry must be a non-empty probe name")]
-    OverridesProbesDisabledNameEmpty,
+    #[error("recipe.toml: [probe_args] key (probe name) must be non-empty")]
+    ProbeArgsProbeEmpty,
 
-    #[error("overrides.toml: [build_deps] entry is empty")]
-    OverridesBuildDepsNameEmpty,
+    #[error("recipe.toml: [probe_args].{probe:?} contains an empty argument string")]
+    ProbeArgsArgEmpty { probe: String },
 
-    #[error("overrides.toml: [stage] bound is empty")]
-    OverridesStageValueEmpty,
+    #[error("recipe.toml: [probes].disabled entry must be a non-empty probe name")]
+    ProbesDisabledNameEmpty,
 
-    #[error("overrides.toml: [build].timeout_secs must be greater than zero")]
-    OverridesBuildTimeoutZero,
+    #[error("recipe.toml: [build_deps] entry is empty")]
+    BuildDepsNameEmpty,
 
-    #[error("overrides.toml: [package].name is empty")]
-    OverridesPackageNameEmpty,
+    #[error("recipe.toml: [stage] bound is empty")]
+    StageValueEmpty,
 
-    #[error("overrides.toml: [package].version is empty")]
-    OverridesPackageVersionEmpty,
-
-    #[error("overrides.toml: [package].arch is empty")]
-    OverridesPackageArchEmpty,
+    #[error("recipe.toml: [build].timeout_secs must be greater than zero")]
+    BuildTimeoutZero,
 
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
@@ -147,7 +158,7 @@ pub enum Error {
     LicenseDiscovery { message: String },
 
     #[error(
-        "package metadata field {field:?} could not be resolved (no probe reported it, sources URL didn't yield it, tree basename didn't match a known shape, and overrides.toml [package] did not set it)"
+        "package metadata field {field:?} could not be resolved (no probe reported it, sources URL didn't yield it, and tree basename didn't match a known shape)"
     )]
     MissingPackageMetadata { field: &'static str },
 

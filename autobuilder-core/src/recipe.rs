@@ -1,0 +1,1054 @@
+//! Unified `recipe.toml` parser.
+//!
+//! `recipes.md` (the authoritative spec) declares one file per recipe
+//! with a strict section order: `[recipe]` -> `[[source]]` ->
+//! `[[patch]]` -> stable tables (`[build_deps]`, `[stage]`, `[abi]`,
+//! `[deps]`, `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
+//! `[env]`). This module owns the parse + validation for the WHOLE
+//! file; downstream consumers project the relevant slice through
+//! tree.rs adapters (`SourcesToml`, `OverridesToml`, `PatchSeries`,
+//! `PackageIdentity`).
+//!
+//! Rule R2 (no top-level bare keys) is enforced for free by
+//! `deny_unknown_fields` on the top-level Raw struct: a stray bare
+//! key after an array-of-tables would silently attach to the last
+//! element in TOML, but every field here sits under a header so the
+//! deserializer rejects the stray key instead.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use autobuilder_classify::{ClassifyOverrides, Pattern, Rule, Target};
+use serde::Deserialize;
+
+use crate::error::Error;
+use crate::sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
+
+/// The fully parsed `recipe.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeToml {
+    pub recipe: RecipeHeader,
+    pub sources: SourcesToml,
+    pub patches: PatchSeriesRaw,
+    pub build_deps: BuildDeps,
+    pub stage: StageRange,
+    pub abi: Abi,
+    pub deps: ExtraDeps,
+    pub probes: Probes,
+    pub probe_args: BTreeMap<String, Vec<String>>,
+    pub build: BuildSection,
+    pub classify: ClassifyOverrides,
+    pub env: BTreeMap<String, String>,
+}
+
+/// `[recipe]` -- identity. Required.
+///
+/// `arch` is optional; omit it to let the pipeline resolve from the
+/// build target. Set it only for a recipe that is genuinely
+/// arch-locked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeHeader {
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub description: String,
+    pub license_hint: String,
+    pub arch: Option<String>,
+}
+
+/// `[[patch]]` array element, after resolving `file` against the
+/// recipe's `patches/` directory. Stored alongside `PatchSeriesRaw`
+/// so the loader does the path arithmetic once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchEntryRaw {
+    pub file: PathBuf,
+    pub stage: autobuilder_patch::PatchStage,
+    pub strip: u32,
+}
+
+/// The `[[patch]]` array as the unified parser sees it. Apply order
+/// equals array order (R4); within a stage the pipeline iterates in
+/// this order and `autobuilder-patch::apply_stage` consumes the
+/// projected `autobuilder_patch::PatchSeries`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatchSeriesRaw {
+    pub patches: Vec<PatchEntryRaw>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildDeps {
+    pub needed: Vec<String>,
+    pub host_only: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageRange {
+    pub min: Option<String>,
+    pub max: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Abi {
+    pub force_rebuild_consumers: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtraDeps {
+    pub extra_requires: Vec<String>,
+    pub extra_conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Probes {
+    pub disabled: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildSection {
+    pub serial: bool,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecipeToml {
+    recipe: RawRecipe,
+    #[serde(default, rename = "source")]
+    source: Vec<RawSource>,
+    #[serde(default, rename = "patch")]
+    patch: Vec<RawPatch>,
+    #[serde(default)]
+    build_deps: RawBuildDeps,
+    #[serde(default)]
+    stage: RawStage,
+    #[serde(default)]
+    abi: RawAbi,
+    #[serde(default)]
+    deps: RawExtraDeps,
+    #[serde(default)]
+    probes: RawProbes,
+    #[serde(default)]
+    probe_args: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    build: RawBuild,
+    #[serde(default)]
+    classify: RawClassify,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecipe {
+    name: String,
+    version: String,
+    release: u32,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    license_hint: String,
+    #[serde(default)]
+    arch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSource {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    unpack_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPatch {
+    file: String,
+    #[serde(default)]
+    stage: autobuilder_patch::PatchStage,
+    #[serde(default = "default_strip")]
+    strip: u32,
+}
+
+fn default_strip() -> u32 {
+    1
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawBuildDeps {
+    #[serde(default)]
+    needed: Vec<String>,
+    #[serde(default)]
+    host_only: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawStage {
+    #[serde(default)]
+    min: Option<String>,
+    #[serde(default)]
+    max: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawAbi {
+    #[serde(default)]
+    force_rebuild_consumers: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawExtraDeps {
+    #[serde(default)]
+    extra_requires: Vec<String>,
+    #[serde(default)]
+    extra_conflicts: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawProbes {
+    #[serde(default)]
+    disabled: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawBuild {
+    #[serde(default)]
+    serial: bool,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawClassify {
+    #[serde(default)]
+    prepend: Vec<RawClassifyRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClassifyRule {
+    pattern: String,
+    target: String,
+    #[serde(default)]
+    locale: bool,
+}
+
+/// Parse `<recipe_dir>/recipe.toml` end-to-end. `recipe_root` is
+/// used to resolve `[[source]] path = "..."` digests and to anchor
+/// `[[patch]] file = "..."` against `recipe_root/patches/`.
+pub fn parse_recipe(recipe_root: &Path) -> Result<RecipeToml, Error> {
+    let path = recipe_root.join("recipe.toml");
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    parse_recipe_text(&text, recipe_root).map_err(|e| attach_path(e, &path))
+}
+
+fn attach_path(e: Error, path: &Path) -> Error {
+    match e {
+        Error::Parse { source, .. } => Error::Parse {
+            path: path.to_path_buf(),
+            source,
+        },
+        other => other,
+    }
+}
+
+/// Parse from in-memory text. `recipe_root` is still required for
+/// in-tree source digest computation and patch path resolution.
+pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, Error> {
+    let raw: RawRecipeToml = toml::from_str(text).map_err(|source| Error::Parse {
+        path: PathBuf::from("recipe.toml"),
+        source,
+    })?;
+
+    if raw.recipe.name.is_empty() {
+        return Err(Error::RecipeNameEmpty);
+    }
+    if raw.recipe.version.is_empty() {
+        return Err(Error::RecipeVersionEmpty);
+    }
+    if raw.recipe.license_hint.trim().is_empty() {
+        return Err(Error::RecipeLicenseHintMissing {
+            name: raw.recipe.name.clone(),
+        });
+    }
+    if let Some(arch) = raw.recipe.arch.as_deref() {
+        if arch.is_empty() {
+            return Err(Error::RecipeArchEmpty);
+        }
+    }
+
+    let sources = build_sources(raw.source, recipe_root)?;
+    let patches = build_patches(raw.patch, recipe_root)?;
+
+    for n in raw.build_deps.needed.iter().chain(raw.build_deps.host_only.iter()) {
+        if n.is_empty() {
+            return Err(Error::BuildDepsNameEmpty);
+        }
+    }
+    for which in [&raw.stage.min, &raw.stage.max] {
+        if let Some(s) = which.as_deref() {
+            if s.is_empty() {
+                return Err(Error::StageValueEmpty);
+            }
+        }
+    }
+    if raw.build.timeout_secs == Some(0) {
+        return Err(Error::BuildTimeoutZero);
+    }
+
+    let mut probe_args: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (probe, args) in raw.probe_args {
+        if probe.is_empty() {
+            return Err(Error::ProbeArgsProbeEmpty);
+        }
+        for a in &args {
+            if a.is_empty() {
+                return Err(Error::ProbeArgsArgEmpty { probe: probe.clone() });
+            }
+        }
+        probe_args.insert(probe, args);
+    }
+
+    let mut disabled: BTreeSet<String> = BTreeSet::new();
+    for name in raw.probes.disabled {
+        if name.is_empty() {
+            return Err(Error::ProbesDisabledNameEmpty);
+        }
+        disabled.insert(name);
+    }
+
+    let mut prepend = Vec::with_capacity(raw.classify.prepend.len());
+    for r in raw.classify.prepend {
+        if r.pattern.is_empty() {
+            return Err(Error::ClassifyPatternEmpty);
+        }
+        if r.target.is_empty() {
+            return Err(Error::ClassifyTargetEmpty);
+        }
+        let target = if r.locale {
+            Target::Locale(r.target)
+        } else {
+            Target::Fixed(r.target)
+        };
+        prepend.push(Rule {
+            pattern: Pattern::compile(&r.pattern),
+            target,
+        });
+    }
+
+    for (key, _) in &raw.env {
+        validate_env_key(key)?;
+    }
+
+    Ok(RecipeToml {
+        recipe: RecipeHeader {
+            name: raw.recipe.name,
+            version: raw.recipe.version,
+            release: raw.recipe.release,
+            description: raw.recipe.description,
+            license_hint: raw.recipe.license_hint,
+            arch: raw.recipe.arch,
+        },
+        sources,
+        patches,
+        build_deps: BuildDeps {
+            needed: raw.build_deps.needed,
+            host_only: raw.build_deps.host_only,
+        },
+        stage: StageRange {
+            min: raw.stage.min,
+            max: raw.stage.max,
+        },
+        abi: Abi {
+            force_rebuild_consumers: raw.abi.force_rebuild_consumers,
+            reason: raw.abi.reason,
+        },
+        deps: ExtraDeps {
+            extra_requires: raw.deps.extra_requires,
+            extra_conflicts: raw.deps.extra_conflicts,
+        },
+        probes: Probes { disabled },
+        probe_args,
+        build: BuildSection {
+            serial: raw.build.serial,
+            timeout_secs: raw.build.timeout_secs,
+        },
+        classify: ClassifyOverrides { prepend },
+        env: raw.env,
+    })
+}
+
+fn build_sources(raws: Vec<RawSource>, recipe_root: &Path) -> Result<SourcesToml, Error> {
+    if raws.is_empty() {
+        return Err(Error::SourcesEmpty);
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut sources = Vec::with_capacity(raws.len());
+    for s in raws {
+        let name = s.name.unwrap_or_else(|| "main".to_string());
+        if name.is_empty() {
+            return Err(Error::SourcesNameEmpty);
+        }
+        if !seen.insert(name.clone()) {
+            return Err(Error::SourcesDuplicateName { name });
+        }
+        let unpack_to = match &s.unpack_to {
+            Some(p) => {
+                if !is_safe_relative(p) {
+                    return Err(Error::SourcesUnpackToInvalid {
+                        name,
+                        path: p.clone(),
+                    });
+                }
+                PathBuf::from(p)
+            }
+            None => PathBuf::from("."),
+        };
+        let (sha256, origin) = match (s.path, s.url, s.sha256) {
+            (Some(p), None, None) => {
+                if !is_safe_relative(&p) {
+                    return Err(Error::SourcesPathInvalid { name, path: p });
+                }
+                let abs = recipe_root.join(&p);
+                if !abs.is_dir() {
+                    return Err(Error::IntreeSourceMissing { path: abs });
+                }
+                let digest = intree_content_digest(&abs)?;
+                (digest, SourceOrigin::InTree { path: PathBuf::from(p) })
+            }
+            (None, Some(url), Some(sha)) => {
+                if !is_http_url(&url) {
+                    return Err(Error::SourcesUrlInvalid { name });
+                }
+                if !is_sha256_hex(&sha) {
+                    return Err(Error::SourcesShaInvalid { name });
+                }
+                (sha, SourceOrigin::Remote { url })
+            }
+            (Some(_), _, _) => return Err(Error::SourcesLocAmbiguous { name }),
+            (None, _, _) => return Err(Error::SourcesLocIncomplete { name }),
+        };
+        sources.push(Source {
+            name,
+            sha256,
+            unpack_to,
+            origin,
+        });
+    }
+    Ok(SourcesToml { sources })
+}
+
+fn build_patches(raws: Vec<RawPatch>, recipe_root: &Path) -> Result<PatchSeriesRaw, Error> {
+    let patches_dir = recipe_root.join("patches");
+    let mut out = Vec::with_capacity(raws.len());
+    for r in raws {
+        if r.file.is_empty() {
+            return Err(Error::PatchFileEmpty);
+        }
+        if !is_safe_relative(&r.file) {
+            return Err(Error::PatchFileInvalid { file: r.file });
+        }
+        out.push(PatchEntryRaw {
+            file: patches_dir.join(&r.file),
+            stage: r.stage,
+            strip: r.strip,
+        });
+    }
+    Ok(PatchSeriesRaw { patches: out })
+}
+
+/// Reproducibility-reserved env keys that recipes cannot override.
+const RESERVED_ENV_KEYS: &[&str] =
+    &["LANG", "TZ", "PATH", "DESTDIR", "SOURCE_DATE_EPOCH"];
+
+fn validate_env_key(key: &str) -> Result<(), Error> {
+    if key.is_empty() || key.contains('=') || key.contains('\0') {
+        return Err(Error::EnvKeyInvalid { key: key.to_string() });
+    }
+    if RESERVED_ENV_KEYS.iter().any(|r| *r == key) {
+        return Err(Error::EnvKeyReserved { key: key.to_string() });
+    }
+    Ok(())
+}
+
+fn is_http_url(s: &str) -> bool {
+    (s.starts_with("https://") || s.starts_with("http://")) && s.len() > 8
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_safe_relative(p: &str) -> bool {
+    if p.is_empty() {
+        return false;
+    }
+    if p.starts_with('/') {
+        return false;
+    }
+    for seg in p.split('/') {
+        if seg == ".." || seg.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Convenience accessor: build an `autobuilder_patch::PatchSeries`
+/// from the parser's view, so `apply_stage` (which consumes that type
+/// today) keeps the same call shape after the merge.
+pub fn patch_series_for_apply(raw: &PatchSeriesRaw) -> autobuilder_patch::PatchSeries {
+    autobuilder_patch::PatchSeries {
+        patches: raw
+            .patches
+            .iter()
+            .map(|p| autobuilder_patch::PatchEntry {
+                file: p.file.clone(),
+                stage: p.stage,
+                strip: p.strip,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const SHA: &str =
+        "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+    fn minimal_recipe_dir() -> (tempfile::TempDir, PathBuf) {
+        let td = tempdir().unwrap();
+        let path = td.path().to_path_buf();
+        (td, path)
+    }
+
+    fn write(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn minimal_recipe_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = ""
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.org/hello-1.0.0.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.recipe.name, "hello");
+        assert_eq!(r.recipe.version, "1.0.0");
+        assert_eq!(r.recipe.release, 1);
+        assert_eq!(r.recipe.license_hint, "GPL-3.0-or-later");
+        assert!(r.recipe.arch.is_none());
+        assert_eq!(r.sources.sources.len(), 1);
+        assert!(r.patches.patches.is_empty());
+        assert!(r.env.is_empty());
+    }
+
+    #[test]
+    fn missing_license_hint_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0"
+release = 1
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::RecipeLicenseHintMissing { name }) => assert_eq!(name, "hello"),
+            other => panic!("expected RecipeLicenseHintMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_license_hint_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0"
+release = 1
+license_hint = "   "
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::RecipeLicenseHintMissing { .. })
+        ));
+    }
+
+    #[test]
+    fn no_sources_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+"#,
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::SourcesEmpty)));
+    }
+
+    #[test]
+    fn r2_footgun_bare_key_after_source_rejected() {
+        // The whole point of R2: a stray bare key WOULD silently
+        // attach to the last `[[source]]` element in raw TOML. With
+        // `deny_unknown_fields` on the top-level Raw struct, any
+        // unknown top-level key is rejected before that misattach
+        // can hide intent.
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+stray_key = "this should not be allowed at the top level"
+"#
+            ),
+        );
+        // TOML actually attaches `stray_key` to the [[source]] in
+        // this layout -- so it surfaces as an unknown field on the
+        // [[source]] table rather than a top-level key. Either path
+        // is a hard parse error; the loader must NOT accept it.
+        assert!(matches!(parse_recipe(&root), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn r2_footgun_bare_key_at_top_rejected() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"orphan = "bare key at top"
+
+[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn unknown_top_level_table_rejected() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[mystery]
+x = 1
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn patch_array_uses_singular_patch_keyword() {
+        // The serde rename from `[[patches]]` to `[[patch]]`: a file
+        // using the old plural form must NOT parse, even if every
+        // other field is right.
+        let (_td, root) = minimal_recipe_dir();
+        std::fs::create_dir_all(root.join("patches")).unwrap();
+        write(&root.join("patches").join("0001-x.patch"), "");
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[patches]]
+file = "0001-x.patch"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn patch_array_resolves_file_under_patches_dir() {
+        let (_td, root) = minimal_recipe_dir();
+        std::fs::create_dir_all(root.join("patches")).unwrap();
+        write(&root.join("patches").join("0001-x.patch"), "");
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[patch]]
+file = "0001-x.patch"
+stage = "pre-probe"
+strip = 2
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.patches.patches.len(), 1);
+        assert_eq!(
+            r.patches.patches[0].file,
+            root.join("patches").join("0001-x.patch")
+        );
+        assert_eq!(
+            r.patches.patches[0].stage,
+            autobuilder_patch::PatchStage::PreProbe
+        );
+        assert_eq!(r.patches.patches[0].strip, 2);
+    }
+
+    #[test]
+    fn empty_patch_array_parses_to_no_patches() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert!(r.patches.patches.is_empty());
+    }
+
+    #[test]
+    fn env_is_a_plain_table_keyed_by_name() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[env]
+CFLAGS = "-O2 -g"
+EXTRA = "1"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.env.len(), 2);
+        assert_eq!(r.env.get("CFLAGS").map(String::as_str), Some("-O2 -g"));
+        assert_eq!(r.env.get("EXTRA").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn env_array_of_tables_form_rejected() {
+        // The migration from [[env]] (Vec<{key,value}>) to [env]
+        // (map). The old form must be a parse error so legacy
+        // recipes are caught loudly.
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[env]]
+key = "CFLAGS"
+value = "-O2"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn reproducibility_reserved_env_keys_rejected() {
+        for reserved in ["LANG", "TZ", "PATH", "DESTDIR", "SOURCE_DATE_EPOCH"] {
+            let (_td, root) = minimal_recipe_dir();
+            write(
+                &root.join("recipe.toml"),
+                &format!(
+                    r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[env]
+{reserved} = "anything"
+"#
+                ),
+            );
+            match parse_recipe(&root) {
+                Err(Error::EnvKeyReserved { key }) => assert_eq!(key, reserved),
+                other => panic!("expected EnvKeyReserved for {reserved}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn build_deps_and_stage_parse_in_recipe_file() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "gcc"
+version = "14"
+release = 1
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build_deps]
+needed = ["filesystem", "binutils"]
+host_only = ["autoconf"]
+
+[stage]
+min = "stage0"
+max = "stage2"
+
+[abi]
+force_rebuild_consumers = true
+reason = "STL flip"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.build_deps.needed, vec!["filesystem", "binutils"]);
+        assert_eq!(r.build_deps.host_only, vec!["autoconf"]);
+        assert_eq!(r.stage.min.as_deref(), Some("stage0"));
+        assert_eq!(r.stage.max.as_deref(), Some("stage2"));
+        assert!(r.abi.force_rebuild_consumers);
+        assert_eq!(r.abi.reason.as_deref(), Some("STL flip"));
+    }
+
+    #[test]
+    fn probes_disabled_and_probe_args_parse() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probes]
+disabled = ["autotools"]
+
+[probe_args]
+cmake = ["-DBUILD_TESTING=OFF"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert!(r.probes.disabled.contains("autotools"));
+        assert_eq!(
+            r.probe_args.get("cmake").map(Vec::as_slice),
+            Some(["-DBUILD_TESTING=OFF".to_string()].as_slice()),
+        );
+    }
+
+    #[test]
+    fn arch_optional_when_present_must_be_nonempty() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+arch = ""
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::RecipeArchEmpty)));
+    }
+
+    #[test]
+    fn intree_source_digests_when_root_exists() {
+        let (_td, root) = minimal_recipe_dir();
+        std::fs::create_dir_all(root.join("source")).unwrap();
+        std::fs::write(root.join("source").join("Makefile"), b"all:\n").unwrap();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+path = "source"
+"#,
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.sources.sources.len(), 1);
+        assert_eq!(r.sources.sources[0].name, "main");
+        assert_eq!(r.sources.sources[0].sha256.len(), 64);
+        match &r.sources.sources[0].origin {
+            SourceOrigin::InTree { path } => assert_eq!(path, &PathBuf::from("source")),
+            other => panic!("expected in-tree, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn intree_source_missing_dir_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+path = "source"
+"#,
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::IntreeSourceMissing { .. })
+        ));
+    }
+}

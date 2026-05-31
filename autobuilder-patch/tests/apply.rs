@@ -31,7 +31,7 @@ fn applies_a_single_build_patch() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001.patch"
 "#,
     );
@@ -61,11 +61,11 @@ fn only_patches_in_matching_stage_apply() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "a.patch"
 stage = "pre-probe"
 
-[[patches]]
+[[patch]]
 file = "b.patch"
 stage = "build"
 "#,
@@ -94,11 +94,11 @@ fn pre_probe_and_post_build_stages_each_isolate() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "p.patch"
 stage = "pre-probe"
 
-[[patches]]
+[[patch]]
 file = "q.patch"
 stage = "post-build"
 "#,
@@ -139,10 +139,10 @@ fn failing_patch_rolls_back_previously_applied() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001.patch"
 
-[[patches]]
+[[patch]]
 file = "0002.patch"
 "#,
     );
@@ -188,10 +188,10 @@ fn series_order_preserved_within_stage() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001.patch"
 
-[[patches]]
+[[patch]]
 file = "0002.patch"
 "#,
     );
@@ -208,7 +208,7 @@ fn empty_stage_is_no_op() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("src");
     fs::create_dir(&source).unwrap();
-    let series = write_series(dir.path(), "patches = []");
+    let series = write_series(dir.path(), "patch = []");
     let parsed = parse_series(&series).unwrap();
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     apply_stage(&parsed, PatchStage::PreProbe, &source).unwrap();
@@ -232,7 +232,7 @@ fn strip_argument_respected() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "p.patch"
 strip = 2
 "#,
@@ -250,7 +250,7 @@ fn missing_patch_file_surfaces_failure() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "missing.patch"
 "#,
     );

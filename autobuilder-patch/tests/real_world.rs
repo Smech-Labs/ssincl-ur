@@ -78,7 +78,7 @@ fn zlib_style_multi_hunk_single_file() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-CVE-2024-fake-bounds.patch"
 "#,
     );
@@ -119,7 +119,7 @@ fn coreutils_style_multi_file_in_one_patch() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-fix-return-codes.patch"
 "#,
     );
@@ -158,7 +158,7 @@ fn debian_style_new_file_via_dev_null() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-add-debian-changelog.patch"
 "#,
     );
@@ -192,7 +192,7 @@ fn delete_file_via_dev_null_target() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-drop-obsolete.patch"
 "#,
     );
@@ -251,7 +251,7 @@ fn patch_with_context_drift_is_tolerated() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-mount-bump-default.patch"
 "#,
     );
@@ -308,15 +308,15 @@ fn autotools_style_three_stage_workflow() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-configure-bump.patch"
 stage = "pre-probe"
 
-[[patches]]
+[[patch]]
 file = "0002-fix-answer.patch"
 stage = "build"
 
-[[patches]]
+[[patch]]
 file = "0003-makefile-quiet.patch"
 stage = "post-build"
 "#,
@@ -394,11 +394,11 @@ fn kernel_style_cumulative_patches_then_failure() {
     let series = write_series(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001.patch"
-[[patches]]
+[[patch]]
 file = "0002.patch"
-[[patches]]
+[[patch]]
 file = "0003-broken.patch"
 "#,
     );

@@ -56,10 +56,10 @@ fn rollback_failure_surfaces_as_rollback_incomplete() {
     fs::write(
         &series_path,
         r#"
-[[patches]]
+[[patch]]
 file = "0001.patch"
 
-[[patches]]
+[[patch]]
 file = "0002.patch"
 "#,
     )

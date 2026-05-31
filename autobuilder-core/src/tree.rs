@@ -1,21 +1,22 @@
 use std::path::{Path, PathBuf};
 
-use autobuilder_patch::{PatchSeries, parse_series};
+use autobuilder_patch::PatchSeries;
 
 use crate::error::Error;
-use crate::overrides::{OverridesToml, parse_overrides};
-use crate::sources::{SourcesToml, parse_sources};
+use crate::overrides::OverridesToml;
+use crate::recipe::{RecipeToml, parse_recipe, patch_series_for_apply};
+use crate::sources::SourcesToml;
 
-/// A parsed per-upstream git tree.
+/// A parsed per-upstream recipe directory.
 ///
-/// `sources.toml` is required (an autobuilder run without sources has
-/// nothing to do). `overrides.toml`, `patches/series`, and
-/// `overrides.lua` are optional and default to empty / absent.
+/// `recipe.toml` is required (an autobuilder run without a recipe has
+/// nothing to do); `patches/<file>` blobs and `overrides.lua` are
+/// sidecars referenced from inside the recipe.
 ///
-/// `patches/series` is consumed via `autobuilder-patch::parse_series`;
-/// the resulting `PatchSeries` resolves relative patch file paths
-/// against the series file's parent at parse time, so apply_stage in
-/// the pipeline does no further path arithmetic.
+/// `overrides` is the pipeline-facing projection of `recipe.tables`
+/// (`[deps]`, `[probes]`, `[probe_args]`, `[build]`, `[classify]`,
+/// `[env]`, `[build_deps]`, `[stage]`). `patches` is the
+/// `autobuilder-patch::PatchSeries` projection of `[[patch]]`.
 ///
 /// `overrides.lua` is captured as the raw script source. Wrapping it
 /// in a `pkg_lua::LuaSandbox` happens at run() time, not at load
@@ -23,6 +24,7 @@ use crate::sources::{SourcesToml, parse_sources};
 #[derive(Debug, Clone)]
 pub struct UpstreamTree {
     pub root: PathBuf,
+    pub recipe: RecipeToml,
     pub sources: SourcesToml,
     pub overrides: OverridesToml,
     pub patches: PatchSeries,
@@ -42,32 +44,21 @@ pub struct LuaScript {
 impl UpstreamTree {
     /// Load an upstream tree from `root`.
     ///
-    /// Required: `<root>/sources.toml`.
-    /// Optional: `<root>/overrides.toml`, `<root>/patches/series`,
-    /// `<root>/overrides.lua`.
+    /// Required: `<root>/recipe.toml`. Sidecars are loaded if present:
+    /// patch blobs under `<root>/patches/` referenced from
+    /// `[[patch]]`, and `<root>/overrides.lua`.
     pub fn load(root: &Path) -> Result<Self, Error> {
-        let sources_path = root.join("sources.toml");
-        if !sources_path.exists() {
+        let recipe_path = root.join("recipe.toml");
+        if !recipe_path.exists() {
             return Err(Error::TreeMissingRequired {
                 root: root.to_path_buf(),
-                path: sources_path,
+                path: recipe_path,
             });
         }
-        let sources = parse_sources(&sources_path)?;
-
-        let overrides_path = root.join("overrides.toml");
-        let overrides = if overrides_path.exists() {
-            parse_overrides(&overrides_path)?
-        } else {
-            OverridesToml::default()
-        };
-
-        let series_path = root.join("patches").join("series");
-        let patches = if series_path.exists() {
-            parse_series(&series_path)?
-        } else {
-            PatchSeries { patches: Vec::new() }
-        };
+        let recipe = parse_recipe(root)?;
+        let sources = recipe.sources.clone();
+        let overrides = OverridesToml::from_recipe(&recipe);
+        let patches = patch_series_for_apply(&recipe.patches);
 
         let lua_path = root.join("overrides.lua");
         let lua = if lua_path.exists() {
@@ -85,6 +76,7 @@ impl UpstreamTree {
 
         Ok(UpstreamTree {
             root: root.to_path_buf(),
+            recipe,
             sources,
             overrides,
             patches,

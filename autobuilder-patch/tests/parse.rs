@@ -15,7 +15,7 @@ fn defaults_stage_build_and_strip_one() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "0001-foo.patch"
 "#,
     );
@@ -50,15 +50,15 @@ fn all_three_stages_parse() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "a.patch"
 stage = "pre-probe"
 
-[[patches]]
+[[patch]]
 file = "b.patch"
 stage = "build"
 
-[[patches]]
+[[patch]]
 file = "c.patch"
 stage = "post-build"
 "#,
@@ -75,7 +75,7 @@ fn absolute_patch_path_left_unchanged() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "/absolute/0001.patch"
 "#,
     );
@@ -89,7 +89,7 @@ fn relative_patch_path_resolves_against_series_parent() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "sub/0001.patch"
 "#,
     );
@@ -116,9 +116,9 @@ fn invalid_toml_is_parse_error_naming_the_file() {
 }
 
 #[test]
-fn empty_patches_table_is_ok() {
+fn empty_patch_table_is_ok() {
     let dir = tempfile::tempdir().unwrap();
-    let series = series_in(dir.path(), "patches = []");
+    let series = series_in(dir.path(), "patch = []");
     let parsed = parse_series(&series).unwrap();
     assert_eq!(parsed.patches.len(), 0);
 }
@@ -129,7 +129,7 @@ fn explicit_strip_value_preserved() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "x.patch"
 strip = 3
 "#,
@@ -144,7 +144,7 @@ fn strip_zero_is_legal() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "x.patch"
 strip = 0
 "#,
@@ -159,7 +159,7 @@ fn unknown_stage_value_rejected() {
     let series = series_in(
         dir.path(),
         r#"
-[[patches]]
+[[patch]]
 file = "x.patch"
 stage = "ferment"
 "#,

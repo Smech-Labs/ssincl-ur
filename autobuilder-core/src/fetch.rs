@@ -23,9 +23,9 @@ pub fn cache_path(cache_root: &Path, sha256: &str) -> PathBuf {
 /// Hash the file at `path` with sha256 and compare to `expected`.
 ///
 /// Streams the file in 64 KiB chunks so multi-GiB tarballs hash
-/// without buffering. `expected` is taken verbatim; sources.toml
-/// parsing already enforced lowercase-hex 64-char shape, so this
-/// function is allowed to assume it.
+/// without buffering. `expected` is taken verbatim; recipe.toml
+/// `[[source]].sha256` parsing already enforced lowercase-hex
+/// 64-char shape, so this function is allowed to assume it.
 pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
     let mut f = fs::File::open(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),

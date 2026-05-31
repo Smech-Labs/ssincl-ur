@@ -54,7 +54,7 @@ pub struct BuildEnv {
     /// (only valid in stage0 / dev / scratch contexts).
     pub sysroot: Option<PathBuf>,
 
-    /// Probe-specific extra arguments from `overrides.toml`
+    /// Probe-specific extra arguments from recipe.toml
     /// `[probe_args].<this-probe>`. Already filtered to this
     /// probe's name by the pipeline. Probes append these verbatim
     /// to their Configure phase command (cmake: `-D...`,
