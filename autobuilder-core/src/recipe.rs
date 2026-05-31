@@ -355,7 +355,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         });
     }
 
-    for (key, _) in &raw.env {
+    for key in raw.env.keys() {
         validate_env_key(key)?;
     }
 
@@ -484,7 +484,7 @@ fn validate_env_key(key: &str) -> Result<(), Error> {
     if key.is_empty() || key.contains('=') || key.contains('\0') {
         return Err(Error::EnvKeyInvalid { key: key.to_string() });
     }
-    if RESERVED_ENV_KEYS.iter().any(|r| *r == key) {
+    if RESERVED_ENV_KEYS.contains(&key) {
         return Err(Error::EnvKeyReserved { key: key.to_string() });
     }
     Ok(())
