@@ -51,22 +51,17 @@ version = "{version}"
 release = 1
 license_hint = "GPL-3.0-or-later"
 
+[[source]]
+name = "main"
+url = "https://example.invalid/{name}.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
+
 [build_deps]
 needed = [{needed}]
 
 [stage]
 min = "stage0"
-"#
-            ),
-        );
-        write(
-            &dir.join("sources.toml"),
-            &format!(
-                r#"[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
 "#
             ),
         );

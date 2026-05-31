@@ -90,8 +90,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     //       configured registry, take ownership of the named recipe.
     //
     //   (B) Scratch dispatch: run.recipe_path is Some. Build a
-    //       RecipeRef directly from the recipe directory
-    //       (recipe.toml + sources.toml + overrides.toml). No
+    //       RecipeRef directly from the recipe directory (a
+    //       single recipe.toml plus optional sidecars). No
     //       registry walk, no closure expansion. The run's
     //       `registry` field carries the sentinel value `_scratch`.
     let recipe_owned: autobuilder_deps::RecipeRef = match &run.recipe_path {

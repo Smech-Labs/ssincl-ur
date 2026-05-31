@@ -96,22 +96,17 @@ version = "{version}"
 release = 1
 license_hint = "GPL-3.0-or-later"
 
+[[source]]
+name = "main"
+url = "https://example.invalid/{name}.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
+
 [build_deps]
 needed = [{needed}]
 
 [stage]
 min = "stage0"
-"#
-            ),
-        );
-        write(
-            &dir.join("sources.toml"),
-            &format!(
-                r#"[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
 "#
             ),
         );
@@ -698,16 +693,13 @@ path = "recipes/nolicense"
     let dir = registry_path.join("recipes/nolicense");
     write(
         &dir.join("recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "nolicense"
 version = "1.0"
 release = 1
-"#,
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
+
+[[source]]
 name = "main"
 url = "https://example.invalid/nolicense.tar.gz"
 sha256 = "{SHA}"
@@ -815,8 +807,8 @@ async fn get_registry_recipe_returns_detail() {
     assert_eq!(detail.name, RecipeName::from("m4"));
     assert_eq!(detail.version, "1.4.21");
     assert!(detail.recipe_toml.contains("name = \"m4\""));
-    assert!(detail.sources_toml.contains("https://example.invalid/m4.tar.gz"));
-    assert!(detail.overrides_toml.is_none(), "test fixture has no overrides");
+    // recipe.toml carries the [[source]] block in the new format.
+    assert!(detail.recipe_toml.contains("https://example.invalid/m4.tar.gz"));
     assert!(detail.patches.is_empty());
 }
 
@@ -833,21 +825,16 @@ async fn get_registry_recipe_unknown_recipe_returns_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-// Series files are TOML (see autobuilder-patch::parse_series).
-// `patches = []` is valid TOML for "no patches", and must report as
-// such on both list (has_patches=false) and detail (patches=[]) -- the
-// pre-fix code used a quilt-style line scan that reported has_patches
-// = true and surfaced the literal text "patches = []" as a fake entry.
+// Patches live in recipe.toml's `[[patch]]` array now. A recipe
+// with no `[[patch]]` blocks must report has_patches = false and an
+// empty detail.patches list -- this catches the regression where a
+// stray `[[patch]]` keyword in a comment / nearby block was
+// surfacing fake patches.
 #[tokio::test]
-async fn empty_toml_patches_series_reports_no_patches() {
+async fn recipe_without_patch_blocks_reports_no_patches() {
     let fx = build_fixture();
     let recipes_dir = fx._tmp.path().join("registry").join("recipes");
     fs::create_dir_all(recipes_dir.join("m4").join("patches")).unwrap();
-    fs::write(
-        recipes_dir.join("m4").join("patches").join("series"),
-        "patches = []\n",
-    )
-    .unwrap();
 
     let (name, value) = auth_header(Role::Viewer);
     let req = Request::builder()
@@ -859,7 +846,7 @@ async fn empty_toml_patches_series_reports_no_patches() {
     assert_eq!(status, StatusCode::OK);
     let recipes: Vec<RecipeSummary> = serde_json::from_slice(&body).unwrap();
     let m4 = recipes.iter().find(|r| r.name == RecipeName::from("m4")).unwrap();
-    assert!(!m4.has_patches, "empty TOML series must not flag has_patches");
+    assert!(!m4.has_patches);
 
     let req = Request::builder()
         .uri("/api/v1/registries/test/recipes/m4")
@@ -869,25 +856,22 @@ async fn empty_toml_patches_series_reports_no_patches() {
     let (status, body) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::OK);
     let detail: RecipeDetail = serde_json::from_slice(&body).unwrap();
-    assert!(detail.patches.is_empty(), "detail must report zero patches, got {:?}", detail.patches);
+    assert!(detail.patches.is_empty(), "got {:?}", detail.patches);
 }
 
 #[tokio::test]
-async fn toml_patches_series_surfaces_filenames() {
+async fn recipe_patch_array_surfaces_filenames() {
     let fx = build_fixture();
     let recipes_dir = fx._tmp.path().join("registry").join("recipes");
-    let patches_dir = recipes_dir.join("m4").join("patches");
+    let m4_dir = recipes_dir.join("m4");
+    let patches_dir = m4_dir.join("patches");
     fs::create_dir_all(&patches_dir).unwrap();
     fs::write(patches_dir.join("0001-fix.patch"), "").unwrap();
-    fs::write(
-        patches_dir.join("series"),
-        r#"[[patches]]
-file  = "0001-fix.patch"
-stage = "build"
-strip = 1
-"#,
-    )
-    .unwrap();
+    let recipe_toml = fs::read_to_string(m4_dir.join("recipe.toml")).unwrap();
+    let with_patch = format!(
+        "{recipe_toml}\n[[patch]]\nfile = \"0001-fix.patch\"\nstage = \"build\"\nstrip = 1\n"
+    );
+    fs::write(m4_dir.join("recipe.toml"), with_patch).unwrap();
 
     let (name, value) = auth_header(Role::Viewer);
     let req = Request::builder()

@@ -38,27 +38,24 @@ path = "recipes/m4"
     let dir = root.join("recipes").join("m4");
     write(
         &dir.join("recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "m4"
 version = "1.4.21"
 release = 1
 license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "{SHA}"
+unpack_to = "."
 
 [build_deps]
 needed = []
 
 [stage]
 min = "stage0"
-"#,
-    );
-    write(
-        &dir.join("sources.toml"),
-        &format!(
-            r#"[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
 "#
         ),
     );
@@ -649,24 +646,21 @@ path = "recipes/nothing"
     );
     write(
         &registry_path.join("recipes/nothing/recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "nothing"
 version = "1.0"
 release = 1
 license_hint = "MIT"
 
-[build_deps]
-needed = []
-"#,
-    );
-    write(
-        &registry_path.join("recipes/nothing/sources.toml"),
-        &format!(
-            r#"[[source]]
+[[source]]
 name = "main"
 url = "https://example.invalid/nothing-1.0.tar.gz"
 sha256 = "{archive_sha}"
 unpack_to = "."
+
+[build_deps]
+needed = []
 "#
         ),
     );
@@ -924,24 +918,21 @@ path = "recipes/hello"
     );
     write(
         &registry_path.join("recipes/hello/recipe.toml"),
-        r#"[recipe]
+        &format!(
+            r#"[recipe]
 name = "hello"
 version = "1.0.0"
 release = 1
 license_hint = "GPL-3.0-or-later"
 
-[build_deps]
-needed = []
-"#,
-    );
-    write(
-        &registry_path.join("recipes/hello/sources.toml"),
-        &format!(
-            r#"[[source]]
+[[source]]
 name = "main"
 url = "https://example.invalid/hello-1.0.0.tar.gz"
 sha256 = "{archive_sha}"
 unpack_to = "."
+
+[build_deps]
+needed = []
 "#
         ),
     );

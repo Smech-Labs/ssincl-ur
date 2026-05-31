@@ -341,12 +341,13 @@ pub struct RecipeFile {
 
 /// Detailed view of one recipe.
 ///
-/// Raw TOML contents are passed through verbatim so the consumer
-/// (web UI, CLI, etc.) can render or parse with its own tooling.
-/// `patches` lists patch filenames in series order; `files` carries
-/// every other file under the recipe directory (patches, in-tree
-/// sources, upstream keys) with content, so a reviewer can read a
-/// recipe in full without a second round-trip.
+/// In the single-file recipe format, `recipe_toml` carries the
+/// entire declarative shape (identity + `[[source]]` + `[[patch]]`
+/// + the stable tables). `patches` lists patch filenames in apply
+/// order, derived from the recipe's `[[patch]]` blocks; `files`
+/// carries every other file under the recipe directory (patch
+/// blobs, in-tree sources, upstream keys) with content, so a
+/// reviewer can read a recipe in full without a second round-trip.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecipeDetail {
     pub name: RecipeName,
@@ -354,20 +355,15 @@ pub struct RecipeDetail {
     pub release: u32,
     /// Verbatim recipe.toml.
     pub recipe_toml: String,
-    /// Verbatim sources.toml. Empty string if the recipe directory
-    /// does not contain one (rare; some scratch recipes have only
-    /// recipe.toml).
-    pub sources_toml: String,
-    /// Verbatim overrides.toml when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overrides_toml: Option<String>,
-    /// Patch filenames in series order (the `patches/series` file's
-    /// non-comment lines). Empty when the recipe carries no patches.
+    /// Patch filenames in apply order (the recipe.toml `[[patch]]`
+    /// array, projected to bare filenames). Empty when the recipe
+    /// carries no patches.
     #[serde(default)]
     pub patches: Vec<String>,
-    /// Every file under the recipe directory except the three TOMLs
-    /// rendered verbatim above (recipe.toml, sources.toml,
-    /// overrides.toml), with content. Sorted by relative path.
+    /// Every file under the recipe directory except recipe.toml
+    /// (rendered verbatim above), with content. Sorted by relative
+    /// path. Includes patch blobs, in-tree source dirs, and
+    /// sidecars like `upstream-key.asc`.
     #[serde(default)]
     pub files: Vec<RecipeFile>,
 }

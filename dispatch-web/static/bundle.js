@@ -1994,14 +1994,6 @@
     );
     wrap.appendChild(h("h2", null, "recipe.toml"));
     wrap.appendChild(h("pre", { class: "toml" }, d.recipe_toml));
-    if (d.sources_toml) {
-      wrap.appendChild(h("h2", null, "sources.toml"));
-      wrap.appendChild(h("pre", { class: "toml" }, d.sources_toml));
-    }
-    if (d.overrides_toml) {
-      wrap.appendChild(h("h2", null, "overrides.toml"));
-      wrap.appendChild(h("pre", { class: "toml" }, d.overrides_toml));
-    }
     if (d.files && d.files.length) {
       wrap.appendChild(h("h2", null, "files"));
       for (const f of d.files) {

@@ -4,7 +4,7 @@
 //! Polls upstream release feeds (release-monitoring.org, GitHub /
 //! GitLab releases, FTP directory indices, RSS) on a configured
 //! interval and opens PRs against per-upstream git trees with a
-//! bumped `sources.toml`. Fully automated; humans review the
+//! bumped `recipe.toml`. Fully automated; humans review the
 //! resulting PR diffs.
 //!
 //! Status: scaffold. Public types are pinned so the surface is

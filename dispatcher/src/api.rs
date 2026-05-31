@@ -903,24 +903,18 @@ mod tests {
     }
 
     #[test]
-    fn read_recipe_files_collects_patches_and_skips_rendered_tomls() {
+    fn read_recipe_files_collects_patches_and_skips_rendered_recipe_toml() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         std::fs::write(root.join("recipe.toml"), "x").unwrap();
-        std::fs::write(root.join("sources.toml"), "x").unwrap();
-        std::fs::write(root.join("overrides.toml"), "x").unwrap();
         std::fs::create_dir(root.join("patches")).unwrap();
-        std::fs::write(root.join("patches").join("series"), "0001-a.patch\n").unwrap();
         std::fs::write(root.join("patches").join("0001-a.patch"), "--- a\n+++ b\n").unwrap();
         std::fs::create_dir(root.join("source")).unwrap();
         std::fs::write(root.join("source").join("Makefile"), "all:\n").unwrap();
 
         let files = read_recipe_files(root);
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["patches/0001-a.patch", "patches/series", "source/Makefile"]
-        );
+        assert_eq!(names, vec!["patches/0001-a.patch", "source/Makefile"]);
         let patch = files.iter().find(|f| f.name == "patches/0001-a.patch").unwrap();
         assert_eq!(patch.text.as_deref(), Some("--- a\n+++ b\n"));
         assert!(patch.note.is_none());
@@ -991,7 +985,7 @@ async fn refresh_registry(
         })?;
 
     // autobuilder_deps::load parses registry.toml + every recipe's
-    // sources.toml and cross-checks; an error here means the on-disk
+    // recipe.toml and cross-checks; an error here means the on-disk
     // registry is malformed.
     autobuilder_deps::load(&cfg.local_path).map_err(Error::Deps)?;
     audit_action(
@@ -1052,9 +1046,7 @@ async fn get_registry_recipe(
         ));
     }
     let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
-    let sources_toml = std::fs::read_to_string(recipe_dir.join("sources.toml")).unwrap_or_default();
-    let overrides_toml = std::fs::read_to_string(recipe_dir.join("overrides.toml")).ok();
-    let patches = read_patch_series(&recipe_dir.join("patches"));
+    let patches = read_patch_filenames(&recipe_toml);
     let files = read_recipe_files(&recipe_dir);
     let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
         ApiErr::new(
@@ -1068,8 +1060,6 @@ async fn get_registry_recipe(
         version: parsed.version,
         release: parsed.release,
         recipe_toml,
-        sources_toml,
-        overrides_toml,
         patches,
         files,
     }))
@@ -1118,21 +1108,31 @@ fn read_required(path: &std::path::Path) -> Result<String, ApiErr> {
     })
 }
 
-fn read_patch_series(patches_dir: &std::path::Path) -> Vec<String> {
-    let series = patches_dir.join("series");
-    let Ok(parsed) = autobuilder_patch::parse_series(&series) else {
+/// Extract patch filenames from the recipe.toml `[[patch]]` array,
+/// in apply order. A best-effort parse: malformed or empty recipes
+/// yield an empty list (the calling endpoint is read-only and must
+/// not propagate a parse error from a foreign recipe to the
+/// reviewer). A `RecipeDetail` consumer can always re-parse
+/// `recipe_toml` if it needs the full structured form.
+fn read_patch_filenames(recipe_toml: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Outer {
+        #[serde(default, rename = "patch")]
+        patch: Vec<PatchFile>,
+    }
+    #[derive(serde::Deserialize)]
+    struct PatchFile {
+        #[serde(default)]
+        file: String,
+    }
+    let Ok(parsed) = toml::from_str::<Outer>(recipe_toml) else {
         return Vec::new();
     };
     parsed
-        .patches
+        .patch
         .into_iter()
-        .map(|entry| {
-            entry
-                .file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
+        .map(|p| p.file)
+        .filter(|s| !s.is_empty())
         .collect()
 }
 
@@ -1142,9 +1142,8 @@ fn read_patch_series(patches_dir: &std::path::Path) -> Vec<String> {
 /// this is reported by size with no `text`.
 const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
 
-/// Every regular file under `recipe_dir` except the three TOMLs the
-/// `RecipeDetail` already carries verbatim (recipe.toml,
-/// sources.toml, overrides.toml), with content. Recurses into
+/// Every regular file under `recipe_dir` except `recipe.toml`,
+/// which `RecipeDetail` already carries verbatim. Recurses into
 /// subdirectories (patches/, source/); symlinks and specials are
 /// skipped (a directory traversal can't escape via a link). Read
 /// errors drop the offending file rather than failing the whole
@@ -1182,7 +1181,7 @@ fn read_recipe_file(root: &std::path::Path, path: &std::path::Path) -> Option<Re
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    if matches!(name.as_str(), "recipe.toml" | "sources.toml" | "overrides.toml") {
+    if name == "recipe.toml" {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
@@ -1292,7 +1291,7 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
                 format!("{}: {reason}", recipe_toml_path.display()),
             )
         })?;
-        let has_patches = !read_patch_series(&dir.join("patches")).is_empty();
+        let has_patches = !read_patch_filenames(&content).is_empty();
         out.push(RecipeSummary {
             name: RecipeName::from(parsed.name.as_str()),
             version: parsed.version,
