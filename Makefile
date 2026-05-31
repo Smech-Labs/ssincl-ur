@@ -114,6 +114,7 @@ help:
 	@echo
 	@echo "Day-to-day:"
 	@echo "  make restart          restart the three user units"
+	@echo "  make shutdown         stop all user units"
 	@echo "  make seed-suggest     queue the rest of stage1 (toolchain + core userland) as NAME-ONLY"
 	@echo "                        seeds in the 'stage1' closure; the upstream-resolver fills in"
 	@echo "                        URL/version/sig per name. Idempotent (skips already-present names)."
