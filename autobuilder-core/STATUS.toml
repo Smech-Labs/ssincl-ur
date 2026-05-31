@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-30"
+last_updated = "2026-05-31"
 notes = """
+2026-05-31: pkg-format capability-schema API decisions settled
+(maintainer). The namespaced capability-keyed deps schema (pending
+item 1 below) has its two open API questions resolved, unblocking the
+pkg-format lane to implement:
+  - BREAKING CHANGE blessed. Drop flat-map [deps.*] back-compat and cut
+    clean rather than carry a deprecated shadow; pkg-format's
+    api_stable=true is revisited as part of this. The flat-map Deps
+    shape is not preserved. Additive-shadow path rejected.
+  - Namespace is a validated newtype, not a closed enum. Legal
+    namespaces are checked at parse time (unknown = hard error), but a
+    new ecosystem registers a namespace without a pkg-format source
+    edit -- matches "the generator set is open." Closed enum rejected.
+Still open, coordination only (not blocking): test-corpus/manifests/
+needs namespaced-form conformance vectors; the old flat-map vectors
+become parse-error negatives. autobuilder-core code retirement +
+DT_NEEDED generator remain blocked until pkg-format lands the schema
+on main.
+
 2026-05-30: single-file recipe.toml landed. parse_recipe in
 src/recipe.rs is the one authoritative parser for the whole
 schema -- [recipe] + [[source]] + [[patch]] + [build_deps] /
