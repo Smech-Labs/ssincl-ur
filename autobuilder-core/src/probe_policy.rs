@@ -109,12 +109,21 @@ struct RawProbe {
     phases: Vec<String>,
     #[serde(default)]
     inject_repro: bool,
+    // Ordered: emitted in declaration order, so probes whose env order
+    // is observable (go's GOBIN/GOFLAGS/...) stay byte-stable.
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: Vec<EnvVar>,
     configure: Option<RawPhase>,
     build: Option<RawPhase>,
     install: Option<RawPhase>,
     check: Option<RawPhase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvVar {
+    key: String,
+    value: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -158,7 +167,7 @@ impl PhaseKind {
 struct ProbeSpec {
     phases: Vec<(PhaseKind, RawPhase)>,
     inject_repro: bool,
-    env: BTreeMap<String, String>,
+    env: Vec<(String, String)>,
 }
 
 /// A loaded, validated probe build-flag policy.
@@ -254,7 +263,7 @@ impl ProbePolicy {
                 ProbeSpec {
                     phases,
                     inject_repro: rp.inject_repro,
-                    env: rp.env,
+                    env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
                 },
             );
         }
@@ -292,7 +301,7 @@ impl ProbePolicy {
             check(v)?;
         }
         for spec in self.probes.values() {
-            for v in spec.env.values() {
+            for (_, v) in &spec.env {
                 check(v)?;
             }
             for (_, ph) in &spec.phases {
@@ -472,9 +481,12 @@ struct Ctx {
     probe_args: Vec<String>,
 }
 
-/// The three whole-token splat forms.
+/// The whole-token splat forms.
 fn is_splat(token: &str) -> bool {
-    matches!(token, "$probe_args" | "$probe_args_vars" | "$jobs_flag")
+    matches!(
+        token,
+        "$probe_args" | "$probe_args_vars" | "$jobs_flag" | "$jobs_serial"
+    )
 }
 
 /// Expand one `args` token to zero or more shell words.
@@ -493,6 +505,15 @@ fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
                 Vec::new()
             } else {
                 vec![format!("-j{}", ctx.jobs)]
+            }
+        }
+        // ninja (meson) is parallel by default; constrain to one job
+        // only when serial. Two tokens (`-j 1`), nothing otherwise.
+        "$jobs_serial" => {
+            if ctx.serial {
+                vec!["-j".to_string(), "1".to_string()]
+            } else {
+                Vec::new()
             }
         }
         _ => vec![subst(token, &ctx.vars).expect("validated template")],

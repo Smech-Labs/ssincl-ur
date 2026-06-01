@@ -75,3 +75,207 @@ args = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
 [probe.make.install]
 command = "/usr/bin/make"
 args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", "install"]
+
+# ---- cmake -----------------------------------------------------------
+[probe.cmake]
+phases = ["configure", "build", "install"]
+
+[probe.cmake.configure]
+command = "/usr/bin/cmake"
+args = [
+    "-S", "$src",
+    "-B", "$build_dir",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_INSTALL_PREFIX=$prefix",
+    "-DCMAKE_INSTALL_SYSCONFDIR=$sysconfdir",
+    "-DCMAKE_INSTALL_LOCALSTATEDIR=$localstatedir",
+    "-DCMAKE_INSTALL_LIBDIR=$libdir",
+    "$probe_args",
+]
+
+[probe.cmake.build]
+command = "/usr/bin/cmake"
+args = ["--build", "$build_dir", "-j", "$jobs"]
+
+[probe.cmake.install]
+command = "/usr/bin/cmake"
+args = ["--install", "$build_dir"]
+
+# ---- meson + ninja ---------------------------------------------------
+[probe.meson]
+phases = ["configure", "build", "install"]
+
+[probe.meson.configure]
+command = "/usr/bin/meson"
+args = [
+    "setup", "$build_dir", "$src",
+    "--prefix=$prefix",
+    "--sysconfdir=$sysconfdir",
+    "--localstatedir=$localstatedir",
+    "--libdir=$libdir",
+    "--buildtype=release",
+    "--wrap-mode=nodownload",
+    "$probe_args",
+]
+
+[probe.meson.build]
+command = "/usr/bin/meson"
+args = ["compile", "-C", "$build_dir", "$jobs_serial"]
+
+[probe.meson.install]
+command = "/usr/bin/meson"
+args = ["install", "-C", "$build_dir", "--no-rebuild"]
+
+# ---- cargo (Rust) ----------------------------------------------------
+[probe.cargo]
+phases = ["build", "install"]
+[[probe.cargo.env]]
+key = "CARGO_TERM_COLOR"
+value = "never"
+
+[probe.cargo.build]
+command = "/usr/bin/cargo"
+args = ["build", "--release", "--locked", "--frozen"]
+
+[probe.cargo.install]
+command = "/usr/bin/cargo"
+args = ["install", "--path", ".", "--root=$staging/usr", "--locked", "--frozen", "--no-track"]
+
+# ---- go --------------------------------------------------------------
+[probe.go]
+phases = ["install"]
+[[probe.go.env]]
+key = "GOBIN"
+value = "$staging/usr/bin"
+[[probe.go.env]]
+key = "GOFLAGS"
+value = "-mod=vendor"
+[[probe.go.env]]
+key = "GO111MODULE"
+value = "on"
+[[probe.go.env]]
+key = "CGO_ENABLED"
+value = "0"
+
+[probe.go.install]
+command = "/usr/bin/go"
+args = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false", "./..."]
+
+# ---- npm -------------------------------------------------------------
+[probe.npm]
+phases = ["build", "install"]
+[[probe.npm.env]]
+key = "npm_config_audit"
+value = "false"
+[[probe.npm.env]]
+key = "npm_config_fund"
+value = "false"
+[[probe.npm.env]]
+key = "npm_config_update_notifier"
+value = "false"
+
+[probe.npm.build]
+command = "/usr/bin/npm"
+args = ["ci", "--omit=dev", "--offline", "--no-audit", "--no-fund", "--ignore-scripts"]
+
+[probe.npm.install]
+command = "/usr/bin/npm"
+args = ["install", "-g", "--prefix=$staging/usr", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", "."]
+
+# ---- yarn ------------------------------------------------------------
+[probe.yarn]
+phases = ["build", "install"]
+[[probe.yarn.env]]
+key = "YARN_ENABLE_TELEMETRY"
+value = "0"
+[[probe.yarn.env]]
+key = "npm_config_audit"
+value = "false"
+[[probe.yarn.env]]
+key = "npm_config_fund"
+value = "false"
+[[probe.yarn.env]]
+key = "npm_config_update_notifier"
+value = "false"
+
+[probe.yarn.build]
+command = "/usr/bin/yarn"
+args = ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--ignore-scripts", "--production"]
+
+[probe.yarn.install]
+command = "/usr/bin/npm"
+args = ["install", "-g", "--prefix=$staging/usr", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", "."]
+
+# ---- pep517 (modern Python) ------------------------------------------
+[probe.pep517]
+phases = ["install"]
+[[probe.pep517.env]]
+key = "PYTHONDONTWRITEBYTECODE"
+value = "1"
+[[probe.pep517.env]]
+key = "PYTHONHASHSEED"
+value = "0"
+[[probe.pep517.env]]
+key = "PIP_NO_INPUT"
+value = "1"
+
+[probe.pep517.install]
+command = "/usr/bin/pip3"
+args = [
+    "install", ".",
+    "--prefix=$prefix",
+    "--root=$staging",
+    "--no-deps",
+    "--no-build-isolation",
+    "--no-index",
+    "--no-warn-script-location",
+    "--disable-pip-version-check",
+]
+
+# ---- setuptools (legacy Python) --------------------------------------
+[probe.setuptools]
+phases = ["build", "install"]
+[[probe.setuptools.env]]
+key = "PYTHONDONTWRITEBYTECODE"
+value = "1"
+[[probe.setuptools.env]]
+key = "PYTHONHASHSEED"
+value = "0"
+
+[probe.setuptools.build]
+command = "/usr/bin/python3"
+args = ["setup.py", "build"]
+
+[probe.setuptools.install]
+command = "/usr/bin/python3"
+args = ["setup.py", "install", "--prefix=$prefix", "--root=$staging", "--single-version-externally-managed"]
+
+# ---- maven (Java) ----------------------------------------------------
+[probe.maven]
+phases = ["build", "install"]
+[[probe.maven.env]]
+key = "MAVEN_OPTS"
+value = "-Dmaven.repo.local=./.m2 -Dorg.slf4j.simpleLogger.showDateTime=false"
+
+[probe.maven.build]
+command = "/usr/bin/mvn"
+args = ["package", "--offline", "--batch-mode", "--no-transfer-progress", "-DskipTests"]
+
+[probe.maven.install]
+command = "/usr/bin/mvn"
+args = ["install", "--offline", "--batch-mode", "--no-transfer-progress", "-DskipTests"]
+
+# ---- gradle (Java) ---------------------------------------------------
+[probe.gradle]
+phases = ["build", "install"]
+[[probe.gradle.env]]
+key = "GRADLE_OPTS"
+value = "-Dorg.gradle.daemon=false -Dorg.gradle.welcome=never"
+
+[probe.gradle.build]
+command = "/usr/bin/gradle"
+args = ["assemble", "--offline", "--no-daemon", "--no-watch-fs", "-Dorg.gradle.parallel=false"]
+
+[probe.gradle.install]
+command = "/usr/bin/gradle"
+args = ["installDist", "--offline", "--no-daemon", "--no-watch-fs", "-Dorg.gradle.parallel=false"]
