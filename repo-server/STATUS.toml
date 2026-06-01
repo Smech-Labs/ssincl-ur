@@ -2,8 +2,29 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 70
-last_updated = "2026-05-27"
+last_updated = "2026-06-01"
 notes = """
+2026-06-01: path-traversal hardening at the publish/retract
+boundary. name/version/arch were passed verbatim into
+repo_layout::pkgs_path (which encodes only subpkg), so a
+manifest with name=".." or arch="../../etc" let publish_layer's
+atomic_write and retract's remove_file operate outside the repo
+root. publish_layer pass 1 now rejects every externally-
+influenced component (name, version, arch, and each subpkg
+segment) before any FS touch, surfacing Error::UnsafePathComponent;
+retract_package_nvra validates its name/version/arch args too.
+Subpkg is included because repo_layout::encode_subpkg_path
+escapes unsafe bytes but does NOT reject a "."/".." segment ("."
+is a safe byte), so the write side was a traversal vector despite
+the decode side rejecting it. Policy mirrors docs/design/repo.md:
+non-empty, no NUL/control, no "/", not "."/"..". 4 new regression
+tests (name/version/arch/subpkg traversal rejected before any
+write; NUL byte; locale-modifier subpkg with dots still accepted;
+retract arg rejection). Note: the systemic theme (route every path
+join through one repo-layout/pkg-payload traversal-safe helper)
+stays open; this closes the repo-server HIGH at the enforcement
+point its own header names ("trust-root-agnostic path layer").
+
 2026-05-27: per-repo metadata roll lock lands. roll_tuf_metadata
 and retract_package_nvra now hold an exclusive flock on
 metadata/.roll.lock across the targets/snapshot/timestamp read-
