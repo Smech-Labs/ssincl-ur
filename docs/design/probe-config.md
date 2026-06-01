@@ -89,13 +89,13 @@ policy and every machine-specific path is a runtime-injected variable
 (see "Reserved runtime variables") -- so there is nothing in it that a
 re-run would need to refresh. Install once, then hands off.
 
-Where the tracked default lives is an implementation detail for the
-setup tooling; the natural choices are a `data/config/probes.toml.default`
-tracked beside the gitignored live file (with `data/.gitignore`
-excluding only `config/probes.toml`), or an inline skeleton embedded
-in the `init` target the way the catalog and dispatch skeletons are.
-Either way it is the only copy in version control; the live
-`data/config/probes.toml` never is.
+The tracked default ships **inline in the Makefile's `init` target**,
+the way the catalog and dispatch skeletons already do -- not as a
+separate `*.default` file. So the only copy of the policy in version
+control is that Makefile heredoc; the live `data/config/probes.toml`
+is gitignored and never committed. Consequently `data/.gitignore`
+needs only the one live-file line (`config/probes.toml`) with no
+un-ignore exception, since nothing tracked lives under `config/`.
 
 Ownership consequence: a downstream distro forks the default, tunes
 its flag contract, and that file is theirs. urlinux ships a sane

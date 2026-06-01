@@ -49,6 +49,13 @@ bootstrap/*.tar*
 # Generated config (it embeds absolute paths from $(pwd) at setup time).
 config/dispatch.toml
 
+# Per-distro probe build-flag policy. `make init` installs a default
+# once (install-once via `if [ ! -f ]`, never clobbered); the distro
+# owns its copy thereafter. The default ships inline in the Makefile,
+# not as a tracked file -- so nothing under config/ needs un-ignoring.
+# See docs/design/probe-config.md.
+config/probes.toml
+
 # Designer's per-developer working tree (journal + candidate work).
 # Created by `designer init data/designer` when the developer wants
 # to point dispatch-web's /local/designer view at this clone.
