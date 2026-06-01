@@ -4,6 +4,24 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-01"
 notes = """
+2026-06-01: convergence is now event-driven with a resync floor (code
+now matches docs/design/rebuilds.md: "on an interval AND after each
+build completes"). converge_loop previously woke only on the interval
+timer, so a freshly-promoted recipe (or a dependency that just unblocked
+its consumers) waited up to a full interval. It now select!s between the
+interval tick (the backstop for missed events / restarts / out-of-band
+stage-repo changes) and a build-completion event from the EventBus
+(JobEvent::StateChange into Succeeded/Failed). A burst of completions (a
+whole layer finishing) is coalesced by a 500ms debounce + drain so the
+layer yields one pass, not one per recipe. A Lagged receiver is treated
+as a trigger (reconcile from scratch); Closed stops the loop. The
+idempotent built-state check + N-V-R failed-guard keep the
+event/cascade from spinning: when nothing is buildable, a triggered
+pass dispatches nothing and emits no new events, so the loop quiesces
+back onto the interval. Predicate is_build_completion factored out +
+unit-tested; the async loop stays a thin driver over the tested
+converge_once. Dispatcher tests + clippy green.
+
 2026-06-01: convergence failure backoff is now N-V-R-keyed (code now
 matches docs/design/rebuilds.md, which always specified "stays failed
 ... until its inputs change", i.e. by N-V-R). Previously partition_jobs

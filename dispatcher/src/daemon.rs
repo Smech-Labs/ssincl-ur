@@ -293,13 +293,41 @@ fn now_utc() -> time::OffsetDateTime {
 /// `converge.interval_secs` (first tick fires immediately so a
 /// freshly-started daemon fills any backlog), running one
 /// [`converge_once`] pass over every registry. Never aborts on error.
-/// See `docs/design/rebuilds.md` "Convergence".
+///
+/// Event-driven with a resync floor (`docs/design/rebuilds.md`: "on an
+/// interval AND after each build completes"). The loop wakes on either
+/// the interval tick (the backstop that recovers from missed events,
+/// restarts, and out-of-band stage-repo changes) or a build-completion
+/// event from the [`EventBus`]. Building a dependency makes its
+/// consumers buildable, so an event-triggered pass picks them up
+/// immediately rather than waiting up to a full interval. A burst of
+/// completions (a whole layer finishing) is coalesced by a short
+/// debounce so the layer yields one pass, not one per recipe.
 async fn converge_loop(app: AppState) {
     let period = std::time::Duration::from_secs(app.converge.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut rx = app.events.subscribe();
     loop {
-        interval.tick().await;
+        // Wait for the resync tick or a build-completion event. A
+        // Lagged receiver (we fell behind the bus) is treated as a
+        // trigger -- some completion happened; reconcile from scratch.
+        // Closed means the bus is gone (shutdown): stop the loop.
+        tokio::select! {
+            _ = interval.tick() => {}
+            ev = rx.recv() => match ev {
+                Ok(msg) if is_build_completion(&msg.event) => {}
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+        // Coalesce a burst of completions into a single pass: pause
+        // briefly, then drain whatever else has queued so each of those
+        // events doesn't drive its own redundant pass.
+        tokio::time::sleep(CONVERGE_EVENT_DEBOUNCE).await;
+        while rx.try_recv().is_ok() {}
+
         let report = converge_once(&app, None).await;
         if !report.dispatched.is_empty() {
             eprintln!(
@@ -310,6 +338,26 @@ async fn converge_loop(app: AppState) {
             );
         }
     }
+}
+
+/// Debounce window for event-triggered convergence: long enough that a
+/// layer of jobs finishing within it coalesces into one pass, short
+/// enough that an unblocked consumer is picked up promptly.
+const CONVERGE_EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A build-completion event -- a state change into a terminal build
+/// state. Succeeded is the one that unblocks consumers; Failed is
+/// included so a fixed-and-rebuilt recipe (new N-V-R) is re-evaluated
+/// promptly too. Non-terminal transitions and phase/diagnostic events
+/// don't change buildability, so they don't wake convergence.
+fn is_build_completion(event: &autobuilder_api::JobEvent) -> bool {
+    matches!(
+        event,
+        autobuilder_api::JobEvent::StateChange {
+            to: JobState::Succeeded | JobState::Failed,
+            ..
+        }
+    )
 }
 
 /// Run one convergence pass and return its report. Plans on a blocking
@@ -608,6 +656,26 @@ mod tests {
         if state != JobState::Pending {
             store.update_job_state(&JobId::from(id), state).expect("set state");
         }
+    }
+
+    #[test]
+    fn is_build_completion_only_fires_on_terminal_state_change() {
+        use autobuilder_api::JobEvent;
+        let sc = |to| JobEvent::StateChange {
+            ts: "t".into(),
+            from: JobState::Running,
+            to,
+        };
+        assert!(is_build_completion(&sc(JobState::Succeeded)));
+        assert!(is_build_completion(&sc(JobState::Failed)));
+        // A transition that doesn't finish a build doesn't wake convergence.
+        assert!(!is_build_completion(&sc(JobState::Running)));
+        assert!(!is_build_completion(&sc(JobState::Cancelled)));
+        // Non-state-change events never trigger.
+        assert!(!is_build_completion(&JobEvent::PhaseStart {
+            ts: "t".into(),
+            phase: "build".into(),
+        }));
     }
 
     #[test]
