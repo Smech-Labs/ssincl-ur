@@ -83,6 +83,16 @@ pub struct BuildEnv {
     /// curated mutation rule and retries; if the retry still
     /// races, parallel make wasn't the cause.
     pub serial: bool,
+
+    /// When true (the default), probes that opt into the hardening
+    /// floor (`inject_hardening` in the policy: autotools, cmake, meson)
+    /// append the `toolchain-flags.md` ISA + hardening set to
+    /// CFLAGS/CXXFLAGS/LDFLAGS. A recipe sets `[build] hardening =
+    /// false` to opt out -- the escape hatch for the bootstrap
+    /// toolchain core (glibc/gcc, which cannot FORTIFY themselves).
+    /// The pipeline fills this from the recipe; it defaults to off only
+    /// for bare `BuildEnv` literals that predate the field.
+    pub hardening: bool,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

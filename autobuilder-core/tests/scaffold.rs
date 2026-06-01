@@ -982,6 +982,7 @@ fn probe_trait_object_safe_and_usable() {
         probe_args: Vec::new(),
         libdir: "lib64".into(),
         serial: false,
+        hardening: true,
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());

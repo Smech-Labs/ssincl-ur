@@ -124,6 +124,7 @@ mod tests {
             probe_args: Vec::new(),
             libdir: "lib64".into(),
             serial: false,
+            hardening: true,
         }
     }
 

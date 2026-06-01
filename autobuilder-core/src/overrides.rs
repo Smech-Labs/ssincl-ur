@@ -21,10 +21,23 @@ use crate::recipe::RecipeToml;
 /// `[build]` shape. `serial` forces probes to omit `-jN` and run
 /// sequentially. `timeout_secs` raises pkg-build's per-phase
 /// wall-clock cap (None leaves the 2h default in place).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildOverrides {
     pub serial: bool,
     pub timeout_secs: Option<u64>,
+    /// Apply the hardening + ISA floor (default true); recipe opt-out
+    /// via `[build] hardening = false`.
+    pub hardening: bool,
+}
+
+impl Default for BuildOverrides {
+    fn default() -> Self {
+        Self {
+            serial: false,
+            timeout_secs: None,
+            hardening: true,
+        }
+    }
 }
 
 /// `[build_deps]` shape -- urlinux package names installed in the
@@ -85,6 +98,7 @@ impl OverridesToml {
             build: BuildOverrides {
                 serial: recipe.build.serial,
                 timeout_secs: recipe.build.timeout_secs,
+                hardening: recipe.build.hardening,
             },
         }
     }

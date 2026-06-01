@@ -104,10 +104,24 @@ pub struct Probes {
     pub disabled: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildSection {
     pub serial: bool,
     pub timeout_secs: Option<u64>,
+    /// Apply the hardening + ISA floor (default true). `[build]
+    /// hardening = false` opts out -- the bootstrap toolchain escape
+    /// hatch. See docs/design/toolchain-flags.md.
+    pub hardening: bool,
+}
+
+impl Default for BuildSection {
+    fn default() -> Self {
+        Self {
+            serial: false,
+            timeout_secs: None,
+            hardening: true,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -224,13 +238,29 @@ struct RawProbes {
     disabled: Vec<String>,
 }
 
-#[derive(Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawBuild {
     #[serde(default)]
     serial: bool,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default = "default_true")]
+    hardening: bool,
+}
+
+impl Default for RawBuild {
+    fn default() -> Self {
+        Self {
+            serial: false,
+            timeout_secs: None,
+            hardening: true,
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -391,6 +421,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         build: BuildSection {
             serial: raw.build.serial,
             timeout_secs: raw.build.timeout_secs,
+            hardening: raw.build.hardening,
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,

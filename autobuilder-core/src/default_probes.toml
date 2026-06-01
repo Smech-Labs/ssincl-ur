@@ -35,10 +35,27 @@ cflags_prepend = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 
+# Hardening + ISA floor (docs/design/toolchain-flags.md). Appended last
+# to CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_hardening = true, so
+# the floor wins (a recipe may add to it but not relax it). A recipe
+# opts the toolchain core out with [build] hardening = false.
+[env.hardening]
+cflags = [
+    "-march=x86-64-v2",
+    "-mtune=generic",
+    "-fno-semantic-interposition",
+    "-D_FORTIFY_SOURCE=3",
+    "-fstack-protector-strong",
+    "-fstack-clash-protection",
+    "-fcf-protection=full",
+]
+ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
+
 # ---- autotools -------------------------------------------------------
 [probe.autotools]
 phases = ["configure", "build", "install"]
 inject_repro = true
+inject_hardening = true
 
 [probe.autotools.configure]
 wrapper = "mkdir -p $build_dir && cd $build_dir && exec {command} {args}"
@@ -79,6 +96,7 @@ args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", 
 # ---- cmake -----------------------------------------------------------
 [probe.cmake]
 phases = ["configure", "build", "install"]
+inject_hardening = true
 
 [probe.cmake.configure]
 command = "/usr/bin/cmake"
@@ -104,6 +122,7 @@ args = ["--install", "$build_dir"]
 # ---- meson + ninja ---------------------------------------------------
 [probe.meson]
 phases = ["configure", "build", "install"]
+inject_hardening = true
 
 [probe.meson.configure]
 command = "/usr/bin/meson"

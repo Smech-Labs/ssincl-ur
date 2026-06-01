@@ -90,6 +90,8 @@ struct RawEnv {
     always: BTreeMap<String, String>,
     #[serde(default)]
     repro: RawRepro,
+    #[serde(default)]
+    hardening: RawHardening,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -103,12 +105,26 @@ struct RawRepro {
     ldflags_prepend: Vec<String>,
 }
 
+/// The hardening + ISA floor (toolchain-flags.md). Appended last to
+/// CFLAGS/CXXFLAGS/LDFLAGS for probes with `inject_hardening = true`,
+/// unless the recipe opts out (`[build] hardening = false`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHardening {
+    #[serde(default)]
+    cflags: Vec<String>,
+    #[serde(default)]
+    ldflags: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProbe {
     phases: Vec<String>,
     #[serde(default)]
     inject_repro: bool,
+    #[serde(default)]
+    inject_hardening: bool,
     // Ordered: emitted in declaration order, so probes whose env order
     // is observable (go's GOBIN/GOFLAGS/...) stay byte-stable.
     #[serde(default)]
@@ -167,6 +183,7 @@ impl PhaseKind {
 struct ProbeSpec {
     phases: Vec<(PhaseKind, RawPhase)>,
     inject_repro: bool,
+    inject_hardening: bool,
     env: Vec<(String, String)>,
 }
 
@@ -176,6 +193,7 @@ pub struct ProbePolicy {
     jobs: u32,
     env_always: BTreeMap<String, String>,
     repro: RawRepro,
+    hardening: RawHardening,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
 }
@@ -263,6 +281,7 @@ impl ProbePolicy {
                 ProbeSpec {
                     phases,
                     inject_repro: rp.inject_repro,
+                    inject_hardening: rp.inject_hardening,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
                 },
             );
@@ -273,6 +292,7 @@ impl ProbePolicy {
             jobs: raw.tuning.jobs,
             env_always: raw.env.always,
             repro: raw.env.repro,
+            hardening: raw.env.hardening,
             probes,
             fingerprint: sha256_hex(text),
         };
@@ -297,6 +317,8 @@ impl ProbePolicy {
             .iter()
             .chain(&self.repro.cflags_default)
             .chain(&self.repro.ldflags_prepend)
+            .chain(&self.hardening.cflags)
+            .chain(&self.hardening.ldflags)
         {
             check(v)?;
         }
@@ -377,6 +399,7 @@ impl ProbePolicy {
             vars,
             jobs: self.jobs,
             serial: env.serial,
+            hardening: env.hardening,
             probe_args: env.probe_args.clone(),
         }
     }
@@ -419,7 +442,10 @@ impl ProbePolicy {
             out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
         }
 
-        if spec.inject_repro {
+        // Hardening applies when the probe opts in AND the recipe has
+        // not opted out (`[build] hardening = false`).
+        let apply_hardening = spec.inject_hardening && ctx.hardening;
+        if spec.inject_repro || apply_hardening {
             // Pull the recipe's compiler-flag overrides out; the rest
             // pass through after the composed flags.
             let mut user_cflags = None;
@@ -434,9 +460,18 @@ impl ProbePolicy {
                     _ => other.push((k.clone(), v.clone())),
                 }
             }
-            out.push(("CFLAGS".into(), self.compose_cflags(user_cflags, ctx)));
-            out.push(("CXXFLAGS".into(), self.compose_cflags(user_cxxflags, ctx)));
-            out.push(("LDFLAGS".into(), self.compose_ldflags(user_ldflags, ctx)));
+            out.push((
+                "CFLAGS".into(),
+                self.compose_cflags(user_cflags, ctx, spec, apply_hardening),
+            ));
+            out.push((
+                "CXXFLAGS".into(),
+                self.compose_cflags(user_cxxflags, ctx, spec, apply_hardening),
+            ));
+            out.push((
+                "LDFLAGS".into(),
+                self.compose_ldflags(user_ldflags, ctx, spec, apply_hardening),
+            ));
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
             }
@@ -450,21 +485,52 @@ impl ProbePolicy {
         out
     }
 
-    fn compose_cflags(&self, user: Option<String>, ctx: &Ctx) -> String {
-        let prepend = self.render_list(&self.repro.cflags_prepend, ctx);
-        let tail = match user {
-            Some(u) => u,
-            None => self.render_list(&self.repro.cflags_default, ctx).join(" "),
-        };
-        join_nonempty(&[prepend.join(" "), tail])
+    /// CFLAGS/CXXFLAGS: repro prepend (if any), then the recipe value or
+    /// the repro default tail, then the hardening floor appended last so
+    /// it wins (a recipe may add to the floor but not relax it).
+    fn compose_cflags(
+        &self,
+        user: Option<String>,
+        ctx: &Ctx,
+        spec: &ProbeSpec,
+        apply_hardening: bool,
+    ) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if spec.inject_repro {
+            parts.extend(self.render_list(&self.repro.cflags_prepend, ctx));
+        }
+        match user {
+            Some(u) => parts.push(u),
+            None => {
+                if spec.inject_repro {
+                    parts.extend(self.render_list(&self.repro.cflags_default, ctx));
+                }
+            }
+        }
+        if apply_hardening {
+            parts.extend(self.render_list(&self.hardening.cflags, ctx));
+        }
+        join_nonempty(&parts)
     }
 
-    fn compose_ldflags(&self, user: Option<String>, ctx: &Ctx) -> String {
-        let prepend = self.render_list(&self.repro.ldflags_prepend, ctx).join(" ");
-        match user {
-            Some(u) => join_nonempty(&[prepend, u]),
-            None => prepend,
+    fn compose_ldflags(
+        &self,
+        user: Option<String>,
+        ctx: &Ctx,
+        spec: &ProbeSpec,
+        apply_hardening: bool,
+    ) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if spec.inject_repro {
+            parts.extend(self.render_list(&self.repro.ldflags_prepend, ctx));
         }
+        if let Some(u) = user {
+            parts.push(u);
+        }
+        if apply_hardening {
+            parts.extend(self.render_list(&self.hardening.ldflags, ctx));
+        }
+        join_nonempty(&parts)
     }
 
     fn render_list(&self, list: &[String], ctx: &Ctx) -> Vec<String> {
@@ -478,6 +544,7 @@ struct Ctx {
     vars: BTreeMap<String, String>,
     jobs: u32,
     serial: bool,
+    hardening: bool,
     probe_args: Vec<String>,
 }
 
@@ -835,6 +902,7 @@ args = ["$jobs_flag"]
             vars: BTreeMap::new(),
             jobs: 4,
             serial: true,
+            hardening: false,
             probe_args: vec![],
         };
         assert!(expand_arg("$jobs_flag", &serial).is_empty());
@@ -843,11 +911,43 @@ args = ["$jobs_flag"]
     }
 
     #[test]
+    fn build_plan_for_applies_hardening_and_honors_opt_out() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        let mk = |hardening: bool| BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening,
+        };
+        let cflags = |env: &BuildEnv| {
+            ProbePolicy::builtin()
+                .build_plan_for("autotools", &PathBuf::from("/src"), env)
+                .env
+                .into_iter()
+                .find(|(k, _)| k == "CFLAGS")
+                .unwrap()
+                .1
+        };
+        assert!(cflags(&mk(true)).contains("-fstack-protector-strong"));
+        // Recipe opt-out drops the floor, leaving just the repro defaults.
+        let off = cflags(&mk(false));
+        assert!(!off.contains("-fstack-protector-strong"));
+        assert_eq!(off, "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2");
+    }
+
+    #[test]
     fn jobs_serial_splat_emits_minus_j_one_only_when_serial() {
         let parallel = Ctx {
             vars: BTreeMap::new(),
             jobs: 4,
             serial: false,
+            hardening: false,
             probe_args: vec![],
         };
         assert!(expand_arg("$jobs_serial", &parallel).is_empty());
@@ -864,6 +964,7 @@ args = ["$jobs_flag"]
             vars: BTreeMap::new(),
             jobs: 4,
             serial: false,
+            hardening: false,
             probe_args: vec!["-j4".into(), "all".into(), "PREFIX=/usr".into()],
         };
         assert_eq!(
@@ -878,6 +979,7 @@ args = ["$jobs_flag"]
             vars: BTreeMap::new(),
             jobs,
             serial: true,
+            hardening: false,
             probe_args: vec![],
         }
     }
