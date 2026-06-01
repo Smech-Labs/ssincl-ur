@@ -109,8 +109,16 @@ fn build_phase_invokes_usr_bin_make() {
     match &p.phases[0] {
         Phase::Build(cmd) => {
             assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
-            // Parallel by default; probe_args is empty here.
-            assert_eq!(cmd.args, vec!["-j4".to_string()]);
+            // Parallel by default, then the forced deterministic-archive
+            // toolchain; probe_args is empty here.
+            assert_eq!(
+                cmd.args,
+                vec![
+                    "-j4".to_string(),
+                    "AR=ar -D".to_string(),
+                    "RANLIB=ranlib -D".to_string(),
+                ]
+            );
         }
         other => panic!("expected Build, got {other:?}"),
     }
@@ -124,7 +132,12 @@ fn install_phase_invokes_make_install() {
             assert_eq!(cmd.program, PathBuf::from("/usr/bin/make"));
             assert_eq!(
                 cmd.args,
-                vec!["DESTDIR=/staging".to_string(), "install".to_string()]
+                vec![
+                    "AR=ar -D".to_string(),
+                    "RANLIB=ranlib -D".to_string(),
+                    "DESTDIR=/staging".to_string(),
+                    "install".to_string(),
+                ]
             );
         }
         other => panic!("expected Install, got {other:?}"),
@@ -138,10 +151,17 @@ fn build_phase_threads_probe_args() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     match &p.phases[0] {
         Phase::Build(cmd) => {
-            // Injected -j4 default precedes operator probe_args.
+            // Injected -j4 and deterministic toolchain precede operator
+            // probe_args (so an operator AR/RANLIB would still win).
             assert_eq!(
                 cmd.args,
-                vec!["-j4".to_string(), "V=1".to_string(), "all".to_string()]
+                vec![
+                    "-j4".to_string(),
+                    "AR=ar -D".to_string(),
+                    "RANLIB=ranlib -D".to_string(),
+                    "V=1".to_string(),
+                    "all".to_string(),
+                ]
             );
         }
         other => panic!("expected Build, got {other:?}"),
@@ -200,6 +220,8 @@ fn install_phase_threads_variable_probe_args_before_destdir() {
             assert_eq!(
                 cmd.args,
                 vec![
+                    "AR=ar -D".to_string(),
+                    "RANLIB=ranlib -D".to_string(),
                     "PREFIX=/usr".to_string(),
                     "CFLAGS=-O2".to_string(),
                     "DESTDIR=/staging".to_string(),
@@ -219,10 +241,13 @@ fn install_phase_omits_flag_and_target_probe_args() {
     match &p.phases[1] {
         Phase::Install(cmd) => {
             // -j4 (flag) and `all` (bare target) stay build-only; only
-            // the PREFIX= assignment carries into install.
+            // the PREFIX= assignment carries into install, after the
+            // forced deterministic toolchain.
             assert_eq!(
                 cmd.args,
                 vec![
+                    "AR=ar -D".to_string(),
+                    "RANLIB=ranlib -D".to_string(),
                     "PREFIX=/usr".to_string(),
                     "DESTDIR=/staging".to_string(),
                     "install".to_string(),
@@ -273,4 +298,47 @@ fn plan_is_deterministic() {
     let b = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     assert_eq!(a.env, b.env);
     assert_eq!(a.phases.len(), b.phases.len());
+}
+
+#[test]
+fn both_phases_force_deterministic_ar_and_ranlib() {
+    // Repro-gate fix: the staged binutils does not default to
+    // deterministic archives, so the probe forces `ar -D` / `ranlib -D`
+    // as make command-line assignments (which override a Makefile's
+    // hardcoded AR=ar / RANLIB=ranlib -- env vars do not). Both build and
+    // install phases carry them so any archive produced or re-indexed in
+    // either phase is byte-stable.
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
+    for phase in &p.phases {
+        let args = match phase {
+            Phase::Build(cmd) | Phase::Install(cmd) => &cmd.args,
+            other => panic!("make probe emits only Build/Install, got {other:?}"),
+        };
+        assert!(
+            args.iter().any(|a| a == "AR=ar -D"),
+            "phase missing AR=ar -D: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "RANLIB=ranlib -D"),
+            "phase missing RANLIB=ranlib -D: {args:?}"
+        );
+    }
+}
+
+#[test]
+fn operator_probe_args_override_deterministic_toolchain() {
+    // An operator-supplied AR via probe_args must still win: make uses
+    // last-assignment-wins for command-line vars, and the deterministic
+    // defaults are emitted before probe_args.
+    let mut e = env();
+    e.probe_args = vec!["AR=llvm-ar".into()];
+    let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
+    match &p.phases[0] {
+        Phase::Build(cmd) => {
+            let det = cmd.args.iter().position(|a| a == "AR=ar -D").unwrap();
+            let op = cmd.args.iter().position(|a| a == "AR=llvm-ar").unwrap();
+            assert!(det < op, "operator AR must follow the default: {:?}", cmd.args);
+        }
+        other => panic!("expected Build, got {other:?}"),
+    }
 }
