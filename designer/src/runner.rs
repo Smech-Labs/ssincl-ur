@@ -1399,6 +1399,9 @@ impl Runner {
         //   - {set_overrides_build_serial: true|false}
         //       -> set_overrides_build_serial (the repro-retry
         //          path)
+        //   - {set_overrides_build_hardening: true|false}
+        //       -> set_overrides_build_hardening (the toolchain-core
+        //          FORTIFY/CET opt-out)
         //   - {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
         //       -> stamp_probe_args (configure / cmake / meson flags)
         // Unknown shapes return Ok(None) so the next attempt
@@ -1419,6 +1422,13 @@ impl Runner {
                 &current,
                 &target.name,
                 serial,
+            )?;
+        } else if let Ok(hardening) = parse_rule_mutation_set_hardening(&rule.mutation) {
+            current = crate::recipe_gen::set_overrides_build_hardening(
+                &self.dirs,
+                &current,
+                &target.name,
+                hardening,
             )?;
         } else if let Ok((replace, probe_args)) = parse_rule_mutation_probe_args(&rule.mutation) {
             if probe_args.is_empty() {
@@ -2087,6 +2097,27 @@ pub(crate) fn parse_rule_mutation_set_serial(
         .ok_or_else(|| Error::ConfigInvalid {
             field: "rule.mutation",
             reason: "expected {set_overrides_build_serial: true|false}".into(),
+        })
+}
+
+/// Parse a `set_overrides_build_hardening` mutation body. Accepts
+/// `{"set_overrides_build_hardening": true|false}` and returns the
+/// bool. Operator-authored: stamps `[build] hardening = <bool>` into a
+/// fresh candidate so the bootstrap toolchain core (glibc/gcc/binutils,
+/// which cannot FORTIFY/CET themselves) opts out of the security floor
+/// while keeping the ISA/opt baseline.
+pub(crate) fn parse_rule_mutation_set_hardening(
+    mutation_json: &str,
+) -> Result<bool, Error> {
+    let v: Value = serde_json::from_str(mutation_json).map_err(|e| Error::ConfigInvalid {
+        field: "rule.mutation",
+        reason: format!("parse: {e}"),
+    })?;
+    v.get("set_overrides_build_hardening")
+        .and_then(|x| x.as_bool())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "rule.mutation",
+            reason: "expected {set_overrides_build_hardening: true|false}".into(),
         })
 }
 
@@ -3362,6 +3393,17 @@ done.
         let err = parse_rule_mutation_build_deps(m).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("no recognized shape"));
+    }
+
+    #[test]
+    fn parse_mutation_recognizes_set_overrides_build_hardening_shape() {
+        assert!(!parse_rule_mutation_set_hardening(r#"{"set_overrides_build_hardening": false}"#).unwrap());
+        assert!(parse_rule_mutation_set_hardening(r#"{"set_overrides_build_hardening": true}"#).unwrap());
+        // A serial body is not a hardening body (distinct keys), so the
+        // dispatch chain falls through cleanly.
+        let err =
+            parse_rule_mutation_set_hardening(r#"{"set_overrides_build_serial": false}"#).unwrap_err();
+        assert!(format!("{err}").contains("set_overrides_build_hardening"));
     }
 
     #[test]

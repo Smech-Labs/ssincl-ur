@@ -294,6 +294,35 @@ pub fn set_overrides_build_serial(
     Ok(candidate_dir)
 }
 
+/// Clone an existing recipe directory into a fresh candidate dir with
+/// `[build] hardening = <hardening>` stamped into `recipe.toml`. The
+/// bootstrap toolchain escape hatch (glibc/gcc/binutils cannot
+/// FORTIFY/CET themselves): `hardening = false` drops the security
+/// floor for that recipe while keeping the ISA/opt baseline. See
+/// docs/design/toolchain-flags.md and docs/design/probe-config.md.
+pub fn set_overrides_build_hardening(
+    dirs: &DataDirs,
+    src_recipe_dir: &Path,
+    name: &str,
+    hardening: bool,
+) -> Result<PathBuf, Error> {
+    let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
+    let root = recipe_root_table(&mut doc, &candidate_dir)?;
+    let build = root
+        .entry("build".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
+        field: "recipe.toml [build]",
+        reason: format!(
+            "[build] in {} is not a table",
+            candidate_dir.join("recipe.toml").display()
+        ),
+    })?;
+    build_tbl.insert("hardening".to_string(), toml::Value::Boolean(hardening));
+    write_recipe_doc(&candidate_dir, &doc)?;
+    Ok(candidate_dir)
+}
+
 pub fn stamp_probe_args(
     dirs: &DataDirs,
     src_recipe_dir: &Path,
@@ -695,6 +724,33 @@ mod tests {
         );
         autobuilder_core::UpstreamTree::load(&dir)
             .expect("toml-escaped description must round-trip through the loader");
+    }
+
+    #[test]
+    fn set_overrides_build_hardening_stamps_the_flag_and_loads() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let recipe = StubRecipe {
+            name: "glibc",
+            version: "2.42",
+            release: 1,
+            url: "https://ftp.gnu.org/gnu/glibc/glibc-2.42.tar.xz",
+            sha256: SHA,
+            size: 1,
+            description: "GNU C Library",
+            license_hint: "LGPL-2.1-or-later",
+        };
+        let src = write_stub(&dirs, &recipe).unwrap();
+        let out = set_overrides_build_hardening(&dirs, &src, "glibc", false).unwrap();
+        assert_ne!(out, src);
+        let body = std::fs::read_to_string(out.join("recipe.toml")).unwrap();
+        let parsed: toml::Value = toml::from_str(&body).unwrap();
+        assert_eq!(parsed["build"]["hardening"].as_bool(), Some(false));
+        // The autobuilder loader must accept the [build] hardening
+        // override -- the cross-crate contract for the new field.
+        autobuilder_core::UpstreamTree::load(&out)
+            .expect("autobuilder-core must accept [build] hardening = false");
     }
 
     #[test]

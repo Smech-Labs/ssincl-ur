@@ -498,7 +498,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "rule_propose",
                 "description":
-                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation, one of:\n   - `{\"add_build_deps\": [\"name\"]}` adds build deps.\n   - `{\"set_overrides_build_serial\": true}` stamps `[build] serial` (repro-retry).\n   - `{\"add_probe_args\": {\"cmake\": [\"-DBUILD_SHARED_LIBS=ON\"]}}` appends probe args (configure / cmake / meson flags); `set_probe_args` replaces instead. Probe key matches the probe name (autotools / cmake / meson / ...).\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
+                    "Author a new candidate knowledge rule directly (no block context required). The `kind` argument selects 'mutation' (autonomous recipe rewrite) or 'classification' (surfaces a finding for review). Body shape:\n - mutation, one of:\n   - `{\"add_build_deps\": [\"name\"]}` adds build deps.\n   - `{\"set_overrides_build_serial\": true}` stamps `[build] serial` (repro-retry).\n   - `{\"set_overrides_build_hardening\": false}` stamps `[build] hardening` (toolchain-core FORTIFY/CET opt-out; keeps the ISA/opt baseline).\n   - `{\"add_probe_args\": {\"cmake\": [\"-DBUILD_SHARED_LIBS=ON\"]}}` appends probe args (configure / cmake / meson flags); `set_probe_args` replaces instead. Probe key matches the probe name (autotools / cmake / meson / ...).\n - classification, two forms:\n   - `{\"emit_suggestion\": {\"name_template\": \"...\", ...}}` proposes a dependency for review.\n   - `{\"emit_patch_hint\": {\"summary\": \"...\", \"detail\": \"...\"}}` opens a PatchHint block pointing the session at a source-level fix (e.g. a Makefile patch). `summary`/`detail` are `${capN}`/`${name}` templated against the condition's match captures. Use when the failure has a known, actionable source/Makefile remedy.\nReturns the inserted rule row (state=candidate). Promote via rule_promote when ready for the runner to fire it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1504,14 +1504,17 @@ fn tool_rule_propose(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             // Accept any recognized mutation body shape:
             //   {add_build_deps: [...]} / {set: {build_deps: [...]}}
             //   {set_overrides_build_serial: bool}
+            //   {set_overrides_build_hardening: bool}
             //   {add_probe_args: {<probe>: [...]}} / {set_probe_args: ...}
             let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
             let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
+            let hardening_ok = crate::runner::parse_rule_mutation_set_hardening(&mutation).is_ok();
             let probe_args_ok = crate::runner::parse_rule_mutation_probe_args(&mutation).is_ok();
-            if !deps_ok && !serial_ok && !probe_args_ok {
+            if !deps_ok && !serial_ok && !hardening_ok && !probe_args_ok {
                 return Err(
                     "mutation body: unrecognized shape; expected \
                      {add_build_deps: [...]}, {set_overrides_build_serial: bool}, \
+                     {set_overrides_build_hardening: bool}, \
                      or {add_probe_args: {<probe>: [...]}}"
                         .to_string(),
                 );

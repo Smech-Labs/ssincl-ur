@@ -356,11 +356,13 @@ pub fn propose_rule(
         RuleKind::Mutation => {
             let deps_ok = crate::runner::parse_rule_mutation_build_deps(&mutation).is_ok();
             let serial_ok = crate::runner::parse_rule_mutation_set_serial(&mutation).is_ok();
+            let hardening_ok = crate::runner::parse_rule_mutation_set_hardening(&mutation).is_ok();
             let probe_args_ok = crate::runner::parse_rule_mutation_probe_args(&mutation).is_ok();
-            if !deps_ok && !serial_ok && !probe_args_ok {
+            if !deps_ok && !serial_ok && !hardening_ok && !probe_args_ok {
                 return Err(DecisionError::BadRequest(
                     "mutation body: unrecognized shape; expected \
                      {add_build_deps: [...]}, {set_overrides_build_serial: bool}, \
+                     {set_overrides_build_hardening: bool}, \
                      or {add_probe_args: {<probe>: [...]}}"
                         .to_string(),
                 ));

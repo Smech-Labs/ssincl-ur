@@ -29,7 +29,7 @@ use crate::model::{
 use crate::rows::{NewCurationRule, NewKnowledgeRule};
 use crate::runner::{
     parse_emit_patch_hint, parse_emit_suggestion, parse_rule_mutation_build_deps,
-    parse_rule_mutation_set_serial,
+    parse_rule_mutation_set_hardening, parse_rule_mutation_set_serial,
 };
 
 /// `[meta].format` tag every bundle carries. Import rejects anything
@@ -169,13 +169,15 @@ pub(crate) fn validate_knowledge_rule_body(
         }
         RuleKind::Mutation => {
             let ok = parse_rule_mutation_build_deps(mutation).is_ok()
-                || parse_rule_mutation_set_serial(mutation).is_ok();
+                || parse_rule_mutation_set_serial(mutation).is_ok()
+                || parse_rule_mutation_set_hardening(mutation).is_ok();
             if !ok {
                 return Err((
                     RuleBodyField::Mutation,
                     format!(
                         "{slug}: unrecognized mutation body shape; expected \
-                         {{add_build_deps: [...]}} or {{set_overrides_build_serial: bool}}"
+                         {{add_build_deps: [...]}}, {{set_overrides_build_serial: bool}}, \
+                         or {{set_overrides_build_hardening: bool}}"
                     ),
                 ));
             }
