@@ -19,6 +19,7 @@ use pkg_format::{
 };
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
+use pkg_tuf::{Sig, Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
 use sha2::{Digest, Sha256};
 use support::{pkg_bin, write_manifest_canonical, write_payload_canonical};
 
@@ -159,6 +160,82 @@ fn search_finds_manifest_in_canonical_layout_via_binary() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("libfoo/main"), "stdout: {}", stdout);
     assert!(stdout.contains("2.1.0"), "stdout: {}", stdout);
+}
+
+fn write_valid_tuf_dir(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let expires = "2099-01-01T00:00:00Z".to_string();
+    let targets = Signed {
+        signed: Targets::new(1, expires.clone()),
+        signatures: Vec::<Sig>::new(),
+    };
+    let snapshot = Signed {
+        signed: TufRoleSnapshot::new(1, expires.clone()),
+        signatures: Vec::<Sig>::new(),
+    };
+    let timestamp = Signed {
+        signed: Timestamp::new(1, expires),
+        signatures: Vec::<Sig>::new(),
+    };
+    std::fs::write(dir.join("targets.json"), targets.to_json_bytes().unwrap()).unwrap();
+    std::fs::write(dir.join("snapshot.json"), snapshot.to_json_bytes().unwrap()).unwrap();
+    std::fs::write(dir.join("timestamp.json"), timestamp.to_json_bytes().unwrap()).unwrap();
+}
+
+#[test]
+fn bundle_create_reads_blobs_from_canonical_layout() {
+    // Regression: `bundle create` must resolve payload blobs through the
+    // same canonical->flat layout FilesystemStore uses, not the flat
+    // `<dir>/<sha>.pkg-data` path only. Here only the canonical
+    // `<dir>/data/<sha[:2]>/<sha[2:4]>/<sha>` blob exists, matching what
+    // dispatcher's FilesystemPublisher writes -- the old hardcoded flat
+    // read failed with NotFound.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    let tuf_dir = tmp.path().join("tuf");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let content = b"canonical-bundle-payload";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
+    write_valid_tuf_dir(&tuf_dir);
+
+    let out_path = tmp.path().join("hello.pkgtar");
+    let out = Command::new(pkg_bin())
+        .args([
+            "--repo",
+            repo_root.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--closure",
+            "hello",
+            "--tuf-dir",
+            tuf_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out_path.exists(), "bundle output not written");
+
+    // The emitted bundle round-trips: the canonical blob was captured.
+    let f = std::fs::File::open(&out_path).unwrap();
+    let mut reader = pkg_tar::read_bundle(f).unwrap();
+    let extract_root = tmp.path().join("extracted");
+    std::fs::create_dir_all(&extract_root).unwrap();
+    reader.extract_to_repo(&extract_root).unwrap();
+    let blob = repo_layout::data_path(&extract_root, &manifest.payload.sha256);
+    assert_eq!(std::fs::read(&blob).unwrap(), payload_bytes);
 }
 
 #[test]

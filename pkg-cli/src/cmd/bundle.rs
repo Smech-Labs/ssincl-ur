@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Read};
 use std::path::Path;
 
+use pkg_install::PayloadStore;
 use pkg_resolve::{Goal, Resolver};
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error, parse_spec};
 use crate::common::repo;
+use crate::common::store::FilesystemStore;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
@@ -21,6 +23,9 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         .resolve(&goals)
         .map_err(|e| Error::Resolve(e.to_string()))?;
 
+    let store = FilesystemStore {
+        dir: ctx.payload_dir.clone(),
+    };
     let mut manifests = Vec::with_capacity(resolved.install.len());
     let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
     for selected in &resolved.install {
@@ -41,9 +46,13 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
             return Err(Error::Bundle("payload sha256 not 32 bytes".into()));
         }
         sha.copy_from_slice(&raw);
-        let blob_path = ctx.payload_dir.join(format!("{}.pkg-data", m.payload.sha256));
-        let bytes = std::fs::read(&blob_path).map_err(|e| Error::Io {
-            path: blob_path.clone(),
+        let mut reader = store.open(&m.payload.sha256).map_err(|e| Error::Io {
+            path: ctx.payload_dir.clone(),
+            source: e,
+        })?;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(|e| Error::Io {
+            path: ctx.payload_dir.clone(),
             source: e,
         })?;
         data_blobs.insert(sha, bytes);
