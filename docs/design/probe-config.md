@@ -65,20 +65,19 @@ ships in the urlinux tree.
 
 ## Default installation and ownership
 
-The urlinux tree carries a tracked **default** -- the reference flag
-policy below. `make init` installs it the way it installs dev keys,
-not the way it writes `dispatch.toml`:
+The tracked **default** is the reference policy compiled into
+`autobuilder-core` at `autobuilder-core/src/default_probes.toml` (the
+engine embeds it as `ProbePolicy::builtin()` via `include_str!`).
+`make init` copies that one file into place, install-once, the way it
+generates dev keys -- not the way it regenerates `dispatch.toml`:
 
 ```
 # in the init target, alongside generate_key():
 install_default() {
-    local src="$1" dst="$2"
-    if [ ! -f "$dst" ]; then
-        cp "$src" "$dst"
-        echo "  installed default $dst"
-    fi
+    if [ ! -f "$2" ]; then cp "$1" "$2"; echo "  installed default $2"; fi
 }
-install_default "$(PROBES_DEFAULT)" "$(CONFIG)/probes.toml"
+install_default "$(REPO)/autobuilder-core/src/default_probes.toml" \
+                "$(CONFIG)/probes.toml"
 ```
 
 The `if [ ! -f ]` guard is the whole point: an existing
@@ -89,13 +88,15 @@ policy and every machine-specific path is a runtime-injected variable
 (see "Reserved runtime variables") -- so there is nothing in it that a
 re-run would need to refresh. Install once, then hands off.
 
-The tracked default ships **inline in the Makefile's `init` target**,
-the way the catalog and dispatch skeletons already do -- not as a
-separate `*.default` file. So the only copy of the policy in version
-control is that Makefile heredoc; the live `data/config/probes.toml`
-is gitignored and never committed. Consequently `data/.gitignore`
-needs only the one live-file line (`config/probes.toml`) with no
-un-ignore exception, since nothing tracked lives under `config/`.
+Copying the engine's own embedded asset (rather than an inline
+Makefile heredoc or a separate `*.default` file) means there is
+exactly **one** copy of the default policy in version control --
+`default_probes.toml` -- and it is the same bytes the engine falls
+back to when no per-distro file is installed. So a fresh `make init`
+install and an un-installed clone build identically; there is no drift
+surface between "what ships" and "what the code defaults to." The live
+`data/config/probes.toml` is gitignored and never committed
+(`data/.gitignore` needs only that one line).
 
 Ownership consequence: a downstream distro forks the default, tunes
 its flag contract, and that file is theirs. urlinux ships a sane
@@ -350,39 +351,56 @@ autotools probe today).
 
 ## How the pipeline and probes consume it
 
-`autobuilder-core` loads `data/config/probes.toml` **once** per
-pipeline run into an `Arc<ProbePolicy>`, validates it (schema version,
-unknown vars, reserved-var collisions, every declared phase is a known
-kind), and threads it through `BuildEnv`. A missing file is a hard,
-fast error naming the path and pointing at `make init` -- the pipeline
-never falls back to a built-in flag set, because a silent fallback
-would mask a half-initialized clone and produce artifacts under an
-unrecorded policy. The file's hash is captured at load for the
-provenance stamp described under "Reproducibility and provenance".
+The policy is a **process-global** the dispatcher installs once at
+startup, not a value threaded through every `BuildEnv`. The probes'
+only input is `&BuildEnv`, constructed by full struct literals in a
+dozen crates' test fixtures; adding a `policy` field there would force
+edits across all of them. A set-once global keeps the dataflow to the
+two seams that matter -- where the dispatcher loads the file, and where
+a probe renders -- and leaves the other probe crates untouched.
 
 ```rust
-pub struct BuildEnv {
-    // ... existing fields (extra_env, source_date_epoch, arch,
-    // staging, sysroot, probe_args, libdir, serial) ...
-    pub policy: Arc<ProbePolicy>,
-}
-
 impl ProbePolicy {
-    /// Render one phase of one probe into a Command. `vars` carries
-    /// the reserved runtime values ($libdir, $staging, ...).
-    pub fn render(&self, probe: &str, phase: Phase, vars: &RenderVars)
-        -> Command;
-    /// Compose the phase env per the layering rules above.
-    pub fn env(&self, probe: &str, vars: &RenderVars,
-               recipe_env: &[(String, String)]) -> Vec<(String, String)>;
+    /// Parsed-once reference policy (the embedded default_probes.toml).
+    pub fn builtin() -> &'static ProbePolicy;
+    /// The active policy: what a caller set, else builtin().
+    pub fn active() -> &'static ProbePolicy;
+    /// Install the per-distro policy, once per process. true if set.
+    pub fn set_active(policy: ProbePolicy) -> bool;
+    /// Read + validate a probes.toml from disk.
+    pub fn load(path: &Path) -> Result<ProbePolicy, PolicyError>;
+    /// SHA-256 (hex) of the source text -- the provenance stamp.
+    pub fn fingerprint(&self) -> &str;
+    /// Render a probe's whole plan: phases + composed env + BuildPlan.
+    pub fn build_plan_for(&self, probe: &str, source_tree: &Path,
+                          env: &BuildEnv) -> BuildPlan;
 }
 ```
 
-A probe's `build_plan()` shrinks to: decide which phases apply, build
-the `RenderVars`, and call `policy.render` / `policy.env`. It holds no
-flag strings. The autotools out-of-tree shim and the make install-var
-filter are expressed *in the config* (`wrapper`, `$probe_args_vars`),
-so even those quirks leave the crate.
+Flow:
+
+- **The dispatcher**, in `serve` and `worker` (the two entry points
+  that build), loads `<config-dir>/probes.toml` (sibling of
+  `dispatch.toml`) and calls `set_active` before any build runs. An
+  **absent** file leaves `builtin()` in place -- which is byte-for-byte
+  the bytes `make init` would have installed, so an un-installed clone
+  builds identically to a fresh install rather than failing. A
+  **present-but-malformed** file is a hard error: a broken policy must
+  never silently degrade to the default. (This is the one deliberate
+  softening from the field-threading design: with the field there was
+  no in-pipeline default, so a missing file *had* to be fatal; the
+  global's safe default makes "absent -> builtin" correct, not a silent
+  half-init.)
+- **A probe's `build_plan()`** shrinks to one line:
+  `ProbePolicy::active().build_plan_for("<name>", source_tree, env)`.
+  It holds no flag strings. The autotools out-of-tree shim and the make
+  install-var filter are expressed *in the config* (`wrapper`,
+  `$probe_args_vars`), so even those quirks leave the crate.
+
+`set_active` is set-once (a `OnceLock`): a daemon that also runs an
+in-process worker stays consistent, and tests never call it, so the
+global reads as `builtin()` everywhere in the suite (no cross-test
+pollution).
 
 This does **not** violate autobuilder-core's "no probe-specific logic"
 rule: `ProbePolicy` is a generic, data-driven renderer keyed by the
@@ -403,12 +421,14 @@ Because the file is per-distro and *not* in version control, recording
 its hash in the build's provenance is not a nicety -- it is the audit
 trail. With the recipe and sources, git is the record of what changed;
 for the flag policy there is no such record unless the manifest
-captures the policy hash. So the pipeline stamps the `probes.toml`
-content hash into the emitted pkg-meta provenance, and two distros
-that diverge on flags produce artifacts that are distinguishable at
-the manifest level rather than silently byte-different for an
-unexplained reason. A build is only reproducible *relative to* the
-policy file it was built under; the manifest must name which one.
+captures the policy hash. `ProbePolicy::fingerprint()` exposes the
+SHA-256 of the policy's source text for exactly this; stamping it into
+the emitted pkg-meta provenance (so two distros that diverge on flags
+produce artifacts distinguishable at the manifest level, rather than
+silently byte-different for an unexplained reason) is the remaining
+wiring step into the manifest-emit path. A build is only reproducible
+*relative to* the policy it was built under; the manifest must name
+which one.
 
 ## Convergence with toolchain-flags.md
 
@@ -426,20 +446,23 @@ governs) is out of scope here; the schema is the enabler.
 
 ## Migration
 
-1. Land `ProbePolicy` + the templating engine + the `BuildEnv.policy`
-   field + the tracked **default** `probes.toml` that reproduces
-   *today's* hardcoded flags byte-for-byte, plus the `make init`
-   install-once step and the `data/.gitignore` entry. The
-   reproducibility gate is the oracle: rendered build plans must be
-   identical to the pre-migration plans for the existing corpus. Until
-   a distro edits its installed copy, the default *is* current
-   behaviour, so the gate stays green across the migration.
-2. Convert probes one at a time (autotools and make first -- they have
-   the quirks worth validating: the shim and the install-var filter),
-   each in its own crate commit, deleting the literals as the config
-   takes over. A probe is done when its `build_plan()` holds no flag
-   strings.
-3. Only after all 12 are converted and green: consider materializing
+1. **Done.** `ProbePolicy` + the templating engine + the embedded
+   `default_probes.toml` reproducing *today's* hardcoded flags
+   byte-for-byte. The existing per-probe `build_plan` tests are the
+   oracle: rendered plans are identical to the pre-migration ones.
+2. **Done.** The per-distro wiring: `active()`/`set_active()`/`load()`,
+   the dispatcher loading `<config-dir>/probes.toml` at startup, the
+   `make init` install-once (cp of the embedded default), and the
+   `data/.gitignore` entry. Until a distro edits its installed copy,
+   the default *is* current behaviour, so the suite stays green.
+3. **Done.** Convert autotools and make (the quirks worth validating:
+   the shim and the install-var filter); each `build_plan()` is now one
+   line through the engine and holds no flag strings.
+4. Convert the remaining 10 probes, one per crate commit, each adding
+   its block to `default_probes.toml` and deleting its literals.
+5. Wire `fingerprint()` into the pkg-meta provenance (see
+   "Reproducibility and provenance").
+6. Only after all 12 are converted and green: consider materializing
    the `[env.hardening]` floor per the section above.
 
 ## Anti-patterns
