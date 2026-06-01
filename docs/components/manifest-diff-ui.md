@@ -24,7 +24,7 @@ This is the natural place to involve a frontend contributor -- minimal Rust touc
 | Surface | Content |
 |---|---|
 | **File list** | Added / removed / modified files, with size delta. |
-| **Sonames** | Added / removed / changed sonames in `[deps.provides]`. **Most load-bearing case** -- soname removal breaks consumers. |
+| **Sonames** | Added / removed / changed sonames in `[deps.provides.soname]`. **Most load-bearing case** -- soname removal breaks consumers. |
 | **License delta** | Per-file SPDX changes; aggregate change. |
 | **Dep changes** | Requires / Conflicts deltas. |
 | **Classify outputs** | Per-subpkg file count change; flag if rules behaved unexpectedly. |

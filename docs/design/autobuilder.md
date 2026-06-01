@@ -184,9 +184,10 @@ assertion as backstop.
 
 Implementation surfaces: `autobuilder-core` manifest-emit retires the
 contents-pruning and derived-requires passes built against the closure
-ownership map, and gains the DT_NEEDED autodep pass; the ownership map
-is retained only to surface genuinely contested *file* ownership (two
-packages shipping the same regular file) as a warning. `pkg-format`
+ownership map (the map is removed) and gains the DT_NEEDED autodep pass
+(`src/elf.rs`, via the `object` crate). The build closure
+(`RunConfig.closure_manifests`) is still threaded through for future
+closure-aware passes but is no longer consumed at emit. `pkg-format`
 defines the capability-keyed `requires`/`provides` schema -- the
 precondition for every generator. Policy stays in the recipe tree, per
 DESIGN.md: the generators hardcode no path and no package name.
