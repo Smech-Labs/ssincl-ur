@@ -420,15 +420,27 @@ non-determinism failure.
 Because the file is per-distro and *not* in version control, recording
 its hash in the build's provenance is not a nicety -- it is the audit
 trail. With the recipe and sources, git is the record of what changed;
-for the flag policy there is no such record unless the manifest
-captures the policy hash. `ProbePolicy::fingerprint()` exposes the
-SHA-256 of the policy's source text for exactly this; stamping it into
-the emitted pkg-meta provenance (so two distros that diverge on flags
-produce artifacts distinguishable at the manifest level, rather than
-silently byte-different for an unexplained reason) is the remaining
-wiring step into the manifest-emit path. A build is only reproducible
-*relative to* the policy it was built under; the manifest must name
-which one.
+for the flag policy there is no such record unless something captures
+the policy hash. `ProbePolicy::fingerprint()` exposes the SHA-256 of
+the policy's source text for exactly this.
+
+Two levels, by cost:
+
+- **Build-log stamp (done).** The dispatcher logs the active policy's
+  fingerprint (and whether it came from a file or the builtin default)
+  at startup, before any build. That line lands in the job's build
+  log, so every build's audit trail names the flag contract that
+  produced it.
+- **Manifest embed (deferred).** Embedding the fingerprint in the
+  emitted pkg-meta itself -- so a *consumer* of the artifact, not just
+  the build log, can read which policy built it -- needs a new
+  provenance section in the `pkg-format` wire format (`format.md` is
+  authoritative; the struct/parser/writer/canonical-bytes/conformance
+  vectors all follow). That is a foundation-crate format change, out
+  of scope for the probe work and tracked separately.
+
+A build is only reproducible *relative to* the policy it was built
+under; the audit trail must name which one.
 
 ## Convergence with toolchain-flags.md
 
@@ -464,8 +476,10 @@ governs) is out of scope here; the schema is the enabler.
    features landed for them: ordered per-probe env (`[[probe.x.env]]`,
    for go/npm/yarn whose env order is observable) and the
    `$jobs_serial` splat (meson's serial-only `-j 1`).
-5. Wire `fingerprint()` into the pkg-meta provenance (see
-   "Reproducibility and provenance").
+5. **Done (build-log).** The dispatcher stamps the active policy
+   fingerprint into the build log. The pkg-meta wire-format embed
+   remains deferred (a `pkg-format` change; see "Reproducibility and
+   provenance").
 6. Only after all 12 are converted and green: consider materializing
    the `[env.hardening]` floor per the section above.
 

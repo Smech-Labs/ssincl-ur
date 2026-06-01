@@ -82,15 +82,25 @@ fn activate_probe_policy(config_path: &Path) -> Result<(), Error> {
         .parent()
         .map(|d| d.join("probes.toml"))
         .unwrap_or_else(|| PathBuf::from("probes.toml"));
-    if !probes.exists() {
-        return Ok(());
-    }
-    let policy =
-        autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {
-            message: format!("probes.toml: {e}"),
-        })?;
-    // Set-once; a second call (serve then in-process worker) is a no-op.
-    autobuilder_core::ProbePolicy::set_active(policy);
+    let source = if probes.exists() {
+        let policy =
+            autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {
+                message: format!("probes.toml: {e}"),
+            })?;
+        // Set-once; a second call (serve then in-process worker) is a no-op.
+        autobuilder_core::ProbePolicy::set_active(policy);
+        probes.display().to_string()
+    } else {
+        "builtin default".to_string()
+    };
+    // Provenance: the policy file is not in version control, so record
+    // its content hash in the build log -- the audit trail naming which
+    // flag contract produced this build. (Embedding it in the pkg-meta
+    // wire format is a separate, larger change; see probe-config.md.)
+    println!(
+        "probe policy: {} ({source})",
+        autobuilder_core::ProbePolicy::active().fingerprint()
+    );
     Ok(())
 }
 
