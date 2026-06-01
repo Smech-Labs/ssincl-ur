@@ -130,6 +130,19 @@ pub enum Error {
     #[error("bundle has more than {max} tar entries")]
     TooManyEntries { max: u64 },
 
+    /// A manifest- or blob-derived destination path carried a
+    /// component that is not a plain name -- `..`, `.`, an absolute
+    /// root, or an embedded NUL. `extract_to_repo` rebuilds each
+    /// on-disk path from parsed manifest fields
+    /// (name/subpkg/version/arch), and `pkg-format` does not
+    /// constrain those to traversal-safe values (`check_name` allows
+    /// `.`), so a hostile bundle whose innocuous tar entry path hides
+    /// a manifest declaring `name=".."` would otherwise escape `dest`
+    /// via `dest.join(rel)`. Rejected before any directory is created
+    /// or byte written.
+    #[error("refusing to extract path that would escape dest: {rel}")]
+    UnsafeExtractPath { rel: String },
+
     /// `BundleReader::extract_to_repo` failed midway through the
     /// commit (rename) phase. `committed_count` files reached their
     /// final paths in `dest` before rename of `target` failed; those

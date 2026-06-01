@@ -486,6 +486,7 @@ fn stage_file(
     counter: &mut u64,
     guard: &mut CleanupGuard,
 ) -> Result<(), Error> {
+    reject_unsafe_rel(rel)?;
     let final_path = dest.join(rel);
     if let Some(parent) = final_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -494,6 +495,23 @@ fn stage_file(
     *counter += 1;
     std::fs::write(&tmp, bytes)?;
     guard.stage(tmp, final_path);
+    Ok(())
+}
+
+// extract_to_repo rebuilds dest-relative paths from parsed manifest
+// fields (via manifest_key) and from blob hashes; only Component::Normal
+// segments can stay under dest. Anything else -- `..`, a leading `.`, an
+// absolute root, a NUL byte -- would let dest.join(rel) escape, so reject
+// before any directory is created or byte staged.
+fn reject_unsafe_rel(rel: &str) -> Result<(), Error> {
+    use std::path::Component;
+    let unsafe_path = rel.as_bytes().contains(&0)
+        || Path::new(rel)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)));
+    if unsafe_path {
+        return Err(Error::UnsafeExtractPath { rel: rel.to_string() });
+    }
     Ok(())
 }
 
