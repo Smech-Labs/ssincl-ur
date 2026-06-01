@@ -308,3 +308,73 @@ fn retract_with_no_matching_target_errors() {
         .unwrap_err();
     assert!(matches!(err, repo_server::Error::RetractNoMatch { .. }));
 }
+
+#[test]
+fn publish_rejects_traversal_in_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir(&repo_root).unwrap();
+    let repo = Repo::open(&repo_root).unwrap();
+
+    let mut item = build_item("libfoo", "1.0.0", b"x");
+    item.name = "..".into();
+
+    let err = repo.publish_layer(&[item], None).unwrap_err();
+    assert!(
+        matches!(&err, repo_server::Error::UnsafePathComponent { field, .. } if field == "name"),
+        "got {err:?}"
+    );
+    // Nothing was written: pass-1 rejects before any FS touch.
+    assert!(!repo_root.join("data").exists());
+    assert!(!repo_root.join("pkgs").exists());
+}
+
+#[test]
+fn publish_rejects_traversal_in_version_arch_and_subpkg() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    for (mutate, field) in [
+        ((|i: &mut PublishItem| i.version = "..".into()) as fn(&mut PublishItem), "version"),
+        ((|i: &mut PublishItem| i.arch = "../../etc".into()) as fn(&mut PublishItem), "arch"),
+        ((|i: &mut PublishItem| i.subpkg = "lang/..".into()) as fn(&mut PublishItem), "subpkg"),
+        ((|i: &mut PublishItem| i.name = "a\0b".into()) as fn(&mut PublishItem), "name"),
+    ] {
+        let mut item = build_item("libfoo", "1.0.0", b"x");
+        mutate(&mut item);
+        let err = repo.publish_layer(&[item], None).unwrap_err();
+        assert!(
+            matches!(&err, repo_server::Error::UnsafePathComponent { field: f, .. } if f == field),
+            "expected UnsafePathComponent for {field}, got {err:?}"
+        );
+    }
+    assert!(!tmp.path().join("pkgs").exists());
+    assert!(!tmp.path().join("data").exists());
+}
+
+#[test]
+fn publish_accepts_locale_modifier_subpkg_with_dots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+
+    let mut item = build_item("gettext", "0.22", b"po");
+    item.subpkg = "lang/en_US.UTF-8@boldquot".into();
+
+    let outcome = repo.publish_layer(&[item], None).unwrap();
+    assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
+}
+
+#[test]
+fn retract_rejects_traversal_in_arguments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let err = repo
+        .retract_package_nvra(&signer, "..", "1.0.0", 1, "x86_64")
+        .unwrap_err();
+    assert!(
+        matches!(&err, repo_server::Error::UnsafePathComponent { field, .. } if field == "name"),
+        "got {err:?}"
+    );
+}

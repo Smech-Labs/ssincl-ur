@@ -278,17 +278,16 @@ fn add_without_commit_then_drop_cleans_only_own_txn() {
 
 #[test]
 fn commit_error_mid_rename_preserves_backups_for_recovery() {
-    // Regression: pre-fix, Transaction's Drop impl ran
-    // `remove_dir_all(&self.txn_dir)` whenever `self.finished == false`.
-    // commit() only set `finished = true` on its very last line, so a
-    // transient I/O error during the rename loop caused Drop to delete
-    // the txn_dir -- taking `backup/<id>/` with it. The next State::open
-    // then saw no orphan txn and the renamed-out packages were gone
-    // forever.
-    //
-    // The fix sets `finished = true` immediately after plan.toml is
-    // durable. Any subsequent error leaves the txn_dir intact so
-    // recover_orphan_txns can roll back from `backup/`.
+    // Regression chain: pre-fix, Transaction's Drop impl deleted the
+    // txn_dir (and its `backup/<id>/`) on any unfinished commit, losing
+    // renamed-out packages forever. That was fixed by setting
+    // `finished = true` right after plan.toml is durable. This test now
+    // pins the stronger behavior: on a mid-rename error commit() rolls the
+    // partial mutation back INLINE via roll_back_per_plan, so pkg-a is
+    // restored from `backup/` immediately and the txn_dir is cleaned up --
+    // no deferral to the next State::open. (If the inline rollback itself
+    // fails, the txn_dir is left intact and recover_orphan_txns is the
+    // backstop, but that path is not exercised here.)
     let tmp = TempDir::new().unwrap();
     let state_root = tmp.path();
     let id_a = PackageId::new("pkg-a", "main");
@@ -334,26 +333,77 @@ fn commit_error_mid_rename_preserves_backups_for_recovery() {
         assert!(matches!(err, pkg_state::Error::Io { .. }), "{err}");
     }
 
-    // After the failed commit, the txn_dir MUST still be on disk so
-    // the next open can roll back. Pre-fix, Drop had already removed it.
+    // The inline rollback restored pkg-a from backup and cleaned up the
+    // txn_dir in the same call, so no orphan is left for recovery.
     let staging = state_root.join("installed.staging");
     let orphan_count = staging.read_dir().unwrap().count();
     assert_eq!(
-        orphan_count, 1,
-        "txn_dir must survive commit-error so recovery can run"
+        orphan_count, 0,
+        "inline rollback must clean up the txn_dir after restoring backups"
     );
 
-    // Reopen: recovery reads plan.toml and restores pkg-a from backup.
+    // Reopen: pkg-a is present because the inline rollback already restored
+    // it, not because recover_orphan_txns ran (there is no orphan left).
     let state = State::open(state_root).unwrap();
     assert!(
         state.get(&id_a).is_some(),
-        "pkg-a must be restored from backup by recover_orphan_txns"
+        "pkg-a must be restored inline from backup on commit error"
     );
+}
 
-    // Recovery also cleans up the orphan txn dir.
-    let after_recovery: Vec<_> = staging.read_dir().unwrap().collect();
-    assert!(
-        after_recovery.is_empty(),
-        "recovery must remove the orphan txn dir after rolling back"
+#[test]
+fn commit_error_keeps_live_state_and_disk_consistent() {
+    // The finding: on a mid-loop rename failure commit() returned Err but
+    // never reconciled -- the on-disk tree was partially mutated while the
+    // live State's in-memory view still showed pre-commit, and the two only
+    // converged at the next State::open. The fix rolls the partial mutation
+    // back inline, so the SAME live State and the disk both sit at
+    // pre-commit immediately, with no re-open required.
+    let tmp = TempDir::new().unwrap();
+    let state_root = tmp.path();
+    let id_a = PackageId::new("pkg-a", "main");
+    let id_b = PackageId::new("pkg-b", "main");
+
+    let mut state = State::open(state_root).unwrap();
+    {
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(manifest("pkg-a", "main", vec![regular("/usr/bin/a")]))
+            .unwrap();
+        txn.commit().unwrap();
+    }
+
+    {
+        let mut txn = state.begin_transaction().unwrap();
+        txn.remove(&id_a).unwrap();
+        txn.add(manifest("pkg-b", "main", vec![regular("/usr/bin/b")]))
+            .unwrap();
+
+        let staging = state_root.join("installed.staging");
+        let txn_dir = staging
+            .read_dir()
+            .unwrap()
+            .next()
+            .expect("one staged txn dir")
+            .unwrap()
+            .path();
+        fs::remove_dir_all(txn_dir.join("add").join("pkg-b")).unwrap();
+
+        let err = txn.commit().expect_err("commit must fail mid-rename");
+        assert!(matches!(err, pkg_state::Error::Io { .. }), "{err}");
+    }
+
+    // Live in-memory view: unchanged from pre-commit (pkg-a in, pkg-b out).
+    assert!(state.get(&id_a).is_some(), "live State must still see pkg-a");
+    assert!(state.get(&id_b).is_none(), "live State must not see pkg-b");
+
+    // A fresh open of the on-disk tree must agree exactly -- not diverge
+    // until the next process restart.
+    let disk = State::open(state_root).unwrap();
+    let live: Vec<_> = state.list().map(|(id, _)| id.clone()).collect();
+    let on_disk: Vec<_> = disk.list().map(|(id, _)| id.clone()).collect();
+    assert_eq!(
+        live, on_disk,
+        "live State and disk must be identical after a failed commit"
     );
+    assert_eq!(live, vec![id_a], "both views must sit at pre-commit");
 }

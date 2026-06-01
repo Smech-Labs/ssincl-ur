@@ -45,6 +45,8 @@ pkg-payload = { path = "../pkg-payload" }
 pkg-install = { path = "../pkg-install" }
 pkg-resolve = { path = "../pkg-resolve" }
 pkg-tuf = { path = "../pkg-tuf" }
+pkg-tar = { path = "../pkg-tar" }
+repo-layout = { path = "../repo-layout" }
 repo-server = { path = "../repo-server" }
 sha2 = { workspace = true }
 hex = { workspace = true }

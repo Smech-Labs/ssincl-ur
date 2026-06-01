@@ -265,6 +265,7 @@ impl Repo {
 
         // Pass 1: validate every item up-front.
         for item in items {
+            check_item_components(item)?;
             let computed = sha256_hex(&item.payload_bytes);
             if computed != item.claimed_sha256 {
                 return Err(Error::PayloadShaMismatch {
@@ -363,6 +364,9 @@ impl Repo {
         release: u64,
         arch: &str,
     ) -> Result<RetractOutcome, Error> {
+        check_path_component("name", name)?;
+        check_path_component("version", version)?;
+        check_path_component("arch", arch)?;
         let root = self.root.as_path();
         let meta_dir = root.join("metadata");
         let targets_path = meta_dir.join("targets.json");
@@ -609,6 +613,48 @@ fn artifact_label(item: &PublishItem) -> String {
         "{}/{}/{}-{}/{}",
         item.name, item.subpkg, item.version, item.release, item.arch
     )
+}
+
+/// Reject an externally-influenced single path component before
+/// it is joined into a filesystem path. Mirrors the manifest-field
+/// policy in docs/design/repo.md: non-empty, no NUL/control bytes,
+/// no `/`, and not a `.`/`..` traversal segment. `name`, `version`,
+/// and `arch` originate from upstream-derived manifests and are
+/// passed verbatim into `repo_layout::pkgs_path`, which encodes
+/// only `subpkg`; without this guard a `name = ".."` escapes the
+/// repo root.
+fn check_path_component(field: &str, value: &str) -> Result<(), Error> {
+    let unsafe_component = value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.bytes().any(|b| b == 0 || b.is_ascii_control());
+    if unsafe_component {
+        return Err(Error::UnsafePathComponent {
+            field: field.to_string(),
+            value: value.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// `subpkg` is the one multi-segment component (e.g. `lang/en`).
+/// `repo_layout::encode_subpkg_path` escapes unsafe bytes but does
+/// NOT reject a `.`/`..` segment (`.` is a safe byte), so the
+/// traversal check for subpkg must happen here, per-segment.
+fn check_subpkg(value: &str) -> Result<(), Error> {
+    for seg in value.split('/') {
+        check_path_component("subpkg", seg)?;
+    }
+    Ok(())
+}
+
+fn check_item_components(item: &PublishItem) -> Result<(), Error> {
+    check_path_component("name", &item.name)?;
+    check_subpkg(&item.subpkg)?;
+    check_path_component("version", &item.version)?;
+    check_path_component("arch", &item.arch)?;
+    Ok(())
 }
 
 fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {

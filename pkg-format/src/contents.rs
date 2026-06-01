@@ -162,7 +162,11 @@ pub fn build_contents_view_filtered(
     (title, body)
 }
 
-fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
+/// Render one `FileEntry` as a single contents-overlay line:
+/// `[<subpkg>]  <mode>  <uid>:<gid>  <size>  <path>[ -> <target>]`,
+/// the subpkg column padded to `subpkg_width`. Public so the review
+/// TUI and the dispatch-web contents view share one renderer.
+pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
     // Show `uid:gid` (numeric, `ls -ln` form) from the FileEntry.
     // The captured values reflect the staging tree's actual inode
     // ownership; today the install-phase userns is single-range so
@@ -207,7 +211,7 @@ fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
 /// is the type indicator the caller supplies (`-` for regular,
 /// `d` for directory). Setuid / setgid / sticky bits replace
 /// the relevant `x` slots with their conventional letters.
-fn format_mode(mode: u32, kind: char) -> String {
+pub fn format_mode(mode: u32, kind: char) -> String {
     let mut s = String::with_capacity(10);
     s.push(kind);
     let setuid = mode & 0o4000 != 0;

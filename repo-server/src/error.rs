@@ -48,6 +48,9 @@ pub enum Error {
         actual: String,
     },
 
+    #[error("unsafe path component in {field}: {value:?} (empty, control byte, or a /../. traversal segment)")]
+    UnsafePathComponent { field: String, value: String },
+
     #[error("no signed TUF metadata to retract from: {path}")]
     TufMetadataMissing { path: PathBuf },
 

@@ -233,6 +233,43 @@ fn extract_leaves_no_tmp_files_behind_on_success() {
     assert!(stragglers.is_empty(), "tmp stragglers: {stragglers:?}");
 }
 
+#[test]
+fn extract_rejects_manifest_name_traversal() {
+    // A hostile bundle stores a pkg-meta at an innocuous tar path but
+    // its manifest content declares name="..". read_bundle does not
+    // cross-check the tar path against the manifest, so extract_to_repo
+    // rebuilds the destination from the manifest field and must refuse
+    // rather than let dest.join(rel) escape into the parent directory.
+    let snap = valid_snapshot();
+    let blob = b"hostile-payload".to_vec();
+    let mut m = manifest_for_blob("hello", &blob);
+    m.package.name = "..".into();
+    let meta_bytes = pkg_format::canonical_bytes(&m);
+    let innocuous = "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta";
+    let tar_bytes = build_tar_zst(&[
+        (innocuous, &meta_bytes),
+        (blob_path(&sha256_of(&blob)).as_str(), &blob),
+        ("metadata/targets.json", &snap.targets),
+        ("metadata/snapshot.json", &snap.snapshot),
+        ("metadata/timestamp.json", &snap.timestamp),
+    ]);
+    // read_bundle accepts it (the traversal lives in manifest content,
+    // not the tar entry path).
+    let mut reader = read_bundle(Cursor::new(&tar_bytes)).unwrap();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("dest");
+    match reader.extract_to_repo(&dir) {
+        Err(Error::UnsafeExtractPath { rel }) => {
+            assert!(rel.contains(".."), "rel was {rel}");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    // Nothing escaped dest: the sibling "main" dir the traversal aimed
+    // at must not exist.
+    let escaped = tmp.path().join("main");
+    assert!(!escaped.exists(), "extraction escaped dest to {escaped:?}");
+}
+
 fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];

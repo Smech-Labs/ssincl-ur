@@ -433,12 +433,12 @@ impl<R: Read> BundleReader<R> {
         let mut counter: u64 = 0;
 
         for m in &self.manifests {
-            let rel = manifest_path(m);
+            let rel = manifest_key(m);
             let bytes = pkg_format::canonical_bytes(m);
             stage_file(dest, &rel, &bytes, &mut counter, &mut guard)?;
         }
         for (key, bytes) in &self.blobs {
-            let rel = blob_path(key);
+            let rel = repo_layout::data_target_key(&hex::encode(key));
             stage_file(dest, &rel, bytes, &mut counter, &mut guard)?;
         }
         for (rel, bytes) in [
@@ -469,16 +469,14 @@ impl<R: Read> BundleReader<R> {
     }
 }
 
-fn manifest_path(m: &Manifest) -> String {
-    format!(
-        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
-        m.package.name, m.package.subpkg, m.package.version, m.package.release, m.package.arch
+fn manifest_key(m: &Manifest) -> String {
+    repo_layout::pkgs_target_key(
+        &m.package.name,
+        &m.package.subpkg,
+        &m.package.version,
+        m.package.release.into(),
+        &m.package.arch,
     )
-}
-
-fn blob_path(key: &Sha256) -> String {
-    let hex_str = hex::encode(key);
-    format!("data/{}/{}/{}", &hex_str[..2], &hex_str[2..4], hex_str)
 }
 
 fn stage_file(
@@ -488,6 +486,7 @@ fn stage_file(
     counter: &mut u64,
     guard: &mut CleanupGuard,
 ) -> Result<(), Error> {
+    reject_unsafe_rel(rel)?;
     let final_path = dest.join(rel);
     if let Some(parent) = final_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -496,6 +495,23 @@ fn stage_file(
     *counter += 1;
     std::fs::write(&tmp, bytes)?;
     guard.stage(tmp, final_path);
+    Ok(())
+}
+
+// extract_to_repo rebuilds dest-relative paths from parsed manifest
+// fields (via manifest_key) and from blob hashes; only Component::Normal
+// segments can stay under dest. Anything else -- `..`, a leading `.`, an
+// absolute root, a NUL byte -- would let dest.join(rel) escape, so reject
+// before any directory is created or byte staged.
+fn reject_unsafe_rel(rel: &str) -> Result<(), Error> {
+    use std::path::Component;
+    let unsafe_path = rel.as_bytes().contains(&0)
+        || Path::new(rel)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)));
+    if unsafe_path {
+        return Err(Error::UnsafeExtractPath { rel: rel.to_string() });
+    }
     Ok(())
 }
 

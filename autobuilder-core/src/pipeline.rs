@@ -649,10 +649,16 @@ fn placeholder_signature() -> Signature {
 /// Regular files are hardlinked when possible (falls back to a
 /// byte-copy on cross-device or other ENOTSUP errors). Symlinks
 /// are recreated by re-symlink-ing the same target. Directories
-/// are created with their declared mode. The cross-probe overlap
-/// check at step 7 guarantees that no two probes contribute the
-/// same path, so the merge never has to choose between conflicting
-/// owners.
+/// are created with their declared mode and may legitimately repeat
+/// across probes (idempotent).
+///
+/// The cross-probe overlap check at step 7 only compares *declared*
+/// `owned_files()` patterns by exact string match, so an
+/// under-declared probe or a glob pattern can let two probes stage
+/// the same real file path. Rather than silently keep the first and
+/// drop the rest, a regular-file or symlink path staged by more than
+/// one probe is a hard `Error::MergeCollision` -- fail closed so a
+/// manifest never references bytes from an undetermined owner.
 fn merge_staging(
     work_root: &PathBuf,
     outputs: &[(String, BuildOutput)],
@@ -664,7 +670,10 @@ fn merge_staging(
     })?;
 
     let mut files: Vec<FileEntry> = Vec::new();
-    for (_probe, output) in outputs {
+    // rel path -> probe that staged it; only regular files and
+    // symlinks are tracked. Directories repeat legitimately.
+    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    for (probe, output) in outputs {
         for fe in &output.files {
             let rel = strip_leading_slash(fe.path());
             let dst = merged.join(&rel);
@@ -690,20 +699,29 @@ fn merge_staging(
                     })?;
                 }
                 FileEntry::Regular(_) => {
-                    let src = output.staging.join(&rel);
-                    if dst.exists() {
-                        continue;
+                    if let Some(prev) = owners.get(&rel) {
+                        return Err(Error::MergeCollision {
+                            probe_a: prev.clone(),
+                            probe_b: probe.clone(),
+                            path: fe.path().to_string(),
+                        });
                     }
+                    let src = output.staging.join(&rel);
                     if std::fs::hard_link(&src, &dst).is_err() {
                         std::fs::copy(&src, &dst).map_err(|source| Error::Read {
                             path: dst.clone(),
                             source,
                         })?;
                     }
+                    owners.insert(rel.clone(), probe.clone());
                 }
                 FileEntry::Symlink(s) => {
-                    if dst.exists() {
-                        continue;
+                    if let Some(prev) = owners.get(&rel) {
+                        return Err(Error::MergeCollision {
+                            probe_a: prev.clone(),
+                            probe_b: probe.clone(),
+                            path: fe.path().to_string(),
+                        });
                     }
                     std::os::unix::fs::symlink(&s.target, &dst).map_err(|source| {
                         Error::Read {
@@ -711,6 +729,7 @@ fn merge_staging(
                             source,
                         }
                     })?;
+                    owners.insert(rel.clone(), probe.clone());
                 }
             }
             files.push(fe.clone());

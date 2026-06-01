@@ -302,7 +302,11 @@ impl Probe for RecordingProbe {
                 Phase::Configure(Command::new("/usr/bin/true")),
                 Phase::Install(
                     Command::new("/usr/bin/touch")
-                        .arg(format!("{}/installed-marker", env.staging.display())),
+                        .arg(format!(
+                            "{}/installed-marker-{}",
+                            env.staging.display(),
+                            self.name
+                        )),
                 ),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
@@ -432,7 +436,11 @@ impl Probe for OwnsProbe {
                 Phase::Configure(Command::new("/usr/bin/true")),
                 Phase::Install(
                     Command::new("/usr/bin/touch")
-                        .arg(format!("{}/installed-marker", env.staging.display())),
+                        .arg(format!(
+                            "{}/installed-marker-{}",
+                            env.staging.display(),
+                            self.name
+                        )),
                 ),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
@@ -619,6 +627,52 @@ fn run_merges_per_probe_staging_into_one_tree() {
     let merged = work_root.join("staging").join("_merged");
     assert!(merged.join("usr/bin/marker_bin").exists());
     assert!(merged.join("usr/include/marker.h").exists());
+}
+
+#[test]
+fn run_fails_closed_when_two_probes_stage_the_same_file() {
+    // Both probes install to the same real path but declare no
+    // owned_files (InstallingProbe::owned_files returns empty), so
+    // the declared-overlap check at step 7 passes. The actual-path
+    // collision must surface as a hard MergeCollision rather than
+    // silently keeping the first probe's bytes.
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(InstallingProbe {
+            name: "p_first",
+            install_to: "usr/bin/clash",
+        }),
+        Box::new(InstallingProbe {
+            name: "p_second",
+            install_to: "usr/bin/clash",
+        }),
+    ];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+    };
+
+    match run(&tree, &probes, &config, None) {
+        Err(Error::MergeCollision {
+            probe_a,
+            probe_b,
+            path,
+        }) => {
+            assert_eq!(probe_a, "p_first");
+            assert_eq!(probe_b, "p_second");
+            assert_eq!(path, "/usr/bin/clash");
+        }
+        Err(e) => panic!("expected MergeCollision, got {e:?}"),
+        Ok(_) => panic!("expected MergeCollision, got Ok"),
+    }
 }
 
 #[test]

@@ -153,7 +153,11 @@ fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
     remove_txn_dir(txn_dir)
 }
 
-fn roll_back_per_plan(txn_dir: &Path, installed: &Path, plan: &Plan) -> Result<(), Error> {
+pub(crate) fn roll_back_per_plan(
+    txn_dir: &Path,
+    installed: &Path,
+    plan: &Plan,
+) -> Result<(), Error> {
     // Adds may have completed (rename moved staged -> installed) or not.
     // For each planned add, remove the installed/<name>/<subpkg>/ if it
     // exists -- whether it's a partial add this txn or it was already
