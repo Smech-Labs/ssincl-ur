@@ -93,8 +93,23 @@ impl Probe for MakeProbe {
         } else {
             vec!["-j4".to_string()]
         };
+        // Force deterministic static-archive creation. The repro gate
+        // demands byte-identical archives across builds, but the staged
+        // binutils does not default to --enable-deterministic-archives,
+        // so `ar`/`ranlib` stamp each member's mtime/uid/gid/mode unless
+        // the `D` modifier is forced. These must be make COMMAND-LINE
+        // assignments, not env: hand-rolled Makefiles routinely hardcode
+        // `AR=ar` / `RANLIB=ranlib` (bzip2 does), and a makefile
+        // assignment overrides the environment -- only a command-line
+        // assignment overrides the makefile. Threaded into both phases so
+        // an archive created in build or re-indexed in install is stable.
+        // They precede probe_args so an operator-supplied AR/RANLIB still
+        // wins (last assignment on a make command line wins).
+        let deterministic_toolchain: Vec<String> =
+            vec!["AR=ar -D".to_string(), "RANLIB=ranlib -D".to_string()];
         let make = Command::new("/usr/bin/make")
             .args(parallel_args)
+            .args(deterministic_toolchain.iter().cloned())
             .args(env.probe_args.iter().cloned());
         // Plain Makefiles don't persist configuration the way
         // `configure` does -- a variable assignment only affects the
@@ -113,6 +128,7 @@ impl Probe for MakeProbe {
             .filter(|a| !a.starts_with('-') && a.contains('='))
             .cloned();
         let make_install = Command::new("/usr/bin/make")
+            .args(deterministic_toolchain.iter().cloned())
             .args(install_vars)
             .arg(format!("DESTDIR={}", env.staging.display()))
             .arg("install");
