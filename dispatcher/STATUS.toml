@@ -4,6 +4,27 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-01"
 notes = """
+2026-06-01: convergence guards are now per-registry, not store-wide.
+compute_pass_plan derived one JobGuards from list_jobs across ALL
+registries, so a recipe name that exists in more than one registry --
+in particular every designer _scratch build, which runs as
+recipe="<pkg>" under the _scratch registry -- could decide another
+registry's backoff. Observed adjacent to the kbd work: scratch kbd
+builds and dev convergence kbd jobs share the name (and, within a
+release window, the N-V-R), so a throwaway scratch outcome could
+suppress or wrongly clear dev convergence. Now each registry's guard is
+built from only the jobs whose run.registry is that registry
+(registry_guards filters by the registry's run ids, obtained via
+list_runs on its stage repo). The concurrency budget stays GLOBAL
+(max_in_flight minus all in-flight jobs store-wide -- the worker pool is
+shared); only the per-recipe failed/in-flight guard is scoped. The old
+cross-registry in-flight reservation (which would have wrongly blocked a
+same-named recipe in a second registry) is dropped; the global budget
+alone caps total concurrency. Tests:
+registry_guards_scope_to_their_registrys_runs (a _scratch failure does
+not enter the dev guard). Dispatcher tests + workspace build + clippy
+green.
+
 2026-06-01: convergence is now event-driven with a resync floor (code
 now matches docs/design/rebuilds.md: "on an interval AND after each
 build completes"). converge_loop previously woke only on the interval

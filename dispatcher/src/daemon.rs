@@ -423,6 +423,30 @@ pub(crate) async fn converge_once(
     report
 }
 
+/// Build the convergence guard for one registry from only the jobs
+/// whose run belongs to it (`reg_run_ids`). Scoping here -- rather than
+/// partitioning every job store-wide -- is what keeps a _scratch build,
+/// or a same-named recipe in another registry, from suppressing or
+/// unblocking this registry's convergence.
+fn registry_guards(
+    jobs: &[autobuilder_api::Job],
+    reg_run_ids: &std::collections::BTreeSet<String>,
+) -> crate::convergence::JobGuards {
+    crate::convergence::partition_jobs(
+        jobs.iter()
+            .filter(|j| reg_run_ids.contains(j.run_id.as_str()))
+            .map(|j| {
+                (
+                    j.recipe.as_str(),
+                    j.version.as_str(),
+                    j.release,
+                    j.state,
+                    j.finished_at.as_deref(),
+                )
+            }),
+    )
+}
+
 /// The dispatch list + summary counts for one convergence pass.
 struct PassPlan {
     dispatch: Vec<(RegistryName, RecipeName, BuildMode)>,
@@ -431,11 +455,12 @@ struct PassPlan {
     built: usize,
 }
 
-/// Plan one convergence pass: derive the job guards once (recipe-name
-/// keyed, store-wide), then for each registry (optionally just
-/// `only`) run the planner, accumulate its built/buildable/blocked
-/// counts, and select buildable recipes up to the remaining
-/// concurrency budget. A registry whose recipes won't load, or whose
+/// Plan one convergence pass: for each registry (optionally just
+/// `only`) run the planner, derive that registry's job guards (scoped
+/// to its own runs, so other registries and _scratch builds don't
+/// pollute its backoff), accumulate its built/buildable/blocked counts,
+/// and select buildable recipes up to the remaining (global) concurrency
+/// budget. A registry whose recipes won't load, or whose
 /// `default_stage_repo` isn't configured, is logged and skipped -- one
 /// bad registry never stalls the others.
 fn compute_pass_plan(
@@ -458,16 +483,16 @@ fn compute_pass_plan(
             return plan;
         }
     };
-    let mut guards = crate::convergence::partition_jobs(jobs.iter().map(|j| {
-        (
-            j.recipe.as_str(),
-            j.version.as_str(),
-            j.release,
-            j.state,
-            j.finished_at.as_deref(),
-        )
-    }));
-    let mut budget = cfg.max_in_flight.saturating_sub(guards.in_flight.len());
+    // The concurrency budget is GLOBAL: the worker pool is shared
+    // across every registry, so a build in flight anywhere counts
+    // against it. The per-recipe guards, by contrast, are computed
+    // per-registry below (a _scratch build or a same-named recipe in
+    // another registry must not suppress this registry's convergence).
+    let mut budget = cfg.max_in_flight.saturating_sub(
+        jobs.iter()
+            .filter(|j| matches!(j.state, JobState::Pending | JobState::Running))
+            .count(),
+    );
     for reg in registries {
         if only.is_some_and(|name| name != reg.name) {
             continue;
@@ -486,6 +511,25 @@ fn compute_pass_plan(
                 continue;
             }
         };
+        // Guard scoped to THIS registry: the run ids whose `registry`
+        // is `reg` (a stage repo may host more than one registry, and
+        // _scratch runs can share it). Jobs outside this set -- scratch
+        // builds, other registries -- are invisible to the guard, so
+        // they can neither suppress nor unblock this registry's
+        // convergence.
+        let reg_run_ids: std::collections::BTreeSet<String> = store
+            .list_runs(&autobuilder_api::StageRepoName::from(
+                reg.default_stage_repo.as_str(),
+            ))
+            .unwrap_or_else(|e| {
+                eprintln!("converge: list_runs for {} failed: {e}", reg.name);
+                Vec::new()
+            })
+            .into_iter()
+            .filter(|run| run.registry.as_str() == reg.name)
+            .map(|run| run.id.as_str().to_string())
+            .collect();
+        let guards = registry_guards(&jobs, &reg_run_ids);
         let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
@@ -496,9 +540,6 @@ fn compute_pass_plan(
                 .get(r)
                 .map(|rec| (rec.version.as_str(), rec.release))
         }) {
-            // Reserve against the budget so a recipe isn't selected
-            // twice across registries and the cap holds this pass.
-            guards.in_flight.insert(recipe.as_str().to_string());
             plan.dispatch.push((
                 RegistryName::from(reg.name.as_str()),
                 RecipeName::from(recipe.as_str()),
@@ -676,6 +717,40 @@ mod tests {
             ts: "t".into(),
             phase: "build".into(),
         }));
+    }
+
+    #[test]
+    fn registry_guards_scope_to_their_registrys_runs() {
+        use autobuilder_api::{JobId, RunId};
+        let job = |run: &str, recipe: &str, state: JobState, fin: Option<&str>| autobuilder_api::Job {
+            id: JobId::from(format!("J-{run}-{recipe}").as_str()),
+            run_id: RunId::from(run),
+            recipe: RecipeName::from(recipe),
+            layer: 0,
+            state,
+            started_at: None,
+            finished_at: fin.map(|s| s.to_string()),
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: "2.9.0".into(),
+            release: 3,
+        };
+        let jobs = vec![
+            // kbd FAILED under a _scratch run...
+            job("scratch", "kbd", JobState::Failed, Some("2026-06-01T00:00:00Z")),
+            // ...and is merely in flight under the dev run.
+            job("dev", "kbd", JobState::Pending, None),
+        ];
+        // Scoped to the dev run, the scratch failure is invisible -- kbd
+        // is not in failure backoff (only in-flight under dev).
+        let dev = registry_guards(&jobs, &["dev".to_string()].into_iter().collect());
+        assert!(dev.failed.is_empty(), "scratch failure must not pollute dev guard");
+        assert!(dev.in_flight.contains("kbd"));
+        // Scoped to the scratch run, the failure IS recorded.
+        let scratch = registry_guards(&jobs, &["scratch".to_string()].into_iter().collect());
+        assert!(scratch.failed.contains_key("kbd"));
     }
 
     #[test]
