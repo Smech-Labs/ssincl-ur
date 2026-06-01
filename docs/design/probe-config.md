@@ -145,7 +145,11 @@ ldflags_prepend = ["-Wl,--build-id=sha1"]
 # CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_hardening = true, so
 # the floor wins (a recipe may add to it, not relax it). A recipe opts
 # the bootstrap toolchain core out with [build] hardening = false.
-[env.hardening]
+#
+# Keyed by target arch: -march=x86-64-v2 / -fcf-protection (Intel CET)
+# are x86_64-specific. An arch with no block gets NO floor (not another
+# arch's flags); aarch64 adds its own block when it lands.
+[env.hardening.x86_64]
 cflags  = ["-march=x86-64-v2", "-mtune=generic",
            "-fno-semantic-interposition", "-D_FORTIFY_SOURCE=3",
            "-fstack-protector-strong", "-fstack-clash-protection",
@@ -460,11 +464,20 @@ under; the audit trail must name which one.
 
 `toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
 -fno-semantic-interposition`, and a hardening floor. That policy is now
-**materialized** as the `[env.hardening]` block, applied to the C/C++
-configure-driven probes (autotools, cmake, meson) via `inject_hardening
-= true`, closing the long-standing doc/code drift. The values live in
-one place (the policy data), and changing them is a data edit reviewed
-against the authoritative doc -- not a 12-crate code change.
+**materialized** as the `[env.hardening.<arch>]` block, applied to the
+C/C++ configure-driven probes (autotools, cmake, meson) via
+`inject_hardening = true`, closing the long-standing doc/code drift. The
+values live in one place (the policy data), and changing them is a data
+edit reviewed against the authoritative doc -- not a 12-crate code
+change.
+
+The floor is **arch-keyed**: `-march=x86-64-v2` and `-fcf-protection`
+(Intel CET) are x86_64-specific, so the engine selects the block for the
+build's target arch and an arch with no block gets no floor (rather than
+another arch's invalid flags). Only `x86_64` is defined today; aarch64
+adds `[env.hardening.aarch64]` (its own `-march`/`-mbranch-protection`)
+when it lands -- the "architect now, build later" extension point, as a
+pure data edit.
 
 Two pieces remain future work, both noted in `toolchain-flags.md`:
 

@@ -90,8 +90,12 @@ struct RawEnv {
     always: BTreeMap<String, String>,
     #[serde(default)]
     repro: RawRepro,
+    // Keyed by target arch (e.g. `x86_64`). `-march=x86-64-v2`,
+    // `-fcf-protection` (Intel CET), etc. are arch-specific, so the
+    // floor is selected per build arch; an arch with no block gets no
+    // floor (graceful) rather than another arch's flags.
     #[serde(default)]
-    hardening: RawHardening,
+    hardening: BTreeMap<String, RawHardening>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,7 +197,7 @@ pub struct ProbePolicy {
     jobs: u32,
     env_always: BTreeMap<String, String>,
     repro: RawRepro,
-    hardening: RawHardening,
+    hardening: BTreeMap<String, RawHardening>,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
 }
@@ -317,10 +321,13 @@ impl ProbePolicy {
             .iter()
             .chain(&self.repro.cflags_default)
             .chain(&self.repro.ldflags_prepend)
-            .chain(&self.hardening.cflags)
-            .chain(&self.hardening.ldflags)
         {
             check(v)?;
+        }
+        for h in self.hardening.values() {
+            for v in h.cflags.iter().chain(&h.ldflags) {
+                check(v)?;
+            }
         }
         for spec in self.probes.values() {
             for (_, v) in &spec.env {
@@ -400,6 +407,7 @@ impl ProbePolicy {
             jobs: self.jobs,
             serial: env.serial,
             hardening: env.hardening,
+            arch: env.arch.clone(),
             probe_args: env.probe_args.clone(),
         }
     }
@@ -442,10 +450,16 @@ impl ProbePolicy {
             out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
         }
 
-        // Hardening applies when the probe opts in AND the recipe has
-        // not opted out (`[build] hardening = false`).
-        let apply_hardening = spec.inject_hardening && ctx.hardening;
-        if spec.inject_repro || apply_hardening {
+        // Hardening applies when the probe opts in, the recipe has not
+        // opted out (`[build] hardening = false`), AND the policy
+        // defines a floor for this build's arch (the flags are
+        // arch-specific; an arch with no block gets none).
+        let hardening: Option<&RawHardening> = if spec.inject_hardening && ctx.hardening {
+            self.hardening.get(&ctx.arch)
+        } else {
+            None
+        };
+        if spec.inject_repro || hardening.is_some() {
             // Pull the recipe's compiler-flag overrides out; the rest
             // pass through after the composed flags.
             let mut user_cflags = None;
@@ -462,15 +476,15 @@ impl ProbePolicy {
             }
             out.push((
                 "CFLAGS".into(),
-                self.compose_cflags(user_cflags, ctx, spec, apply_hardening),
+                self.compose_cflags(user_cflags, ctx, spec, hardening),
             ));
             out.push((
                 "CXXFLAGS".into(),
-                self.compose_cflags(user_cxxflags, ctx, spec, apply_hardening),
+                self.compose_cflags(user_cxxflags, ctx, spec, hardening),
             ));
             out.push((
                 "LDFLAGS".into(),
-                self.compose_ldflags(user_ldflags, ctx, spec, apply_hardening),
+                self.compose_ldflags(user_ldflags, ctx, spec, hardening),
             ));
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
@@ -493,7 +507,7 @@ impl ProbePolicy {
         user: Option<String>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        apply_hardening: bool,
+        hardening: Option<&RawHardening>,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro {
@@ -507,8 +521,8 @@ impl ProbePolicy {
                 }
             }
         }
-        if apply_hardening {
-            parts.extend(self.render_list(&self.hardening.cflags, ctx));
+        if let Some(h) = hardening {
+            parts.extend(self.render_list(&h.cflags, ctx));
         }
         join_nonempty(&parts)
     }
@@ -518,7 +532,7 @@ impl ProbePolicy {
         user: Option<String>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        apply_hardening: bool,
+        hardening: Option<&RawHardening>,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro {
@@ -527,8 +541,8 @@ impl ProbePolicy {
         if let Some(u) = user {
             parts.push(u);
         }
-        if apply_hardening {
-            parts.extend(self.render_list(&self.hardening.ldflags, ctx));
+        if let Some(h) = hardening {
+            parts.extend(self.render_list(&h.ldflags, ctx));
         }
         join_nonempty(&parts)
     }
@@ -545,6 +559,7 @@ struct Ctx {
     jobs: u32,
     serial: bool,
     hardening: bool,
+    arch: String,
     probe_args: Vec<String>,
 }
 
@@ -903,6 +918,7 @@ args = ["$jobs_flag"]
             jobs: 4,
             serial: true,
             hardening: false,
+            arch: "x86_64".into(),
             probe_args: vec![],
         };
         assert!(expand_arg("$jobs_flag", &serial).is_empty());
@@ -942,12 +958,41 @@ args = ["$jobs_flag"]
     }
 
     #[test]
+    fn hardening_floor_is_arch_keyed_and_absent_for_unknown_arch() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        // An arch with no [env.hardening.<arch>] block gets no floor
+        // (not x86_64's flags) -- the repro defaults stand alone.
+        let env = BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "aarch64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: true,
+        };
+        let cflags = ProbePolicy::builtin()
+            .build_plan_for("autotools", &PathBuf::from("/src"), &env)
+            .env
+            .into_iter()
+            .find(|(k, _)| k == "CFLAGS")
+            .unwrap()
+            .1;
+        assert!(!cflags.contains("-march=x86-64-v2"));
+        assert_eq!(cflags, "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2");
+    }
+
+    #[test]
     fn jobs_serial_splat_emits_minus_j_one_only_when_serial() {
         let parallel = Ctx {
             vars: BTreeMap::new(),
             jobs: 4,
             serial: false,
             hardening: false,
+            arch: "x86_64".into(),
             probe_args: vec![],
         };
         assert!(expand_arg("$jobs_serial", &parallel).is_empty());
@@ -965,6 +1010,7 @@ args = ["$jobs_flag"]
             jobs: 4,
             serial: false,
             hardening: false,
+            arch: "x86_64".into(),
             probe_args: vec!["-j4".into(), "all".into(), "PREFIX=/usr".into()],
         };
         assert_eq!(
@@ -980,6 +1026,7 @@ args = ["$jobs_flag"]
             jobs,
             serial: true,
             hardening: false,
+            arch: "x86_64".into(),
             probe_args: vec![],
         }
     }
