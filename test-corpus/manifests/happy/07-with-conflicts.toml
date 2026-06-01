@@ -12,10 +12,10 @@ algorithm = "tar.zst"
 
 [deps.requires]
 
-[deps.provides]
+[deps.provides.package]
 "sendmail" = {}
 
-[deps.conflicts]
+[deps.conflicts.package]
 "postfix/main" = "*"
 "exim/main"    = "*"
 

@@ -4,6 +4,38 @@ spec = "docs/components/pkg-format.md"
 progress_pct = 95
 last_updated = "2026-06-01"
 notes = """
+2026-06-01: BREAKING -- deps keys are namespaced capabilities.
+[deps.requires]/[deps.provides]/[deps.conflicts] move from flat string
+maps to per-namespace sub-tables ([deps.requires.package],
+[deps.requires.soname], ...). The Deps type changes from
+BTreeMap<String, _> to BTreeMap<Capability, _>, where Capability is
+{ namespace: Namespace, name: String }. Namespace is a validated newtype
+(lowercase [a-z][a-z0-9_]*, open set; unknown shape = hard parse error).
+New constructors: Namespace::{new,soname,package},
+Capability::{new,soname,package}; both impl Display ("namespace:name").
+
+Drives the autobuilder capability-keyed runtime-requires design
+(docs/design/autobuilder.md commit 64447dc; docs/design/format.md
+"Dependency capabilities"). The clean break was maintainer-blessed
+(no flat-map back-compat) per the dep-req-namespaces decision; it is the
+precondition for the ELF DT_NEEDED generator.
+
+Canonical form preserves byte-identity for deps-free manifests: an empty
+relation still emits the bare [deps.<rel>] anchor, so every empty-deps
+corpus vector, canonical-hash pin, and signature is unchanged; only
+manifests carrying real deps entries re-canonicalize.
+
+Workspace-wide impact: one atomic migration touched ~15 crates.
+pkg-resolve now dispatches pkg-id vs virtual by namespace; autobuilder-
+rebuild reads the soname namespace; pkg-lua / operator-declared deps land
+in the package namespace; designer manifest-scan filters package-namespace
+requires; dispatch-web renders namespace:name. cargo build/test
+--workspace green; test-corpus happy vectors with deps entries rewritten
+to the namespaced form; conformance/canonical/malformed suites pass.
+
+api_stable stays true: the break is complete and the namespaced schema is
+the stable surface going forward.
+
 2026-06-01: contents renderer primitives made pub.
 
 `contents::format_mode` and `contents::render_entry` are now pub

@@ -10,7 +10,7 @@ sha256    = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
 size      = 52428800
 algorithm = "tar.zst"
 
-[deps.requires]
+[deps.requires.package]
 "glibc/main"   = ">=2.38"
 "libzstd/libs" = ">=1.5"
 "binutils/main" = ">=2.41"
@@ -18,7 +18,7 @@ algorithm = "tar.zst"
 "gmp/libs"     = ">=6.3"
 "mpc/libs"     = ">=1.3"
 
-[deps.provides]
+[deps.provides.package]
 "cc"  = {}
 "gcc" = {}
 

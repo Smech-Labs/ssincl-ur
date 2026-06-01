@@ -82,11 +82,11 @@ pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Mani
 }
 
 pub fn provide(mut m: Manifest, key: &str) -> Manifest {
-    m.deps.provides.insert(key.into(), ProvideAttrs::default());
+    m.deps.provides.insert(pkg_format::Capability::package(key), ProvideAttrs::default());
     m
 }
 
 pub fn requires(mut m: Manifest, key: &str, constraint: &str) -> Manifest {
-    m.deps.requires.insert(key.into(), constraint.into());
+    m.deps.requires.insert(pkg_format::Capability::package(key), constraint.into());
     m
 }

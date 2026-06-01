@@ -48,13 +48,15 @@ pub fn variant(idx: usize) -> Manifest {
             m.payload.sha256 = "f".repeat(64);
         }
         3 => {
-            m.deps.requires.insert("glibc/main".into(), ">=2.38".into());
             m.deps
                 .requires
-                .insert("libzstd/libs".into(), ">=1.5".into());
+                .insert(pkg_format::Capability::package("glibc/main"), ">=2.38".into());
+            m.deps
+                .requires
+                .insert(pkg_format::Capability::package("libzstd/libs"), ">=1.5".into());
             m.deps
                 .provides
-                .insert("libgcc_s.so.1".into(), ProvideAttrs {});
+                .insert(pkg_format::Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
         }
         4 => {
             m.multi_installable.enabled = true;
@@ -110,7 +112,7 @@ pub fn variant(idx: usize) -> Manifest {
             }
             m.deps
                 .conflicts
-                .insert("legacy-pkg/main".into(), "<1.0".into());
+                .insert(pkg_format::Capability::package("legacy-pkg/main"), "<1.0".into());
         }
         10 => {
             m.package.subpkg = "with-special_chars-123".into();

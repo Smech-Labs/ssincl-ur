@@ -48,12 +48,88 @@ pub struct PayloadRef {
     pub size: u64,
 }
 
-/// Dependency relations: `requires`, `provides`, `conflicts`. Keys are `name/subpkg`; values are version constraints.
+/// A capability namespace -- the *kind* of a dependency capability
+/// (`soname`, `package`, and future `python`/`lua`/`perl`/`pkgconfig`).
+/// Validated newtype: a non-empty lowercase identifier `[a-z][a-z0-9_]*`.
+/// The set is open -- a new ecosystem uses a new namespace string with no
+/// pkg-format change; only the *shape* is enforced, so an unknown but
+/// well-formed namespace parses and a malformed one is a hard error.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Namespace(String);
+
+impl Namespace {
+    /// Construct a namespace, validating its shape.
+    pub fn new(s: impl Into<String>) -> Result<Self, Error> {
+        let s = s.into();
+        validate::check_namespace(&s)?;
+        Ok(Namespace(s))
+    }
+
+    /// The ELF soname namespace (`DT_NEEDED` / `DT_SONAME`).
+    pub fn soname() -> Self {
+        Namespace("soname".to_string())
+    }
+
+    /// The package-coordinate namespace (`name/subpkg` edges).
+    pub fn package() -> Self {
+        Namespace("package".to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A namespaced capability -- the key of a dependency relation. `name` is
+/// the capability within its `namespace` (a soname like `libc.so.6`, a
+/// coordinate like `glibc/main`, a module export). Ordered by
+/// `(namespace, name)` so a `BTreeMap<Capability, _>` groups by namespace
+/// for the `[deps.<rel>.<ns>]` canonical form.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Capability {
+    pub namespace: Namespace,
+    pub name: String,
+}
+
+impl Capability {
+    pub fn new(namespace: Namespace, name: impl Into<String>) -> Self {
+        Capability {
+            namespace,
+            name: name.into(),
+        }
+    }
+
+    /// A capability in the ELF soname namespace.
+    pub fn soname(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::soname(), name)
+    }
+
+    /// A capability in the package-coordinate namespace.
+    pub fn package(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::package(), name)
+    }
+}
+
+impl std::fmt::Display for Namespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::fmt::Display for Capability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.namespace, self.name)
+    }
+}
+
+/// Dependency relations: `requires`, `provides`, `conflicts`. Keys are
+/// namespaced [`Capability`] values; `requires`/`conflicts` values are
+/// version constraints, `provides` values are [`ProvideAttrs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deps {
-    pub requires: BTreeMap<String, String>,
-    pub provides: BTreeMap<String, ProvideAttrs>,
-    pub conflicts: BTreeMap<String, String>,
+    pub requires: BTreeMap<Capability, String>,
+    pub provides: BTreeMap<Capability, ProvideAttrs>,
+    pub conflicts: BTreeMap<Capability, String>,
 }
 
 /// Per-provide attribute bag. Empty today; reserved so adding flags later is non-breaking on the wire.

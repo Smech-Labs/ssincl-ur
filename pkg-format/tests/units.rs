@@ -1,17 +1,17 @@
 use pkg_format::{
-    Deps, DirectoryEntry, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
-    PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
+    Capability, Deps, DirectoryEntry, Drops, FileEntry, License, LicenseFileEntry, Manifest,
+    MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
 };
 use std::collections::BTreeMap;
 
 fn sample_manifest() -> Manifest {
     let mut requires = BTreeMap::new();
-    requires.insert("glibc/main".into(), ">=2.38".into());
-    requires.insert("libzstd/libs".into(), ">=1.5".into());
+    requires.insert(Capability::package("glibc/main"), ">=2.38".into());
+    requires.insert(Capability::package("libzstd/libs"), ">=1.5".into());
 
     let mut provides = BTreeMap::new();
-    provides.insert("libgcc_s.so.1".into(), ProvideAttrs {});
-    provides.insert("libstdc++.so.6".into(), ProvideAttrs {});
+    provides.insert(Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
+    provides.insert(Capability::soname("libstdc++.so.6"), ProvideAttrs {});
 
     Manifest {
         package: PackageHeader {

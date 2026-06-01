@@ -81,8 +81,8 @@ pub fn classify_provides(m: &Manifest) -> Vec<Soname> {
         .deps
         .provides
         .keys()
-        .filter(|k| is_soname(k))
-        .map(|k| Soname(k.clone()))
+        .filter(|k| k.namespace.as_str() == "soname" && is_soname(&k.name))
+        .map(|k| Soname(k.name.clone()))
         .collect();
     out.sort();
     out
@@ -95,8 +95,8 @@ pub fn classify_requires(m: &Manifest) -> Vec<Soname> {
         .deps
         .requires
         .keys()
-        .filter(|k| is_soname(k))
-        .map(|k| Soname(k.clone()))
+        .filter(|k| k.namespace.as_str() == "soname" && is_soname(&k.name))
+        .map(|k| Soname(k.name.clone()))
         .collect();
     out.sort();
     out
@@ -108,7 +108,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use pkg_format::{
-        Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+        Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
         PayloadRef, ProvideAttrs, Signature,
     };
 
@@ -118,11 +118,11 @@ mod tests {
     ) -> Manifest {
         let mut p = BTreeMap::new();
         for s in provides {
-            p.insert((*s).to_string(), ProvideAttrs::default());
+            p.insert(Capability::soname(*s), ProvideAttrs::default());
         }
         let mut r = BTreeMap::new();
         for s in requires {
-            r.insert((*s).to_string(), String::new());
+            r.insert(Capability::soname(*s), String::new());
         }
         Manifest {
             package: PackageHeader {

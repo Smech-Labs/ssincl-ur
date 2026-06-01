@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use pkg_format::Manifest;
+use pkg_format::{Capability, Manifest};
 
 use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
@@ -87,7 +87,7 @@ struct Session<'a> {
 
 struct DepWork {
     requirer: PackageId,
-    key: String,
+    key: Capability,
     constraint: String,
 }
 
@@ -367,7 +367,7 @@ impl<'a> Session<'a> {
         {
             return Err(ResolutionError::Conflict(Box::new(Conflict {
                 requirer: w.requirer.clone(),
-                requirement: w.key.clone(),
+                requirement: w.key.to_string(),
                 conflicting: id,
                 reason: ConflictReason::NoVersionMatches {
                     available: vec![blocker.package.version.clone()],
@@ -411,7 +411,7 @@ impl<'a> Session<'a> {
         }
         let candidate = match self.pick_candidate(&id, constraint) {
             Ok(c) => c,
-            Err(e) => return Err(promote_to_requirer(e, &w.requirer, &w.key)),
+            Err(e) => return Err(promote_to_requirer(e, &w.requirer, &w.key.to_string())),
         };
         let sel = Selected::from_manifest(candidate);
         self.chosen_insert(sel, candidate);
@@ -484,7 +484,7 @@ impl<'a> Session<'a> {
             requirer: w.requirer.clone(),
             requirement: format!("{} {}", w.key, constraint),
             conflicting: w.requirer.clone(),
-            reason: ConflictReason::MissingProvider { missing: w.key.clone() },
+            reason: ConflictReason::MissingProvider { missing: w.key.to_string() },
         })))
     }
 
@@ -606,7 +606,7 @@ impl<'a> Session<'a> {
 
     fn find_blame_in_removed(
         &self,
-        key: &str,
+        key: &Capability,
         constraint: &VersionConstraint,
     ) -> Option<PackageId> {
         for sel in &self.explicit_remove {
@@ -666,16 +666,22 @@ impl<'a> Session<'a> {
     }
 }
 
-fn parse_pkg_id(key: &str) -> Option<(&str, &str)> {
-    let (name, sub) = key.split_once('/')?;
+/// A `package`-namespace capability resolves as a package coordinate
+/// `name/subpkg`; every other namespace (soname, ...) resolves as a
+/// virtual capability matched against `provides`.
+fn parse_pkg_id(cap: &Capability) -> Option<(&str, &str)> {
+    if cap.namespace.as_str() != "package" {
+        return None;
+    }
+    let (name, sub) = cap.name.split_once('/')?;
     if name.is_empty() || sub.is_empty() {
         return None;
     }
     Some((name, sub))
 }
 
-fn provides(m: &Manifest, key: &str, constraint: &VersionConstraint) -> bool {
-    if !m.deps.provides.contains_key(key) {
+fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> bool {
+    if !m.deps.provides.contains_key(cap) {
         return false;
     }
     constraint.matches(&m.package.version)
@@ -683,7 +689,7 @@ fn provides(m: &Manifest, key: &str, constraint: &VersionConstraint) -> bool {
 
 fn requirement_satisfied(
     final_set: &[&Manifest],
-    key: &str,
+    key: &Capability,
     constraint: &VersionConstraint,
 ) -> bool {
     if let Some((name, sub)) = parse_pkg_id(key) {

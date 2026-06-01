@@ -10,10 +10,10 @@ sha256    = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 size      = 5242880
 algorithm = "tar.zst"
 
-[deps.requires]
+[deps.requires.package]
 "glibc/main" = ">=2.38"
 
-[deps.provides]
+[deps.provides.soname]
 "libssl.so.3"    = {}
 "libcrypto.so.3" = {}
 

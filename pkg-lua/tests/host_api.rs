@@ -5,7 +5,7 @@
 //! test drives a lua script that exercises one or more HostApi
 //! methods and asserts the captured shape on the Rust side.
 
-use pkg_format::{Deps, DirectoryEntry, FileEntry, ProvideAttrs, RegularFile, SymlinkEntry};
+use pkg_format::{Capability, Deps, DirectoryEntry, FileEntry, ProvideAttrs, RegularFile, SymlinkEntry};
 use pkg_lua::{HostApi, LuaSandbox};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -117,11 +117,11 @@ fn emit_package_round_trips_name_files_and_full_deps() {
         files,
         &vec![PathBuf::from("/usr/bin/foo"), PathBuf::from("/usr/lib/libfoo.so.1")]
     );
-    assert_eq!(deps.requires.get("bar/main").map(String::as_str), Some(">=1.2"));
-    assert_eq!(deps.requires.get("libc/main").map(String::as_str), Some("*"));
-    assert!(deps.provides.contains_key("foo/main"));
-    assert_eq!(deps.provides.get("foo/main"), Some(&ProvideAttrs::default()));
-    assert_eq!(deps.conflicts.get("old-foo/main").map(String::as_str), Some("<2.0"));
+    assert_eq!(deps.requires.get(&Capability::package("bar/main")).map(String::as_str), Some(">=1.2"));
+    assert_eq!(deps.requires.get(&Capability::package("libc/main")).map(String::as_str), Some("*"));
+    assert!(deps.provides.contains_key(&Capability::package("foo/main")));
+    assert_eq!(deps.provides.get(&Capability::package("foo/main")), Some(&ProvideAttrs::default()));
+    assert_eq!(deps.conflicts.get(&Capability::package("old-foo/main")).map(String::as_str), Some("<2.0"));
 }
 
 #[test]

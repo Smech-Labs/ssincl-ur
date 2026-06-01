@@ -9,7 +9,7 @@ use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
-    Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
+    Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
     PackageHeader, PayloadRef, Signature,
 };
 use sha2::{Digest, Sha256};
@@ -564,13 +564,13 @@ fn emit_manifests(
                     // derived ones (the owner of every directory this
                     // package installs into). Deduped via the map;
                     // an operator-declared entry keeps its constraint.
-                    let mut requires: BTreeMap<String, String> = overrides
+                    let mut requires: BTreeMap<Capability, String> = overrides
                         .extra_requires
                         .iter()
-                        .map(|r| (r.clone(), String::new()))
+                        .map(|r| (Capability::package(r.clone()), String::new()))
                         .collect();
                     for owner in &derived_requires {
-                        requires.entry(owner.clone()).or_default();
+                        requires.entry(Capability::package(owner.clone())).or_default();
                     }
                     requires
                 },
@@ -578,7 +578,7 @@ fn emit_manifests(
                 conflicts: overrides
                     .extra_conflicts
                     .iter()
-                    .map(|c| (c.clone(), String::new()))
+                    .map(|c| (Capability::package(c.clone()), String::new()))
                     .collect(),
             },
             multi_installable: MultiInstallable::default(),

@@ -742,7 +742,7 @@ fn render_pkg_meta_block(m: &pkg_format::Manifest) -> String {
     let provides = if m.deps.provides.is_empty() {
         "(none)".to_string()
     } else {
-        m.deps.provides.keys().cloned().collect::<Vec<_>>().join(", ")
+        m.deps.provides.keys().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
     };
     let conflicts = join_constraints(&m.deps.conflicts);
     format!(
@@ -753,12 +753,12 @@ fn render_pkg_meta_block(m: &pkg_format::Manifest) -> String {
 /// Join a `name -> version-constraint` map into `name constraint`
 /// pairs (bare `name` when the constraint is empty), comma-separated.
 /// Empty map renders `(none)`.
-fn join_constraints(m: &std::collections::BTreeMap<String, String>) -> String {
+fn join_constraints(m: &std::collections::BTreeMap<pkg_format::Capability, String>) -> String {
     if m.is_empty() {
         return "(none)".to_string();
     }
     m.iter()
-        .map(|(name, c)| if c.is_empty() { name.clone() } else { format!("{name} {c}") })
+        .map(|(cap, c)| if c.is_empty() { cap.to_string() } else { format!("{cap} {c}") })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1300,9 +1300,9 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 
         let body = render_subpkg_contents(tmp.path(), "acl", "main", "2.3.2", 1);
         assert!(body.contains("license:   GPL-2.0-or-later"), "spdx missing: {body}");
-        assert!(body.contains("requires:  glibc/main >= 2.39, libattr/main = 2.5"), "requires missing: {body}");
-        assert!(body.contains("provides:  libacl/main"), "provides missing: {body}");
-        assert!(body.contains("conflicts: acl-legacy/main"), "conflicts missing: {body}");
+        assert!(body.contains("requires:  package:glibc/main >= 2.39, package:libattr/main = 2.5"), "requires missing: {body}");
+        assert!(body.contains("provides:  package:libacl/main"), "provides missing: {body}");
+        assert!(body.contains("conflicts: package:acl-legacy/main"), "conflicts missing: {body}");
     }
 
     fn pkg_meta_with_deps() -> String {
@@ -1318,14 +1318,14 @@ algorithm = "tar.zst"
 sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
 size      = 4096
 
-[deps.requires]
+[deps.requires.package]
 "glibc/main" = ">= 2.39"
 "libattr/main" = "= 2.5"
 
-[deps.provides]
+[deps.provides.package]
 "libacl/main" = {}
 
-[deps.conflicts]
+[deps.conflicts.package]
 "acl-legacy/main" = ""
 
 [multi-installable]

@@ -28,8 +28,9 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 }
 
 /// Parse a pkg-meta file and return the package names listed in
-/// `[deps.requires]`. Keys in `pkg-format` are `name/subpkg`; we
-/// strip the subpkg suffix and dedup the result. Ordering is
+/// `[deps.requires.package]`. Package-namespace keys are `name/subpkg`;
+/// we strip the subpkg suffix and dedup. Non-`package` capabilities
+/// (sonames, ...) are not package names and are skipped. Ordering is
 /// `BTreeMap`-stable so the output is deterministic.
 pub fn parse_requires_names(bytes: &[u8]) -> Result<Vec<String>, Error> {
     let manifest = pkg_format::parse(bytes).map_err(|e| Error::ConfigInvalid {
@@ -40,7 +41,8 @@ pub fn parse_requires_names(bytes: &[u8]) -> Result<Vec<String>, Error> {
         .deps
         .requires
         .keys()
-        .filter_map(|k| k.split('/').next().map(|s| s.to_string()))
+        .filter(|k| k.namespace.as_str() == "package")
+        .filter_map(|k| k.name.split('/').next().map(|s| s.to_string()))
         .filter(|s| !s.is_empty())
         .collect();
     out.sort();
@@ -93,7 +95,7 @@ sha256    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 size      = 0
 algorithm = "tar.zst"
 
-[deps.requires]
+[deps.requires.package]
 "#,
         );
         for (k, v) in reqs {

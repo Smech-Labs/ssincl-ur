@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::{
-    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
-    ProvideAttrs, Signature,
+    Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
+    PayloadRef, Signature,
 };
 
 pub(crate) fn canonical_bytes(m: &Manifest) -> Vec<u8> {
@@ -42,9 +42,57 @@ fn write_payload(out: &mut String, p: &PayloadRef) {
 }
 
 fn write_deps(out: &mut String, d: &Deps) {
-    write_str_map_section(out, "deps.requires", &d.requires);
-    write_provides_section(out, &d.provides);
-    write_str_map_section(out, "deps.conflicts", &d.conflicts);
+    write_grouped(out, "deps.requires", &d.requires, |out, v| {
+        out.push_str(" = ");
+        write_string(out, v);
+    });
+    write_grouped(out, "deps.provides", &d.provides, |out, _v| {
+        out.push_str(" = {}");
+    });
+    write_grouped(out, "deps.conflicts", &d.conflicts, |out, v| {
+        out.push_str(" = ");
+        write_string(out, v);
+    });
+}
+
+/// Emit a dependency relation. A non-empty relation is written as
+/// namespace-grouped sub-tables (`[deps.<rel>.<ns>]`); the map is keyed
+/// by [`Capability`] ordered `(namespace, name)`, so a single pass groups
+/// by namespace. An *empty* relation emits the bare `[deps.<rel>]` anchor
+/// header (and nothing under it), which keeps a deps-free manifest's
+/// canonical bytes identical to the pre-namespace format. Namespaces are
+/// shape-validated bare keys.
+fn write_grouped<V>(
+    out: &mut String,
+    rel: &str,
+    map: &BTreeMap<Capability, V>,
+    mut write_val: impl FnMut(&mut String, &V),
+) {
+    if map.is_empty() {
+        out.push('[');
+        out.push_str(rel);
+        out.push_str("]\n");
+        return;
+    }
+    let mut cur_ns: Option<&str> = None;
+    for (cap, val) in map {
+        let ns = cap.namespace.as_str();
+        if cur_ns != Some(ns) {
+            if cur_ns.is_some() {
+                out.push('\n');
+            }
+            out.push('[');
+            out.push_str(rel);
+            out.push('.');
+            out.push_str(ns);
+            out.push_str("]\n");
+            cur_ns = Some(ns);
+        }
+        write_key(out, &cap.name);
+        write_val(out, val);
+        out.push('\n');
+    }
+    out.push('\n');
 }
 
 fn write_str_map_section(out: &mut String, header: &str, map: &BTreeMap<String, String>) {
@@ -63,17 +111,6 @@ fn write_str_map_section(out: &mut String, header: &str, map: &BTreeMap<String, 
     out.push('\n');
 }
 
-fn write_provides_section(out: &mut String, provides: &BTreeMap<String, ProvideAttrs>) {
-    out.push_str("[deps.provides]\n");
-    if provides.is_empty() {
-        return;
-    }
-    for k in provides.keys() {
-        write_key(out, k);
-        out.push_str(" = {}\n");
-    }
-    out.push('\n');
-}
 
 fn write_multi_installable(out: &mut String, m: &MultiInstallable) {
     out.push_str("[multi-installable]\n");

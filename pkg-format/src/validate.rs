@@ -208,6 +208,37 @@ pub(crate) fn check_build_id(context: &str, value: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A capability namespace: non-empty, first char `[a-z]`, rest
+/// `[a-z0-9_]`. Shape-only -- the set of namespaces is open, so any
+/// well-formed identifier is accepted and only malformed ones are
+/// rejected (see [`crate::Namespace`]).
+pub(crate) fn check_namespace(s: &str) -> Result<(), Error> {
+    let mut chars = s.chars();
+    if !matches!(chars.next(), Some(c) if c.is_ascii_lowercase()) {
+        return Err(Error::InvalidNamespace(s.to_string()));
+    }
+    for c in chars {
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            return Err(Error::InvalidNamespace(s.to_string()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_capability_name(
+    context: &str,
+    namespace: &str,
+    name: &str,
+) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::EmptyCapabilityName {
+            context: context.into(),
+            namespace: namespace.into(),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
     if value.is_empty() || value.contains('\0') {
         return Err(Error::InvalidPath {

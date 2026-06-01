@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pkg_format::{
-    Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+    Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
     PayloadRef, ProvideAttrs, Signature,
 };
 
@@ -20,13 +20,13 @@ pub fn mk_manifest(
     provides_sonames: &[&str],
     requires_sonames: &[&str],
 ) -> Manifest {
-    let mut provides: BTreeMap<String, ProvideAttrs> = BTreeMap::new();
+    let mut provides: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
     for s in provides_sonames {
-        provides.insert((*s).to_string(), ProvideAttrs::default());
+        provides.insert(Capability::soname(*s), ProvideAttrs::default());
     }
-    let mut requires: BTreeMap<String, String> = BTreeMap::new();
+    let mut requires: BTreeMap<Capability, String> = BTreeMap::new();
     for s in requires_sonames {
-        requires.insert((*s).to_string(), String::new());
+        requires.insert(Capability::soname(*s), String::new());
     }
     Manifest {
         package: PackageHeader {

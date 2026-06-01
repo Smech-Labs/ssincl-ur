@@ -10,10 +10,10 @@ sha256    = "abf7aad6438836dbe526aa231abde2aa5d27c739d7e8c9ce3e9d11d4cae6fbf6"
 size      = 8192
 algorithm = "tar.zst"
 
-[deps.requires]
+[deps.requires.package]
 "glibc/main" = ">=2.38"
 
-[deps.provides]
+[deps.provides.soname]
 "libfoo.so.2" = {}
 
 [deps.conflicts]

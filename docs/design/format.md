@@ -24,11 +24,13 @@ sha256      = "..."
 size        = 12345678
 algorithm   = "tar.zst"
 
-[deps.requires]
+[deps.requires.package]
 "glibc/main"    = ">=2.38"
-"libzstd/libs"  = ">=1.5"
 
-[deps.provides]
+[deps.requires.soname]
+"libzstd.so.1"  = ""
+
+[deps.provides.soname]
 "libgcc_s.so.1"   = {}
 "libstdc++.so.6"  = {}
 
@@ -73,6 +75,43 @@ algorithm   = "ed25519"
 public_key  = "..."
 value       = "..."   # over canonical-form bytes of the rest of the document
 ```
+
+## Dependency capabilities
+
+`requires`, `provides`, and `conflicts` are keyed on namespaced
+*capabilities*, written as one sub-table per namespace
+(`[deps.<rel>.<ns>]`), never on a bare package name:
+
+- **`package`** -- a `name/subpkg` coordinate edge (operator-declared
+  requires/conflicts, and the implicit self-provide). A package always
+  provides its own coordinate, so coordinate provides are only listed
+  for virtual/legacy names.
+- **`soname`** -- an ELF soname. A shared object's `DT_SONAME` becomes a
+  `soname` provide; a consumer's `DT_NEEDED` becomes a `soname` require.
+  The ABI version is the soname suffix, so the constraint value is
+  empty.
+- Reserved future namespaces: `python`, `lua`, `perl`, `pkgconfig`, ...
+  The set is **open** -- a namespace is a validated lowercase identifier
+  `[a-z][a-z0-9_]*`; an unknown-but-well-formed namespace parses, a
+  malformed one is a hard parse error. New ecosystems add a namespace
+  without a format change.
+
+Values: `requires`/`conflicts` are version-constraint strings (empty
+allowed); `provides` are empty inline tables (the attribute bag is
+reserved for a future `elf_class`/`abi` qualifier, kept out of the key
+so multilib never re-encodes sonames in the key string).
+
+Resolution matches capability to capability -- a `soname` require
+binds to whichever package provides that `soname`, regardless of its
+package name. This is what keeps a stage-0 seed and its from-source
+replacement interchangeable (both provide the same soname); see
+[`autobuilder.md`](autobuilder.md) "Directory co-ownership and runtime
+requires" for the generator side.
+
+Canonical form: an **empty** relation emits the bare `[deps.<rel>]`
+anchor (and nothing under it), so a deps-free manifest's canonical
+bytes are identical to the pre-namespace format; a non-empty relation
+emits only its `[deps.<rel>.<ns>]` sub-tables.
 
 ## File-entry ownership (uid/gid)
 

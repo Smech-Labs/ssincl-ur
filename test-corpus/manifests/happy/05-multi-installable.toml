@@ -12,7 +12,7 @@ algorithm = "tar.zst"
 
 [deps.requires]
 
-[deps.provides]
+[deps.provides.package]
 "kernel" = {}
 
 [deps.conflicts]

@@ -782,7 +782,7 @@ fn closure_owned_dirs_are_pruned_and_requires_derived() {
     assert!(!paths.contains(&"/usr/bin"), "should not own /usr/bin: {paths:?}");
     assert!(paths.contains(&"/usr/bin/marker"), "keeps its file: {paths:?}");
     assert!(
-        m.deps.requires.contains_key("filesystem"),
+        m.deps.requires.contains_key(&pkg_format::Capability::package("filesystem")),
         "should require filesystem: {:?}",
         m.deps.requires
     );

@@ -370,7 +370,7 @@ fn neg_tamper_symlink_target() {
 fn neg_tamper_deps_requires() {
     let mut m = variant(3);
     let (pk, sig) = signed(&mut m);
-    m.deps.requires.insert("glibc/main".into(), ">=99".into());
+    m.deps.requires.insert(pkg_format::Capability::package("glibc/main"), ">=99".into());
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }
 
@@ -380,7 +380,7 @@ fn neg_tamper_deps_provides_added() {
     let (pk, sig) = signed(&mut m);
     m.deps
         .provides
-        .insert("evil.so.1".into(), pkg_format::ProvideAttrs {});
+        .insert(pkg_format::Capability::soname("evil.so.1"), pkg_format::ProvideAttrs {});
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }
 

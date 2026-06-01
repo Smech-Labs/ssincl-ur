@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use pkg_format::{
-    Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs,
-    Signature,
+    Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    ProvideAttrs, Signature,
 };
 use pkg_resolve::{PackageId, Selected};
 
@@ -21,17 +21,17 @@ pub fn manifest(
     conflicts: &[(&str, &str)],
     multi: bool,
 ) -> Manifest {
-    let mut req: BTreeMap<String, String> = BTreeMap::new();
+    let mut req: BTreeMap<Capability, String> = BTreeMap::new();
     for (k, v) in requires {
-        req.insert((*k).to_string(), (*v).to_string());
+        req.insert(Capability::package(*k), (*v).to_string());
     }
-    let mut prov: BTreeMap<String, ProvideAttrs> = BTreeMap::new();
+    let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
     for k in provides {
-        prov.insert((*k).to_string(), ProvideAttrs::default());
+        prov.insert(Capability::package(*k), ProvideAttrs::default());
     }
-    let mut conf: BTreeMap<String, String> = BTreeMap::new();
+    let mut conf: BTreeMap<Capability, String> = BTreeMap::new();
     for (k, v) in conflicts {
-        conf.insert((*k).to_string(), (*v).to_string());
+        conf.insert(Capability::package(*k), (*v).to_string());
     }
     Manifest {
         package: PackageHeader {

@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use crate::{
-    Deps, DirectoryEntry, Drops, Error, FileEntry, License, LicenseFileEntry, Manifest,
-    MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
-    spdx, validate,
+    Capability, Deps, DirectoryEntry, Drops, Error, FileEntry, License, LicenseFileEntry, Manifest,
+    MultiInstallable, Namespace, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature,
+    SymlinkEntry, spdx, validate,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
@@ -53,11 +53,11 @@ struct RawPayload {
 #[serde(deny_unknown_fields)]
 struct RawDeps {
     #[serde(default)]
-    requires: BTreeMap<String, String>,
+    requires: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
-    provides: BTreeMap<String, RawProvide>,
+    provides: BTreeMap<String, BTreeMap<String, RawProvide>>,
     #[serde(default)]
-    conflicts: BTreeMap<String, String>,
+    conflicts: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +155,7 @@ impl RawManifest {
     fn into_manifest(self) -> Result<Manifest, Error> {
         let package = self.package.into_typed()?;
         let payload = self.payload.into_typed()?;
-        let deps = self.deps.into_typed();
+        let deps = self.deps.into_typed()?;
         let multi_installable = MultiInstallable {
             enabled: self.multi_installable.enabled,
         };
@@ -219,15 +219,42 @@ impl RawPayload {
 }
 
 impl RawDeps {
-    fn into_typed(self) -> Deps {
-        Deps {
-            requires: self.requires,
-            provides: self
-                .provides.into_keys().map(|k| (k, ProvideAttrs {}))
-                .collect(),
-            conflicts: self.conflicts,
+    fn into_typed(self) -> Result<Deps, Error> {
+        Ok(Deps {
+            requires: flatten_constraints(self.requires, "deps.requires")?,
+            provides: flatten_provides(self.provides)?,
+            conflicts: flatten_constraints(self.conflicts, "deps.conflicts")?,
+        })
+    }
+}
+
+fn flatten_constraints(
+    raw: BTreeMap<String, BTreeMap<String, String>>,
+    context: &str,
+) -> Result<BTreeMap<Capability, String>, Error> {
+    let mut out = BTreeMap::new();
+    for (ns, inner) in raw {
+        let namespace = Namespace::new(ns.clone())?;
+        for (name, constraint) in inner {
+            validate::check_capability_name(context, &ns, &name)?;
+            out.insert(Capability::new(namespace.clone(), name), constraint);
         }
     }
+    Ok(out)
+}
+
+fn flatten_provides(
+    raw: BTreeMap<String, BTreeMap<String, RawProvide>>,
+) -> Result<BTreeMap<Capability, ProvideAttrs>, Error> {
+    let mut out = BTreeMap::new();
+    for (ns, inner) in raw {
+        let namespace = Namespace::new(ns.clone())?;
+        for (name, _attrs) in inner {
+            validate::check_capability_name("deps.provides", &ns, &name)?;
+            out.insert(Capability::new(namespace.clone(), name), ProvideAttrs {});
+        }
+    }
+    Ok(out)
 }
 
 impl RawDrops {

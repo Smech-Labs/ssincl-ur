@@ -35,7 +35,7 @@
 
 use crate::sandbox::{Error, LuaContext, LuaSandbox};
 use crate::sys;
-use pkg_format::{Deps, FileEntry, ProvideAttrs};
+use pkg_format::{Capability, Deps, FileEntry, ProvideAttrs};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_int;
@@ -212,15 +212,18 @@ fn require_deps(ctx: &LuaContext<'_>, idx: i32) -> Deps {
         );
     }
 
+    // Lua-declared deps are operator escape-hatch edges; they land in the
+    // `package` capability namespace (the soname/other namespaces come from
+    // automatic generators, not hand-written Lua).
     let mut deps = Deps::default();
     if let Some(map) = read_string_map_field(ctx, idx, c"requires") {
-        deps.requires = map;
+        deps.requires = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
     if let Some(map) = read_string_map_field(ctx, idx, c"conflicts") {
-        deps.conflicts = map;
+        deps.conflicts = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
     if let Some(map) = read_provide_map_field(ctx, idx, c"provides") {
-        deps.provides = map;
+        deps.provides = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
     deps
 }

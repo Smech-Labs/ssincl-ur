@@ -51,6 +51,14 @@ pub enum Error {
         "invalid build_id {value:?} at {context}: must be non-empty, even-length, lowercase hex"
     )]
     InvalidBuildId { context: String, value: String },
+
+    #[error(
+        "invalid capability namespace {0:?}: must be a non-empty lowercase identifier [a-z][a-z0-9_]*"
+    )]
+    InvalidNamespace(String),
+
+    #[error("empty capability name in {context} under namespace {namespace:?}")]
+    EmptyCapabilityName { context: String, namespace: String },
 }
 
 impl From<toml::de::Error> for Error {
