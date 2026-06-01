@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-05-29"
+last_updated = "2026-06-01"
 notes = """
+2026-06-01: contents renderer primitives made pub.
+
+`contents::format_mode` and `contents::render_entry` are now pub
+(were private). Purely additive -- no signature or behaviour change.
+dispatch-web carries byte-identical copies of both (server.rs
+format_mode / render_file_entry); exposing the originals lets that
+slice drop its duplicates and call pkg_format::contents directly,
+closing the cross-crate "almost the same" renderer duplication
+flagged in the 2026-05-29 antipattern scan. The dispatch-web edit
+is that slice's lane; this commit only exposes the primitives.
+
 2026-05-29: RegularFile gains optional build_id.
 
 `RegularFile` grows `build_id: Option<String>` -- the lowercase-hex
