@@ -123,6 +123,36 @@ fn roundtrip_one_manifest_one_blob() {
 }
 
 #[test]
+fn locale_modifier_subpkg_is_path_safe_encoded() {
+    // A logical subpkg like `lang/en@boldquot` must land on the
+    // repo_layout::encode_subpkg_path form (`@` -> `\x40`) so the
+    // bundle extracts into the same on-disk layout the rest of the
+    // system (dispatcher / repo-server / pkg-cli) publishes. The
+    // raw `@` form would make pkg-tar's "extracts straight into a
+    // fresh repo directory" claim false for any locale-modifier
+    // subpackage.
+    let blob = b"locale-payload".to_vec();
+    let mut m = manifest_for_blob(&blob);
+    m.package.subpkg = "lang/en@boldquot".into();
+    let key = sha256_of(&blob);
+    let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    data_blobs.insert(key, blob.clone());
+    let closure = Closure {
+        manifests: vec![m],
+        data_blobs,
+    };
+    let snap = valid_snapshot();
+    let mut out = Vec::new();
+    write_bundle(&closure, &snap, &mut out).unwrap();
+
+    let entries = read_tar_zst_entries(&out);
+    let encoded = r"pkgs/hello/lang/en\x40boldquot/1.0.0/1/x86_64/pkg-meta";
+    let raw = "pkgs/hello/lang/en@boldquot/1.0.0/1/x86_64/pkg-meta";
+    assert!(entries.contains_key(encoded), "expected encoded subpkg path");
+    assert!(!entries.contains_key(raw), "raw `@` subpkg path must not leak");
+}
+
+#[test]
 fn entry_order_is_sorted_by_path() {
     let (closure, _) = good_closure();
     let snap = valid_snapshot();

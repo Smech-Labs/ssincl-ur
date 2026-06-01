@@ -13,6 +13,7 @@ description = ".pkgtar offline bundle reader and writer: closure of pkg-meta + c
 pkg-format = { path = "../pkg-format" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-tuf = { path = "../pkg-tuf" }
+repo-layout = { path = "../repo-layout" }
 tar = { workspace = true }
 zstd = { workspace = true }
 sha2 = { workspace = true }

@@ -433,12 +433,12 @@ impl<R: Read> BundleReader<R> {
         let mut counter: u64 = 0;
 
         for m in &self.manifests {
-            let rel = manifest_path(m);
+            let rel = manifest_key(m);
             let bytes = pkg_format::canonical_bytes(m);
             stage_file(dest, &rel, &bytes, &mut counter, &mut guard)?;
         }
         for (key, bytes) in &self.blobs {
-            let rel = blob_path(key);
+            let rel = repo_layout::data_target_key(&hex::encode(key));
             stage_file(dest, &rel, bytes, &mut counter, &mut guard)?;
         }
         for (rel, bytes) in [
@@ -469,16 +469,14 @@ impl<R: Read> BundleReader<R> {
     }
 }
 
-fn manifest_path(m: &Manifest) -> String {
-    format!(
-        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
-        m.package.name, m.package.subpkg, m.package.version, m.package.release, m.package.arch
+fn manifest_key(m: &Manifest) -> String {
+    repo_layout::pkgs_target_key(
+        &m.package.name,
+        &m.package.subpkg,
+        &m.package.version,
+        m.package.release.into(),
+        &m.package.arch,
     )
-}
-
-fn blob_path(key: &Sha256) -> String {
-    let hex_str = hex::encode(key);
-    format!("data/{}/{}/{}", &hex_str[..2], &hex_str[2..4], hex_str)
 }
 
 fn stage_file(

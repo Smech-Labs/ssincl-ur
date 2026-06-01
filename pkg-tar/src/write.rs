@@ -108,8 +108,9 @@ fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
 }
 
 fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
-    // The blob_path layout (`data/<sha[:2]>/<sha[2:4]>/<sha>`) is
-    // always lowercase-hex because hex::encode emits lowercase. The
+    // The data-blob layout (`data/<sha[:2]>/<sha[2:4]>/<sha>`, built
+    // via repo_layout::data_target_key) is always lowercase-hex
+    // because hex::encode emits lowercase. The
     // bundle's manifest is written verbatim into the tar via
     // pkg_format::canonical_bytes -- so if we accepted uppercase hex
     // here the bundle would end up internally inconsistent: a
@@ -146,10 +147,10 @@ fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8
         closure.manifests.len() + closure.data_blobs.len() + 3,
     );
     for m in &closure.manifests {
-        entries.push((manifest_path(m), pkg_format::canonical_bytes(m)));
+        entries.push((manifest_key(m), pkg_format::canonical_bytes(m)));
     }
     for (key, bytes) in &closure.data_blobs {
-        entries.push((blob_path(key), bytes.clone()));
+        entries.push((repo_layout::data_target_key(&hex::encode(key)), bytes.clone()));
     }
     entries.push(("metadata/targets.json".to_string(), snap.targets.clone()));
     entries.push(("metadata/snapshot.json".to_string(), snap.snapshot.clone()));
@@ -158,16 +159,14 @@ fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8
     entries
 }
 
-fn manifest_path(m: &Manifest) -> String {
-    format!(
-        "pkgs/{}/{}/{}/{}/{}/pkg-meta",
-        m.package.name, m.package.subpkg, m.package.version, m.package.release, m.package.arch
+fn manifest_key(m: &Manifest) -> String {
+    repo_layout::pkgs_target_key(
+        &m.package.name,
+        &m.package.subpkg,
+        &m.package.version,
+        m.package.release.into(),
+        &m.package.arch,
     )
-}
-
-fn blob_path(key: &Sha256) -> String {
-    let hex_str = hex::encode(key);
-    format!("data/{}/{}/{}", &hex_str[..2], &hex_str[2..4], hex_str)
 }
 
 fn emit_tar_zst<W: Write>(entries: &[(String, Vec<u8>)], out: W) -> Result<(), Error> {
