@@ -258,8 +258,14 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   caused the non-determinism.
 # timeout_secs: raise pkg-build's per-phase wall-clock cap (2h
 #   default). Applies to every phase. Zero is rejected at parse time.
+# hardening (default true): apply the toolchain-flags.md ISA +
+#   hardening floor (for the C/C++ configure-driven probes). Set false
+#   ONLY for the bootstrap toolchain core (glibc/gcc cannot FORTIFY
+#   themselves); it is the explicit, reviewed floor exception
+#   toolchain-flags.md anticipates, not a per-package convenience.
 serial       = true
 timeout_secs = 172800
+hardening    = false
 
 [classify]
 # Prepend classify rules ahead of the defaults. Each rule routes a

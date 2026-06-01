@@ -106,8 +106,8 @@ migration), and otherwise stays out of the way.
 ## The file: `data/config/probes.toml`
 
 Four kinds of section: shared substitution `[vars]`, `[tuning]`, the
-shared env-injection sets (`[env.repro]`, reserved `[env.hardening]`),
-and one `[probe.<name>]` block per probe.
+shared env-injection sets (`[env.always]`, `[env.repro]`,
+`[env.hardening]`), and one `[probe.<name>]` block per probe.
 
 ```toml
 schema_version = 1
@@ -127,36 +127,42 @@ localstatedir = "/var"
 jobs = 4
 
 # ---- Shared environment injection -----------------------------------
-# The reproducibility set every compiling probe injects. VALUES are
-# governed by toolchain-flags.md; this is the materialization. These
-# are APPENDED to the recipe's CFLAGS/CXXFLAGS/LDFLAGS, never replacing
-# (see "Environment layering").
-[env.repro]
-cflags  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0", "-g", "-O2"]
-ldflags = ["-Wl,--build-id=sha1"]
-
-[env.repro.vars]
+# Always emitted, every probe.
+[env.always]
 SOURCE_DATE_EPOCH = "$source_date_epoch"
 
-# Reserved, not yet wired: the hardening + ISA floor from
-# toolchain-flags.md. Architected here so materializing it later is a
-# data change, not a schema change. See "Convergence with
-# toolchain-flags.md".
-# [env.hardening]
-# cflags  = ["-march=x86-64-v2", "-mtune=generic",
-#            "-fno-semantic-interposition", "-D_FORTIFY_SOURCE=3",
-#            "-fstack-protector-strong", "-fstack-clash-protection",
-#            "-fcf-protection=full"]
-# ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
+# Reproducibility CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_repro =
+# true. cflags_prepend is always prepended; cflags_default is the tail
+# used only when the recipe sets no CFLAGS (a recipe CFLAGS shadows the
+# default tail but keeps the prepend). VALUES governed by
+# toolchain-flags.md. See "Environment layering".
+[env.repro]
+cflags_prepend  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_default  = ["-g", "-O2"]
+ldflags_prepend = ["-Wl,--build-id=sha1"]
+
+# The hardening + ISA floor (toolchain-flags.md). Appended LAST to
+# CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_hardening = true, so
+# the floor wins (a recipe may add to it, not relax it). A recipe opts
+# the bootstrap toolchain core out with [build] hardening = false.
+[env.hardening]
+cflags  = ["-march=x86-64-v2", "-mtune=generic",
+           "-fno-semantic-interposition", "-D_FORTIFY_SOURCE=3",
+           "-fstack-protector-strong", "-fstack-clash-protection",
+           "-fcf-protection=full"]
+ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 ```
 
 ### Per-probe blocks
 
 A `[probe.<name>]` block declares the phases the probe runs and, for
 each, a `command` plus an `args` template list. Optional `wrapper`
-handles a shell shim; optional `[probe.<name>.env]` holds fixed env
-vars; `inject_repro` (default true) opts a probe in or out of the
-shared `[env.repro]` injection.
+handles a shell shim; optional `[[probe.<name>.env]]` entries hold
+ordered fixed env vars; `inject_repro` and `inject_hardening` (both
+default false) opt a probe into the shared `[env.repro]` /
+`[env.hardening]` injections. autotools is the only `inject_repro`;
+autotools/cmake/meson are the `inject_hardening` set (the C/C++
+configure-driven probes).
 
 ```toml
 # autotools: out-of-tree configure + make + make install.
@@ -292,13 +298,14 @@ A small, deliberately non-Turing-complete substitution. Lives in
 
 ### Splat tokens
 
-Three tokens expand to *zero or more* arguments rather than one word:
+Four tokens expand to *zero or more* arguments rather than one word:
 
 | Token | Expands to |
 |---|---|
 | `$probe_args` | every entry of the recipe's `[probe_args].<this-probe>`, each its own shell word |
 | `$probe_args_vars` | the `VAR=value`-shaped subset of `$probe_args` (no leading `-`, contains `=`) -- the make-install propagation rule, now data |
-| `$jobs_flag` | `-j<jobs>` when not serial, nothing when serial |
+| `$jobs_flag` | `-j<jobs>` when not serial, nothing when serial (autotools/make) |
+| `$jobs_serial` | `-j 1` (two words) only when serial, nothing otherwise (meson: ninja is parallel by default, constrained only under serial) |
 
 A splat that expands to nothing leaves no empty argument behind (it is
 dropped, not rendered as `''`).
@@ -331,23 +338,30 @@ A probe's final `BuildPlan::env` is composed in this fixed order
 (later entries shadow earlier ones for the same key, except the
 CFLAGS-family special case):
 
-1. `[env.repro.vars]` -- `SOURCE_DATE_EPOCH`. Always.
-2. **CFLAGS/CXXFLAGS/LDFLAGS repro injection**, only when the probe's
-   `inject_repro = true`. The `[env.repro].cflags` list is *prepended*
-   to any recipe-supplied CFLAGS so the recipe's flags can shadow a
-   default where the option is later-wins (`-O0` after `-O2`); when
-   the recipe sets no CFLAGS, the repro list stands alone. Same for
-   LDFLAGS. This preserves today's autotools behaviour exactly,
-   generalized to any opted-in probe.
-3. `[probe.<name>.env]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
+1. `[env.always]` -- `SOURCE_DATE_EPOCH`. Always.
+2. **CFLAGS/CXXFLAGS/LDFLAGS composition**, when the probe sets
+   `inject_repro` and/or `inject_hardening` (and, for hardening, the
+   recipe has not opted out). The order within each variable is:
+   `[env.repro].cflags_prepend` (if `inject_repro`), then the recipe's
+   CFLAGS or `[env.repro].cflags_default` (so a recipe value shadows
+   the default tail where the option is later-wins, e.g. `-O0` after
+   `-O2`), then `[env.hardening].cflags` appended **last** (if
+   `inject_hardening` and not opted out) so the floor wins -- a recipe
+   may add to the floor but not relax it. LDFLAGS follows the same
+   shape (`ldflags_prepend`, recipe value, hardening `ldflags`).
+3. `[[probe.<name>.env]]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
 4. Recipe `[env]` -- replaces (does not append to) any key above, per
    `recipes.md`. Reproducibility-reserved keys (LANG, TZ, PATH,
    DESTDIR, SOURCE_DATE_EPOCH) are still rejected at recipe-parse time.
 
-The CFLAGS prepend-and-shadow rule is the one place env composition is
-not plain last-wins; it is called out explicitly because it is the
-behaviour recipes already depend on (see `compose_repro_env` in the
-autotools probe today).
+The CFLAGS prepend/append composition is the one place env composition
+is not plain last-wins. The **hardening opt-out** is a per-recipe
+`[build] hardening = false` (default true), threaded to the engine via
+`BuildEnv.hardening`: it drops the `[env.hardening]` append for that
+build, leaving the repro defaults. It exists for the bootstrap
+toolchain core (glibc/gcc cannot FORTIFY themselves); `toolchain-flags.md`
+forbids relaxing the floor *generally*, and this is the explicit,
+recorded exception that doc anticipates.
 
 ## How the pipeline and probes consume it
 
@@ -445,16 +459,27 @@ under; the audit trail must name which one.
 ## Convergence with toolchain-flags.md
 
 `toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
--fno-semantic-interposition`, and a hardening floor -- and today the
-probes implement almost none of it (autotools injects only the repro
-trio plus `-g -O2`). That is live doc/code drift. This design does not
-fix the drift by itself, but it provides the single place the policy
-becomes data: the reserved `[env.hardening]` block. Materializing the
-toolchain-flags.md floor then becomes a data edit to `probes.toml`
-plus flipping `inject_hardening`, reviewed against the authoritative
-doc -- not a 12-crate code change. Sequencing the actual rollout
-(which the toolchain-flags.md "architect now, build later" posture
-governs) is out of scope here; the schema is the enabler.
+-fno-semantic-interposition`, and a hardening floor. That policy is now
+**materialized** as the `[env.hardening]` block, applied to the C/C++
+configure-driven probes (autotools, cmake, meson) via `inject_hardening
+= true`, closing the long-standing doc/code drift. The values live in
+one place (the policy data), and changing them is a data edit reviewed
+against the authoritative doc -- not a 12-crate code change.
+
+Two pieces remain future work, both noted in `toolchain-flags.md`:
+
+- **PIE/PIC** is output-type-dependent (`-fPIE` for executables,
+  `-fPIC` for shared objects) and is not expressible as a single global
+  CFLAGS token; it is omitted from the floor here, relying on the
+  toolchain's default-PIE, and tracked separately.
+- **glibc-hwcaps variants** (v3/v4 optimized library builds) stay
+  "architect now, build later" per that doc -- a separate output of the
+  same recipe, not a flag-floor change.
+
+The bootstrap rollout is handled by the per-recipe `[build] hardening =
+false` opt-out (see "Environment layering"): the toolchain core builds
+with the floor off until it can satisfy FORTIFY/CET, then drops the
+opt-out.
 
 ## Migration
 
@@ -480,8 +505,10 @@ governs) is out of scope here; the schema is the enabler.
    fingerprint into the build log. The pkg-meta wire-format embed
    remains deferred (a `pkg-format` change; see "Reproducibility and
    provenance").
-6. Only after all 12 are converted and green: consider materializing
-   the `[env.hardening]` floor per the section above.
+6. **Done.** Materialize the `[env.hardening]` floor: the `[env.hardening]`
+   block + engine `inject_hardening` + the per-recipe `[build] hardening
+   = false` opt-out, applied to autotools/cmake/meson. See "Convergence
+   with toolchain-flags.md".
 
 A loaded per-distro `probes.toml` **replaces** the policy wholesale --
 it is not an overlay on `builtin()`. So a hand-trimmed file must define
