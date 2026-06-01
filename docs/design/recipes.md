@@ -24,7 +24,9 @@ identity, sources, patches, deps, stage, and overrides. The
 autobuilder's runtime semantics (fetch, probes, classify, the Lua
 escape hatch) live in [`autobuilder.md`](autobuilder.md); that doc
 describes *what the fields mean to the pipeline*, this one describes
-*the file*.
+*the file*. The distribution-wide build-flag policy that the per-recipe
+`[probe_args]` / `[env]` / `[build]` overrides layer onto lives in
+[`probe-config.md`](probe-config.md).
 
 ## Recipe layout
 

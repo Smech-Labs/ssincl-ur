@@ -39,6 +39,8 @@ Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` a
 
 Polyglot projects (Cargo workspace + Python wrapper + C library + docs) light up multiple probes and produce subpackages spanning all of them, automatically.
 
+The flags, FHS paths, and environment a probe's `build_plan` emits are not hardcoded -- they come from the central probe build-flag policy ([`probe-config.md`](probe-config.md)), rendered per build from a per-distro `data/config/probes.toml`. Probes are template assemblers; the policy is the data.
+
 ## Functional split
 
 Default classify rules turn the staging tree into subpackages:

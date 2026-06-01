@@ -2,8 +2,27 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-05-31"
+last_updated = "2026-06-01"
 notes = """
+2026-06-01: central probe build-flag policy (ProbePolicy) landed.
+docs/design/probe-config.md is authoritative. A data-driven templating
+engine in src/probe_policy.rs renders every probe's build plan from a
+per-distro data/config/probes.toml; all 12 autobuilder-probe-* crates
+are now pure template assemblers holding no flag strings (closes the
+antipattern-scan probe-boilerplate HIGH). Surface:
+ProbePolicy::{builtin,active,set_active,load,fingerprint} + a process-
+global set-once active policy. The dispatcher loads <config-dir>/
+probes.toml at startup (builtin default when absent, hard error when
+malformed) and stamps the policy fingerprint into the build log for
+provenance; `make init` installs the embedded default. The
+toolchain-flags.md floor is materialized as arch-keyed [env.baseline]
+(ISA/opt, always) + [env.hardening] (security, opt-outable) applied to
+autotools/cmake/meson via inject_floor, with a per-recipe [build]
+hardening = false opt-out (BuildSection.hardening) for the bootstrap
+toolchain core. BuildEnv gained a `hardening` field. Remaining
+(deferred): pkg-meta wire-format provenance embed (a pkg-format
+change); PIE/PIC + aarch64 floor blocks + glibc-hwcaps variants.
+
 2026-05-31: pkg-format capability-schema API decisions settled
 (maintainer). The namespaced capability-keyed deps schema (pending
 item 1 below) has its two open API questions resolved, unblocking the

@@ -186,6 +186,10 @@ Posture: **architect now, build later.**
 
 ## See also
 
+- [`probe-config.md`](probe-config.md) -- the central probe build-flag
+  policy that materializes this floor as data: the arch-keyed
+  `[env.baseline]` (ISA/opt) and `[env.hardening]` (security) blocks and
+  the per-recipe `[build] hardening` opt-out.
 - [`build.md`](build.md) -- sandbox, phases, reproducibility gate, the
   `/build` pivot and flag-append rule this policy rides on.
 - [`arch.md`](arch.md) -- per-subpackage arch detection; the variant
