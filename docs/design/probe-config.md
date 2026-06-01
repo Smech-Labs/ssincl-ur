@@ -1,0 +1,490 @@
+# Central probe build-flag configuration
+
+Every `autobuilder-probe-*` crate emits a build plan: a sequence of
+phase commands (`configure`, `build`, `install`) plus an environment.
+Today each probe hardcodes the flags, paths, and env vars it emits as
+string literals in its `build_plan()`. The same FHS prefix is written
+three times in three dialects (autotools `--prefix=/usr`, cmake
+`-DCMAKE_INSTALL_PREFIX=/usr`, meson `--prefix=/usr`); the
+reproducibility flag set is injected by autotools but rolled
+differently (or not at all) by every other probe; the parallelism
+level `4` and the optimization baseline `-g -O2` are bare literals.
+
+This document is authoritative for the **mechanism**: a single
+per-distro data file, `data/config/probes.toml`, that defines every
+flag, path, and environment variable the probes emit, and a templating
+engine in `autobuilder-core` that renders it. After this lands, the
+probe crates are pure template assemblers -- they decide *which* phases
+run and own build-system quirks (out-of-tree builds, install-var
+propagation), but they hold no flag strings.
+
+`probes.toml` is **not committed to the urlinux tree.** It is a
+per-distro artifact: the urlinux tree ships a *default*, `make` setup
+installs it once into `data/config/probes.toml` if absent, and from
+then on leaves it alone. A distro built on urlinux's machinery owns
+and edits its own copy -- the flag contract is the distro's to set,
+not urlinux's to impose. See "Default installation and ownership".
+
+Authority split:
+
+- **This doc** owns *where* probe flags live and *how* they are
+  rendered and layered.
+- [`toolchain-flags.md`](toolchain-flags.md) owns the *values* of the
+  compiler-flag policy (ISA floor, optimization posture, hardening
+  floor). `probes.toml` is the data materialization of that policy;
+  when the two disagree, `toolchain-flags.md` wins and `probes.toml`
+  is corrected.
+- [`recipes.md`](recipes.md) owns the *per-recipe override* surface
+  (`[probe_args]`, `[env]`, `[build]`). Those layer on top of the
+  defaults this file provides; nothing here removes a recipe's ability
+  to override.
+
+## Why central, why `data/config`
+
+The flags fall into four buckets, and all four argue for one file:
+
+| Bucket | Examples | Problem when hardcoded |
+|---|---|---|
+| FHS install paths | `--prefix=/usr`, `--sysconfdir=/etc`, `--localstatedir=/var`, `--libdir` | Triplicated across autotools/cmake/meson in three syntaxes; a layout change touches N crates |
+| Reproducibility | `-ffile-prefix-map`, `-frandom-seed=0`, `-Wl,--build-id=sha1`, `AR=ar -D`/`RANLIB=ranlib -D` | Injected inconsistently -- only autotools sets the CFLAGS/LDFLAGS pair; each language probe invents its own env |
+| Hermeticity | `--offline`, `--no-audit`, `--ignore-scripts`, `--no-daemon`, `--no-build-isolation` | Per-probe, but identical intent; no single audit point for "is the build network-free" |
+| Tuning | `-j4`, `-g -O2` | Bare literals; no distribution-wide knob |
+
+`data/config/` is the right home: it already holds the other
+per-machine generated config (`config/dispatch.toml`) that `make init`
+materializes and `data/.gitignore` excludes. `probes.toml` joins it as
+a per-distro artifact -- but with a crucial difference in idempotency:
+`dispatch.toml` is *regenerated* on every `make init` (it embeds the
+clone's absolute paths), whereas `probes.toml` is the distro's flag
+contract, so setup installs the default *once* and never overwrites a
+file that already exists. See "Default installation and ownership".
+
+The live file is gitignored (`data/.gitignore` gains
+`config/probes.toml`); the *default* the installer copies is what
+ships in the urlinux tree.
+
+## Default installation and ownership
+
+The urlinux tree carries a tracked **default** -- the reference flag
+policy below. `make init` installs it the way it installs dev keys,
+not the way it writes `dispatch.toml`:
+
+```
+# in the init target, alongside generate_key():
+install_default() {
+    local src="$1" dst="$2"
+    if [ ! -f "$dst" ]; then
+        cp "$src" "$dst"
+        echo "  installed default $dst"
+    fi
+}
+install_default "$(PROBES_DEFAULT)" "$(CONFIG)/probes.toml"
+```
+
+The `if [ ! -f ]` guard is the whole point: an existing
+`probes.toml` is the distro's, and setup must never clobber it. Unlike
+`dispatch.toml` (machine-path-bearing, regenerated every run),
+`probes.toml` holds no absolute build paths -- the FHS values are
+policy and every machine-specific path is a runtime-injected variable
+(see "Reserved runtime variables") -- so there is nothing in it that a
+re-run would need to refresh. Install once, then hands off.
+
+Where the tracked default lives is an implementation detail for the
+setup tooling; the natural choices are a `data/config/probes.toml.default`
+tracked beside the gitignored live file (with `data/.gitignore`
+excluding only `config/probes.toml`), or an inline skeleton embedded
+in the `init` target the way the catalog and dispatch skeletons are.
+Either way it is the only copy in version control; the live
+`data/config/probes.toml` never is.
+
+Ownership consequence: a downstream distro forks the default, tunes
+its flag contract, and that file is theirs. urlinux ships a sane
+reference (the buckets above, byte-for-byte today's behaviour during
+migration), and otherwise stays out of the way.
+
+## The file: `data/config/probes.toml`
+
+Four kinds of section: shared substitution `[vars]`, `[tuning]`, the
+shared env-injection sets (`[env.repro]`, reserved `[env.hardening]`),
+and one `[probe.<name>]` block per probe.
+
+```toml
+schema_version = 1
+
+# ---- Shared substitution values -------------------------------------
+# Referenced as $name (or ${name}) in any template string below.
+# Compile-time policy; the FHS install layout.
+[vars]
+prefix        = "/usr"
+sysconfdir    = "/etc"
+localstatedir = "/var"
+
+[tuning]
+# Default make/ninja/cmake parallelism. A recipe with [build] serial =
+# true forces serial: $jobs_flag renders empty (or -j1 where the tool
+# needs an explicit count). See "Reserved runtime variables" below.
+jobs = 4
+
+# ---- Shared environment injection -----------------------------------
+# The reproducibility set every compiling probe injects. VALUES are
+# governed by toolchain-flags.md; this is the materialization. These
+# are APPENDED to the recipe's CFLAGS/CXXFLAGS/LDFLAGS, never replacing
+# (see "Environment layering").
+[env.repro]
+cflags  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0", "-g", "-O2"]
+ldflags = ["-Wl,--build-id=sha1"]
+
+[env.repro.vars]
+SOURCE_DATE_EPOCH = "$source_date_epoch"
+
+# Reserved, not yet wired: the hardening + ISA floor from
+# toolchain-flags.md. Architected here so materializing it later is a
+# data change, not a schema change. See "Convergence with
+# toolchain-flags.md".
+# [env.hardening]
+# cflags  = ["-march=x86-64-v2", "-mtune=generic",
+#            "-fno-semantic-interposition", "-D_FORTIFY_SOURCE=3",
+#            "-fstack-protector-strong", "-fstack-clash-protection",
+#            "-fcf-protection=full"]
+# ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
+```
+
+### Per-probe blocks
+
+A `[probe.<name>]` block declares the phases the probe runs and, for
+each, a `command` plus an `args` template list. Optional `wrapper`
+handles a shell shim; optional `[probe.<name>.env]` holds fixed env
+vars; `inject_repro` (default true) opts a probe in or out of the
+shared `[env.repro]` injection.
+
+```toml
+# autotools: out-of-tree configure + make + make install.
+[probe.autotools]
+phases       = ["configure", "build", "install"]
+inject_repro = true
+
+# The out-of-tree shim. {command} and {args} are filled with the
+# rendered configure line; $-vars are substituted first. The pipeline
+# wraps this in `/bin/sh -c`. Without a wrapper a phase runs command +
+# args directly.
+[probe.autotools.configure]
+wrapper = "mkdir -p $build_dir && cd $build_dir && exec {command} {args}"
+command = "$src/configure"
+args = [
+  "--prefix=$prefix",
+  "--sysconfdir=$sysconfdir",
+  "--localstatedir=$localstatedir",
+  "--libdir=$prefix/$libdir",
+  "--build=$arch-pc-linux-gnu",
+  "--host=$arch-pc-linux-gnu",
+  "$probe_args",          # recipe [probe_args].autotools, splatted
+]
+
+[probe.autotools.build]
+command = "/usr/bin/make"
+cwd     = "$build_dir"
+args    = ["$jobs_flag"]
+
+[probe.autotools.install]
+command = "/usr/bin/make"
+cwd     = "$build_dir"
+args    = ["DESTDIR=$staging", "$jobs_flag", "install"]
+```
+
+```toml
+# cmake: -S/-B out-of-tree; note the split -j <n> form.
+[probe.cmake]
+phases = ["configure", "build", "install"]
+
+[probe.cmake.configure]
+command = "/usr/bin/cmake"
+args = [
+  "-S", "$src",
+  "-B", "$build_dir",
+  "-DCMAKE_BUILD_TYPE=Release",
+  "-DCMAKE_INSTALL_PREFIX=$prefix",
+  "-DCMAKE_INSTALL_SYSCONFDIR=$sysconfdir",
+  "-DCMAKE_INSTALL_LOCALSTATEDIR=$localstatedir",
+  "-DCMAKE_INSTALL_LIBDIR=$libdir",
+  "$probe_args",
+]
+
+[probe.cmake.build]
+command = "/usr/bin/cmake"
+args    = ["--build", "$build_dir", "-j", "$jobs"]   # $jobs -> "4"/"1"
+
+[probe.cmake.install]
+command = "/usr/bin/cmake"
+args    = ["--install", "$build_dir"]
+```
+
+```toml
+# make: no configure phase; deterministic ar/ranlib; install-var
+# propagation. inject_repro = false -- a plain Makefile has no
+# autobuilder-controlled CC step, so the recipe supplies any compiler
+# flags via [env].
+[probe.make]
+phases       = ["build", "install"]
+inject_repro = false
+
+[probe.make.build]
+command = "/usr/bin/make"
+args    = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
+
+[probe.make.install]
+command = "/usr/bin/make"
+# $probe_args_vars: the VAR=value subset of recipe probe_args (see
+# "Reserved runtime variables"). DESTDIR after, so a stray DESTDIR= in
+# probe_args can't shadow staging (last make assignment wins).
+args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars",
+        "DESTDIR=$staging", "install"]
+```
+
+```toml
+# go: install-only, env-heavy, no configure flags.
+[probe.go]
+phases       = ["install"]
+inject_repro = false
+
+[probe.go.install]
+command = "/usr/bin/go"
+args    = ["install", "-mod=vendor", "-trimpath", "-buildvcs=false", "./..."]
+
+[probe.go.env]
+GOBIN       = "$staging/usr/bin"
+GOFLAGS     = "-mod=vendor"
+GO111MODULE = "on"
+CGO_ENABLED = "0"
+```
+
+The remaining probes follow the same shape; their phase maps:
+
+| Probe | Phases | Notable fixed env | inject_repro |
+|---|---|---|---|
+| meson | configure (setup), build (ninja), install | -- | true |
+| cargo | build (`--release --locked --frozen`), install (`--root=$staging/usr`) | `CARGO_TERM_COLOR=never` | false |
+| pep517 | install (`pip install . --prefix=$prefix --root=$staging`) | `PYTHONDONTWRITEBYTECODE=1`, `PYTHONHASHSEED=0`, `PIP_NO_INPUT=1` | false |
+| setuptools | build, install (`--root=$staging`) | `PYTHONDONTWRITEBYTECODE=1`, `PYTHONHASHSEED=0` | false |
+| npm | build (`npm ci`), install (`-g --prefix=$staging/usr`) | `npm_config_audit=false`, ... | false |
+| yarn | build (`yarn install`), install | `YARN_ENABLE_TELEMETRY=0`, ... | false |
+| maven | build (`mvn package`), install (`mvn install`) | `MAVEN_OPTS=...` | false |
+| gradle | build (`gradle assemble`), install (`gradle installDist`) | `GRADLE_OPTS=...` | false |
+
+## Templating engine
+
+A small, deliberately non-Turing-complete substitution. Lives in
+`autobuilder-core` as `ProbePolicy::render`.
+
+### Variable syntax
+
+- `$name` or `${name}` in any `args` entry, `command`, `wrapper`,
+  `cwd`, or env value is replaced by the named value.
+- `$$` is a literal `$`.
+- An unknown variable name is a **load-time** error (the policy is
+  validated once at pipeline start, not per-build), so a typo can
+  never silently render an empty flag.
+- Substitution happens before shell-quoting. Each fully-substituted
+  `args` token is then single-quoted as one shell word (reusing the
+  probes' existing `shell_single_quote`), so a value containing spaces
+  or metacharacters can never split into two arguments or inject
+  shell. The one exception is the splat tokens below.
+
+### Splat tokens
+
+Three tokens expand to *zero or more* arguments rather than one word:
+
+| Token | Expands to |
+|---|---|
+| `$probe_args` | every entry of the recipe's `[probe_args].<this-probe>`, each its own shell word |
+| `$probe_args_vars` | the `VAR=value`-shaped subset of `$probe_args` (no leading `-`, contains `=`) -- the make-install propagation rule, now data |
+| `$jobs_flag` | `-j<jobs>` when not serial, nothing when serial |
+
+A splat that expands to nothing leaves no empty argument behind (it is
+dropped, not rendered as `''`).
+
+### Reserved runtime variables
+
+These are *not* set in `probes.toml`; the pipeline injects them into
+the render context per build. Setting one in `[vars]` is a load-time
+error (they are pipeline-owned).
+
+| Variable | Source |
+|---|---|
+| `$libdir` | `detect_libdir(sysroot)` -- the filesystem recipe's on-disk layout |
+| `$arch` | the build target (e.g. `x86_64`) |
+| `$staging` | the DESTDIR staging root |
+| `$src` | the unpacked source tree root |
+| `$build_dir` | `$src/build` (out-of-tree probes) |
+| `$source_date_epoch` | the run's pinned SOURCE_DATE_EPOCH |
+| `$jobs` | `[tuning].jobs`, or `1` when the recipe is serial |
+| `$jobs_flag` | derived from `$jobs` + serial (splat above) |
+
+`$prefix`, `$sysconfdir`, `$localstatedir` come from `[vars]`;
+everything else above is runtime. This keeps the policy file free of
+machine- and run-specific paths, so it stays reproducible and
+reviewable.
+
+## Environment layering
+
+A probe's final `BuildPlan::env` is composed in this fixed order
+(later entries shadow earlier ones for the same key, except the
+CFLAGS-family special case):
+
+1. `[env.repro.vars]` -- `SOURCE_DATE_EPOCH`. Always.
+2. **CFLAGS/CXXFLAGS/LDFLAGS repro injection**, only when the probe's
+   `inject_repro = true`. The `[env.repro].cflags` list is *prepended*
+   to any recipe-supplied CFLAGS so the recipe's flags can shadow a
+   default where the option is later-wins (`-O0` after `-O2`); when
+   the recipe sets no CFLAGS, the repro list stands alone. Same for
+   LDFLAGS. This preserves today's autotools behaviour exactly,
+   generalized to any opted-in probe.
+3. `[probe.<name>.env]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
+4. Recipe `[env]` -- replaces (does not append to) any key above, per
+   `recipes.md`. Reproducibility-reserved keys (LANG, TZ, PATH,
+   DESTDIR, SOURCE_DATE_EPOCH) are still rejected at recipe-parse time.
+
+The CFLAGS prepend-and-shadow rule is the one place env composition is
+not plain last-wins; it is called out explicitly because it is the
+behaviour recipes already depend on (see `compose_repro_env` in the
+autotools probe today).
+
+## How the pipeline and probes consume it
+
+`autobuilder-core` loads `data/config/probes.toml` **once** per
+pipeline run into an `Arc<ProbePolicy>`, validates it (schema version,
+unknown vars, reserved-var collisions, every declared phase is a known
+kind), and threads it through `BuildEnv`. A missing file is a hard,
+fast error naming the path and pointing at `make init` -- the pipeline
+never falls back to a built-in flag set, because a silent fallback
+would mask a half-initialized clone and produce artifacts under an
+unrecorded policy. The file's hash is captured at load for the
+provenance stamp described under "Reproducibility and provenance".
+
+```rust
+pub struct BuildEnv {
+    // ... existing fields (extra_env, source_date_epoch, arch,
+    // staging, sysroot, probe_args, libdir, serial) ...
+    pub policy: Arc<ProbePolicy>,
+}
+
+impl ProbePolicy {
+    /// Render one phase of one probe into a Command. `vars` carries
+    /// the reserved runtime values ($libdir, $staging, ...).
+    pub fn render(&self, probe: &str, phase: Phase, vars: &RenderVars)
+        -> Command;
+    /// Compose the phase env per the layering rules above.
+    pub fn env(&self, probe: &str, vars: &RenderVars,
+               recipe_env: &[(String, String)]) -> Vec<(String, String)>;
+}
+```
+
+A probe's `build_plan()` shrinks to: decide which phases apply, build
+the `RenderVars`, and call `policy.render` / `policy.env`. It holds no
+flag strings. The autotools out-of-tree shim and the make install-var
+filter are expressed *in the config* (`wrapper`, `$probe_args_vars`),
+so even those quirks leave the crate.
+
+This does **not** violate autobuilder-core's "no probe-specific logic"
+rule: `ProbePolicy` is a generic, data-driven renderer keyed by the
+probe-name string from the config. The probe-specific knowledge lives
+in TOML, not in orchestrator code.
+
+## Reproducibility and provenance
+
+`probes.toml` is a **build input**. Its content hash joins the inputs
+that determine a build's identity, exactly like the recipe and the
+sources: changing a global flag must invalidate cached artifacts and
+show up in provenance, never silently re-flag an unchanged-looking
+build. The reproducibility gate continues to compare two runs that
+share the *same* `probes.toml`; a policy change is a new build, not a
+non-determinism failure.
+
+Because the file is per-distro and *not* in version control, recording
+its hash in the build's provenance is not a nicety -- it is the audit
+trail. With the recipe and sources, git is the record of what changed;
+for the flag policy there is no such record unless the manifest
+captures the policy hash. So the pipeline stamps the `probes.toml`
+content hash into the emitted pkg-meta provenance, and two distros
+that diverge on flags produce artifacts that are distinguishable at
+the manifest level rather than silently byte-different for an
+unexplained reason. A build is only reproducible *relative to* the
+policy file it was built under; the manifest must name which one.
+
+## Convergence with toolchain-flags.md
+
+`toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
+-fno-semantic-interposition`, and a hardening floor -- and today the
+probes implement almost none of it (autotools injects only the repro
+trio plus `-g -O2`). That is live doc/code drift. This design does not
+fix the drift by itself, but it provides the single place the policy
+becomes data: the reserved `[env.hardening]` block. Materializing the
+toolchain-flags.md floor then becomes a data edit to `probes.toml`
+plus flipping `inject_hardening`, reviewed against the authoritative
+doc -- not a 12-crate code change. Sequencing the actual rollout
+(which the toolchain-flags.md "architect now, build later" posture
+governs) is out of scope here; the schema is the enabler.
+
+## Migration
+
+1. Land `ProbePolicy` + the templating engine + the `BuildEnv.policy`
+   field + the tracked **default** `probes.toml` that reproduces
+   *today's* hardcoded flags byte-for-byte, plus the `make init`
+   install-once step and the `data/.gitignore` entry. The
+   reproducibility gate is the oracle: rendered build plans must be
+   identical to the pre-migration plans for the existing corpus. Until
+   a distro edits its installed copy, the default *is* current
+   behaviour, so the gate stays green across the migration.
+2. Convert probes one at a time (autotools and make first -- they have
+   the quirks worth validating: the shim and the install-var filter),
+   each in its own crate commit, deleting the literals as the config
+   takes over. A probe is done when its `build_plan()` holds no flag
+   strings.
+3. Only after all 12 are converted and green: consider materializing
+   the `[env.hardening]` floor per the section above.
+
+## Anti-patterns
+
+- **Per-recipe flags in `probes.toml`.** This file is distribution
+  policy. Anything that varies by package belongs in the recipe
+  (`[probe_args]`, `[env]`). If a flag is in `probes.toml`, every
+  package gets it.
+- **Logic in the template.** The engine is substitution + three
+  splats, intentionally. No conditionals beyond serial, no loops, no
+  arithmetic. A flag that needs real logic stays a (documented) quirk
+  in the probe crate -- do not grow the template language to absorb
+  it.
+- **Probe crates that still hold flag strings after migration.** The
+  end state is zero flag literals in any `build_plan()`. A literal
+  that survives is either an un-migrated quirk (document it) or a bug.
+- **urlinux's reference default overriding `toolchain-flags.md`.** The
+  doc is authoritative for the flag *values* the shipped default
+  materializes. Diverge in the doc first, then in the default. (A
+  downstream distro's own `probes.toml` is theirs; the constraint is
+  on what urlinux ships.)
+- **`make` setup clobbering an existing `probes.toml`.** The install
+  step is install-once (`if [ ! -f ]`). Regenerating it the way
+  `dispatch.toml` is regenerated would silently revert a distro's flag
+  contract on the next `make init`. The two files have deliberately
+  different idempotency.
+- **Committing a live `data/config/probes.toml`.** Only the *default*
+  is tracked; the installed file is gitignored and per-distro. A
+  committed live file would impose one distro's flags on every clone --
+  the exact coupling this design removes.
+- **A build whose provenance omits the policy hash.** Since the file
+  is not in git, the manifest's recorded `probes.toml` hash is the
+  only record of which flag contract produced the artifact. Dropping
+  it makes builds irreproducible-in-practice: you cannot tell which
+  policy a given artifact was built under.
+
+## See also
+
+- [`toolchain-flags.md`](toolchain-flags.md) -- authoritative for the
+  compiler-flag *values* this file materializes.
+- [`recipes.md`](recipes.md) -- the per-recipe override surface
+  (`[probe_args]`, `[env]`, `[build]`) that layers on these defaults.
+- [`autobuilder.md`](autobuilder.md) -- the pipeline that loads the
+  policy and dispatches probes.
+- [`../components/autobuilder-probes.md`](../components/autobuilder-probes.md)
+  -- the `Probe` trait the renderer feeds.
+- [`build.md`](build.md) -- sandbox phases, the `/build` pivot, and
+  the reproducibility gate this policy is an input to.
