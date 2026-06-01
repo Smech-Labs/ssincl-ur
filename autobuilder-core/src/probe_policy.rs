@@ -27,6 +27,10 @@ use crate::probe::BuildEnv;
 /// without filesystem access. Also the text `make init` installs.
 const DEFAULT_PROBES_TOML: &str = include_str!("default_probes.toml");
 
+/// The per-distro policy a caller installs, once per process. Unset
+/// means "use the built-in default".
+static ACTIVE: OnceLock<ProbePolicy> = OnceLock::new();
+
 /// Variable names the pipeline injects per build. They may be
 /// referenced as `$name` in templates but must NOT be set in `[vars]`
 /// (the loader rejects that collision).
@@ -42,6 +46,8 @@ const RESERVED_RUNTIME_VARS: &[&str] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    #[error("reading probes.toml at {0}: {1}")]
+    Read(std::path::PathBuf, std::io::Error),
     #[error("probes.toml parse error: {0}")]
     Parse(#[from] toml::de::Error),
     #[error("unsupported probes.toml schema_version {0} (expected 1)")]
@@ -162,16 +168,53 @@ pub struct ProbePolicy {
     env_always: BTreeMap<String, String>,
     repro: RawRepro,
     probes: BTreeMap<String, ProbeSpec>,
+    fingerprint: String,
 }
 
 impl ProbePolicy {
-    /// The compiled-in reference policy. Parsed once.
+    /// The compiled-in reference policy. Parsed once. This is also the
+    /// text `make init` installs to `data/config/probes.toml`, so a
+    /// clone without a per-distro file builds identically to a fresh
+    /// install of the default.
     pub fn builtin() -> &'static ProbePolicy {
         static BUILTIN: OnceLock<ProbePolicy> = OnceLock::new();
         BUILTIN.get_or_init(|| {
             ProbePolicy::parse(DEFAULT_PROBES_TOML)
                 .expect("compiled-in default_probes.toml must parse and validate")
         })
+    }
+
+    /// The active policy for this process: the per-distro policy a
+    /// caller installed via [`set_active`](Self::set_active), or
+    /// [`builtin`](Self::builtin) when none was set. Probes render
+    /// through this.
+    pub fn active() -> &'static ProbePolicy {
+        ACTIVE.get().unwrap_or_else(|| ProbePolicy::builtin())
+    }
+
+    /// Install the per-distro policy, once per process. The caller (the
+    /// dispatcher, at startup) loads `data/config/probes.toml` and sets
+    /// it before any build runs. Set-once: returns `true` if this call
+    /// installed it, `false` if one was already set (the first stays in
+    /// place), so a daemon that also runs an in-process worker stays
+    /// consistent.
+    pub fn set_active(policy: ProbePolicy) -> bool {
+        ACTIVE.set(policy).is_ok()
+    }
+
+    /// Read and validate a `probes.toml` from disk.
+    pub fn load(path: &std::path::Path) -> Result<ProbePolicy, PolicyError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PolicyError::Read(path.to_path_buf(), e))?;
+        ProbePolicy::parse(&text)
+    }
+
+    /// SHA-256 (hex) of the policy's source text. The provenance stamp:
+    /// because the per-distro file is not in version control, the
+    /// manifest records this so an artifact names the flag contract it
+    /// was built under.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     /// Parse and validate a `probes.toml` document.
@@ -222,6 +265,7 @@ impl ProbePolicy {
             env_always: raw.env.always,
             repro: raw.env.repro,
             probes,
+            fingerprint: sha256_hex(text),
         };
         policy.validate_templates()?;
         Ok(policy)
@@ -591,6 +635,13 @@ fn check_vars(tpl: &str, known: &[&str]) -> Result<(), PolicyError> {
     Ok(())
 }
 
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    hex::encode(h.finalize())
+}
+
 fn join_nonempty(parts: &[String]) -> String {
     parts
         .iter()
@@ -644,6 +695,45 @@ args = ["$jobs_flag"]
         assert!(p.probes.contains_key("autotools"));
         assert!(p.probes.contains_key("make"));
         assert_eq!(p.jobs, 4);
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_matches_builtin() {
+        // Provenance stamp: same source text -> same hash; builtin is
+        // exactly parse(DEFAULT_PROBES_TOML). (No set_active here -- it
+        // would pollute the process-global ACTIVE for sibling tests.)
+        let a = ProbePolicy::parse(DEFAULT_PROBES_TOML).unwrap();
+        assert_eq!(a.fingerprint(), ProbePolicy::builtin().fingerprint());
+        assert_eq!(a.fingerprint().len(), 64);
+        let b = ProbePolicy::parse(MINIMAL).unwrap();
+        assert_ne!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn active_defaults_to_builtin_when_unset() {
+        assert_eq!(
+            ProbePolicy::active().fingerprint(),
+            ProbePolicy::builtin().fingerprint()
+        );
+    }
+
+    #[test]
+    fn load_reads_and_parses_a_file() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("probes.toml");
+        std::fs::write(&path, DEFAULT_PROBES_TOML).unwrap();
+        let p = ProbePolicy::load(&path).unwrap();
+        assert_eq!(p.fingerprint(), ProbePolicy::builtin().fingerprint());
+    }
+
+    #[test]
+    fn load_missing_file_is_read_error() {
+        let td = tempfile::tempdir().unwrap();
+        let missing = td.path().join("nope.toml");
+        assert!(matches!(
+            ProbePolicy::load(&missing),
+            Err(PolicyError::Read(_, _))
+        ));
     }
 
     #[test]
