@@ -504,6 +504,9 @@ init: build designer-init
 	pubkey_hex() { openssl pkey -in "$$1" -pubout -outform DER | tail -c 32 | xxd -p -c 64; }
 	seed_hex()   { openssl pkey -in "$$1" -outform DER | tail -c 32 | xxd -p -c 64; }
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
+	install_default() {
+	    if [ ! -f "$$2" ]; then cp "$$1" "$$2"; echo "  installed default $$2"; fi
+	}
 	read_toml_field() {
 	    awk -F'"' -v key="$$1" \
 	        '$$0 ~ "^[[:space:]]*"key"[[:space:]]*=[[:space:]]*\"" { print $$2; exit }' "$$2"
@@ -620,6 +623,15 @@ init: build designer-init
 	fi
 	atomic_write "$$dispatch_body" "$(CONFIG)/dispatch.toml"
 	chmod 600 "$(CONFIG)/dispatch.toml"
+	#
+	# 6b. probes.toml: per-distro build-flag policy (install-once) -----
+	# The distro owns this file after first install; setup never
+	# clobbers it (unlike dispatch.toml, which is regenerated). The
+	# default is autobuilder-core's compiled-in reference policy, so a
+	# fresh install matches builtin behaviour byte-for-byte. The
+	# dispatcher loads it (sibling of dispatch.toml) at startup; absent
+	# means builtin. See docs/design/probe-config.md.
+	install_default "$(REPO)/autobuilder-core/src/default_probes.toml" "$(CONFIG)/probes.toml"
 	#
 	# 7. validate the daemon accepts the config -----------------------
 	if "$(DISPATCH_BIN)" check-config "$(CONFIG)/dispatch.toml" >/dev/null 2>&1; then

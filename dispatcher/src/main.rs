@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use autobuilder_api::Role;
@@ -70,6 +70,30 @@ fn serve_stub() -> Result<(), Error> {
     serve(&std::env::args().collect::<Vec<_>>())
 }
 
+/// Install the per-distro probe build-flag policy from
+/// `<config-dir>/probes.toml`, once per process, before any build
+/// runs. An absent file leaves the built-in reference default in place
+/// (the same text `make init` installs), so a clone that has not yet
+/// installed one still builds. A present-but-malformed file is a hard
+/// error -- a broken policy must never silently degrade to the default.
+/// See docs/design/probe-config.md.
+fn activate_probe_policy(config_path: &Path) -> Result<(), Error> {
+    let probes = config_path
+        .parent()
+        .map(|d| d.join("probes.toml"))
+        .unwrap_or_else(|| PathBuf::from("probes.toml"));
+    if !probes.exists() {
+        return Ok(());
+    }
+    let policy =
+        autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {
+            message: format!("probes.toml: {e}"),
+        })?;
+    // Set-once; a second call (serve then in-process worker) is a no-op.
+    autobuilder_core::ProbePolicy::set_active(policy);
+    Ok(())
+}
+
 fn serve(args: &[String]) -> Result<(), Error> {
     let path = args
         .iter()
@@ -86,6 +110,7 @@ fn serve(args: &[String]) -> Result<(), Error> {
             message: "serve requires --config <path>".into(),
         })?;
     let cfg = load_config(&path)?;
+    activate_probe_policy(&path)?;
     let daemon = Daemon::from_config(cfg, Some(path.clone()))?;
     daemon.run()
 }
@@ -107,6 +132,7 @@ fn worker(args: &[String]) -> Result<(), Error> {
         })?;
 
     println!("dispatch worker: job_id={job_id} config={}", config_path.display());
+    activate_probe_policy(&config_path)?;
     run_demo_worker(DemoWorkerArgs {
         job_id,
         config_path,
