@@ -116,6 +116,14 @@ const MIGRATIONS: &[&str] = &[
     // Config.interrupt_retry_cap. NOT NULL DEFAULT 0 backfills
     // pre-v4 rows. See docs/components/dispatcher.md.
     "ALTER TABLE jobs ADD COLUMN interrupt_count INTEGER NOT NULL DEFAULT 0;",
+    // v5: N-V-R the job built, captured at dispatch from the recipe.
+    // Lets convergence key its failure backoff on N-V-R (a recipe
+    // fixed via a new release is no longer suppressed by the old
+    // release's failure). Empty/0 backfills pre-v5 rows -- they never
+    // match a current N-V-R, so they never suppress. See
+    // docs/design/rebuilds.md "Convergence failure backoff".
+    "ALTER TABLE jobs ADD COLUMN version TEXT NOT NULL DEFAULT '';",
+    "ALTER TABLE jobs ADD COLUMN release INTEGER NOT NULL DEFAULT 0;",
 ];
 
 impl SqliteStateStore {
@@ -306,6 +314,8 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let duration_s: Option<u64> = row.get("duration_s")?;
     let artifacts_json: String = row.get("artifacts")?;
     let failure_kind_str: Option<String> = row.get("failure_kind")?;
+    let version: String = row.get("version")?;
+    let release: u64 = row.get("release")?;
 
     Ok((|| -> Result<Job, Error> {
         let state = parse_job_state(&state_str)?;
@@ -328,6 +338,8 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             // store layer doesn't know its own state_dir.
             log_path: None,
             failure_kind,
+            version,
+            release,
         })
     })())
 }
@@ -403,8 +415,8 @@ impl StateStore for SqliteStateStore {
         let artifacts_json = serde_json::to_string(&job.artifacts)?;
         conn.execute(
             "INSERT INTO jobs (id, run_id, recipe, layer, state, started_at, finished_at,
-                duration_s, artifacts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                duration_s, artifacts, version, release)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 job.id.as_str(),
                 job.run_id.as_str(),
@@ -415,6 +427,8 @@ impl StateStore for SqliteStateStore {
                 job.finished_at,
                 job.duration_s,
                 artifacts_json,
+                job.version,
+                job.release,
             ],
         )?;
         Ok(())

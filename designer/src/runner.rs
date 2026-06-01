@@ -4672,6 +4672,8 @@ recipe_path = "{}"
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: kind,
+            version: String::new(),
+            release: 0,
         };
         // Pass: failure_kind ignored.
         assert_eq!(

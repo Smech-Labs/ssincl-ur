@@ -119,6 +119,7 @@ impl LocalScheduler {
 
         for (layer_idx, layer) in order.layers.iter().enumerate() {
             for recipe_name in layer {
+                let nvr = parsed.recipes.get(recipe_name);
                 let job = Job {
                     id: mint_job_id(),
                     run_id: run_id.clone(),
@@ -131,6 +132,8 @@ impl LocalScheduler {
                     artifacts: Vec::new(),
                     log_path: None,
                     failure_kind: None,
+                    version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
+                    release: nvr.map(|r| r.release).unwrap_or(0),
                 };
                 self.state.create_job(&job)?;
             }
@@ -196,6 +199,7 @@ impl LocalScheduler {
         };
         self.state.create_run(&run)?;
 
+        let nvr = parsed.recipes.get(&recipe_deps);
         let job = Job {
             id: mint_job_id(),
             run_id: run_id.clone(),
@@ -208,6 +212,8 @@ impl LocalScheduler {
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
+            release: nvr.map(|r| r.release).unwrap_or(0),
         };
         self.state.create_job(&job)?;
 
@@ -303,6 +309,8 @@ impl LocalScheduler {
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: recipe_toml.recipe.version.clone(),
+            release: recipe_toml.recipe.release,
         };
         self.state.create_job(&job)?;
 

@@ -1065,6 +1065,8 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
         artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
     };
     state.create_job(&job).unwrap();
     for e in events {

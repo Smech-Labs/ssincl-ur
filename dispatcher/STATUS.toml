@@ -2,8 +2,34 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-05-30"
+last_updated = "2026-06-01"
 notes = """
+2026-06-01: convergence failure backoff is now N-V-R-keyed (code now
+matches docs/design/rebuilds.md, which always specified "stays failed
+... until its inputs change", i.e. by N-V-R). Previously partition_jobs
+keyed the `failed` guard on recipe NAME (latest terminal job), so a
+recipe that failed convergence and was then fixed + re-promoted at a
+new release stayed permanently excluded -- convergence would not
+dispatch it to discover it was fixed, and no success could land to
+clear the guard (a deadlock; hit live by kbd: release-2 compile failure
+froze out the approved release-3). Fix: jobs now record the N-V-R they
+built (schema v5 adds jobs.version + jobs.release, captured at dispatch
+from the recipe; empty/0 backfills pre-v5 rows so they never match a
+current N-V-R and never suppress). JobGuards.failed maps recipe ->
+failed (version, release); select_dispatch takes a current-N-V-R lookup
+and suppresses only when the failed N-V-R equals the current one, so a
+release bump lifts the backoff automatically. autobuilder-api::Job gains
+version/release (#[serde(default)], wire-compatible). Tests:
+partition_jobs_splits_in_flight_and_latest_failed (now NVR-carrying),
+select_dispatch_filters_guards_and_caps_budget,
+select_dispatch_retries_failed_recipe_after_release_bump (the deadlock
+fix). Workspace build + dispatcher/api/designer tests + clippy green.
+
+KNOWN LIMITATION (follow-up): the guard is still computed store-wide
+across all registries, so a _scratch build of a recipe sharing the dev
+N-V-R can influence the dev convergence guard. Per-registry guard
+partitioning is a separate refinement.
+
 2026-05-30: GET /registries/{name}/recipes/{recipe} drops the
 retired sources_toml + overrides_toml fields on RecipeDetail.
 recipe.toml is the single declarative file in the new format and

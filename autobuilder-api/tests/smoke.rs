@@ -234,6 +234,8 @@ fn dtos_round_trip() {
         artifacts: vec![aref.clone()],
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
     };
     roundtrip(&job);
 

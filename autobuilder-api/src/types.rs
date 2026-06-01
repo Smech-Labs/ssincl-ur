@@ -225,6 +225,16 @@ pub struct Job {
     /// `FailRepro` from `FailCompile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<JobFailureKind>,
+    /// N-V-R the job built (version + release from the recipe at
+    /// dispatch time). Lets convergence key its failure backoff on
+    /// N-V-R: a recipe fixed via a new release is no longer
+    /// suppressed by the old release's failure. Empty/0 on rows
+    /// predating the column (they never match a current N-V-R, so
+    /// they never suppress).
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub release: u64,
 }
 
 /// Aggregate counts for a run.

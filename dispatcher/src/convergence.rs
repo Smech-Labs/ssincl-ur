@@ -260,26 +260,33 @@ pub struct JobGuards {
     /// so convergence must not dispatch a duplicate (its N-V-R isn't
     /// on disk yet, so the built-state check alone wouldn't stop it).
     pub in_flight: BTreeSet<String>,
-    /// Recipes whose most-recent terminal job Failed -- left out of
-    /// the dispatch set so a permanently-broken recipe doesn't get
-    /// re-dispatched every tick. An operator `rebuild` (a new job) or
-    /// a later Succeeded job clears it.
-    pub failed: BTreeSet<String>,
+    /// Recipes whose most-recent terminal job Failed, mapped to the
+    /// N-V-R `(version, release)` that job built. Convergence
+    /// suppresses a recipe only when this recorded N-V-R equals the
+    /// recipe's *current* N-V-R -- a failed build of the same inputs
+    /// it would build now. A new release (the operator/designer fixed
+    /// and re-promoted the recipe) no longer matches, so the backoff
+    /// lifts automatically; this is what `docs/design/rebuilds.md`
+    /// means by "stays failed ... until its inputs change". An
+    /// operator `rebuild` or a later Succeeded job also clears it.
+    pub failed: BTreeMap<String, (String, u64)>,
 }
 
 /// Partition jobs into the convergence guard sets. Takes
-/// `(recipe, state, finished_at)` triples rather than `Job` so it
-/// tests without constructing the full job row. `finished_at` is the
-/// RFC3339 timestamp (lexicographically ordered == chronological);
-/// for each recipe the latest terminal job decides `failed`.
+/// `(recipe, version, release, state, finished_at)` tuples rather than
+/// `Job` so it tests without constructing the full job row.
+/// `finished_at` is the RFC3339 timestamp (lexicographically ordered
+/// == chronological); for each recipe the latest terminal job decides
+/// `failed`, carrying the N-V-R it built so the caller can compare it
+/// to the recipe's current N-V-R.
 pub fn partition_jobs<'a, I>(jobs: I) -> JobGuards
 where
-    I: IntoIterator<Item = (&'a str, JobState, Option<&'a str>)>,
+    I: IntoIterator<Item = (&'a str, &'a str, u64, JobState, Option<&'a str>)>,
 {
     let mut in_flight = BTreeSet::new();
-    // recipe -> (latest finished_at seen, that job failed)
-    let mut latest: BTreeMap<String, (String, bool)> = BTreeMap::new();
-    for (recipe, state, finished_at) in jobs {
+    // recipe -> (latest finished_at seen, that job's (version, release), failed)
+    let mut latest: BTreeMap<String, (String, (String, u64), bool)> = BTreeMap::new();
+    for (recipe, version, release, state, finished_at) in jobs {
         match state {
             JobState::Pending | JobState::Running => {
                 in_flight.insert(recipe.to_string());
@@ -287,15 +294,17 @@ where
             JobState::Succeeded | JobState::Failed => {
                 let fa = finished_at.unwrap_or_default().to_string();
                 let failed = matches!(state, JobState::Failed);
+                let nvr = (version.to_string(), release);
                 latest
                     .entry(recipe.to_string())
-                    .and_modify(|(prev_fa, prev_failed)| {
+                    .and_modify(|(prev_fa, prev_nvr, prev_failed)| {
                         if fa >= *prev_fa {
                             *prev_fa = fa.clone();
+                            *prev_nvr = nvr.clone();
                             *prev_failed = failed;
                         }
                     })
-                    .or_insert((fa, failed));
+                    .or_insert((fa, nvr, failed));
             }
             // Cancelled / Interrupted / Skipped: not a verdict on the
             // recipe; ignore for backoff.
@@ -304,8 +313,8 @@ where
     }
     let failed = latest
         .into_iter()
-        .filter(|(_, (_, failed))| *failed)
-        .map(|(name, _)| name)
+        .filter(|(_, (_, _, failed))| *failed)
+        .map(|(name, (_, nvr, _))| (name, nvr))
         .collect();
     JobGuards { in_flight, failed }
 }
@@ -313,16 +322,31 @@ where
 /// From a plan + the job guards, pick the recipes to dispatch this
 /// pass: buildable, not already in flight, not in failure backoff,
 /// capped at `budget`. Preserves the plan's (name-sorted) order so
-/// dispatch is deterministic.
-pub fn select_dispatch(
+/// dispatch is deterministic. `current_nvr` returns a recipe's current
+/// `(version, release)`; a recipe is suppressed by `guards.failed`
+/// only when its recorded failed N-V-R equals its current one (an
+/// unchanged-inputs failure). When the registry bumped the release,
+/// the failed N-V-R no longer matches and the recipe is retried.
+pub fn select_dispatch<'a, F>(
     plan: &ConvergencePlan,
     guards: &JobGuards,
     budget: usize,
-) -> Vec<RecipeName> {
+    current_nvr: F,
+) -> Vec<RecipeName>
+where
+    F: Fn(&RecipeName) -> Option<(&'a str, u64)>,
+{
     plan.buildable
         .iter()
         .filter(|r| {
-            !guards.in_flight.contains(r.as_str()) && !guards.failed.contains(r.as_str())
+            if guards.in_flight.contains(r.as_str()) {
+                return false;
+            }
+            let suppressed = match (guards.failed.get(r.as_str()), current_nvr(r)) {
+                (Some((fv, fr)), Some((cv, cr))) => fv.as_str() == cv && *fr == cr,
+                _ => false,
+            };
+            !suppressed
         })
         .take(budget)
         .cloned()
@@ -443,25 +467,34 @@ mod tests {
     #[test]
     fn partition_jobs_splits_in_flight_and_latest_failed() {
         let guards = partition_jobs([
-            ("a", JobState::Running, None),
-            ("b", JobState::Pending, None),
+            ("a", "1", 1, JobState::Running, None),
+            ("b", "1", 1, JobState::Pending, None),
             // c failed, then later succeeded -> not in failure backoff.
-            ("c", JobState::Failed, Some("2026-05-26T01:00:00Z")),
-            ("c", JobState::Succeeded, Some("2026-05-26T02:00:00Z")),
-            // d succeeded, then later failed -> in backoff.
-            ("d", JobState::Succeeded, Some("2026-05-26T01:00:00Z")),
-            ("d", JobState::Failed, Some("2026-05-26T02:00:00Z")),
+            ("c", "1", 1, JobState::Failed, Some("2026-05-26T01:00:00Z")),
+            ("c", "1", 1, JobState::Succeeded, Some("2026-05-26T02:00:00Z")),
+            // d succeeded, then later failed -> in backoff, at NVR (9.0, 2).
+            ("d", "9.0", 2, JobState::Succeeded, Some("2026-05-26T01:00:00Z")),
+            ("d", "9.0", 2, JobState::Failed, Some("2026-05-26T02:00:00Z")),
             // e was cancelled -> ignored entirely.
-            ("e", JobState::Cancelled, Some("2026-05-26T03:00:00Z")),
+            ("e", "1", 1, JobState::Cancelled, Some("2026-05-26T03:00:00Z")),
         ]);
         assert_eq!(
             guards.in_flight,
             ["a", "b"].iter().map(|s| s.to_string()).collect()
         );
-        assert_eq!(
-            guards.failed,
-            ["d"].iter().map(|s| s.to_string()).collect()
-        );
+        let mut want = BTreeMap::new();
+        want.insert("d".to_string(), ("9.0".to_string(), 2u64));
+        assert_eq!(guards.failed, want);
+    }
+
+    /// Helper: a current-N-V-R lookup from a static table.
+    fn nvr_table<'a>(pairs: &'a [(&'a str, &'a str, u64)]) -> impl Fn(&RecipeName) -> Option<(&'a str, u64)> {
+        move |r: &RecipeName| {
+            pairs
+                .iter()
+                .find(|(n, _, _)| *n == r.as_str())
+                .map(|(_, v, rel)| (*v, *rel))
+        }
     }
 
     #[test]
@@ -470,15 +503,42 @@ mod tests {
             buildable: names(&["a", "b", "c", "d"]),
             ..Default::default()
         };
+        let mut failed = BTreeMap::new();
+        // c failed at its current N-V-R (1.0, 1) -> suppressed.
+        failed.insert("c".to_string(), ("1.0".to_string(), 1u64));
         let guards = JobGuards {
             in_flight: ["b"].iter().map(|s| s.to_string()).collect(),
-            failed: ["c"].iter().map(|s| s.to_string()).collect(),
+            failed,
         };
+        let nvr = nvr_table(&[("a", "1.0", 1), ("b", "1.0", 1), ("c", "1.0", 1), ("d", "1.0", 1)]);
         // a and d are eligible; budget 1 takes only the first (sorted).
-        assert_eq!(select_dispatch(&plan, &guards, 1), names(&["a"]));
-        assert_eq!(select_dispatch(&plan, &guards, 9), names(&["a", "d"]));
+        assert_eq!(select_dispatch(&plan, &guards, 1, &nvr), names(&["a"]));
+        assert_eq!(select_dispatch(&plan, &guards, 9, &nvr), names(&["a", "d"]));
         // Zero budget dispatches nothing.
-        assert!(select_dispatch(&plan, &guards, 0).is_empty());
+        assert!(select_dispatch(&plan, &guards, 0, &nvr).is_empty());
+    }
+
+    #[test]
+    fn select_dispatch_retries_failed_recipe_after_release_bump() {
+        // The kbd deadlock: c failed at (1.0, 1); the registry now
+        // carries (1.0, 2). The failed N-V-R no longer matches the
+        // current one, so c is dispatched again instead of frozen.
+        let plan = ConvergencePlan {
+            buildable: names(&["c"]),
+            ..Default::default()
+        };
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), ("1.0".to_string(), 1u64));
+        let guards = JobGuards {
+            in_flight: BTreeSet::new(),
+            failed,
+        };
+        // Still failed at the same N-V-R -> suppressed.
+        let same = nvr_table(&[("c", "1.0", 1)]);
+        assert!(select_dispatch(&plan, &guards, 9, &same).is_empty());
+        // Release bumped to 2 -> backoff lifts.
+        let bumped = nvr_table(&[("c", "1.0", 2)]);
+        assert_eq!(select_dispatch(&plan, &guards, 9, &bumped), names(&["c"]));
     }
 
     #[test]

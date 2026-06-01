@@ -410,10 +410,15 @@ fn compute_pass_plan(
             return plan;
         }
     };
-    let mut guards = crate::convergence::partition_jobs(
-        jobs.iter()
-            .map(|j| (j.recipe.as_str(), j.state, j.finished_at.as_deref())),
-    );
+    let mut guards = crate::convergence::partition_jobs(jobs.iter().map(|j| {
+        (
+            j.recipe.as_str(),
+            j.version.as_str(),
+            j.release,
+            j.state,
+            j.finished_at.as_deref(),
+        )
+    }));
     let mut budget = cfg.max_in_flight.saturating_sub(guards.in_flight.len());
     for reg in registries {
         if only.is_some_and(|name| name != reg.name) {
@@ -437,7 +442,12 @@ fn compute_pass_plan(
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
         plan.blocked += registry_plan.blocked.len();
-        for recipe in crate::convergence::select_dispatch(&registry_plan, &guards, budget) {
+        for recipe in crate::convergence::select_dispatch(&registry_plan, &guards, budget, |r| {
+            registry
+                .recipes
+                .get(r)
+                .map(|rec| (rec.version.as_str(), rec.release))
+        }) {
             // Reserve against the budget so a recipe isn't selected
             // twice across registries and the cap holds this pass.
             guards.in_flight.insert(recipe.as_str().to_string());
@@ -591,6 +601,8 @@ mod tests {
             artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
         };
         store.create_job(&job).expect("create job");
         if state != JobState::Pending {

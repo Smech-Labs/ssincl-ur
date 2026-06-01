@@ -330,6 +330,8 @@ fn write_run_record_persists_toml_under_runs() {
             artifacts: vec![],
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
         }],
     };
     p.write_run_record(&StageRepoName::from("test"), &record)

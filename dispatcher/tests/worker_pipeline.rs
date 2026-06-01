@@ -156,6 +156,8 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
         artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
     };
     state.create_job(&job).unwrap();
 }
@@ -335,6 +337,8 @@ fn demo_worker_unknown_stage_repo_errors() {
         artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
     };
     fx.state.create_job(&job).unwrap();
 
@@ -765,6 +769,8 @@ fn demo_worker_unknown_registry_errors() {
         artifacts: Vec::new(),
             log_path: None,
             failure_kind: None,
+            version: String::new(),
+            release: 0,
     };
     fx.state.create_job(&job).unwrap();
 
@@ -1086,6 +1092,8 @@ fn seed_scratch_run_and_job(
         artifacts: Vec::new(),
         log_path: None,
         failure_kind: None,
+        version: String::new(),
+        release: 0,
     };
     state.create_job(&job).unwrap();
 }
