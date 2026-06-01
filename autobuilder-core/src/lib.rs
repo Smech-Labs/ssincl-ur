@@ -20,6 +20,7 @@ mod overrides;
 mod ownership;
 mod pipeline;
 mod probe;
+mod probe_policy;
 mod recipe;
 mod result;
 mod sources;
@@ -33,6 +34,7 @@ pub use overrides::OverridesToml;
 pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
 pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
+pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
     Abi, BuildDeps, BuildSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes, RecipeHeader,
     RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,

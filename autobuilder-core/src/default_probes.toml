@@ -1,0 +1,77 @@
+# Built-in reference probe build-flag policy.
+#
+# This is the DEFAULT that `make init` installs (inline) to
+# data/config/probes.toml on a fresh clone; it is also compiled into
+# autobuilder-core as ProbePolicy::builtin() so the converted probes
+# and their tests render without reading the filesystem. A per-distro
+# data/config/probes.toml, once threaded through the pipeline, replaces
+# this at build time. See docs/design/probe-config.md.
+#
+# Only the probes converted to the templating engine appear here;
+# others are added as they are converted.
+
+schema_version = 1
+
+# FHS install layout -- compile-time policy, referenced as $name below.
+[vars]
+prefix = "/usr"
+sysconfdir = "/etc"
+localstatedir = "/var"
+
+[tuning]
+jobs = 4
+
+# Always emitted, every probe, regardless of inject_repro.
+[env.always]
+SOURCE_DATE_EPOCH = "$source_date_epoch"
+
+# Reproducibility compiler-flag injection. Applied only to probes with
+# inject_repro = true. cflags_prepend is always prepended; cflags_default
+# is the tail used only when the recipe sets no CFLAGS (a recipe CFLAGS
+# shadows the default tail but keeps the prepend). Values are governed by
+# docs/design/toolchain-flags.md.
+[env.repro]
+cflags_prepend = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_default = ["-g", "-O2"]
+ldflags_prepend = ["-Wl,--build-id=sha1"]
+
+# ---- autotools -------------------------------------------------------
+[probe.autotools]
+phases = ["configure", "build", "install"]
+inject_repro = true
+
+[probe.autotools.configure]
+wrapper = "mkdir -p $build_dir && cd $build_dir && exec {command} {args}"
+command = "$src/configure"
+args = [
+    "--prefix=$prefix",
+    "--sysconfdir=$sysconfdir",
+    "--localstatedir=$localstatedir",
+    "--libdir=$prefix/$libdir",
+    "--build=$arch-pc-linux-gnu",
+    "--host=$arch-pc-linux-gnu",
+    "$probe_args",
+]
+
+[probe.autotools.build]
+command = "/usr/bin/make"
+cwd = "$build_dir"
+args = ["$jobs_flag"]
+
+[probe.autotools.install]
+command = "/usr/bin/make"
+cwd = "$build_dir"
+args = ["DESTDIR=$staging", "$jobs_flag", "install"]
+
+# ---- make (plain Makefile) -------------------------------------------
+[probe.make]
+phases = ["build", "install"]
+inject_repro = false
+
+[probe.make.build]
+command = "/usr/bin/make"
+args = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
+
+[probe.make.install]
+command = "/usr/bin/make"
+args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", "install"]

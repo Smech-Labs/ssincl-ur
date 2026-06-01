@@ -1,0 +1,757 @@
+//! Central, data-driven probe build-flag policy.
+//!
+//! Probes are template assemblers: they decide which phases run and
+//! own build-system quirks (out-of-tree builds, install-var
+//! propagation), but hold no flag strings. Every flag, FHS path, and
+//! environment variable comes from a `probes.toml` policy rendered
+//! here. The built-in reference policy ([`ProbePolicy::builtin`]) is
+//! compiled in from `default_probes.toml`; a per-distro
+//! `data/config/probes.toml` replaces it once threaded through the
+//! pipeline.
+//!
+//! Spec: `docs/design/probe-config.md`. This module also subsumes the
+//! per-probe plan-env / BuildPlan-construction boilerplate the
+//! antipattern scan flagged (the `autobuilder-probe-common` extraction).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use pkg_build::{BuildPlan, Phase};
+use pkg_sandbox::{Command, NetMode};
+use serde::Deserialize;
+
+use crate::probe::BuildEnv;
+
+/// The reference policy, embedded so probes (and their tests) render
+/// without filesystem access. Also the text `make init` installs.
+const DEFAULT_PROBES_TOML: &str = include_str!("default_probes.toml");
+
+/// Variable names the pipeline injects per build. They may be
+/// referenced as `$name` in templates but must NOT be set in `[vars]`
+/// (the loader rejects that collision).
+const RESERVED_RUNTIME_VARS: &[&str] = &[
+    "src",
+    "build_dir",
+    "libdir",
+    "arch",
+    "staging",
+    "source_date_epoch",
+    "jobs",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum PolicyError {
+    #[error("probes.toml parse error: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("unsupported probes.toml schema_version {0} (expected 1)")]
+    SchemaVersion(u32),
+    #[error("[vars] may not define reserved runtime variable `{0}`")]
+    ReservedVar(String),
+    #[error("template references unknown variable `${0}`")]
+    UnknownVar(String),
+    #[error("probe `{probe}` lists phase `{phase}` with no matching [probe.{probe}.{phase}] table")]
+    MissingPhaseTable { probe: String, phase: String },
+    #[error("probe `{probe}` has an unknown phase kind `{phase}` (configure|build|install|check)")]
+    UnknownPhase { probe: String, phase: String },
+}
+
+// ---- Parsed schema ---------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPolicy {
+    schema_version: u32,
+    #[serde(default)]
+    vars: BTreeMap<String, String>,
+    tuning: RawTuning,
+    #[serde(default)]
+    env: RawEnv,
+    #[serde(default)]
+    probe: BTreeMap<String, RawProbe>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTuning {
+    jobs: u32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEnv {
+    #[serde(default)]
+    always: BTreeMap<String, String>,
+    #[serde(default)]
+    repro: RawRepro,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRepro {
+    #[serde(default)]
+    cflags_prepend: Vec<String>,
+    #[serde(default)]
+    cflags_default: Vec<String>,
+    #[serde(default)]
+    ldflags_prepend: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProbe {
+    phases: Vec<String>,
+    #[serde(default)]
+    inject_repro: bool,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    configure: Option<RawPhase>,
+    build: Option<RawPhase>,
+    install: Option<RawPhase>,
+    check: Option<RawPhase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPhase {
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    cwd: Option<String>,
+    wrapper: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhaseKind {
+    Configure,
+    Build,
+    Install,
+    Check,
+}
+
+impl PhaseKind {
+    fn parse(s: &str) -> Option<PhaseKind> {
+        match s {
+            "configure" => Some(PhaseKind::Configure),
+            "build" => Some(PhaseKind::Build),
+            "install" => Some(PhaseKind::Install),
+            "check" => Some(PhaseKind::Check),
+            _ => None,
+        }
+    }
+    fn wrap(self, cmd: Command) -> Phase {
+        match self {
+            PhaseKind::Configure => Phase::Configure(cmd),
+            PhaseKind::Build => Phase::Build(cmd),
+            PhaseKind::Install => Phase::Install(cmd),
+            PhaseKind::Check => Phase::Check(cmd),
+        }
+    }
+}
+
+struct ProbeSpec {
+    phases: Vec<(PhaseKind, RawPhase)>,
+    inject_repro: bool,
+    env: BTreeMap<String, String>,
+}
+
+/// A loaded, validated probe build-flag policy.
+pub struct ProbePolicy {
+    vars: BTreeMap<String, String>,
+    jobs: u32,
+    env_always: BTreeMap<String, String>,
+    repro: RawRepro,
+    probes: BTreeMap<String, ProbeSpec>,
+}
+
+impl ProbePolicy {
+    /// The compiled-in reference policy. Parsed once.
+    pub fn builtin() -> &'static ProbePolicy {
+        static BUILTIN: OnceLock<ProbePolicy> = OnceLock::new();
+        BUILTIN.get_or_init(|| {
+            ProbePolicy::parse(DEFAULT_PROBES_TOML)
+                .expect("compiled-in default_probes.toml must parse and validate")
+        })
+    }
+
+    /// Parse and validate a `probes.toml` document.
+    pub fn parse(text: &str) -> Result<ProbePolicy, PolicyError> {
+        let raw: RawPolicy = toml::from_str(text)?;
+        if raw.schema_version != 1 {
+            return Err(PolicyError::SchemaVersion(raw.schema_version));
+        }
+        for k in raw.vars.keys() {
+            if RESERVED_RUNTIME_VARS.contains(&k.as_str()) {
+                return Err(PolicyError::ReservedVar(k.clone()));
+            }
+        }
+
+        let mut probes = BTreeMap::new();
+        for (name, rp) in raw.probe {
+            let mut phases = Vec::with_capacity(rp.phases.len());
+            for ph in &rp.phases {
+                let kind = PhaseKind::parse(ph).ok_or_else(|| PolicyError::UnknownPhase {
+                    probe: name.clone(),
+                    phase: ph.clone(),
+                })?;
+                let spec = match kind {
+                    PhaseKind::Configure => rp.configure.clone(),
+                    PhaseKind::Build => rp.build.clone(),
+                    PhaseKind::Install => rp.install.clone(),
+                    PhaseKind::Check => rp.check.clone(),
+                }
+                .ok_or_else(|| PolicyError::MissingPhaseTable {
+                    probe: name.clone(),
+                    phase: ph.clone(),
+                })?;
+                phases.push((kind, spec));
+            }
+            probes.insert(
+                name,
+                ProbeSpec {
+                    phases,
+                    inject_repro: rp.inject_repro,
+                    env: rp.env,
+                },
+            );
+        }
+
+        let policy = ProbePolicy {
+            vars: raw.vars,
+            jobs: raw.tuning.jobs,
+            env_always: raw.env.always,
+            repro: raw.env.repro,
+            probes,
+        };
+        policy.validate_templates()?;
+        Ok(policy)
+    }
+
+    /// Every `$var` in every template must resolve to either a policy
+    /// `[vars]` key or a reserved runtime var. Validated once at load so
+    /// rendering is infallible for a complete [`Ctx`].
+    fn validate_templates(&self) -> Result<(), PolicyError> {
+        let mut known: Vec<&str> = self.vars.keys().map(|s| s.as_str()).collect();
+        known.extend(RESERVED_RUNTIME_VARS);
+        let check = |tpl: &str| check_vars(tpl, &known);
+
+        for v in self.env_always.values() {
+            check(v)?;
+        }
+        for v in self
+            .repro
+            .cflags_prepend
+            .iter()
+            .chain(&self.repro.cflags_default)
+            .chain(&self.repro.ldflags_prepend)
+        {
+            check(v)?;
+        }
+        for spec in self.probes.values() {
+            for v in spec.env.values() {
+                check(v)?;
+            }
+            for (_, ph) in &spec.phases {
+                check(&ph.command)?;
+                if let Some(w) = &ph.wrapper {
+                    check(w)?;
+                }
+                if let Some(c) = &ph.cwd {
+                    check(c)?;
+                }
+                for a in &ph.args {
+                    if !is_splat(a) {
+                        check(a)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Render a probe's whole build plan: every phase command plus the
+    /// composed environment, wrapped in a `BuildPlan`. This is the
+    /// single owner of plan-env assembly and `BuildPlan` construction
+    /// for converted probes. Panics only on a policy bug (a probe name
+    /// absent from the policy, or a template the loader should have
+    /// rejected) -- both programmer errors, not input errors.
+    pub fn build_plan_for(
+        &self,
+        probe_name: &str,
+        source_tree: &Path,
+        env: &BuildEnv,
+    ) -> BuildPlan {
+        let spec = self
+            .probes
+            .get(probe_name)
+            .unwrap_or_else(|| panic!("probe `{probe_name}` is not defined in the active policy"));
+        let ctx = self.ctx_for(source_tree, env);
+
+        let phases = spec
+            .phases
+            .iter()
+            .map(|(kind, ph)| kind.wrap(self.render_phase(ph, &ctx)))
+            .collect();
+        let plan_env = self.compose_env(spec, &ctx, &env.extra_env);
+
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases,
+            env: plan_env,
+            net: NetMode::None,
+            sysroot: env.sysroot.clone(),
+            work_dir: None,
+        }
+    }
+
+    fn ctx_for(&self, source_tree: &Path, env: &BuildEnv) -> Ctx {
+        let src = source_tree.display().to_string();
+        let build_dir = source_tree.join("build").display().to_string();
+        let mut vars = self.vars.clone();
+        vars.insert("src".into(), src);
+        vars.insert("build_dir".into(), build_dir);
+        vars.insert("libdir".into(), env.libdir.clone());
+        vars.insert("arch".into(), env.arch.clone());
+        vars.insert("staging".into(), env.staging.display().to_string());
+        vars.insert("source_date_epoch".into(), env.source_date_epoch.to_string());
+        // Serial-aware count for tools that take an explicit `-j N`
+        // (e.g. cmake `-j $jobs`). $jobs_flag drops entirely instead.
+        vars.insert(
+            "jobs".into(),
+            if env.serial { "1".into() } else { self.jobs.to_string() },
+        );
+        Ctx {
+            vars,
+            jobs: self.jobs,
+            serial: env.serial,
+            probe_args: env.probe_args.clone(),
+        }
+    }
+
+    fn render_phase(&self, ph: &RawPhase, ctx: &Ctx) -> Command {
+        let program = subst(&ph.command, &ctx.vars).expect("validated template");
+        let args: Vec<String> = ph.args.iter().flat_map(|a| expand_arg(a, ctx)).collect();
+
+        if let Some(wrapper) = &ph.wrapper {
+            // The wrapper is raw shell text: substitute its $vars
+            // shell-quoted, then splice the quoted program and args.
+            let quoted_cmd = shell_single_quote(&program);
+            let quoted_args = args
+                .iter()
+                .map(|a| shell_single_quote(a))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let script = subst_quoted(wrapper, &ctx.vars)
+                .expect("validated template")
+                .replace("{command}", &quoted_cmd)
+                .replace("{args}", &quoted_args);
+            return Command::new("/bin/sh").arg("-c").arg(script);
+        }
+
+        let mut cmd = Command::new(program).args(args);
+        if let Some(cwd) = &ph.cwd {
+            cmd = cmd.cwd(subst(cwd, &ctx.vars).expect("validated template"));
+        }
+        cmd
+    }
+
+    fn compose_env(
+        &self,
+        spec: &ProbeSpec,
+        ctx: &Ctx,
+        extra_env: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (k, vtpl) in &self.env_always {
+            out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
+        }
+
+        if spec.inject_repro {
+            // Pull the recipe's compiler-flag overrides out; the rest
+            // pass through after the composed flags.
+            let mut user_cflags = None;
+            let mut user_cxxflags = None;
+            let mut user_ldflags = None;
+            let mut other: Vec<(String, String)> = Vec::new();
+            for (k, v) in extra_env {
+                match k.as_str() {
+                    "CFLAGS" => user_cflags = Some(v.clone()),
+                    "CXXFLAGS" => user_cxxflags = Some(v.clone()),
+                    "LDFLAGS" => user_ldflags = Some(v.clone()),
+                    _ => other.push((k.clone(), v.clone())),
+                }
+            }
+            out.push(("CFLAGS".into(), self.compose_cflags(user_cflags, ctx)));
+            out.push(("CXXFLAGS".into(), self.compose_cflags(user_cxxflags, ctx)));
+            out.push(("LDFLAGS".into(), self.compose_ldflags(user_ldflags, ctx)));
+            for (k, v) in &spec.env {
+                out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
+            }
+            out.extend(other);
+        } else {
+            for (k, v) in &spec.env {
+                out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
+            }
+            out.extend(extra_env.iter().cloned());
+        }
+        out
+    }
+
+    fn compose_cflags(&self, user: Option<String>, ctx: &Ctx) -> String {
+        let prepend = self.render_list(&self.repro.cflags_prepend, ctx);
+        let tail = match user {
+            Some(u) => u,
+            None => self.render_list(&self.repro.cflags_default, ctx).join(" "),
+        };
+        join_nonempty(&[prepend.join(" "), tail])
+    }
+
+    fn compose_ldflags(&self, user: Option<String>, ctx: &Ctx) -> String {
+        let prepend = self.render_list(&self.repro.ldflags_prepend, ctx).join(" ");
+        match user {
+            Some(u) => join_nonempty(&[prepend, u]),
+            None => prepend,
+        }
+    }
+
+    fn render_list(&self, list: &[String], ctx: &Ctx) -> Vec<String> {
+        list.iter()
+            .map(|t| subst(t, &ctx.vars).expect("validated template"))
+            .collect()
+    }
+}
+
+struct Ctx {
+    vars: BTreeMap<String, String>,
+    jobs: u32,
+    serial: bool,
+    probe_args: Vec<String>,
+}
+
+/// The three whole-token splat forms.
+fn is_splat(token: &str) -> bool {
+    matches!(token, "$probe_args" | "$probe_args_vars" | "$jobs_flag")
+}
+
+/// Expand one `args` token to zero or more shell words.
+fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
+    match token {
+        "$probe_args" => ctx.probe_args.clone(),
+        // The make-install propagation rule: VAR=value assignments only.
+        "$probe_args_vars" => ctx
+            .probe_args
+            .iter()
+            .filter(|a| !a.starts_with('-') && a.contains('='))
+            .cloned()
+            .collect(),
+        "$jobs_flag" => {
+            if ctx.serial {
+                Vec::new()
+            } else {
+                vec![format!("-j{}", ctx.jobs)]
+            }
+        }
+        _ => vec![subst(token, &ctx.vars).expect("validated template")],
+    }
+}
+
+/// Substitute `$name` / `${name}` (and `$$` -> `$`) raw. Unknown var
+/// is an error.
+fn subst(tpl: &str, vars: &BTreeMap<String, String>) -> Result<String, PolicyError> {
+    let mut out = String::with_capacity(tpl.len());
+    let mut chars = tpl.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('$') => {
+                chars.next();
+                out.push('$');
+            }
+            Some('{') => {
+                chars.next();
+                let mut name = String::new();
+                for nc in chars.by_ref() {
+                    if nc == '}' {
+                        break;
+                    }
+                    name.push(nc);
+                }
+                out.push_str(lookup(&name, vars)?);
+            }
+            _ => {
+                let mut name = String::new();
+                while let Some(&nc) = chars.peek() {
+                    if nc.is_ascii_alphanumeric() || nc == '_' {
+                        name.push(nc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(lookup(&name, vars)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Like [`subst`] but for raw shell text: each substituted value is
+/// shell-single-quoted (a wrapper expands vars in unquoted shell).
+fn subst_quoted(tpl: &str, vars: &BTreeMap<String, String>) -> Result<String, PolicyError> {
+    let mut out = String::with_capacity(tpl.len());
+    let mut chars = tpl.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('$') => {
+                chars.next();
+                out.push('$');
+            }
+            Some('{') => {
+                chars.next();
+                let mut name = String::new();
+                for nc in chars.by_ref() {
+                    if nc == '}' {
+                        break;
+                    }
+                    name.push(nc);
+                }
+                out.push_str(&shell_single_quote(lookup(&name, vars)?));
+            }
+            _ => {
+                let mut name = String::new();
+                while let Some(&nc) = chars.peek() {
+                    if nc.is_ascii_alphanumeric() || nc == '_' {
+                        name.push(nc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&shell_single_quote(lookup(&name, vars)?));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn lookup<'a>(name: &str, vars: &'a BTreeMap<String, String>) -> Result<&'a str, PolicyError> {
+    vars.get(name)
+        .map(|s| s.as_str())
+        .ok_or_else(|| PolicyError::UnknownVar(name.to_string()))
+}
+
+/// Load-time variable check (no values needed -- just that every name
+/// is known).
+fn check_vars(tpl: &str, known: &[&str]) -> Result<(), PolicyError> {
+    let mut chars = tpl.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            continue;
+        }
+        match chars.peek() {
+            Some('$') => {
+                chars.next();
+            }
+            Some('{') => {
+                chars.next();
+                let mut name = String::new();
+                for nc in chars.by_ref() {
+                    if nc == '}' {
+                        break;
+                    }
+                    name.push(nc);
+                }
+                if !known.contains(&name.as_str()) {
+                    return Err(PolicyError::UnknownVar(name));
+                }
+            }
+            _ => {
+                let mut name = String::new();
+                while let Some(&nc) = chars.peek() {
+                    if nc.is_ascii_alphanumeric() || nc == '_' {
+                        name.push(nc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if !known.contains(&name.as_str()) {
+                    return Err(PolicyError::UnknownVar(name));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn join_nonempty(parts: &[String]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Single-quote `s` for /bin/sh, escaping embedded single quotes via
+/// the classic `'\''` pattern. Safe for any byte sequence.
+fn shell_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+schema_version = 1
+[tuning]
+jobs = 4
+[probe.demo]
+phases = ["build"]
+[probe.demo.build]
+command = "/usr/bin/make"
+args = ["$jobs_flag"]
+"#;
+
+    fn vars() -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        m.insert("prefix".into(), "/usr".into());
+        m.insert("libdir".into(), "lib64".into());
+        m
+    }
+
+    #[test]
+    fn builtin_parses_and_has_converted_probes() {
+        let p = ProbePolicy::builtin();
+        assert!(p.probes.contains_key("autotools"));
+        assert!(p.probes.contains_key("make"));
+        assert_eq!(p.jobs, 4);
+    }
+
+    #[test]
+    fn schema_version_mismatch_rejected() {
+        let bad = MINIMAL.replace("schema_version = 1", "schema_version = 2");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::SchemaVersion(2))
+        ));
+    }
+
+    #[test]
+    fn reserved_var_in_vars_rejected() {
+        let bad = format!("{MINIMAL}\n[vars]\nstaging = \"/nope\"\n");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::ReservedVar(v)) if v == "staging"
+        ));
+    }
+
+    #[test]
+    fn unknown_var_in_template_rejected() {
+        let bad = MINIMAL.replace("\"$jobs_flag\"", "\"--root=$bogus\"");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::UnknownVar(v)) if v == "bogus"
+        ));
+    }
+
+    #[test]
+    fn unknown_phase_kind_rejected() {
+        let bad = MINIMAL.replace("phases = [\"build\"]", "phases = [\"frobnicate\"]");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::UnknownPhase { .. })
+        ));
+    }
+
+    #[test]
+    fn phase_listed_without_table_rejected() {
+        let bad = MINIMAL.replace("phases = [\"build\"]", "phases = [\"build\", \"install\"]");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::MissingPhaseTable { phase, .. }) if phase == "install"
+        ));
+    }
+
+    #[test]
+    fn unknown_field_rejected() {
+        let bad = format!("{MINIMAL}\nbogus_top_level = true\n");
+        assert!(matches!(ProbePolicy::parse(&bad), Err(PolicyError::Parse(_))));
+    }
+
+    #[test]
+    fn subst_handles_braces_and_dollar_escape() {
+        let v = vars();
+        assert_eq!(subst("$prefix/$libdir", &v).unwrap(), "/usr/lib64");
+        assert_eq!(subst("${prefix}-x", &v).unwrap(), "/usr-x");
+        assert_eq!(subst("a$$b", &v).unwrap(), "a$b");
+        assert!(matches!(
+            subst("$missing", &v),
+            Err(PolicyError::UnknownVar(_))
+        ));
+    }
+
+    #[test]
+    fn subst_quoted_shell_quotes_each_value() {
+        let v = vars();
+        assert_eq!(
+            subst_quoted("cd $prefix", &v).unwrap(),
+            "cd '/usr'"
+        );
+    }
+
+    #[test]
+    fn jobs_flag_splat_respects_serial() {
+        let serial = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: true,
+            probe_args: vec![],
+        };
+        assert!(expand_arg("$jobs_flag", &serial).is_empty());
+        let parallel = Ctx { serial: false, ..serial_clone(4) };
+        assert_eq!(expand_arg("$jobs_flag", &parallel), vec!["-j4".to_string()]);
+    }
+
+    #[test]
+    fn probe_args_vars_splat_filters_to_assignments() {
+        let ctx = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: false,
+            probe_args: vec!["-j4".into(), "all".into(), "PREFIX=/usr".into()],
+        };
+        assert_eq!(
+            expand_arg("$probe_args_vars", &ctx),
+            vec!["PREFIX=/usr".to_string()]
+        );
+        assert_eq!(expand_arg("$probe_args", &ctx), ctx.probe_args);
+    }
+
+    fn serial_clone(jobs: u32) -> Ctx {
+        Ctx {
+            vars: BTreeMap::new(),
+            jobs,
+            serial: true,
+            probe_args: vec![],
+        }
+    }
+}
