@@ -4,8 +4,7 @@
 //!
 //! Detects source trees that ship a hand-rolled `Makefile` at the
 //! top level *and nothing else recognizable*. The build plan is
-//! `make` + `make install` -- no configure phase, no flag
-//! injection, no autotools assumptions.
+//! `make` + `make install` -- no configure phase.
 //!
 //! Use cases:
 //! - urlinux's tiny installer-style recipes (`filesystem`,
@@ -23,13 +22,20 @@
 //! `configure.in`, `CMakeLists.txt`, `meson.build`, `Cargo.toml`,
 //! `go.mod`.
 //!
+//! Detection lives here; the build plan (the `-j` parallelism, the
+//! forced deterministic `ar`/`ranlib`, the install-var propagation,
+//! and `DESTDIR`) comes from the central probe policy (`ProbePolicy`,
+//! keyed by this probe's name). The make probe opts out of the
+//! reproducibility CFLAGS/LDFLAGS injection: a plain Makefile has no
+//! autobuilder-controlled CC step, so a recipe that needs compiler
+//! flags supplies them via `[env]`.
+//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe};
-use pkg_build::{BuildPlan, Phase};
-use pkg_sandbox::{Command, NetMode};
+use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
+use pkg_build::BuildPlan;
 
 /// Stateless make probe. Construct via [`probe`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -79,82 +85,6 @@ impl Probe for MakeProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        // No configure phase. Build phase invokes make; install
-        // phase invokes make install. DESTDIR must be passed on the
-        // command line: Makefiles that contain `DESTDIR =` shadow the
-        // env value pkg-build's install-phase env layer provides.
-        // Parallel by default (-j4, mirroring autotools' conservative
-        // choice); the repro-retry-serial mutation rule forces serial to
-        // defeat parallel-build nondeterminism on a FailRepro verdict.
-        // Build-only, like the flags below: a parallel `make install`
-        // can race on shared install directories.
-        let parallel_args: Vec<String> = if env.serial {
-            Vec::new()
-        } else {
-            vec!["-j4".to_string()]
-        };
-        // Force deterministic static-archive creation. The repro gate
-        // demands byte-identical archives across builds, but the staged
-        // binutils does not default to --enable-deterministic-archives,
-        // so `ar`/`ranlib` stamp each member's mtime/uid/gid/mode unless
-        // the `D` modifier is forced. These must be make COMMAND-LINE
-        // assignments, not env: hand-rolled Makefiles routinely hardcode
-        // `AR=ar` / `RANLIB=ranlib` (bzip2 does), and a makefile
-        // assignment overrides the environment -- only a command-line
-        // assignment overrides the makefile. Threaded into both phases so
-        // an archive created in build or re-indexed in install is stable.
-        // They precede probe_args so an operator-supplied AR/RANLIB still
-        // wins (last assignment on a make command line wins).
-        let deterministic_toolchain: Vec<String> =
-            vec!["AR=ar -D".to_string(), "RANLIB=ranlib -D".to_string()];
-        let make = Command::new("/usr/bin/make")
-            .args(parallel_args)
-            .args(deterministic_toolchain.iter().cloned())
-            .args(env.probe_args.iter().cloned());
-        // Plain Makefiles don't persist configuration the way
-        // `configure` does -- a variable assignment only affects the
-        // single make invocation it's passed to. So variable-style
-        // probe_args (PREFIX=/usr, CC=..., CFLAGS=...) must also reach
-        // `make install`, else an operator who set them for the build
-        // finds them silently absent at install. Flags (-j4) and bare
-        // targets stay build-only: they are execution concerns, not
-        // configuration, and re-running a build target at install time
-        // would be wrong. The install vars precede DESTDIR so a stray
-        // DESTDIR= in probe_args can't shadow the staging path (last
-        // assignment on a make command line wins).
-        let install_vars = env
-            .probe_args
-            .iter()
-            .filter(|a| !a.starts_with('-') && a.contains('='))
-            .cloned();
-        let make_install = Command::new("/usr/bin/make")
-            .args(deterministic_toolchain.iter().cloned())
-            .args(install_vars)
-            .arg(format!("DESTDIR={}", env.staging.display()))
-            .arg("install");
-
-        // SOURCE_DATE_EPOCH first (gzipped man pages, tar timestamps,
-        // ar archive members), then operator-supplied extra_env from
-        // overrides.toml (CC, CFLAGS, ...), matching the layering every
-        // other probe uses. Unlike autotools, this probe injects no
-        // CFLAGS/LDFLAGS repro defaults of its own: plain-Makefile
-        // recipes have no autobuilder-controlled CC step, so a recipe
-        // that needs compiler flags supplies them via extra_env.
-        let mut plan_env: Vec<(String, String)> = vec![(
-            "SOURCE_DATE_EPOCH".to_string(),
-            env.source_date_epoch.to_string(),
-        )];
-        for (k, v) in &env.extra_env {
-            plan_env.push((k.clone(), v.clone()));
-        }
-
-        BuildPlan {
-            source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Build(make), Phase::Install(make_install)],
-            env: plan_env,
-            net: NetMode::None,
-            sysroot: env.sysroot.clone(),
-            work_dir: None,
-        }
+        ProbePolicy::builtin().build_plan_for("make", source_tree, env)
     }
 }
