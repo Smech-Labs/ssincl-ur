@@ -251,6 +251,7 @@ dependencies = [
  "flate2",
  "hex",
  "lzma-rs",
+ "object",
  "pkg-build",
  "pkg-format",
  "pkg-lua",

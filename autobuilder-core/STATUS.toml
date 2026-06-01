@@ -4,6 +4,28 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-01"
 notes = """
+2026-06-01: IMPLEMENTED -- soname autodep replaces directory-ownership
+requires; the seed-name leak (2026-05-29) and ELF-NEEDED gap (2026-05-27)
+are now CLOSED in code. emit_manifests no longer derives requires from
+directory ownership: prune_owned_dirs + derived_requires are retired and
+src/ownership.rs is deleted. In their place a soname autodep pass
+(src/elf.rs, object crate) reads each shipped ELF's DT_SONAME ->
+[deps.provides.soname] and each DT_NEEDED -> [deps.requires.soname],
+excluding any soname the subpackage provides itself. Operator-declared
+extra_requires/extra_conflicts stay in the package namespace. Builds
+against the namespaced capability schema landed in pkg-format (52a72a1).
+
+closure_manifests stays on RunConfig (the dispatcher still populates it)
+but is no longer consumed -- reserved for future closure-aware passes.
+The co-ownership directory model (no prune; install-time reference-
+counting) is the design in docs/design/autobuilder.md "Directory
+co-ownership and runtime requires".
+
+Tests: src/elf.rs unit tests (DT_NEEDED/DT_SONAME parse, non-ELF, missing,
+no-dynamic) + pipeline soname_autodep_tests (scan provides/needs from ELF
+only; self-provide exclusion), sharing a #[cfg(test)] src/test_elf.rs
+ELF64 synthesizer. cargo test --workspace green.
+
 2026-06-01: central probe build-flag policy (ProbePolicy) landed.
 docs/design/probe-config.md is authoritative. A data-driven templating
 engine in src/probe_policy.rs renders every probe's build plan from a

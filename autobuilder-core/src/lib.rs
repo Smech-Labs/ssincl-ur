@@ -13,11 +13,11 @@
 
 mod arch_detect;
 mod dispatch;
+mod elf;
 mod error;
 mod fetch;
 mod license_install;
 mod overrides;
-mod ownership;
 mod pipeline;
 mod probe;
 mod probe_policy;
@@ -26,6 +26,9 @@ mod result;
 mod sources;
 mod tree;
 mod unpack;
+
+#[cfg(test)]
+mod test_elf;
 
 pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled};
 pub use error::Error;

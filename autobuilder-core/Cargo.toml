@@ -25,6 +25,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 tar = { workspace = true }
 zstd = { workspace = true }

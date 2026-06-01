@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use autobuilder_core::{
-    BuildEnv, BuildResult, Error, PackageIdentity, PathPattern, Probe, RunConfig, UpstreamTree,
+    BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree,
     cache_path, run,
 };
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
@@ -725,67 +725,6 @@ fn run_end_to_end_emits_manifest_and_payload() {
     assert_eq!(m.signature.algorithm, "ed25519");
     assert_eq!(m.signature.public_key.len(), 64);
     assert_eq!(m.signature.value.len(), 128);
-}
-
-#[test]
-fn closure_owned_dirs_are_pruned_and_requires_derived() {
-    fn ident(name: &str) -> PackageIdentity {
-        PackageIdentity {
-            name: name.to_string(),
-            version: "1.0.0".to_string(),
-            release: 1,
-            arch: "x86_64".to_string(),
-        }
-    }
-
-    let tmp = tempdir().unwrap();
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
-    let tree = UpstreamTree::load(&tree_root).unwrap();
-
-    let fs_probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
-        name: "p_main",
-        install_to: "usr/bin/marker",
-    })];
-    let fs_cfg = RunConfig {
-        work_root: tmp.path().join("fs-work"),
-        cache_root: cache_root.clone(),
-        sysroot: None,
-        identity_hint: Some(ident("filesystem")),
-        closure_manifests: Vec::new(),
-        strip: autobuilder_core::StripPolicy::Off,
-    };
-    let fs = run(&tree, &fs_probes, &fs_cfg, None).expect("filesystem build succeeds");
-    let fs_main = &fs.manifests[0];
-    assert!(
-        fs_main.files.iter().any(|f| f.path() == "/usr/bin"),
-        "filesystem should own /usr/bin: {:?}",
-        fs_main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
-    );
-
-    let bz_probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
-        name: "p_main",
-        install_to: "usr/bin/marker",
-    })];
-    let bz_cfg = RunConfig {
-        work_root: tmp.path().join("bz-work"),
-        cache_root,
-        sysroot: None,
-        identity_hint: Some(ident("bzip2")),
-        closure_manifests: fs.manifests.clone(),
-        strip: autobuilder_core::StripPolicy::Off,
-    };
-    let bz = run(&tree, &bz_probes, &bz_cfg, None).expect("bzip2 build succeeds");
-    let m = &bz.manifests[0];
-    let paths: Vec<&str> = m.files.iter().map(|f| f.path()).collect();
-
-    assert!(!paths.contains(&"/usr"), "should not own /usr: {paths:?}");
-    assert!(!paths.contains(&"/usr/bin"), "should not own /usr/bin: {paths:?}");
-    assert!(paths.contains(&"/usr/bin/marker"), "keeps its file: {paths:?}");
-    assert!(
-        m.deps.requires.contains_key(&pkg_format::Capability::package("filesystem")),
-        "should require filesystem: {:?}",
-        m.deps.requires
-    );
 }
 
 #[test]

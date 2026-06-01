@@ -3,14 +3,14 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
-    PackageHeader, PayloadRef, Signature,
+    PackageHeader, PayloadRef, ProvideAttrs, Signature,
 };
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
@@ -68,12 +68,11 @@ pub struct RunConfig {
     /// recipe's own `[recipe]` block, which is required.
     pub identity_hint: Option<PackageIdentity>,
     /// Manifests of the build closure -- the packages assembled into
-    /// `sysroot`. Used at manifest-emit to build the directory-
-    /// ownership map: a directory a closure package owns is pruned
-    /// from this build's own contents (it references rather than ships
-    /// it). Empty (the default, and what stage-0 / host-toolchain
-    /// builds pass) prunes nothing. See `docs/design/autobuilder.md`
-    /// "Directory ownership and derived requires".
+    /// `sysroot`. Carried for closure-aware emit passes; the dispatcher
+    /// populates it from the assembled sysroot. (The former directory-
+    /// ownership prune/derive consumed it; that pass is retired in favour
+    /// of the soname autodep -- see `docs/design/autobuilder.md`
+    /// "Directory co-ownership and runtime requires".) Not consumed today.
     pub closure_manifests: Vec<pkg_format::Manifest>,
     /// Whether the build strips ELF and emits a separate debug tree.
     /// Production callers pass `StripPolicy::Separate`; until elfutils
@@ -327,9 +326,6 @@ pub fn run(
         &mut subpackages,
     )?;
 
-    // Directory-ownership map for the build closure: drives contents
-    // pruning in emit. Empty closure -> empty map -> no pruning.
-    let ownership = crate::ownership::OwnershipMap::from_manifests(&config.closure_manifests);
     let (mut manifests, payloads) = emit_manifests(
         &identity,
         &subpackages,
@@ -337,7 +333,6 @@ pub fn run(
         &license_remap,
         &merged_root,
         &tree.overrides,
-        &ownership,
     )?;
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
@@ -493,6 +488,32 @@ fn resolve_package_identity(
 }
 
 /// Build one Manifest + one payload blob per subpackage.
+/// Scan a subpackage's shipped files for ELF soname deps. Returns
+/// `(provided, needed)`: the set of `DT_SONAME`s these files declare and
+/// the set of `DT_NEEDED`s they link. Both sorted (BTreeSet) for
+/// deterministic emit; non-ELF files contribute nothing.
+fn scan_sonames(
+    files: &[FileEntry],
+    merged_root: &Path,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut provided = BTreeSet::new();
+    let mut needed = BTreeSet::new();
+    for entry in files {
+        let FileEntry::Regular(r) = entry else {
+            continue;
+        };
+        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+        let Some(deps) = crate::elf::read_elf_deps(&on_disk) else {
+            continue;
+        };
+        if let Some(soname) = deps.soname {
+            provided.insert(soname);
+        }
+        needed.extend(deps.needed);
+    }
+    (provided, needed)
+}
+
 fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -500,21 +521,17 @@ fn emit_manifests(
     license_remap: &std::collections::HashMap<std::path::PathBuf, String>,
     merged_root: &Path,
     overrides: &crate::overrides::OverridesToml,
-    ownership: &crate::ownership::OwnershipMap,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
 
     for (subpkg, files) in subpackages {
-        // Directory-ownership derivations (see docs/design/autobuilder.md
-        // "Directory ownership and derived requires"). Compute requires
-        // from the full contents (every owned directory the package
-        // installs into -> requires its owner), then prune the
-        // directories a closure dependency owns from what this package
-        // ships. Empty closure -> both are no-ops.
-        let derived_requires = ownership.derived_requires(&identity.name, files);
-        let pruned = ownership.prune_owned_dirs(&identity.name, files);
-        let files = &pruned;
+        // Soname autodep (see docs/design/autobuilder.md "Directory
+        // co-ownership and runtime requires"). Each shipped ELF object's
+        // DT_SONAME becomes a `soname` provide; each DT_NEEDED becomes a
+        // `soname` require, minus the sonames this subpackage provides
+        // itself. Non-ELF files contribute nothing.
+        let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
         let header = PackageHeader {
             name: identity.name.clone(),
             subpkg: subpkg.clone(),
@@ -560,21 +577,28 @@ fn emit_manifests(
             },
             deps: Deps {
                 requires: {
-                    // Operator-declared requires, plus the ownership-
-                    // derived ones (the owner of every directory this
-                    // package installs into). Deduped via the map;
-                    // an operator-declared entry keeps its constraint.
+                    // Operator-declared requires (package namespace), plus
+                    // the soname requires from DT_NEEDED -- excluding any
+                    // soname this subpackage provides itself.
                     let mut requires: BTreeMap<Capability, String> = overrides
                         .extra_requires
                         .iter()
                         .map(|r| (Capability::package(r.clone()), String::new()))
                         .collect();
-                    for owner in &derived_requires {
-                        requires.entry(Capability::package(owner.clone())).or_default();
+                    for soname in &needed_sonames {
+                        if provided_sonames.contains(soname) {
+                            continue;
+                        }
+                        requires
+                            .entry(Capability::soname(soname.clone()))
+                            .or_default();
                     }
                     requires
                 },
-                provides: Default::default(),
+                provides: provided_sonames
+                    .iter()
+                    .map(|s| (Capability::soname(s.clone()), ProvideAttrs::default()))
+                    .collect(),
                 conflicts: overrides
                     .extra_conflicts
                     .iter()
@@ -1292,5 +1316,62 @@ mod check_install_nonempty_tests {
             out("make", vec![reg("/usr/bin/hello")]),
         ];
         check_install_nonempty(&outputs).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod soname_autodep_tests {
+    use super::*;
+    use pkg_format::RegularFile;
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            ..Default::default()
+        })
+    }
+
+    fn place(root: &Path, rel: &str, bytes: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn scan_sonames_reads_provides_and_needs_from_elf_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(
+            root,
+            "usr/lib64/libfoo.so.1",
+            &crate::test_elf::build_elf64(Some("libfoo.so.1"), &["libc.so.6"]),
+        );
+        // non-ELF file contributes nothing
+        place(root, "usr/share/doc/README", b"hello\n");
+        let files = vec![reg("/usr/lib64/libfoo.so.1"), reg("/usr/share/doc/README")];
+
+        let (provided, needed) = scan_sonames(&files, root);
+        assert_eq!(provided.iter().cloned().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
+        assert_eq!(needed.iter().cloned().collect::<Vec<_>>(), vec!["libc.so.6"]);
+    }
+
+    #[test]
+    fn emit_excludes_self_provided_soname_from_requires() {
+        // A lib whose DT_NEEDED lists its own soname must not end up
+        // requiring itself; it must still require the foreign soname.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(
+            root,
+            "usr/lib64/libfoo.so.1",
+            &crate::test_elf::build_elf64(Some("libfoo.so.1"), &["libc.so.6", "libfoo.so.1"]),
+        );
+        let files = vec![reg("/usr/lib64/libfoo.so.1")];
+        let (provided, needed) = scan_sonames(&files, root);
+
+        // Mirror the emit rule: requires = needed - provided.
+        let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
+        assert!(provided.contains("libfoo.so.1"));
+        assert_eq!(requires, vec![&"libc.so.6".to_string()]);
     }
 }
