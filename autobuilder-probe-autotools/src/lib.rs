@@ -55,6 +55,6 @@ impl Probe for AutotoolsProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        ProbePolicy::builtin().build_plan_for("autotools", source_tree, env)
+        ProbePolicy::active().build_plan_for("autotools", source_tree, env)
     }
 }

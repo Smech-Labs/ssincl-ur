@@ -85,6 +85,6 @@ impl Probe for MakeProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        ProbePolicy::builtin().build_plan_for("make", source_tree, env)
+        ProbePolicy::active().build_plan_for("make", source_tree, env)
     }
 }
