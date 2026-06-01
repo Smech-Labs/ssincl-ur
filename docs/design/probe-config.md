@@ -458,12 +458,24 @@ governs) is out of scope here; the schema is the enabler.
 3. **Done.** Convert autotools and make (the quirks worth validating:
    the shim and the install-var filter); each `build_plan()` is now one
    line through the engine and holds no flag strings.
-4. Convert the remaining 10 probes, one per crate commit, each adding
-   its block to `default_probes.toml` and deleting its literals.
+4. **Done.** Convert the remaining 10 probes (cmake, meson, cargo, go,
+   npm, yarn, pep517, setuptools, maven, gradle). Each `build_plan()`
+   is now one line; all 12 probes hold no flag strings. Two engine
+   features landed for them: ordered per-probe env (`[[probe.x.env]]`,
+   for go/npm/yarn whose env order is observable) and the
+   `$jobs_serial` splat (meson's serial-only `-j 1`).
 5. Wire `fingerprint()` into the pkg-meta provenance (see
    "Reproducibility and provenance").
 6. Only after all 12 are converted and green: consider materializing
    the `[env.hardening]` floor per the section above.
+
+A loaded per-distro `probes.toml` **replaces** the policy wholesale --
+it is not an overlay on `builtin()`. So a hand-trimmed file must define
+every probe a build will use; `build_plan_for` panics (loudly, by
+probe name) on a probe absent from the active policy. An overlay
+semantics ("define only the probes you override, inherit the rest")
+is a possible future refinement, deliberately not taken now to keep
+"the file is the whole policy" simple.
 
 ## Anti-patterns
 

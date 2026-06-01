@@ -843,6 +843,22 @@ args = ["$jobs_flag"]
     }
 
     #[test]
+    fn jobs_serial_splat_emits_minus_j_one_only_when_serial() {
+        let parallel = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: false,
+            probe_args: vec![],
+        };
+        assert!(expand_arg("$jobs_serial", &parallel).is_empty());
+        let serial = Ctx { serial: true, ..parallel };
+        assert_eq!(
+            expand_arg("$jobs_serial", &serial),
+            vec!["-j".to_string(), "1".to_string()]
+        );
+    }
+
+    #[test]
     fn probe_args_vars_splat_filters_to_assignments() {
         let ctx = Ctx {
             vars: BTreeMap::new(),
