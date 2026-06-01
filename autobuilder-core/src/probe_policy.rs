@@ -90,12 +90,18 @@ struct RawEnv {
     always: BTreeMap<String, String>,
     #[serde(default)]
     repro: RawRepro,
-    // Keyed by target arch (e.g. `x86_64`). `-march=x86-64-v2`,
-    // `-fcf-protection` (Intel CET), etc. are arch-specific, so the
-    // floor is selected per build arch; an arch with no block gets no
-    // floor (graceful) rather than another arch's flags.
+    // The toolchain-flags.md floor, keyed by target arch (e.g.
+    // `x86_64`): `-march`, `-mtune`, `-fcf-protection` etc. are
+    // arch-specific, so the floor is selected per build arch; an arch
+    // with no block gets none (graceful) rather than another arch's
+    // flags. `baseline` is the always-on ISA + optimization posture
+    // (-march/-mtune/-fno-semantic-interposition); `hardening` is the
+    // security set (FORTIFY, stack/CF protection, relro/now) that a
+    // recipe can opt out of via `[build] hardening = false`.
     #[serde(default)]
-    hardening: BTreeMap<String, RawHardening>,
+    baseline: BTreeMap<String, RawFlagSet>,
+    #[serde(default)]
+    hardening: BTreeMap<String, RawFlagSet>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -109,12 +115,11 @@ struct RawRepro {
     ldflags_prepend: Vec<String>,
 }
 
-/// The hardening + ISA floor (toolchain-flags.md). Appended last to
-/// CFLAGS/CXXFLAGS/LDFLAGS for probes with `inject_hardening = true`,
-/// unless the recipe opts out (`[build] hardening = false`).
+/// A CFLAGS/CXXFLAGS + LDFLAGS set (used for both the `[env.baseline]`
+/// ISA/opt floor and the `[env.hardening]` security floor).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawHardening {
+struct RawFlagSet {
     #[serde(default)]
     cflags: Vec<String>,
     #[serde(default)]
@@ -127,8 +132,11 @@ struct RawProbe {
     phases: Vec<String>,
     #[serde(default)]
     inject_repro: bool,
+    // Opt this probe into the toolchain-flags.md floor (baseline +
+    // hardening). autotools/cmake/meson -- the C/C++ configure-driven
+    // probes.
     #[serde(default)]
-    inject_hardening: bool,
+    inject_floor: bool,
     // Ordered: emitted in declaration order, so probes whose env order
     // is observable (go's GOBIN/GOFLAGS/...) stay byte-stable.
     #[serde(default)]
@@ -187,7 +195,7 @@ impl PhaseKind {
 struct ProbeSpec {
     phases: Vec<(PhaseKind, RawPhase)>,
     inject_repro: bool,
-    inject_hardening: bool,
+    inject_floor: bool,
     env: Vec<(String, String)>,
 }
 
@@ -197,7 +205,8 @@ pub struct ProbePolicy {
     jobs: u32,
     env_always: BTreeMap<String, String>,
     repro: RawRepro,
-    hardening: BTreeMap<String, RawHardening>,
+    baseline: BTreeMap<String, RawFlagSet>,
+    hardening: BTreeMap<String, RawFlagSet>,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
 }
@@ -285,7 +294,7 @@ impl ProbePolicy {
                 ProbeSpec {
                     phases,
                     inject_repro: rp.inject_repro,
-                    inject_hardening: rp.inject_hardening,
+                    inject_floor: rp.inject_floor,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
                 },
             );
@@ -296,6 +305,7 @@ impl ProbePolicy {
             jobs: raw.tuning.jobs,
             env_always: raw.env.always,
             repro: raw.env.repro,
+            baseline: raw.env.baseline,
             hardening: raw.env.hardening,
             probes,
             fingerprint: sha256_hex(text),
@@ -324,7 +334,7 @@ impl ProbePolicy {
         {
             check(v)?;
         }
-        for h in self.hardening.values() {
+        for h in self.baseline.values().chain(self.hardening.values()) {
             for v in h.cflags.iter().chain(&h.ldflags) {
                 check(v)?;
             }
@@ -450,16 +460,23 @@ impl ProbePolicy {
             out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
         }
 
-        // Hardening applies when the probe opts in, the recipe has not
-        // opted out (`[build] hardening = false`), AND the policy
-        // defines a floor for this build's arch (the flags are
-        // arch-specific; an arch with no block gets none).
-        let hardening: Option<&RawHardening> = if spec.inject_hardening && ctx.hardening {
+        // The toolchain-flags.md floor applies when the probe opts in
+        // (inject_floor) and the policy defines a block for this build's
+        // arch (flags like -march/-fcf-protection are arch-specific; an
+        // arch with no block gets none). The ISA + opt `baseline` is
+        // always on; the `hardening` security set is additionally gated
+        // by the recipe opt-out (`[build] hardening = false`).
+        let baseline: Option<&RawFlagSet> = if spec.inject_floor {
+            self.baseline.get(&ctx.arch)
+        } else {
+            None
+        };
+        let hardening: Option<&RawFlagSet> = if spec.inject_floor && ctx.hardening {
             self.hardening.get(&ctx.arch)
         } else {
             None
         };
-        if spec.inject_repro || hardening.is_some() {
+        if spec.inject_repro || baseline.is_some() || hardening.is_some() {
             // Pull the recipe's compiler-flag overrides out; the rest
             // pass through after the composed flags.
             let mut user_cflags = None;
@@ -476,11 +493,11 @@ impl ProbePolicy {
             }
             out.push((
                 "CFLAGS".into(),
-                self.compose_cflags(user_cflags, ctx, spec, hardening),
+                self.compose_cflags(user_cflags, ctx, spec, baseline, hardening),
             ));
             out.push((
                 "CXXFLAGS".into(),
-                self.compose_cflags(user_cxxflags, ctx, spec, hardening),
+                self.compose_cflags(user_cxxflags, ctx, spec, baseline, hardening),
             ));
             out.push((
                 "LDFLAGS".into(),
@@ -500,14 +517,16 @@ impl ProbePolicy {
     }
 
     /// CFLAGS/CXXFLAGS: repro prepend (if any), then the recipe value or
-    /// the repro default tail, then the hardening floor appended last so
-    /// it wins (a recipe may add to the floor but not relax it).
+    /// the repro default tail, then the ISA/opt `baseline` and the
+    /// `hardening` floor appended last so they win (a recipe may add to
+    /// the floor but not relax it).
     fn compose_cflags(
         &self,
         user: Option<String>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        hardening: Option<&RawHardening>,
+        baseline: Option<&RawFlagSet>,
+        hardening: Option<&RawFlagSet>,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro {
@@ -521,6 +540,9 @@ impl ProbePolicy {
                 }
             }
         }
+        if let Some(b) = baseline {
+            parts.extend(self.render_list(&b.cflags, ctx));
+        }
         if let Some(h) = hardening {
             parts.extend(self.render_list(&h.cflags, ctx));
         }
@@ -532,7 +554,7 @@ impl ProbePolicy {
         user: Option<String>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        hardening: Option<&RawHardening>,
+        hardening: Option<&RawFlagSet>,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro {
@@ -951,10 +973,15 @@ args = ["$jobs_flag"]
                 .1
         };
         assert!(cflags(&mk(true)).contains("-fstack-protector-strong"));
-        // Recipe opt-out drops the floor, leaving just the repro defaults.
+        // Opt-out drops the security floor but KEEPS the ISA/opt
+        // baseline -- the toolchain core still builds for x86-64-v2.
         let off = cflags(&mk(false));
         assert!(!off.contains("-fstack-protector-strong"));
-        assert_eq!(off, "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2");
+        assert!(off.contains("-march=x86-64-v2"));
+        assert_eq!(
+            off,
+            "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition"
+        );
     }
 
     #[test]

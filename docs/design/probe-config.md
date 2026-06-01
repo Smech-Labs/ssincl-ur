@@ -107,7 +107,8 @@ migration), and otherwise stays out of the way.
 
 Four kinds of section: shared substitution `[vars]`, `[tuning]`, the
 shared env-injection sets (`[env.always]`, `[env.repro]`,
-`[env.hardening]`), and one `[probe.<name>]` block per probe.
+`[env.baseline]`, `[env.hardening]`), and one `[probe.<name>]` block
+per probe.
 
 ```toml
 schema_version = 1
@@ -141,19 +142,24 @@ cflags_prepend  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default  = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 
-# The hardening + ISA floor (toolchain-flags.md). Appended LAST to
-# CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_hardening = true, so
-# the floor wins (a recipe may add to it, not relax it). A recipe opts
-# the bootstrap toolchain core out with [build] hardening = false.
+# The toolchain-flags.md floor for probes with inject_floor = true,
+# appended LAST to CFLAGS/CXXFLAGS/LDFLAGS so it wins (a recipe may add
+# to it, not relax it). Keyed by target arch: -march / -fcf-protection
+# (Intel CET) are x86_64-specific, so an arch with no block gets none
+# (not another arch's flags); aarch64 adds its own blocks when it lands.
 #
-# Keyed by target arch: -march=x86-64-v2 / -fcf-protection (Intel CET)
-# are x86_64-specific. An arch with no block gets NO floor (not another
-# arch's flags); aarch64 adds its own block when it lands.
+# baseline = the ISA + optimization posture. ALWAYS on for inject_floor
+# probes -- not subject to the hardening opt-out (every package builds
+# for the CPU baseline).
+[env.baseline.x86_64]
+cflags = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
+
+# hardening = the security floor. On for inject_floor probes UNLESS the
+# recipe sets [build] hardening = false (the bootstrap toolchain escape
+# hatch: glibc/gcc cannot FORTIFY/CET themselves).
 [env.hardening.x86_64]
-cflags  = ["-march=x86-64-v2", "-mtune=generic",
-           "-fno-semantic-interposition", "-D_FORTIFY_SOURCE=3",
-           "-fstack-protector-strong", "-fstack-clash-protection",
-           "-fcf-protection=full"]
+cflags  = ["-D_FORTIFY_SOURCE=3", "-fstack-protector-strong",
+           "-fstack-clash-protection", "-fcf-protection=full"]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 ```
 
@@ -162,11 +168,11 @@ ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 A `[probe.<name>]` block declares the phases the probe runs and, for
 each, a `command` plus an `args` template list. Optional `wrapper`
 handles a shell shim; optional `[[probe.<name>.env]]` entries hold
-ordered fixed env vars; `inject_repro` and `inject_hardening` (both
-default false) opt a probe into the shared `[env.repro]` /
-`[env.hardening]` injections. autotools is the only `inject_repro`;
-autotools/cmake/meson are the `inject_hardening` set (the C/C++
-configure-driven probes).
+ordered fixed env vars; `inject_repro` and `inject_floor` (both default
+false) opt a probe into the shared `[env.repro]` injection and the
+`[env.baseline]` + `[env.hardening]` floor. autotools is the only
+`inject_repro`; autotools/cmake/meson are the `inject_floor` set (the
+C/C++ configure-driven probes).
 
 ```toml
 # autotools: out-of-tree configure + make + make install.
@@ -344,15 +350,16 @@ CFLAGS-family special case):
 
 1. `[env.always]` -- `SOURCE_DATE_EPOCH`. Always.
 2. **CFLAGS/CXXFLAGS/LDFLAGS composition**, when the probe sets
-   `inject_repro` and/or `inject_hardening` (and, for hardening, the
-   recipe has not opted out). The order within each variable is:
-   `[env.repro].cflags_prepend` (if `inject_repro`), then the recipe's
-   CFLAGS or `[env.repro].cflags_default` (so a recipe value shadows
-   the default tail where the option is later-wins, e.g. `-O0` after
-   `-O2`), then `[env.hardening].cflags` appended **last** (if
-   `inject_hardening` and not opted out) so the floor wins -- a recipe
-   may add to the floor but not relax it. LDFLAGS follows the same
-   shape (`ldflags_prepend`, recipe value, hardening `ldflags`).
+   `inject_repro` and/or `inject_floor`. The order within each variable
+   is: `[env.repro].cflags_prepend` (if `inject_repro`), then the
+   recipe's CFLAGS or `[env.repro].cflags_default` (so a recipe value
+   shadows the default tail where the option is later-wins, e.g. `-O0`
+   after `-O2`), then the floor appended **last** (if `inject_floor`):
+   `[env.baseline].cflags` (the ISA/opt posture, always) and
+   `[env.hardening].cflags` (the security set, unless the recipe opted
+   out). Appending last means the floor wins -- a recipe may add to it
+   but not relax it. LDFLAGS follows the same shape (`ldflags_prepend`,
+   recipe value, hardening `ldflags`; the baseline has no LDFLAGS).
 3. `[[probe.<name>.env]]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
 4. Recipe `[env]` -- replaces (does not append to) any key above, per
    `recipes.md`. Reproducibility-reserved keys (LANG, TZ, PATH,
@@ -361,11 +368,12 @@ CFLAGS-family special case):
 The CFLAGS prepend/append composition is the one place env composition
 is not plain last-wins. The **hardening opt-out** is a per-recipe
 `[build] hardening = false` (default true), threaded to the engine via
-`BuildEnv.hardening`: it drops the `[env.hardening]` append for that
-build, leaving the repro defaults. It exists for the bootstrap
-toolchain core (glibc/gcc cannot FORTIFY themselves); `toolchain-flags.md`
-forbids relaxing the floor *generally*, and this is the explicit,
-recorded exception that doc anticipates.
+`BuildEnv.hardening`: it drops the `[env.hardening]` security append for
+that build but **keeps the `[env.baseline]` ISA/opt floor** -- the
+toolchain core still builds for x86-64-v2. It exists for the bootstrap
+core (glibc/gcc cannot FORTIFY/CET themselves); `toolchain-flags.md`
+forbids relaxing the *hardening* floor generally, and this is the
+explicit, recorded exception that doc anticipates.
 
 ## How the pipeline and probes consume it
 
@@ -463,21 +471,32 @@ under; the audit trail must name which one.
 ## Convergence with toolchain-flags.md
 
 `toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
--fno-semantic-interposition`, and a hardening floor. That policy is now
-**materialized** as the `[env.hardening.<arch>]` block, applied to the
-C/C++ configure-driven probes (autotools, cmake, meson) via
-`inject_hardening = true`, closing the long-standing doc/code drift. The
-values live in one place (the policy data), and changing them is a data
+-fno-semantic-interposition`, and a hardening floor -- three distinct
+categories. They are now **materialized** as two arch-keyed blocks
+applied to the C/C++ configure-driven probes (autotools, cmake, meson)
+via `inject_floor = true`, closing the long-standing doc/code drift:
+
+- `[env.baseline.<arch>]` -- the ISA + optimization posture
+  (`-march=x86-64-v2`, `-mtune=generic`, `-fno-semantic-interposition`).
+  These are **not** hardening flags, so they live in their own block and
+  are *not* subject to the `[build] hardening` opt-out -- every package,
+  including the toolchain core, builds for the CPU baseline.
+- `[env.hardening.<arch>]` -- the security floor (`-D_FORTIFY_SOURCE=3`,
+  `-fstack-protector-strong`, `-fstack-clash-protection`,
+  `-fcf-protection=full`, `-Wl,-z,relro -Wl,-z,now`), opt-outable.
+
+The values live in one place (the policy data); changing them is a data
 edit reviewed against the authoritative doc -- not a 12-crate code
 change.
 
-The floor is **arch-keyed**: `-march=x86-64-v2` and `-fcf-protection`
-(Intel CET) are x86_64-specific, so the engine selects the block for the
-build's target arch and an arch with no block gets no floor (rather than
-another arch's invalid flags). Only `x86_64` is defined today; aarch64
-adds `[env.hardening.aarch64]` (its own `-march`/`-mbranch-protection`)
-when it lands -- the "architect now, build later" extension point, as a
-pure data edit.
+Both blocks are **arch-keyed**: `-march=x86-64-v2` and
+`-fcf-protection` (Intel CET) are x86_64-specific, so the engine selects
+the block matching the build's target arch and an arch with no block
+gets no floor (rather than another arch's invalid flags). Only `x86_64`
+is defined today; aarch64 adds `[env.baseline.aarch64]` /
+`[env.hardening.aarch64]` (its own `-march`/`-mbranch-protection`) when
+it lands -- the "architect now, build later" extension point, as a pure
+data edit.
 
 Two pieces remain future work, both noted in `toolchain-flags.md`:
 
@@ -518,10 +537,11 @@ opt-out.
    fingerprint into the build log. The pkg-meta wire-format embed
    remains deferred (a `pkg-format` change; see "Reproducibility and
    provenance").
-6. **Done.** Materialize the `[env.hardening]` floor: the `[env.hardening]`
-   block + engine `inject_hardening` + the per-recipe `[build] hardening
-   = false` opt-out, applied to autotools/cmake/meson. See "Convergence
-   with toolchain-flags.md".
+6. **Done.** Materialize the toolchain-flags.md floor: arch-keyed
+   `[env.baseline]` (ISA/opt, always) + `[env.hardening]` (security,
+   opt-outable) + engine `inject_floor` + the per-recipe `[build]
+   hardening = false` opt-out, applied to autotools/cmake/meson. See
+   "Convergence with toolchain-flags.md".
 
 A loaded per-distro `probes.toml` **replaces** the policy wholesale --
 it is not an overlay on `builtin()`. So a hand-trimmed file must define

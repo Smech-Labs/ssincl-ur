@@ -84,14 +84,15 @@ pub struct BuildEnv {
     /// races, parallel make wasn't the cause.
     pub serial: bool,
 
-    /// When true (the default), probes that opt into the hardening
-    /// floor (`inject_hardening` in the policy: autotools, cmake, meson)
-    /// append the `toolchain-flags.md` ISA + hardening set to
-    /// CFLAGS/CXXFLAGS/LDFLAGS. A recipe sets `[build] hardening =
-    /// false` to opt out -- the escape hatch for the bootstrap
-    /// toolchain core (glibc/gcc, which cannot FORTIFY themselves).
-    /// The pipeline fills this from the recipe; it defaults to off only
-    /// for bare `BuildEnv` literals that predate the field.
+    /// When true (the default), probes that opt into the floor
+    /// (`inject_floor` in the policy: autotools, cmake, meson) append
+    /// the `toolchain-flags.md` SECURITY set (FORTIFY, stack/CF
+    /// protection, relro/now) to CFLAGS/CXXFLAGS/LDFLAGS. A recipe sets
+    /// `[build] hardening = false` to opt out -- the escape hatch for
+    /// the bootstrap toolchain core (glibc/gcc, which cannot FORTIFY/CET
+    /// themselves). The ISA/opt baseline is unaffected. The pipeline
+    /// fills this from the recipe; it defaults to off only for bare
+    /// `BuildEnv` literals that predate the field.
     pub hardening: bool,
 }
 

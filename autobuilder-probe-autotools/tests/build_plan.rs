@@ -170,16 +170,19 @@ fn build_plan_user_ldflags_are_appended_to_probe_default() {
 }
 
 #[test]
-fn build_plan_hardening_opt_out_drops_the_floor() {
-    // `[build] hardening = false` (env.hardening = false): the ISA +
-    // hardening floor is omitted, leaving only the repro defaults. The
-    // bootstrap toolchain escape hatch.
+fn build_plan_hardening_opt_out_drops_security_keeps_baseline() {
+    // `[build] hardening = false` (env.hardening = false): the security
+    // floor (FORTIFY/stack/CF, relro/now) is omitted, but the ISA +
+    // optimization baseline (-march/-mtune/-fno-semantic-interposition)
+    // stays -- the toolchain core still builds for x86-64-v2. The
+    // bootstrap escape hatch.
     let mut e = env();
     e.hardening = false;
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     let cflags = p.env.iter().find(|(k, _)| k == "CFLAGS").expect("CFLAGS");
-    assert_eq!(cflags.1, "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -g -O2");
-    assert!(!cflags.1.contains("-march"));
+    assert_eq!(cflags.1, "-ffile-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition");
+    assert!(cflags.1.contains("-march=x86-64-v2"));
+    assert!(!cflags.1.contains("-fstack-protector-strong"));
     let ldflags = p.env.iter().find(|(k, _)| k == "LDFLAGS").expect("LDFLAGS");
     assert_eq!(ldflags.1, "-Wl,--build-id=sha1");
 }
