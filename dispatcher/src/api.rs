@@ -986,8 +986,21 @@ async fn refresh_registry(
 
     // autobuilder_deps::load parses registry.toml + every recipe's
     // recipe.toml and cross-checks; an error here means the on-disk
-    // registry is malformed.
-    autobuilder_deps::load(&cfg.local_path).map_err(Error::Deps)?;
+    // registry is malformed. The multi-file synchronous scan runs on
+    // spawn_blocking so it never stalls the async executor.
+    let local_path = cfg.local_path.clone();
+    tokio::task::spawn_blocking(move || {
+        autobuilder_deps::load(&local_path)
+            .map_err(|e| ApiErr::from(Error::Deps(e)))
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("registry refresh: {e}"),
+        )
+    })??;
     audit_action(
         &app,
         &claims,
@@ -1023,7 +1036,16 @@ async fn list_registry_recipes(
     let claims = require_role(&app, &headers, Role::Viewer)?;
     require_scope(&app, &claims, Some(name.as_str()), None)?;
     let cfg = registry_by_name(&app, &name)?;
-    let mut out = scan_registry_recipes(&cfg.local_path)?;
+    let local_path = cfg.local_path.clone();
+    let mut out = tokio::task::spawn_blocking(move || scan_registry_recipes(&local_path))
+        .await
+        .map_err(|e| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("list recipes: {e}"),
+            )
+        })??;
     out.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     Ok(Json(out))
 }
@@ -1038,31 +1060,45 @@ async fn get_registry_recipe(
     let cfg = registry_by_name(&app, &name)?;
     validate_recipe_name(&recipe)?;
     let recipe_dir = cfg.local_path.join("recipes").join(&recipe);
-    if !recipe_dir.is_dir() {
-        return Err(ApiErr::new(
-            StatusCode::NOT_FOUND,
-            ERR_NOT_FOUND,
-            format!("recipe {recipe} in registry {name}"),
-        ));
-    }
-    let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
-    let patches = read_patch_filenames(&recipe_toml);
-    let files = read_recipe_files(&recipe_dir);
-    let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
+    // is_dir stat + recipe.toml read + recursive file walk are all
+    // blocking; run them on spawn_blocking so a large recipe tree or
+    // slow disk does not stall the async executor.
+    let detail = tokio::task::spawn_blocking(move || -> Result<RecipeDetail, ApiErr> {
+        if !recipe_dir.is_dir() {
+            return Err(ApiErr::new(
+                StatusCode::NOT_FOUND,
+                ERR_NOT_FOUND,
+                format!("recipe {recipe} in registry {name}"),
+            ));
+        }
+        let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
+        let patches = read_patch_filenames(&recipe_toml);
+        let files = read_recipe_files(&recipe_dir);
+        let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("recipe.toml in {}: {reason}", recipe_dir.display()),
+            )
+        })?;
+        Ok(RecipeDetail {
+            name: RecipeName::from(parsed.name.as_str()),
+            version: parsed.version,
+            release: parsed.release,
+            recipe_toml,
+            patches,
+            files,
+        })
+    })
+    .await
+    .map_err(|e| {
         ApiErr::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             ERR_INTERNAL,
-            format!("recipe.toml in {}: {reason}", recipe_dir.display()),
+            format!("get recipe: {e}"),
         )
-    })?;
-    Ok(Json(RecipeDetail {
-        name: RecipeName::from(parsed.name.as_str()),
-        version: parsed.version,
-        release: parsed.release,
-        recipe_toml,
-        patches,
-        files,
-    }))
+    })??;
+    Ok(Json(detail))
 }
 
 fn registry_by_name<'a>(
