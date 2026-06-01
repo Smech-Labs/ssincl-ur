@@ -139,48 +139,70 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-plan-write");
 
-        let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
-        let record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
-            if let Some(parent) = p.parent() {
-                dirs.insert(parent.to_path_buf());
+        let apply = (|| -> Result<(Vec<PackageId>, Vec<PackageId>), Error> {
+            let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
+            let record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
+                if let Some(parent) = p.parent() {
+                    dirs.insert(parent.to_path_buf());
+                }
+            };
+
+            let mut applied_removes = Vec::new();
+            for id in self.removes.keys() {
+                let target = installed.join(id.relative_path());
+                let backup = backup_root.join(id.relative_path());
+                if let Some(parent) = backup.parent() {
+                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+                }
+                fs::rename(&target, &backup).map_err(|e| Error::io(&target, e))?;
+                record_parent(&mut dirs_to_fsync, &target);
+                record_parent(&mut dirs_to_fsync, &backup);
+                applied_removes.push(id.clone());
+            }
+
+            maybe_crash_at("after-removes-before-adds");
+
+            let mut applied_adds = Vec::new();
+            for id in self.adds.keys() {
+                let staged = self.txn_dir.join("add").join(id.relative_path());
+                let target = installed.join(id.relative_path());
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+                }
+                fs::rename(&staged, &target).map_err(|e| Error::io(&target, e))?;
+                record_parent(&mut dirs_to_fsync, &staged);
+                record_parent(&mut dirs_to_fsync, &target);
+                applied_adds.push(id.clone());
+            }
+
+            // Without this, a successful commit can be lost on crash: the file
+            // contents are durable (sync_all in write_file_durably) but the
+            // rename is just a directory metadata change, which the journal
+            // may not have committed yet.
+            for dir in &dirs_to_fsync {
+                fsync_dir(dir)?;
+            }
+
+            Ok((applied_removes, applied_adds))
+        })();
+
+        // Any failure above is strictly before the applied marker is written,
+        // so the on-disk tree is a partial rename set that State::open's
+        // recovery would roll back per plan. Do that rollback inline now so the
+        // live State (whose in-memory view was never mutated) and the disk both
+        // sit at pre-commit: an Err from commit() means no middle state
+        // in-process too, not only across a restart. If the inline rollback
+        // itself fails, leave txn_dir intact (finished is set) so the next
+        // State::open's recovery stays the backstop.
+        let (applied_removes, applied_adds) = match apply {
+            Ok(v) => v,
+            Err(e) => {
+                if crate::state::roll_back_per_plan(&self.txn_dir, &installed, &plan).is_ok() {
+                    let _ = fs::remove_dir_all(&self.txn_dir);
+                }
+                return Err(e);
             }
         };
-
-        let mut applied_removes = Vec::new();
-        for id in self.removes.keys() {
-            let target = installed.join(id.relative_path());
-            let backup = backup_root.join(id.relative_path());
-            if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-            }
-            fs::rename(&target, &backup).map_err(|e| Error::io(&target, e))?;
-            record_parent(&mut dirs_to_fsync, &target);
-            record_parent(&mut dirs_to_fsync, &backup);
-            applied_removes.push(id.clone());
-        }
-
-        maybe_crash_at("after-removes-before-adds");
-
-        let mut applied_adds = Vec::new();
-        for id in self.adds.keys() {
-            let staged = self.txn_dir.join("add").join(id.relative_path());
-            let target = installed.join(id.relative_path());
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-            }
-            fs::rename(&staged, &target).map_err(|e| Error::io(&target, e))?;
-            record_parent(&mut dirs_to_fsync, &staged);
-            record_parent(&mut dirs_to_fsync, &target);
-            applied_adds.push(id.clone());
-        }
-
-        // Without this, a successful commit can be lost on crash: the file
-        // contents are durable (sync_all in write_file_durably) but the
-        // rename is just a directory metadata change, which the journal
-        // may not have committed yet.
-        for dir in &dirs_to_fsync {
-            fsync_dir(dir)?;
-        }
 
         maybe_crash_at("after-fsync-before-marker");
 
