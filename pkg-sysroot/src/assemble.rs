@@ -177,7 +177,7 @@ fn extract_one(
     // urlinux-built packages shadow the bootstrap seed.
     let (resolved_repo, manifest_path) = resolve_manifest(stage_repos, &name, &subpkg)?;
     let manifest = load_manifest(&manifest_path)?;
-    let payload = payload_path(resolved_repo, &manifest.payload.sha256);
+    let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256);
     let pending = extract(&manifest, &payload, sysroot)?;
     let pkg = InstalledPackage {
         name: manifest.package.name.clone(),
@@ -335,14 +335,6 @@ fn load_manifest(path: &Path) -> Result<Manifest, Error> {
     })
 }
 
-pub(crate) fn payload_path(stage_repo: &Path, sha256: &str) -> PathBuf {
-    stage_repo
-        .join("data")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256)
-}
-
 fn extract(
     manifest: &Manifest,
     payload: &Path,
@@ -373,20 +365,6 @@ fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn payload_path_shards_by_first_two_pairs() {
-        let p = payload_path(
-            Path::new("/r"),
-            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-        );
-        assert_eq!(
-            p,
-            PathBuf::from(
-                "/r/data/ab/cd/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-            )
-        );
-    }
 
     #[test]
     fn find_manifest_returns_pkgnotfound_when_dir_missing() {
