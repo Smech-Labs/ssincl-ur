@@ -212,6 +212,22 @@ impl LayerExecutor {
                     JobState::Succeeded => summary.recipes_ok += 1,
                     JobState::Failed => {
                         summary.recipes_fail += 1;
+                        // Bubble the failure to the daemon's stderr (-> service
+                        // journal). Without this a build failure is silent
+                        // outside the per-job log file: the operator sees
+                        // nothing in `journalctl` and convergence keeps the
+                        // recipe "buildable". Name the recipe, job, exit code,
+                        // and point at the log that carries the detail.
+                        let code = match &exit {
+                            WorkerExit::Failed { exit_code } => *exit_code,
+                            _ => -1,
+                        };
+                        eprintln!(
+                            "converge: build FAILED: recipe {} job {} (exit {code}); see logs/{}.log",
+                            job.recipe.as_str(),
+                            job.id.as_str(),
+                            job.id.as_str()
+                        );
                         if run.mode == BuildMode::Release {
                             aborted = true;
                         }
