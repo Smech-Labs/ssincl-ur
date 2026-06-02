@@ -111,9 +111,16 @@ table.scratch,
 table.trust-roles,
 table.catalog-list,
 table.build-failures-table,
+table.license-patterns,
 table.layer-jobs {
   table-layout: auto;
 }
+
+/* License corpus review. The snippet column is the wide one and
+   ellipsizes per the universal cell rules; status/hits stay tight. */
+.license-corpus .corpus-stats { color: var(--fg-mute); font-family: var(--mono); }
+table.license-patterns td.snippet { width: 100%; color: var(--fg-mute); font-family: var(--mono); }
+.license-corpus .muted { color: var(--fg-mute); font-style: italic; }
 
 /* Builds list: opt out of the universal fixed-width layout.
    Most columns here are very short ("duration", "jobs", a status

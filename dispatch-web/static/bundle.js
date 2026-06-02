@@ -5771,6 +5771,116 @@
 
   // opts.keepScroll: in-place refreshes (decision buttons, token
   // set/clear) re-render the current view and want the scroll
+  // -- License corpus review ----------------------------------------
+
+  // The corpus-review surface. Lists license-mcp's curated header
+  // patterns and drives promote/retire through the proxied
+  // /license/v1 endpoints (license-api). Reads are Viewer-gated, so the
+  // same operator token the designer surface uses must be set; without
+  // it the lists read back 401 and the panel shows the reason.
+  async function viewLicenseCorpus() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "License corpus"));
+    root.appendChild(renderTokenBar());
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const [stats, list] = await Promise.all([
+        apiGet("/license/v1/corpus_stats"),
+        apiGet("/license/v1/patterns"),
+      ]);
+      clear(slot);
+      slot.appendChild(renderLicenseCorpus(stats, (list && list.patterns) || []));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderLicenseCorpus(stats, patterns) {
+    const wrap = h("div", { class: "license-corpus" });
+    const counts = ["candidate", "proposed", "curated", "retired", "total"]
+      .map((k) => `${k} ${stats && stats[k] != null ? stats[k] : 0}`)
+      .join("  |  ");
+    wrap.appendChild(h("p", { class: "corpus-stats" }, counts));
+    if (!patterns.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "no patterns yet"));
+      return wrap;
+    }
+    wrap.appendChild(renderLicensePatternsTable(patterns));
+    return wrap;
+  }
+
+  function renderLicensePatternsTable(patterns) {
+    const rank = { candidate: 0, proposed: 1, curated: 2, retired: 3 };
+    const rankOf = (s) => (rank[s] != null ? rank[s] : 9);
+    const sorted = patterns.slice().sort(
+      (a, b) =>
+        rankOf(a.status) - rankOf(b.status) ||
+        String(a.created_at).localeCompare(String(b.created_at)),
+    );
+    return h(
+      "table",
+      { class: "license-patterns" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "actions"),
+          h("th", null, "spdx"),
+          h("th", null, "status"),
+          h("th", null, "hits"),
+          h("th", null, "by"),
+          h("th", null, "snippet"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        sorted.map((p) => {
+          const promote = () =>
+            apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/promote`, {});
+          const retire = () => {
+            const reason = window.prompt("retire -- reason (required):");
+            if (reason === null || !reason.trim()) return false;
+            return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/retire`, {
+              reason: reason.trim(),
+            });
+          };
+          let actions;
+          if (p.status === "candidate" || p.status === "proposed") {
+            actions = [
+              decideBtn("promote", "ok", promote),
+              decideBtn("retire", "no", retire),
+            ];
+          } else if (p.status === "curated") {
+            actions = decideBtn("retire", "no", retire);
+          } else {
+            actions = h("span", { class: "muted", title: p.retire_reason || "" }, "retired");
+          }
+          return h(
+            "tr",
+            null,
+            h("td", { class: "actions" }, actions),
+            h("td", null, p.spdx || "--"),
+            h("td", null, p.status),
+            h("td", null, String(p.hit_count != null ? p.hit_count : 0)),
+            h("td", null, p.decided_by || p.created_by || "--"),
+            h(
+              "td",
+              { class: "snippet", title: p.snippet_head || "" },
+              ellipsize(p.snippet_head || "", 80),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
   // position held. Navigation (hashchange passes its Event here, which
   // lacks keepScroll) falls through to the natural top-of-page reset.
   // opts.soft: an auto-refresh re-render -- swap the rebuilt view in
@@ -5839,6 +5949,8 @@
             ),
           );
         }
+      } else if (parts[0] === "license") {
+        view = await viewLicenseCorpus();
       } else if (parts[0] === "packages") {
         if (parts.length === 1) {
           view = await viewPackages(query);
@@ -5918,6 +6030,8 @@
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",
       h("a", { href: "#/designer" }, "designer"),
+      " | ",
+      h("a", { href: "#/license" }, "license"),
       " | ",
       h("a", { href: "#/stages" }, "stages"),
       " | ",
