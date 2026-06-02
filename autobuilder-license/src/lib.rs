@@ -16,6 +16,7 @@ mod detect;
 mod store;
 
 pub use aggregate::{aggregate_spdx, find_conflicts};
+pub use corpus::CORPUS;
 pub use detect::{HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, detect, detect_with_store};
 pub use store::{Store, builtin_store};
 

@@ -14,7 +14,10 @@
 //! `-only` vs `-or-later` is the autobuilder-core layer's job (it reads
 //! the preamble), not this crate's.
 
-pub(crate) const CORPUS: &[(&str, &str)] = &[
+/// The bundled `(spdx-id, license-text)` template pairs. Public so a
+/// sibling detection engine (license-mcp) can build its own askalono
+/// store from the same reviewed corpus without re-bundling the texts.
+pub const CORPUS: &[(&str, &str)] = &[
     ("0BSD", include_str!("../licenses/0BSD.txt")),
     ("Apache-2.0", include_str!("../licenses/Apache-2.0.txt")),
     ("BSD-2-Clause", include_str!("../licenses/BSD-2-Clause.txt")),
