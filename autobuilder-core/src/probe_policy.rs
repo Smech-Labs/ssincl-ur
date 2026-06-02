@@ -13,7 +13,7 @@
 //! per-probe plan-env / BuildPlan-construction boilerplate the
 //! antipattern scan flagged (the `autobuilder-probe-common` extraction).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -60,6 +60,14 @@ pub enum PolicyError {
     MissingPhaseTable { probe: String, phase: String },
     #[error("probe `{probe}` has an unknown phase kind `{phase}` (configure|build|install|check)")]
     UnknownPhase { probe: String, phase: String },
+    #[error("[order] entry must be a non-empty probe name")]
+    OrderNameEmpty,
+    #[error("[order] lists probe `{0}` more than once")]
+    OrderDuplicate(String),
+    #[error("[order] lists `{0}`, which has no [probe.{0}] table")]
+    OrderUnknownProbe(String),
+    #[error("probe `{0}` has a [probe.{0}] table but is absent from [order]")]
+    ProbeUnranked(String),
 }
 
 // ---- Parsed schema ---------------------------------------------------
@@ -68,6 +76,8 @@ pub enum PolicyError {
 #[serde(deny_unknown_fields)]
 struct RawPolicy {
     schema_version: u32,
+    #[serde(default)]
+    order: Vec<String>,
     #[serde(default)]
     vars: BTreeMap<String, String>,
     tuning: RawTuning,
@@ -201,6 +211,7 @@ struct ProbeSpec {
 
 /// A loaded, validated probe build-flag policy.
 pub struct ProbePolicy {
+    order: Vec<String>,
     vars: BTreeMap<String, String>,
     jobs: u32,
     env_always: BTreeMap<String, String>,
@@ -247,6 +258,14 @@ impl ProbePolicy {
         let text = std::fs::read_to_string(path)
             .map_err(|e| PolicyError::Read(path.to_path_buf(), e))?;
         ProbePolicy::parse(&text)
+    }
+
+    /// Global probe precedence, highest first. When more than one probe
+    /// applies to a single source tree, the highest-ranked one wins
+    /// (best-probe-wins). Guaranteed by [`parse`](Self::parse) to name
+    /// exactly the policy's `[probe.*]` tables.
+    pub fn probe_order(&self) -> &[String] {
+        &self.order
     }
 
     /// SHA-256 (hex) of the policy's source text. The provenance stamp:
@@ -300,7 +319,10 @@ impl ProbePolicy {
             );
         }
 
+        validate_order(&raw.order, &probes)?;
+
         let policy = ProbePolicy {
+            order: raw.order,
             vars: raw.vars,
             jobs: raw.tuning.jobs,
             env_always: raw.env.always,
@@ -760,6 +782,35 @@ fn check_vars(tpl: &str, known: &[&str]) -> Result<(), PolicyError> {
     Ok(())
 }
 
+/// The precedence `order` must name exactly the policy's `[probe.*]`
+/// tables: every entry non-empty and unique, every entry backed by a
+/// table, and every table ranked. A mismatch is a policy bug (adding a
+/// probe without ranking it, or ranking a probe that doesn't exist), so
+/// it fails loudly at load rather than yielding an undefined winner.
+fn validate_order(
+    order: &[String],
+    probes: &BTreeMap<String, ProbeSpec>,
+) -> Result<(), PolicyError> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in order {
+        if name.is_empty() {
+            return Err(PolicyError::OrderNameEmpty);
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(PolicyError::OrderDuplicate(name.clone()));
+        }
+        if !probes.contains_key(name) {
+            return Err(PolicyError::OrderUnknownProbe(name.clone()));
+        }
+    }
+    for name in probes.keys() {
+        if !seen.contains(name.as_str()) {
+            return Err(PolicyError::ProbeUnranked(name.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn sha256_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -798,6 +849,7 @@ mod tests {
 
     const MINIMAL: &str = r#"
 schema_version = 1
+order = ["demo"]
 [tuning]
 jobs = 4
 [probe.demo]
@@ -820,6 +872,73 @@ args = ["$jobs_flag"]
         assert!(p.probes.contains_key("autotools"));
         assert!(p.probes.contains_key("make"));
         assert_eq!(p.jobs, 4);
+    }
+
+    #[test]
+    fn builtin_order_ranks_every_probe_table() {
+        let p = ProbePolicy::builtin();
+        let ranked: BTreeSet<&str> = p.probe_order().iter().map(|s| s.as_str()).collect();
+        let tables: BTreeSet<&str> = p.probes.keys().map(|s| s.as_str()).collect();
+        assert_eq!(ranked, tables);
+        assert_eq!(
+            p.probe_order(),
+            [
+                "cargo", "meson", "cmake", "autotools", "go", "pep517", "setuptools",
+                "gradle", "maven", "yarn", "npm", "make",
+            ]
+        );
+    }
+
+    #[test]
+    fn order_with_unranked_probe_table_rejected() {
+        // A second probe table that `order` does not mention.
+        let bad = MINIMAL.replace(
+            "[probe.demo]\nphases = [\"build\"]",
+            "[probe.extra]\nphases = [\"build\"]\n[probe.extra.build]\ncommand = \"/bin/true\"\n[probe.demo]\nphases = [\"build\"]",
+        );
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::ProbeUnranked(p)) if p == "extra"
+        ));
+    }
+
+    #[test]
+    fn order_naming_nonexistent_probe_rejected() {
+        let bad = MINIMAL.replace("order = [\"demo\"]", "order = [\"demo\", \"ghost\"]");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::OrderUnknownProbe(p)) if p == "ghost"
+        ));
+    }
+
+    #[test]
+    fn order_duplicate_entry_rejected() {
+        let bad = MINIMAL.replace("order = [\"demo\"]", "order = [\"demo\", \"demo\"]");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::OrderDuplicate(p)) if p == "demo"
+        ));
+    }
+
+    #[test]
+    fn order_empty_name_rejected() {
+        let bad = MINIMAL.replace("order = [\"demo\"]", "order = [\"\", \"demo\"]");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::OrderNameEmpty)
+        ));
+    }
+
+    #[test]
+    fn order_absent_with_probe_table_rejected() {
+        // No `order` at all but a probe table present -> the table is
+        // unranked, so completeness fails (empty order is not a license
+        // to skip precedence).
+        let bad = MINIMAL.replace("order = [\"demo\"]\n", "");
+        assert!(matches!(
+            ProbePolicy::parse(&bad),
+            Err(PolicyError::ProbeUnranked(p)) if p == "demo"
+        ));
     }
 
     #[test]

@@ -83,7 +83,7 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 
 ## Probe precedence (best-probe-wins)
 
-When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order shipped as `autobuilder-core/probes_default.toml`:
+When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order carried by the `order` key in the `ProbePolicy` file (`autobuilder-core/src/default_probes.toml`, the same file `make init` installs to `data/config/probes.toml`):
 
 ```toml
 order = [
@@ -94,7 +94,7 @@ order = [
 
 Array index is precedence; index 0 is highest. The bias is "prefer the modern, ecosystem-native build system." The rungs that actually fire are `meson > cmake > autotools` (the C/C++ trio), `pep517 > setuptools` and `yarn > npm` (modern beats legacy within an ecosystem), and `make` last -- the `Makefile` catch-all backs off to every more-specific marker. Cross-ecosystem ranks (cargo vs meson, go vs cmake, ...) never co-apply in practice and are fixed only for determinism.
 
-The order is baked into autobuilder-core (via `include_str!` of the shipped file) so a missing file never bricks the pipeline; an external `probes_default.toml` may override it. On load, autobuilder-core asserts the order names exactly the set of registered probes -- an unranked shipped probe, or a name no probe provides, is a hard error. Adding a probe crate without ranking it fails loudly rather than silently producing an undefined winner.
+The policy is baked into autobuilder-core (via `include_str!`) so a missing on-disk file never bricks the pipeline; a per-distro `data/config/probes.toml` overrides it through the existing `ProbePolicy::set_active` path, which means a distro can reorder precedence without a recompile. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
 
 ### Per-recipe overrides
 

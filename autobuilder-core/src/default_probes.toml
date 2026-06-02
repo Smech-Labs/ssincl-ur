@@ -12,6 +12,28 @@
 
 schema_version = 1
 
+# Global probe precedence -- highest first. When more than one probe
+# applies to a single source tree, the highest-ranked applying probe wins
+# and runs (best-probe-wins); the rest are ignored. Bias: prefer the
+# modern, ecosystem-native build system (meson > cmake > autotools,
+# pep517 > setuptools, yarn > npm, make last). Must name every [probe.*]
+# table below exactly once -- the loader rejects an unranked probe or an
+# order entry with no table. See docs/components/autobuilder-probes.md.
+order = [
+    "cargo",
+    "meson",
+    "cmake",
+    "autotools",
+    "go",
+    "pep517",
+    "setuptools",
+    "gradle",
+    "maven",
+    "yarn",
+    "npm",
+    "make",
+]
+
 # FHS install layout -- compile-time policy, referenced as $name below.
 [vars]
 prefix = "/usr"
