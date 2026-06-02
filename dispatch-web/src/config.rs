@@ -40,6 +40,12 @@ pub struct Config {
     /// See docs/design/rbac.md.
     #[serde(default)]
     pub designer_api_socket: Option<PathBuf>,
+    /// license-api Unix socket. When `Some`, `/license/v1/*` is proxied
+    /// there with the operator's bearer token forwarded unchanged --
+    /// same model as `designer_api_socket`. The license corpus is
+    /// global, so the role gate is registry-agnostic.
+    #[serde(default)]
+    pub license_api_socket: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -50,6 +56,7 @@ impl Default for Config {
             cors_origin: None,
             viewer_token_path: None,
             designer_api_socket: None,
+            license_api_socket: None,
         }
     }
 }

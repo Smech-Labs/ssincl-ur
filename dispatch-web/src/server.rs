@@ -42,6 +42,11 @@ pub struct Server {
     /// unchanged (no viewer-token injection) -- designer decisions
     /// require a real per-user token.
     designer_api_socket: Option<PathBuf>,
+    /// Unix socket of the license-api process. When `Some`, the
+    /// `/license/v1/*` corpus-review surface is proxied there with the
+    /// operator's bearer token forwarded unchanged -- same model as
+    /// `designer_api_socket`.
+    license_api_socket: Option<PathBuf>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -59,10 +64,12 @@ impl Server {
             None => None,
         };
         let designer_api_socket = config.designer_api_socket.clone();
+        let license_api_socket = config.license_api_socket.clone();
         Ok(Self {
             config,
             viewer_token,
             designer_api_socket,
+            license_api_socket,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -82,6 +89,7 @@ impl Server {
             config,
             viewer_token: viewer_token.map(Arc::new),
             designer_api_socket: None,
+            license_api_socket: None,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -115,6 +123,15 @@ impl Server {
     /// route is not mounted (requests fall through to 404).
     pub fn with_designer_api(mut self, socket: Option<PathBuf>) -> Self {
         self.designer_api_socket = socket;
+        self
+    }
+
+    /// Attach the license-api Unix socket. When `Some`, the
+    /// `/license/v1/*` corpus-review surface is proxied there with the
+    /// operator's bearer token forwarded unchanged. When `None`, the
+    /// route is not mounted (requests fall through to 404).
+    pub fn with_license_api(mut self, socket: Option<PathBuf>) -> Self {
+        self.license_api_socket = socket;
         self
     }
 
@@ -201,10 +218,17 @@ impl Server {
             socket_path: Arc::new(p),
             viewer_token: None,
         });
+        // Same model as designer-api: the operator's own token is
+        // forwarded unchanged; license-api RBAC-gates the decision.
+        let license_target = self.license_api_socket.map(|p| ProxyTarget {
+            socket_path: Arc::new(p),
+            viewer_token: None,
+        });
         let config = Arc::new(self.config);
         let app = router(
             target,
             designer_target,
+            license_target,
             self.local_catalog,
             self.local_designer,
             self.local_packages,
@@ -272,9 +296,11 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
     Ok(trimmed)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn router(
     target: ProxyTarget,
     designer_target: Option<ProxyTarget>,
+    license_target: Option<ProxyTarget>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -330,6 +356,11 @@ fn router(
             .route("/designer/v1/{*rest}", any(proxy::handler))
             .with_state(t)
     });
+    let license_api = license_target.map(|t| {
+        Router::new()
+            .route("/license/v1/{*rest}", any(proxy::handler))
+            .with_state(t)
+    });
     let mut app = Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -346,6 +377,9 @@ fn router(
         .merge(local_df);
     if let Some(designer_api) = designer_api {
         app = app.merge(designer_api);
+    }
+    if let Some(license_api) = license_api {
+        app = app.merge(license_api);
     }
     app.fallback(get(not_found))
 }

@@ -51,6 +51,11 @@ pub struct ResolvedDataDir {
     /// is mounted unconditionally); a 502 surfaces if designer-api
     /// is not running, matching the dispatcher proxy.
     pub designer_api_socket: PathBuf,
+    /// license-api Unix socket under the conventional location
+    /// `<data-dir>/state/license-api.sock`. Always set (the route is
+    /// mounted unconditionally); a 502 surfaces if license-api is not
+    /// running, same as designer-api.
+    pub license_api_socket: PathBuf,
     /// Stage repo TUF metadata dir under the conventional location
     /// `<data-dir>/repo/stage-dev/metadata/`. The `--stage-repo`
     /// flag overrides this in main.rs (it points at the stage repo
@@ -153,6 +158,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
     let designer_api_socket = data_dir.join("state").join("designer-api.sock");
+    let license_api_socket = data_dir.join("state").join("license-api.sock");
 
     let stage_metadata = data_dir.join("repo").join("stage-dev").join("metadata");
     let stage_repo_metadata_dir = if stage_metadata.join("targets.json").is_file() {
@@ -183,6 +189,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         owner_key_path,
         designer_journal_path,
         designer_api_socket,
+        license_api_socket,
         stage_repo_metadata_dir,
         scratch_root,
         repo_root,
