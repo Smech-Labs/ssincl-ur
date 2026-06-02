@@ -326,6 +326,7 @@ pub fn run(
         &mut subpackages,
     )?;
 
+    let skeleton = skeleton_dirs(&config.closure_manifests);
     let (mut manifests, payloads) = emit_manifests(
         &identity,
         &subpackages,
@@ -333,6 +334,7 @@ pub fn run(
         &license_remap,
         &merged_root,
         &tree.overrides,
+        &skeleton,
     )?;
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
@@ -514,6 +516,30 @@ fn scan_sonames(
     (provided, needed)
 }
 
+/// The recipe that hard-owns the FHS skeleton. Its declared directories
+/// (`/usr`, `/usr/lib64`, `/usr/share`, ...) are an exclusive claim, not
+/// co-owned: every other package's file list is pruned of those paths at
+/// emit so a shipped `/usr/lib64/libfoo.so` does not re-list `/usr`,
+/// `/usr/lib`, `/usr/lib64` in every manifest. See
+/// docs/design/autobuilder.md "Directory co-ownership and runtime requires".
+const SKELETON_PACKAGE: &str = "filesystem";
+
+/// Directory paths the skeleton package hard-owns, collected from the
+/// `filesystem` manifest(s) in the build closure. Empty when the closure
+/// carries no `filesystem` (the skeleton's own build, or a closure-less
+/// test run) -- in which case nothing is pruned.
+fn skeleton_dirs(closure: &[Manifest]) -> BTreeSet<String> {
+    closure
+        .iter()
+        .filter(|m| m.package.name == SKELETON_PACKAGE)
+        .flat_map(|m| m.files.iter())
+        .filter_map(|fe| match fe {
+            FileEntry::Directory(d) => Some(d.path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -521,6 +547,7 @@ fn emit_manifests(
     license_remap: &std::collections::HashMap<std::path::PathBuf, String>,
     merged_root: &Path,
     overrides: &crate::overrides::OverridesToml,
+    skeleton: &BTreeSet<String>,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
@@ -532,12 +559,22 @@ fn emit_manifests(
         // `soname` require, minus the sonames this subpackage provides
         // itself. Non-ELF files contribute nothing.
         let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
+        // Prune the FHS skeleton the `filesystem` recipe hard-owns: a
+        // package shipping into `/usr/lib64` does not re-claim `/usr`,
+        // `/usr/lib`, `/usr/lib64`. Co-owned dirs below the skeleton (those
+        // `filesystem` does not itself declare) stay. Drops from both the
+        // pkg-meta and the payload, which is built from this same list.
+        let files: Vec<FileEntry> = files
+            .iter()
+            .filter(|fe| !matches!(fe, FileEntry::Directory(d) if skeleton.contains(&d.path)))
+            .cloned()
+            .collect();
         let header = PackageHeader {
             name: identity.name.clone(),
             subpkg: subpkg.clone(),
             version: identity.version.clone(),
             release: identity.release,
-            arch: crate::arch_detect::subpackage_arch(files, merged_root, &identity.arch),
+            arch: crate::arch_detect::subpackage_arch(&files, merged_root, &identity.arch),
         };
 
         let license = License {
@@ -1373,5 +1410,136 @@ mod soname_autodep_tests {
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
         assert!(provided.contains("libfoo.so.1"));
         assert_eq!(requires, vec![&"libc.so.6".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod skeleton_prune_tests {
+    use super::*;
+    use pkg_format::{
+        Deps, DirectoryEntry, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
+        RegularFile, Signature,
+    };
+
+    fn dir(path: &str) -> FileEntry {
+        FileEntry::Directory(DirectoryEntry {
+            path: path.into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn closure_manifest(name: &str, dirs: &[&str]) -> Manifest {
+        Manifest {
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "main".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "NOASSERTION".into(),
+                files: Vec::new(),
+            },
+            files: dirs.iter().map(|d| dir(d)).collect(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        }
+    }
+
+    #[test]
+    fn skeleton_dirs_collects_only_filesystem_directories() {
+        let closure = vec![
+            closure_manifest("filesystem", &["/usr", "/usr/lib64", "/usr/share"]),
+            closure_manifest("libmd", &["/usr/lib64/private"]),
+        ];
+        let set = skeleton_dirs(&closure);
+        assert!(set.contains("/usr"));
+        assert!(set.contains("/usr/lib64"));
+        assert!(set.contains("/usr/share"));
+        // A non-skeleton package's own dirs are never treated as skeleton.
+        assert!(!set.contains("/usr/lib64/private"));
+    }
+
+    #[test]
+    fn skeleton_dirs_empty_without_filesystem_in_closure() {
+        // No filesystem manifest (its own build, or a closure-less run):
+        // nothing is pruned.
+        let closure = vec![closure_manifest("libmd", &["/usr/lib64/x"])];
+        assert!(skeleton_dirs(&closure).is_empty());
+        assert!(skeleton_dirs(&[]).is_empty());
+    }
+
+    #[test]
+    fn emit_prunes_skeleton_dirs_keeps_coowned_and_files() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let lib_rel = "usr/lib64/libbsd.so.0";
+        let on_disk = root.join(lib_rel);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, b"").unwrap();
+
+        let files = vec![
+            dir("/usr"),
+            dir("/usr/lib"),
+            dir("/usr/lib64"),
+            dir("/usr/share"),
+            // Below the skeleton, filesystem does not declare this -> co-owned, kept.
+            dir("/usr/share/licenses"),
+            FileEntry::Regular(RegularFile {
+                path: format!("/{lib_rel}"),
+                ..Default::default()
+            }),
+        ];
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("main".into(), files);
+
+        let identity = PackageIdentity {
+            name: "libbsd".into(),
+            version: "0.12.2".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let skeleton: BTreeSet<String> = ["/usr", "/usr/lib", "/usr/lib64", "/usr/share"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let (manifests, payloads) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &skeleton,
+        )
+        .unwrap();
+
+        let paths: Vec<&str> = manifests[0].files.iter().map(|f| f.path()).collect();
+        for skel in ["/usr", "/usr/lib", "/usr/lib64", "/usr/share"] {
+            assert!(!paths.contains(&skel), "{skel} should be pruned");
+        }
+        assert!(paths.contains(&"/usr/share/licenses"));
+        assert!(paths.contains(&"/usr/lib64/libbsd.so.0"));
+        // Payload is built from the pruned list -- it must round-trip.
+        assert_eq!(payloads.len(), 1);
     }
 }

@@ -83,17 +83,38 @@ A separate service (the `upstream-watcher` component) polls release-monitoring.o
 
 ## Directory co-ownership and runtime requires
 
-Directories are co-owned. A directory several packages install into is
-listed in each of their pkg-metas; the install/compose layer
-reference-counts it -- present while any owner is installed, removed
-when the last owner leaves. This mirrors established RPM directory
-semantics and is the correct model: shipping a file into
+Non-skeleton directories are co-owned. A directory several packages
+install into is listed in each of their pkg-metas; the install/compose
+layer reference-counts it -- present while any owner is installed,
+removed when the last owner leaves. This mirrors established RPM
+directory semantics and is the correct model: shipping a file into
 `/usr/lib64/pkgconfig` is not a dependency on whoever else ships there,
-it is a claim of co-ownership over the directory. The `filesystem`
-recipe still declares the FHS skeleton (`/usr`, `/usr/bin`, `/etc`, the
-usrmerge symlinks, the special-mode dirs; see
-[`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md)), but it is one
-co-owner among many, not the exclusive owner.
+it is a claim of co-ownership over the directory.
+
+The FHS skeleton is the exception: it is a *hard, exclusive* claim of
+the `filesystem` recipe, not co-owned. `filesystem` declares the
+skeleton (`/usr`, `/usr/bin`, `/usr/lib`, `/usr/lib64`, `/usr/share`,
+`/etc`, the usrmerge symlinks, the special-mode dirs; see
+[`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md)), and no other
+package re-lists those paths. A package shipping `/usr/lib64/libfoo.so`
+does not also claim `/usr`, `/usr/lib`, `/usr/lib64`; those exist
+unconditionally because `filesystem` is in every closure
+(`required_in_closure`). Re-listing them in every package is pure
+ballooning -- the skeleton's existence is never reference-counted
+against an ordinary package. Co-ownership still applies to any directory
+*below* the skeleton that `filesystem` does not itself declare (e.g.
+`/usr/share/man`, `/usr/lib64/pkgconfig`): those stay listed in each
+co-owner.
+
+`autobuilder-core` enforces this at manifest emit: it collects the
+directory set declared by the `filesystem` manifest in the build closure
+(`RunConfig.closure_manifests`) and prunes exactly those paths from
+every other package's file list -- from both the pkg-meta and the
+payload, which stay in strict correspondence. The skeleton's own build
+does not prune (it is not in its own closure), so `filesystem` remains
+the sole declarer. This is the one closure-aware emit pass; it derives
+no runtime requires (that pitfall is the retired derivation below) --
+it only drops redundant directory claims.
 
 An earlier draft of this design keyed a *derived runtime requires* off
 directory ownership: for each externally-owned directory a package's
@@ -169,9 +190,11 @@ sub-table; an unknown namespace is a loud parse error. A package's own
 coordinate is implicit (the header establishes it); only sonames,
 virtual names, and module exports are listed in `provides`.
 
-Contents are not pruned. A package's pkg-meta lists every path it
-installs, including directories it co-owns; the install layer reconciles
-co-ownership.
+Contents are not pruned, with the single skeleton exception above. A
+package's pkg-meta lists every path it installs, including directories
+it co-owns; the install layer reconciles co-ownership. The only paths
+dropped are the FHS skeleton directories the `filesystem` recipe
+hard-owns, which no other package re-lists.
 
 The build-side `required_in_closure` gate is unaffected and orthogonal:
 asserted at registry load, it guarantees `filesystem` is in the *build*
@@ -184,13 +207,17 @@ assertion as backstop.
 
 Implementation surfaces: `autobuilder-core` manifest-emit retires the
 contents-pruning and derived-requires passes built against the closure
-ownership map (the map is removed) and gains the DT_NEEDED autodep pass
+derived-requires pass built against the closure ownership map (the
+derived-requires map is removed) and gains the DT_NEEDED autodep pass
 (`src/elf.rs`, via the `object` crate). The build closure
-(`RunConfig.closure_manifests`) is still threaded through for future
-closure-aware passes but is no longer consumed at emit. `pkg-format`
-defines the capability-keyed `requires`/`provides` schema -- the
-precondition for every generator. Policy stays in the recipe tree, per
-DESIGN.md: the generators hardcode no path and no package name.
+(`RunConfig.closure_manifests`) is consumed by exactly one emit pass --
+the skeleton-directory prune above -- and is otherwise reserved for
+future closure-aware passes. `pkg-format` defines the capability-keyed
+`requires`/`provides` schema -- the precondition for every generator.
+Policy stays in the recipe tree, per DESIGN.md: the *dependency
+generators* hardcode no path and no package name; the skeleton prune is
+the one structural exception, keyed on the `filesystem` package name as
+the canonical FHS-skeleton owner.
 
 ## Anti-patterns to avoid
 
