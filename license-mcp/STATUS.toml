@@ -4,7 +4,24 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-06-02"
 notes = """
-2026-06-02 (latest): tier-2 builtin store wired + workspace join.
+2026-06-02 (latest): low-confidence curation path. A tier-2/tier-3
+askalono match in [LOW_CONFIDENCE, HIGH_CONFIDENCE) now ALSO emits a
+resolvable `unknown` carrying `suggested_spdx`, alongside the existing
+per_file low_confidence verdict. It rides the unchanged resolve_unknown
++ pattern-lifecycle machinery: the agent confirms/corrects the
+suggestion, seeding a tier-3 header-snippet pattern; once promoted, the
+next scan of that header hits at high confidence. Surfaced by the live
+libbsd drive (strlcpy.c -> ISC@0.63, err.c -> BSD-3-Clause@0.72 were
+correct but stranded -- above the unknown floor, below auto-accept, with
+no curation path). The aggregate still treats low_confidence as
+no-signal until promotion (human gate preserved). scan.rs Unknown gains
+`suggested_spdx: Option<String>`; tool_scan persists low-confidence rows
+too (unknown_count now counts all persisted resolvables). 3 new tests
+(helper, scan-ladder, MCP end-to-end scan->resolve->candidate). This is
+the structural half of [[license-mcp-threshold-calibration]]; the
+threshold itself is still deferred to bulk recalibration.
+
+2026-06-02 (earlier): tier-2 builtin store wired + workspace join.
 license-mcp is now a root workspace member (dropped its temporary
 [workspace] block; added to root Cargo.toml members in an isolated
 commit). It depends on autobuilder-license and builds its tier-2

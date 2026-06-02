@@ -123,6 +123,14 @@ pub struct Unknown {
     pub id: String,
     pub label: String,
     pub snippet: String,
+    /// Present when this item is a low-confidence askalono match
+    /// (above the unknown floor, below `HIGH_CONFIDENCE`) rather
+    /// than true residue. Carries the SPDX the match suggested so
+    /// the agent can confirm it as-is or correct it via
+    /// `resolve_unknown`. `None` for residue (the agent must
+    /// determine the SPDX from the snippet).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_spdx: Option<String>,
 }
 
 /// Counts a [`ScanReport`] consumer can render without walking
@@ -274,10 +282,13 @@ fn scan_one(
                     source: DetectionSource::LowConfidence,
                     spdx: Vec::new(),
                     score: None,
-                    low_confidence: Some(LowConfidenceHit { spdx, score }),
+                    low_confidence: Some(LowConfidenceHit {
+                        spdx: spdx.clone(),
+                        score,
+                    }),
                     template_name: None,
                 },
-                None,
+                Some(low_confidence_unknown(sub, spdx)),
             );
         }
         StoreMatchOutcome::None => {}
@@ -320,12 +331,12 @@ fn scan_one(
                     spdx: Vec::new(),
                     score: None,
                     low_confidence: Some(LowConfidenceHit {
-                        spdx: resolved_spdx,
+                        spdx: resolved_spdx.clone(),
                         score,
                     }),
                     template_name: None,
                 },
-                None,
+                Some(low_confidence_unknown(sub, resolved_spdx)),
             );
         }
         StoreMatchOutcome::None => {}
@@ -351,8 +362,24 @@ fn scan_one(
             id,
             label: sub.label.to_string(),
             snippet,
+            suggested_spdx: None,
         }),
     )
+}
+
+/// Build the resolvable [`Unknown`] for a low-confidence askalono
+/// hit. It rides the same persistence + `resolve_unknown` path as
+/// residue, but carries `suggested_spdx` so the agent can confirm
+/// the match as-is (seeding a tier-3 header-snippet pattern) or
+/// correct it. The snippet is the file head, same as residue, so
+/// the resulting pattern matches future copies of that header.
+fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String) -> Unknown {
+    Unknown {
+        id: ulid::Ulid::new().to_string(),
+        label: sub.label.to_string(),
+        snippet: first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES),
+        suggested_spdx: Some(suggested_spdx),
+    }
 }
 
 /// Extract up to `max_bytes` of UTF-8 from the start of
@@ -431,6 +458,25 @@ of charge, to any person obtaining a copy of this software, subject to the
 terms of the MIT license. The software is provided as-is, with no warranty of
 any kind. See the accompanying LICENSE file for the full text. Use at your
 own risk and please do not bother the maintainers about anything obvious.
+";
+
+    /// MIT minus the warranty-disclaimer block -- a real-world
+    /// variant that partially matches the MIT template and scores
+    /// in the low-confidence band (~0.69) against it.
+    const MIT_PARTIAL: &[u8] = b"\
+MIT License
+
+Copyright (c) 2024 Example Project Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the \"Software\"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 ";
 
     fn builtin_with_mit() -> TemplateStore {
@@ -683,5 +729,47 @@ own risk and please do not bother the maintainers about anything obvious.
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 3, "ULIDs must be distinct per unknown");
+    }
+
+    #[test]
+    fn low_confidence_unknown_carries_suggestion_and_head_snippet() {
+        let u = low_confidence_unknown(
+            &sub("src/strlcpy.c", b"/* ISC permission grant header */\nint code;\n"),
+            "ISC".to_string(),
+        );
+        assert_eq!(u.label, "src/strlcpy.c");
+        assert_eq!(u.suggested_spdx.as_deref(), Some("ISC"));
+        assert_eq!(u.id.len(), 26, "ULID is 26 chars");
+        assert!(u.snippet.contains("ISC permission grant"));
+    }
+
+    #[test]
+    fn low_confidence_match_emits_resolvable_unknown_with_suggestion() {
+        // A header that only partially matches the MIT template
+        // lands in the low-confidence band. It must surface as a
+        // resolvable unknown carrying the suggested SPDX -- the
+        // curation path that lets the agent confirm it and seed a
+        // tier-3 header pattern -- while the per-file row keeps the
+        // hit for audit. Residue counter stays zero.
+        let r = scan_submissions(
+            &[sub("LICENSE.partial", MIT_PARTIAL)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::LowConfidence);
+        let hit = pf.low_confidence.as_ref().expect("low_confidence hit present");
+        assert_eq!(hit.spdx, "MIT");
+        assert!(hit.score >= crate::LOW_CONFIDENCE && hit.score < crate::HIGH_CONFIDENCE);
+
+        assert_eq!(r.unknowns.len(), 1, "low-confidence hit is resolvable");
+        let u = &r.unknowns[0];
+        assert_eq!(u.label, "LICENSE.partial");
+        assert_eq!(u.suggested_spdx.as_deref(), Some("MIT"));
+        assert!(u.snippet.contains("Permission is hereby granted"));
+
+        assert_eq!(r.stats.low_confidence, 1);
+        assert_eq!(r.stats.unknowns, 0, "low-confidence is not residue");
     }
 }

@@ -550,7 +550,9 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             finished_at,
             submission_count: report.stats.submitted as i64,
             matched_count,
-            unknown_count: report.stats.unknowns as i64,
+            // Every persisted unknown row, residue + low-confidence
+            // resolvables (stats.unknowns counts residue only).
+            unknown_count: report.unknowns.len() as i64,
         })
         .map_err(|e| format!("insert scan row: {e}"))?;
 
@@ -1544,6 +1546,57 @@ mod tests {
             Some(new_pattern_id.to_string())
         );
         assert!(u.resolved_at.is_some());
+    }
+
+    #[test]
+    fn scan_low_confidence_hit_is_resolvable_and_seeds_candidate() {
+        // The low-confidence curation path end-to-end: a partial
+        // license file matches a builtin template below
+        // HIGH_CONFIDENCE, surfaces as a resolvable unknown
+        // carrying suggested_spdx + a persisted id, and
+        // resolve_unknown seeds a candidate pattern from it.
+        const MIT_PARTIAL: &[u8] = b"\
+MIT License
+
+Copyright (c) 2024 Example Project Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the \"Software\"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+";
+        let j = fresh();
+        let ctx = Context::new(&j).with_builtin_store(crate::TemplateStore::builtin());
+
+        let report = parse_tool_success(&call_tool(
+            &ctx,
+            "scan",
+            json!({"submissions": [
+                {"label": "LICENSE.partial", "bytes_base64": b64(MIT_PARTIAL)}
+            ]}),
+        ));
+        assert_eq!(report["per_file"][0]["source"], "low_confidence");
+        let u = &report["unknowns"][0];
+        assert_eq!(u["suggested_spdx"], "MIT");
+        let unknown_id = u["id"].as_str().expect("persisted unknown id").to_string();
+        assert_eq!(unknown_id.len(), 26, "persisted ULID, not a synthetic one");
+
+        // Confirm the suggestion -> a Candidate tier-3 pattern is
+        // seeded from the file's header snippet.
+        let res = call_tool(
+            &ctx,
+            "resolve_unknown",
+            json!({"unknown_id": unknown_id, "spdx": "MIT", "decided_by": "alice"}),
+        );
+        assert_eq!(parse_tool_success(&res)["status"], "candidate");
+
+        let stats = parse_tool_success(&call_tool(&ctx, "corpus_stats", json!({})));
+        assert_eq!(stats["candidate"], 1);
     }
 
     #[test]
