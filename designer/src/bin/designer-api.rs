@@ -120,6 +120,12 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
         .map(PathBuf::from);
+    // The dispatcher publishes per-job scratch builds to the `scratch`
+    // sibling of the stage repo (repo/scratch next to repo/stage-dev).
+    let scratch_root = scratch_stage_repo_root
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("scratch"));
     let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
 
     let socket = socket_override
@@ -136,6 +142,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         pid_path: Some(dirs.pid_path.clone()),
         canonical_recipes_root,
         scratch_stage_repo_root,
+        scratch_root,
         stage_repo,
         data_dirs: Some(dirs.clone()),
     });

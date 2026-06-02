@@ -49,6 +49,10 @@ pub struct ApiState {
     /// review-diff endpoints to locate published `pkg-meta`. `None`
     /// disables the binary half of the diff (recipe diff still works).
     pub scratch_stage_repo_root: Option<PathBuf>,
+    /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
+    /// where a not-yet-promoted build's `pkg-meta` lives keyed by
+    /// job_id. Used by the review-diff endpoints for the "new" side.
+    pub scratch_root: Option<PathBuf>,
     /// Name of that stage repo (`Config::scratch_stage_repo`), surfaced
     /// in the diff's destination block. Cosmetic; `None` omits it.
     pub stage_repo: Option<String>,
@@ -240,6 +244,7 @@ fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
     crate::proposal_diff::DiffRoots {
         canonical_root: state.canonical_recipes_root.as_deref(),
         stage_root: state.scratch_stage_repo_root.as_deref(),
+        scratch_root: state.scratch_root.as_deref(),
         registry_name: state.registry.as_deref(),
         stage_repo_name: state.stage_repo.as_deref(),
     }
@@ -739,6 +744,7 @@ mod tests {
             pid_path: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            scratch_root: None,
             stage_repo: None,
             data_dirs: None,
         }

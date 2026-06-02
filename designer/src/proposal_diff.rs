@@ -37,7 +37,14 @@ use crate::journal::Journal;
 /// the binary diff gracefully.
 pub struct DiffRoots<'a> {
     pub canonical_root: Option<&'a Path>,
+    /// Stage repo holding the *currently-published* (baseline) builds,
+    /// keyed by NVR -- `Config::scratch_stage_repo_root`.
     pub stage_root: Option<&'a Path>,
+    /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`).
+    /// The *new* (not-yet-promoted) build lives at
+    /// `<scratch_root>/<attempt.job_id>/pkgs/...`; only after promotion
+    /// does the landing dispatch copy it into `stage_root`.
+    pub scratch_root: Option<&'a Path>,
     pub registry_name: Option<&'a str>,
     pub stage_repo_name: Option<&'a str>,
 }
@@ -239,6 +246,8 @@ pub fn build_attempt_diff(
 
     let subpackages = build_subpkg_diffs(
         roots.stage_root,
+        roots.scratch_root,
+        attempt.job_id.as_deref(),
         &target.name,
         &candidate_dir,
         canonical_dir.as_deref(),
@@ -395,27 +404,31 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
 
 fn build_subpkg_diffs(
     stage_root: Option<&Path>,
+    scratch_root: Option<&Path>,
+    job_id: Option<&str>,
     name: &str,
     candidate_dir: &Path,
     canonical_dir: Option<&Path>,
     is_update: bool,
 ) -> Vec<SubpkgDiff> {
-    let Some(stage_root) = stage_root else {
-        return Vec::new();
-    };
     let Some((new_v, new_r)) = read_recipe_nvr(candidate_dir) else {
         return Vec::new();
     };
-    let new_metas = collect_pkg_metas(stage_root, name, &new_v, new_r);
+    // New build: prefer the per-job scratch dir (where a not-yet-promoted
+    // build lives), fall back to the stage repo by NVR (already-promoted
+    // builds, where the candidate NVR matches what's published).
+    let new_metas = collect_new_metas(scratch_root, job_id, stage_root, name, &new_v, new_r);
     if new_metas.is_empty() {
         return Vec::new();
     }
+    // Baseline: the currently-published build in the stage repo, at the
+    // canonical recipe's NVR.
     let baseline = canonical_dir
         .filter(|_| is_update)
         .and_then(read_recipe_nvr);
-    let base_metas = match &baseline {
-        Some((bv, br)) => collect_pkg_metas(stage_root, name, bv, *br),
-        None => Vec::new(),
+    let base_metas = match (&baseline, stage_root) {
+        (Some((bv, br)), Some(sr)) => collect_pkg_metas(sr, name, bv, *br),
+        _ => Vec::new(),
     };
     let new_nvr = format!("{name}-{new_v}-{new_r}");
     let baseline_nvr = baseline.as_ref().map(|(v, r)| format!("{name}-{v}-{r}"));
@@ -479,8 +492,35 @@ struct PkgMeta {
     manifest: pkg_format::Manifest,
 }
 
+/// Resolve the *new* build's pkg-meta. A not-yet-promoted build lives
+/// at `<scratch_root>/<job_id>/pkgs/<name>/...`; a build whose NVR is
+/// already promoted is in `stage_root` by NVR. Prefer the per-job
+/// scratch dir, fall back to the stage repo.
+fn collect_new_metas(
+    scratch_root: Option<&Path>,
+    job_id: Option<&str>,
+    stage_root: Option<&Path>,
+    name: &str,
+    version: &str,
+    release: u32,
+) -> Vec<PkgMeta> {
+    if let (Some(sr), Some(jid)) = (scratch_root, job_id) {
+        let job_dir = sr.join(jid);
+        if job_dir.is_dir() {
+            let metas = collect_pkg_metas(&job_dir, name, version, release);
+            if !metas.is_empty() {
+                return metas;
+            }
+        }
+    }
+    match stage_root {
+        Some(sr) => collect_pkg_metas(sr, name, version, release),
+        None => Vec::new(),
+    }
+}
+
 /// Recursively collect every parseable `pkg-meta` under
-/// `<stage_root>/pkgs/<name>/` whose NVR matches, keyed by subpkg/arch.
+/// `<root>/pkgs/<name>/` whose NVR matches, keyed by subpkg/arch.
 fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32) -> Vec<PkgMeta> {
     let root = stage_root.join("pkgs").join(name);
     let mut paths = Vec::new();
@@ -623,6 +663,7 @@ mod tests {
         DiffRoots {
             canonical_root: canonical,
             stage_root: stage,
+            scratch_root: None,
             registry_name: Some("dev"),
             stage_repo_name: Some("stage-dev"),
         }
@@ -870,6 +911,48 @@ mod tests {
         assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
         assert!(cd.removed.is_empty(), "{cd:?}");
         assert!(s.new_contents.as_ref().unwrap().iter().any(|l| l.contains("/usr/bin/m4")));
+    }
+
+    #[test]
+    fn new_build_resolved_from_per_job_scratch_root() {
+        // The real topology: the not-yet-promoted build is in
+        // <scratch_root>/<job_id>/pkgs/..., the baseline in the stage
+        // repo by NVR. They differ in release -> real pkg-meta diff.
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=5\n");
+        let canon = tmp.path().join("canon");
+        let canon_recipe = canon.join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=4\n");
+        let stage = tmp.path().join("stage");
+        let scratch = tmp.path().join("scratch");
+        // baseline -4 in stage; new -5 only in scratch/<job> (adds a file).
+        meta_at(&stage, "m4", "main", "1.4.19", 4, None);
+        meta_at(&scratch.join("job-xyz"), "m4", "main", "1.4.19", 5, Some("/usr/bin/m4x"));
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        j.attempt_set_dispatch(&aid, "run-1", Some("job-xyz")).unwrap();
+
+        let roots = DiffRoots {
+            canonical_root: Some(&canon),
+            stage_root: Some(&stage),
+            scratch_root: Some(&scratch),
+            registry_name: Some("dev"),
+            stage_repo_name: Some("stage-dev"),
+        };
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+        assert_eq!(d.kind, "update");
+        assert_eq!(d.subpackages.len(), 1);
+        let s = &d.subpackages[0];
+        assert_eq!(s.new_nvr.as_deref(), Some("m4-1.4.19-5"));
+        assert_eq!(s.baseline_nvr.as_deref(), Some("m4-1.4.19-4"));
+        // Different NVR -> real pkg-meta unidiff, no same-NVR note.
+        let ud = s.unidiff.as_ref().unwrap();
+        assert!(ud.contains("release = 4") && ud.contains("release = 5"), "{ud}");
+        assert!(s.note.is_none(), "unexpected note: {:?}", s.note);
+        let cd = s.contents_delta.as_ref().unwrap();
+        assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
     }
 
     #[test]

@@ -72,6 +72,9 @@ pub struct Context<'a> {
     /// (pkg-meta + contents) half of the review diff. `None` keeps the
     /// recipe diff working and omits the binary half.
     pub scratch_stage_repo_root: Option<PathBuf>,
+    /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
+    /// where a not-yet-promoted build's pkg-meta lives keyed by job_id.
+    pub scratch_root: Option<PathBuf>,
 }
 
 impl<'a> Context<'a> {
@@ -84,6 +87,7 @@ impl<'a> Context<'a> {
             dispatcher: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            scratch_root: None,
         }
     }
 
@@ -97,6 +101,7 @@ impl<'a> Context<'a> {
             dispatcher: None,
             canonical_recipes_root: None,
             scratch_stage_repo_root: None,
+            scratch_root: None,
         }
     }
 
@@ -113,6 +118,13 @@ impl<'a> Context<'a> {
     /// compute the pkg-meta + contents half of the review diff.
     pub fn with_stage_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.scratch_stage_repo_root = Some(root.into());
+        self
+    }
+
+    /// Attach the dispatcher per-job scratch root so the inspect tools
+    /// can resolve the "new" side of a not-yet-promoted build's diff.
+    pub fn with_scratch_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.scratch_root = Some(root.into());
         self
     }
 
@@ -959,6 +971,7 @@ fn diff_roots<'a>(ctx: &'a Context<'a>) -> crate::proposal_diff::DiffRoots<'a> {
     crate::proposal_diff::DiffRoots {
         canonical_root: ctx.canonical_recipes_root.as_deref(),
         stage_root: ctx.scratch_stage_repo_root.as_deref(),
+        scratch_root: ctx.scratch_root.as_deref(),
         registry_name: ctx.canonical_recipes_root.as_deref().and_then(basename),
         stage_repo_name: ctx.scratch_stage_repo_root.as_deref().and_then(basename),
     }

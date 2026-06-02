@@ -65,6 +65,12 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
         .map(PathBuf::from);
+    // Dispatcher per-job scratch builds publish to the `scratch` sibling
+    // of the stage repo (repo/scratch next to repo/stage-dev).
+    let scratch_root = stage_root
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("scratch"));
     designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone());
@@ -79,6 +85,9 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // attach the pkg-meta + contents half of the review diff.
     if let Some(root) = stage_root {
         ctx = ctx.with_stage_root(root);
+    }
+    if let Some(root) = scratch_root {
+        ctx = ctx.with_scratch_root(root);
     }
     // Optional dispatcher: present iff config.toml + token are
     // readable and the socket is bindable. Failure here is logged
