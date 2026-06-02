@@ -806,3 +806,14 @@ pre.contents-chg { color: var(--running); }
 
 tr.attempt-diff-row > td { background: #f6f8fb; padding: 0.6em 1em; }
 .diff-panel { font-size: 0.95em; }
+
+/* Lazy review-diff disclosure (click to load the heavy payload) */
+details.review-lazy { margin: 0.6em 0 1em; }
+details.review-lazy > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-family: var(--mono);
+  color: var(--link);
+  padding: 0.3em 0;
+}
+details.review-lazy > summary:hover { text-decoration: underline; }

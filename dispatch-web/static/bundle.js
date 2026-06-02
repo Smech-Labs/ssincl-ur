@@ -3324,15 +3324,25 @@
     return wrap;
   }
 
+  // A <details> whose (potentially large) <pre> body is built only on
+  // first expand. Keeps the DOM light when a diff carries dozens of
+  // subpackages with hundreds of file lines each (glibc: ~0.7 MB).
+  function lazyPre(summary, getText, cls) {
+    let loaded = false;
+    const det = h("details", { class: "recipe-file" }, h("summary", null, summary));
+    det.addEventListener("toggle", () => {
+      if (det.open && !loaded) {
+        loaded = true;
+        det.appendChild(h("pre", { class: cls || "toml" }, getText()));
+      }
+    });
+    return det;
+  }
+
   function renderContentsDelta(cd) {
     const sec = (label, lines, cls) => {
       if (!lines || !lines.length) return null;
-      return h(
-        "details",
-        { class: "recipe-file", open: true },
-        h("summary", null, `${label} (${lines.length})`),
-        h("pre", { class: `contents-${cls}` }, lines.join("\n")),
-      );
+      return lazyPre(`${label} (${lines.length})`, () => lines.join("\n"), `contents-${cls}`);
     };
     const wrap = h("div", { class: "contents-delta" });
     const parts = [
@@ -3370,25 +3380,13 @@
         );
       }
       if (s.new_pkgmeta_text != null) {
-        box.appendChild(
-          h(
-            "details",
-            { class: "recipe-file" },
-            h("summary", null, "full pkg-meta"),
-            h("pre", { class: "toml" }, s.new_pkgmeta_text),
-          ),
-        );
+        box.appendChild(lazyPre("full pkg-meta", () => s.new_pkgmeta_text));
       }
       if (s.contents_delta) {
         box.appendChild(renderContentsDelta(s.contents_delta));
       } else if (s.new_contents) {
         box.appendChild(
-          h(
-            "details",
-            { class: "recipe-file" },
-            h("summary", null, `contents (${s.new_contents.length})`),
-            h("pre", { class: "toml" }, s.new_contents.join("\n")),
-          ),
+          lazyPre(`contents (${s.new_contents.length})`, () => s.new_contents.join("\n")),
         );
       }
       wrap.appendChild(box);
@@ -3437,6 +3435,25 @@
         );
       });
     return body;
+  }
+
+  // A click-to-load <details> wrapping a diff panel. Used for the
+  // pending-proposal review so a glibc-sized target page doesn't fetch
+  // ~0.7 MB on every load -- the operator opens it when reviewing.
+  function renderLazyDiff(label, kind, id) {
+    let loaded = false;
+    const det = h(
+      "details",
+      { class: "review-lazy" },
+      h("summary", null, label),
+    );
+    det.addEventListener("toggle", () => {
+      if (det.open && !loaded) {
+        loaded = true;
+        det.appendChild(renderDiffPanel(kind, id));
+      }
+    });
+    return det;
   }
 
   // Toggle a full-width diff row beneath an attempts-table row.
@@ -3864,8 +3881,9 @@
     );
     if (d.pending_proposal) {
       wrap.appendChild(renderProposalsTable([d.pending_proposal]));
-      wrap.appendChild(h("h3", null, "review diff (vs target repo)"));
-      wrap.appendChild(renderDiffPanel("proposals", d.pending_proposal.id));
+      wrap.appendChild(
+        renderLazyDiff("review diff (vs target repo)", "proposals", d.pending_proposal.id),
+      );
     }
 
     wrap.appendChild(h("h2", null, `decided proposals (${d.decided_proposals.length})`));
