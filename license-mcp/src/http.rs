@@ -262,6 +262,18 @@ fn snippet_head(s: &str) -> String {
     s.chars().take(SNIPPET_HEAD_CHARS).collect()
 }
 
+/// The canonical reference license text the matcher compares headers
+/// against, looked up in `autobuilder-license`'s bundled SPDX corpus by
+/// the pattern's stored identifier. `None` when the spdx is a compound
+/// expression or a license the corpus does not carry a template for --
+/// the review modal then says so rather than showing a stale body.
+fn reference_text_for(spdx: &str) -> Option<&'static str> {
+    autobuilder_license::CORPUS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(spdx))
+        .map(|(_, text)| *text)
+}
+
 fn pattern_summary_json(p: &Pattern) -> Value {
     json!({
         "id": p.id.to_string(),
@@ -288,6 +300,7 @@ fn pattern_detail_json(p: &Pattern, events: &[PatternEvent]) -> Value {
         "retired_at": p.retired_at,
         "retire_reason": p.retire_reason,
         "snippet_text": p.snippet_text,
+        "reference_text": reference_text_for(&p.spdx),
         "events": events.iter().map(event_json).collect::<Vec<_>>(),
     })
 }
@@ -439,6 +452,43 @@ mod tests {
         assert_eq!(detail.body["snippet_text"], "a ISC header snippet");
         // The insert emitted a `created` event.
         assert_eq!(detail.body["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn detail_carries_reference_text_when_corpus_has_the_spdx() {
+        let st = state();
+        let id = seed_candidate(&st, "ISC");
+        let tok = token(Role::Viewer, "alice");
+        let detail = handle_request(
+            &st,
+            "GET",
+            &format!("/license/v1/patterns/{id}"),
+            Some(&tok),
+            "",
+        );
+        assert_eq!(detail.status, 200);
+        let reference = detail.body["reference_text"].as_str().unwrap();
+        assert!(
+            reference.to_lowercase().contains("permission to use"),
+            "expected the ISC reference body, got {reference:?}"
+        );
+    }
+
+    #[test]
+    fn detail_reference_text_is_null_for_uncorpused_spdx() {
+        let st = state();
+        // A real SPDX id the bundled template corpus does not carry.
+        let id = seed_candidate(&st, "EUPL-1.2");
+        let tok = token(Role::Viewer, "alice");
+        let detail = handle_request(
+            &st,
+            "GET",
+            &format!("/license/v1/patterns/{id}"),
+            Some(&tok),
+            "",
+        );
+        assert_eq!(detail.status, 200);
+        assert!(detail.body["reference_text"].is_null());
     }
 
     #[test]
