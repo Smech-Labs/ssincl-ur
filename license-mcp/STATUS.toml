@@ -4,6 +4,19 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-06-02"
 notes = """
+2026-06-02 (latest): license-api HTTP review surface. A second binary
+(license-api) is the human-facing twin of the MCP server -- the same
+dual-surface-over-one-journal split designer uses (designer-mcp +
+designer-api). It serves RBAC-gated /license/v1/* over a Unix socket
+(src/http.rs ApiState + handle_request + serve_unix; src/bin/license-api.rs)
+for dispatch-web to proxy: GET healthz/corpus_stats/patterns/patterns/{id}
+(viewer), POST patterns/{id}/promote + /retire (curator). PASETO verify +
+authorize via dispatch-token; corpus is global so role-only (no registry
+scope); actor stamped from token sub. Promote mirrors the MCP hit-count
+gate. 9 http tests (auth 401/403, list/inspect, stats, promote, hit-gate,
+retire+empty-reason). Deps added: tiny_http, dispatch-token, autobuilder-api.
+Next (dispatch-web lane): /license/v1 proxy + viewLicenseCorpus() SPA view.
+
 2026-06-02 (latest): low-confidence curation path. A tier-2/tier-3
 askalono match in [LOW_CONFIDENCE, HIGH_CONFIDENCE) now ALSO emits a
 resolvable `unknown` carrying `suggested_spdx`, alongside the existing

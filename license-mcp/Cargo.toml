@@ -13,10 +13,22 @@ description = "MCP server for per-file license detection: SPDX-tag short-circuit
 name = "license-mcp"
 path = "src/bin/license-mcp.rs"
 
+# Human-facing HTTP review surface over the corpus (twin of designer-api),
+# proxied by dispatch-web. The MCP binary above is the agent-facing surface
+# over the same journal.
+[[bin]]
+name = "license-api"
+path = "src/bin/license-api.rs"
+
 [dependencies]
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
 # lives in autobuilder-license; license-mcp builds its own store from it.
 autobuilder-license = { path = "../autobuilder-license" }
+# RBAC review surface (license-api): UDS HTTP server, PASETO verify +
+# authorize, and the Role/TokenClaims types. Mirrors designer-api.
+tiny_http = { version = "0.12", default-features = false }
+dispatch-token = { path = "../dispatch-token" }
+autobuilder-api = { path = "../autobuilder-api" }
 # Detection engine. Same version as autobuilder-license uses;
 # the two crates will share a Store API down the line.
 askalono = { version = "0.5", default-features = false, features = ["spdx"] }
@@ -41,3 +53,6 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
+# http.rs tests mint PASETO tokens to exercise the RBAC gate.
+hex = { workspace = true }
+ed25519-dalek = { workspace = true }

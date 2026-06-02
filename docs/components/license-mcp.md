@@ -210,6 +210,36 @@ Source of truth is the SQLite journal at
 handle; the journal can be inspected with `sqlite3` for debugging
 but tool calls are the supported mutation path.
 
+## Human review surface (`license-api`)
+
+The crate ships a second binary, `license-api`, alongside the MCP
+server. It is the human-facing twin of the agent-facing MCP server:
+the same dual-surface-over-one-journal split designer uses
+(`designer-mcp` + `designer-api`). `license-api serve <data-dir>`
+exposes a small RBAC-gated HTTP API over a Unix socket
+(`<data-dir>/license-api.sock`) that `dispatch-web` proxies at
+`/license/v1/*` for the corpus-review SPA. It is sync `tiny_http`, no
+async runtime, mirroring `designer-api`.
+
+Authorization uses the shared `dispatch-token` crate (PASETO verify +
+role check). The corpus is **global**, not registry-scoped, so only the
+role is checked -- no registry/stage-repo scope target. The decision
+actor on a promote/retire is stamped from the verified token `sub`,
+never the request body.
+
+| Method + path | Role | Purpose |
+|---|---|---|
+| `GET /license/v1/healthz` | public | liveness |
+| `GET /license/v1/corpus_stats` | viewer | counts per status + total |
+| `GET /license/v1/patterns` | viewer | all patterns (summary: id, spdx, status, hit_count, snippet_head) |
+| `GET /license/v1/patterns/{id}` | viewer | one pattern, full snippet + event history |
+| `POST /license/v1/patterns/{id}/promote` | curator | candidate -> proposed -> curated (same hit-count gate as the MCP boundary) |
+| `POST /license/v1/patterns/{id}/retire` | curator | retire with a mandatory `reason` |
+
+This is the read+decide subset the human gate needs; the richer
+agent-only operations (scan, resolve_unknown, blacklist/translation
+curation) stay on the MCP surface.
+
 ## Scan flow per file
 
 ```

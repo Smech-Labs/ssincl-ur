@@ -15,6 +15,7 @@
 
 pub mod aggregate;
 mod error;
+pub mod http;
 mod id;
 mod journal;
 pub mod mcp;
