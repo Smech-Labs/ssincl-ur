@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-05-29"
+last_updated = "2026-06-02"
 notes = """
+2026-06-02: cmake/meson repro gates re-pointed at the debuginfo-
+emitting form, matching the updated production probes. The cmake probe
+now sets CMAKE_BUILD_TYPE=RelWithDebInfo and meson sets
+--buildtype=debugoptimized (both -O2 -g, in line with the
+toolchain-flags.md -O2 posture), and both gained inject_repro=true so
+the repro block injects -ffile-prefix-map=$src=. (canonicalizing the
+per-run source path out of DWARF) and forces -Wl,--build-id=sha1. This
+SUPERSEDES the earlier Release/release rationale recorded below
+("RelWithDebInfo would embed source paths"): prefix-map removes the
+path leak, exactly as it already does for autotools, so cmake/meson
+packages ship reproducible debuginfo instead of being stripped of
+symbols. cmake_reproducibility_gate_n_3 and meson_reproducibility_gate_n_3
+now build with -g + prefix-map and still assert N=3 byte-identical
+files_hash -- proving byte-reproducibility WITH debuginfo, not merely
+with symbols absent.
+
 2026-05-29: in-sandbox strip pass wired in (StripPolicy).
 
 New run entry `run_with_strip(plan, staging, timeout, hostname,

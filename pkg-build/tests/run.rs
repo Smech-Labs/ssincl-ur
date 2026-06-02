@@ -847,13 +847,15 @@ fn cmake_configure_build_install_pipeline() {
     expect_staged_hello(&out);
 }
 
-// N=3 repro gate over the cmake fixture. CMAKE_BUILD_TYPE=Release
-// disables -g (default RelWithDebInfo would embed source paths in
-// DWARF; each run uses a fresh tempdir so paths differ). cmake also
-// embeds the absolute build-dir path in build/CMakeCache.txt and
-// some internal scripts, but those live in build/, not under
-// staging/, so they do not affect files_hash. The staged binary
-// itself is built reproducibly under -O3 (CMake Release default).
+// N=3 repro gate over the cmake fixture. Mirrors the production cmake
+// probe: CMAKE_BUILD_TYPE=RelWithDebInfo (-O2 -g) so DWARF ships, with
+// CFLAGS=-ffile-prefix-map=<src>=. canonicalizing the per-run tempdir
+// path out of the debug info (each run uses a fresh tempdir, so the
+// raw paths differ). This proves byte-reproducibility WITH debuginfo,
+// not just with symbols stripped. cmake also embeds the absolute
+// build-dir path in build/CMakeCache.txt and some internal scripts,
+// but those live in build/, not under staging/, so they do not affect
+// files_hash.
 #[test]
 fn cmake_reproducibility_gate_n_3() {
     skip_unless_userns!();
@@ -880,6 +882,7 @@ fn cmake_reproducibility_gate_n_3() {
             "int main(void) { return 0; }\n",
         )
         .unwrap();
+        let prefix_map = format!("-ffile-prefix-map={}=.", source_tree.display());
         let plan = BuildPlan {
             source_tree,
             phases: vec![
@@ -890,12 +893,15 @@ fn cmake_reproducibility_gate_n_3() {
                         .arg("-S")
                         .arg(".")
                         .arg("-DCMAKE_INSTALL_PREFIX=/usr")
-                        .arg("-DCMAKE_BUILD_TYPE=Release"),
+                        .arg("-DCMAKE_BUILD_TYPE=RelWithDebInfo"),
                 ),
                 Phase::Build(Command::new("/usr/bin/cmake").arg("--build").arg("build")),
                 Phase::Install(Command::new("/usr/bin/cmake").arg("--install").arg("build")),
             ],
-            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            env: vec![
+                ("SOURCE_DATE_EPOCH".into(), "1700000000".into()),
+                ("CFLAGS".into(), prefix_map),
+            ],
             net: NetMode::None,
             sysroot: None,
             work_dir: None,
@@ -992,12 +998,15 @@ fn meson_configure_build_install_pipeline() {
     expect_staged_hello(&out);
 }
 
-// N=3 repro gate over the meson fixture. --buildtype=release picks
-// -O3 with no -g, so no DWARF entries to leak the per-run source
-// path. meson also embeds the absolute build-dir path in
-// build/meson-info/intro-buildoptions.json and similar metadata,
-// but those live in build/, not under staging/, so they do not
-// affect files_hash. The staged binary itself is reproducible.
+// N=3 repro gate over the meson fixture. Mirrors the production meson
+// probe: --buildtype=debugoptimized (-O2 -g) so DWARF ships, with
+// CFLAGS=-ffile-prefix-map=<src>=. canonicalizing the per-run tempdir
+// path out of the debug info (each run uses a fresh tempdir, so the
+// raw paths differ). This proves byte-reproducibility WITH debuginfo.
+// meson also embeds the absolute build-dir path in
+// build/meson-info/intro-buildoptions.json and similar metadata, but
+// those live in build/, not under staging/, so they do not affect
+// files_hash.
 #[test]
 fn meson_reproducibility_gate_n_3() {
     skip_unless_userns!();
@@ -1022,6 +1031,7 @@ fn meson_reproducibility_gate_n_3() {
             "int main(void) { return 0; }\n",
         )
         .unwrap();
+        let prefix_map = format!("-ffile-prefix-map={}=.", source_tree.display());
         let plan = BuildPlan {
             source_tree,
             phases: vec![
@@ -1030,12 +1040,15 @@ fn meson_reproducibility_gate_n_3() {
                         .arg("setup")
                         .arg("build")
                         .arg("--prefix=/usr")
-                        .arg("--buildtype=release"),
+                        .arg("--buildtype=debugoptimized"),
                 ),
                 Phase::Build(Command::new("/usr/bin/ninja").arg("-C").arg("build")),
                 Phase::Install(Command::new("/usr/bin/meson").arg("install").arg("-C").arg("build")),
             ],
-            env: vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())],
+            env: vec![
+                ("SOURCE_DATE_EPOCH".into(), "1700000000".into()),
+                ("CFLAGS".into(), prefix_map),
+            ],
             net: NetMode::None,
             sysroot: None,
             work_dir: None,

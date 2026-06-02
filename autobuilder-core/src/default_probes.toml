@@ -106,6 +106,7 @@ args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", 
 # ---- cmake -----------------------------------------------------------
 [probe.cmake]
 phases = ["configure", "build", "install"]
+inject_repro = true
 inject_floor = true
 
 [probe.cmake.configure]
@@ -113,7 +114,7 @@ command = "/usr/bin/cmake"
 args = [
     "-S", "$src",
     "-B", "$build_dir",
-    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
     "-DCMAKE_INSTALL_PREFIX=$prefix",
     "-DCMAKE_INSTALL_SYSCONFDIR=$sysconfdir",
     "-DCMAKE_INSTALL_LOCALSTATEDIR=$localstatedir",
@@ -132,6 +133,7 @@ args = ["--install", "$build_dir"]
 # ---- meson + ninja ---------------------------------------------------
 [probe.meson]
 phases = ["configure", "build", "install"]
+inject_repro = true
 inject_floor = true
 
 [probe.meson.configure]
@@ -142,7 +144,7 @@ args = [
     "--sysconfdir=$sysconfdir",
     "--localstatedir=$localstatedir",
     "--libdir=$libdir",
-    "--buildtype=release",
+    "--buildtype=debugoptimized",
     "--wrap-mode=nodownload",
     "$probe_args",
 ]
