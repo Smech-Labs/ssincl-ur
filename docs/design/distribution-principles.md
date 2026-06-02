@@ -125,14 +125,20 @@ distribution. That code is Rust + lua-5.4, with minor
 shell/Makefile carve-outs; no Python interpreter is a build or
 runtime dependency of any of our tools.
 
-**Does NOT apply to:** distribution *content*. Packaging Python
-itself, Python-ecosystem software, setup.py / PEP-517 builds, and
-recipes whose build or runtime depends on Python are all fully in
-scope -- that is normal distribution work, not a rule violation.
-Python *as a package* is a build dep and runtime for end-user
-software; the autobuilder ships probes (setuptools, pep517) for
-exactly this. The "no Python" rule never blocks distribution work
-that revolves around Python packaging.
+**Does NOT apply to:** distribution *content* that is itself about
+Python. Packaging Python itself, Python-ecosystem software, and
+setup.py / PEP-517 builds are all fully in scope -- that is normal
+distribution work, not a rule violation. The autobuilder ships
+probes (setuptools, pep517) for exactly this.
+
+**The operative test:** do not insert a Python script (or a
+Python build/runtime dependency) into a recipe *unless the package
+relates to Python packaging* -- i.e. the package is Python, a
+Python module, or genuinely requires Python to build upstream. A
+gratuitous Python helper bolted onto an otherwise Python-free
+package is a rule violation; Python in a Python package is not.
+The rule is "no *gratuitous* Python," not "never touch anything
+Python-shaped." It never blocks legitimate Python-packaging work.
 
 ### `manifest-not-hand-authored`. The package format is not hand-authored.
 
