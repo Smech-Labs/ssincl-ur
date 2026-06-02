@@ -4,7 +4,7 @@ A one-page tour of the design. Each section here is elaborated in [`design/`](de
 
 ## Goals
 
-- **Rust-native, no Python anywhere.** Toolchain is Rust + lua-5.4 (hand-bound C API). No Python tail.
+- **Rust-native tooling, no Python in our tools.** The code that *builds* the distribution (pkg-*, autobuilder-*, dispatch, designer) is Rust + lua-5.4 (hand-bound C API), with minor shell/Makefile carve-outs. No Python tail. This is a rule about our tooling, not about distribution *content*: packaging Python itself and Python-ecosystem software is fully in scope.
 - **FHS-respecting at the raw layer.** Files install at `/usr/bin/foo`, `/usr/lib/libfoo.so`. Nix-store layouts are rejected.
 - **Pure declarative install.** No scriptlets, ever. Install-time effects via systemd primitives (sysusers / tmpfiles / preset / factory) and a fixed system-level trigger ruleset.
 - **Reproducible builds enforced from day one.** Same input set -> same output bytes, by construction.

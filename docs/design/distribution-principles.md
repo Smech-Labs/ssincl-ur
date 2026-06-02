@@ -120,9 +120,19 @@ startup, ImportError-at-runtime debugging). Rust + a hand-bound
 Lua C API is sufficient and decisively bounded.
 
 **Applies to:** the urlinux toolchain itself (pkg-*,
-autobuilder-*, dispatch, designer). Python *as a package*
-inside the distribution is fine -- it's a build dep and runtime
-for end-user software, just not for our tools.
+autobuilder-*, dispatch, designer) -- the code that *builds* the
+distribution. That code is Rust + lua-5.4, with minor
+shell/Makefile carve-outs; no Python interpreter is a build or
+runtime dependency of any of our tools.
+
+**Does NOT apply to:** distribution *content*. Packaging Python
+itself, Python-ecosystem software, setup.py / PEP-517 builds, and
+recipes whose build or runtime depends on Python are all fully in
+scope -- that is normal distribution work, not a rule violation.
+Python *as a package* is a build dep and runtime for end-user
+software; the autobuilder ships probes (setuptools, pep517) for
+exactly this. The "no Python" rule never blocks distribution work
+that revolves around Python packaging.
 
 ### `manifest-not-hand-authored`. The package format is not hand-authored.
 
