@@ -1707,7 +1707,7 @@
   // sha256; a field the source lacks renders "--". `activeSubpkg`,
   // when set, highlights matching rows (the package-detail page uses
   // it to mark the row whose contents modal is open).
-  function renderSubpkgOutputsTable(rows, activeSubpkg) {
+  function renderSubpkgOutputsTable(rows, activeSubpkg, onSubpkgClick) {
     const sorted = rows.slice().sort(
       (a, b) =>
         compareSubpkgNames(a.subpkg, b.subpkg) ||
@@ -1717,7 +1717,7 @@
     const lang = sorted.filter((r) => isLangSubpkg(r.subpkg));
     const wrap = h("div", { class: "subpkg-outputs" });
     if (nonLang.length) {
-      wrap.appendChild(outputsTable(nonLang, activeSubpkg));
+      wrap.appendChild(outputsTable(nonLang, activeSubpkg, onSubpkgClick));
     }
     if (lang.length) {
       const count = new Set(lang.map((r) => r.subpkg)).size;
@@ -1729,7 +1729,7 @@
           "details",
           { class: "lang-section", open: open ? "open" : null },
           h("summary", null, `lang/* (${count} subpackage${count === 1 ? "" : "s"})`),
-          outputsTable(lang, activeSubpkg),
+          outputsTable(lang, activeSubpkg, onSubpkgClick),
         ),
       );
     }
@@ -1740,7 +1740,11 @@
   }
 
   // One subpackage-outputs <table> for an already-sorted row list.
-  function outputsTable(list, activeSubpkg) {
+  // When `onSubpkgClick` is supplied, a plain left-click on a subpackage
+  // cell calls it (the package-detail page opens its contents modal in
+  // place) instead of following the href; modifier-clicks still fall
+  // through so open-in-new-tab / bookmark of the deep link keeps working.
+  function outputsTable(list, activeSubpkg, onSubpkgClick) {
     const trs = [];
     let lastSub = null;
     for (const r of list) {
@@ -1755,6 +1759,21 @@
               {
                 class: isActive ? "id-subpkg active" : "id-subpkg",
                 href: r.href,
+                onclick: onSubpkgClick
+                  ? (ev) => {
+                      if (
+                        ev.button !== 0 ||
+                        ev.metaKey ||
+                        ev.ctrlKey ||
+                        ev.shiftKey ||
+                        ev.altKey
+                      ) {
+                        return;
+                      }
+                      ev.preventDefault();
+                      onSubpkgClick(r.subpkg);
+                    }
+                  : null,
               },
               r.subpkg,
             )
@@ -1763,7 +1782,7 @@
       trs.push(
         h(
           "tr",
-          { class: isActive ? "active" : null },
+          { class: isActive ? "active" : null, "data-subpkg": r.subpkg },
           h("td", { class: "subpkg" }, subCell),
           h("td", null, r.arch || "--"),
           h(
@@ -3837,9 +3856,11 @@
             String(t.version),
             String(t.release),
             requestedSubpkg,
-            closeHref,
+            () => {
+              window.location.hash = closeHref;
+            },
           );
-          root.appendChild(modal);
+          root.appendChild(modal.backdrop);
           fetchPackageContents(
             t.name,
             String(t.version),
@@ -3849,11 +3870,11 @@
             requestedScratch,
           )
             .then((text) => {
-              const body = modal.querySelector(".contents-body");
+              const body = modal.backdrop.querySelector(".contents-body");
               if (body) body.textContent = text;
             })
             .catch((e) => {
-              const body = modal.querySelector(".contents-body");
+              const body = modal.backdrop.querySelector(".contents-body");
               if (body) body.textContent = `(contents fetch failed: ${e})`;
             });
         }
@@ -4466,10 +4487,6 @@
       h("a", { href: nvrHref(name, version, release, requestedRepo) }, nvr),
       requestedRepo ? ` (repo: ${requestedRepo})` : null,
     );
-    if (requestedSubpkg) {
-      title.appendChild(document.createTextNode(" / "));
-      title.appendChild(h("span", { class: "id-subpkg" }, requestedSubpkg));
-    }
     root.appendChild(title);
     const slot = h("div");
     root.appendChild(slot);
@@ -4502,39 +4519,103 @@
     // repo tag on the matched build (covers single-repo dev trees
     // and the common case where shadow rows aren't in play).
     const contentsRepo = requestedRepo || firstRepoForBuild(build);
-    slot.appendChild(
-      renderPackageDetail(res.data, name, version, release, build, requestedRepo, requestedSubpkg),
-    );
-    // The file listing only appears when an operator picks one
-    // subpackage to inspect; it lives in a modal overlay so the
-    // shard table stays the page's resting state. URL state drives
-    // visibility (subpkg=... in the hash query) so back / forward
-    // and bookmarks Just Work.
-    if (requestedSubpkg) {
-      const closeHref = nvrHref(name, version, release, requestedRepo);
-      const modal = renderContentsModal(name, version, release, requestedSubpkg, closeHref);
-      root.appendChild(modal);
-      fetchPackageContents(name, version, release, contentsRepo, requestedSubpkg)
+
+    // The file listing lives in a modal overlay so the shard table
+    // stays the page's resting state. Opening and closing it is pure
+    // DOM -- no hash churn, so the heavy /local/packages enumeration is
+    // not re-run on every toggle. The active highlight and the title
+    // breadcrumb are kept in lockstep with the open modal here.
+    let activeModal = null;
+
+    const setActiveSubpkg = (active) => {
+      slot
+        .querySelectorAll("tr.active")
+        .forEach((r) => r.classList.remove("active"));
+      slot
+        .querySelectorAll("a.id-subpkg.active")
+        .forEach((a) => a.classList.remove("active"));
+      if (!active) return;
+      slot
+        .querySelectorAll(`tr[data-subpkg="${active}"]`)
+        .forEach((r) => r.classList.add("active"));
+      slot.querySelectorAll("a.id-subpkg").forEach((a) => {
+        if (a.textContent === active) a.classList.add("active");
+      });
+    };
+
+    const setTitleSubpkg = (active) => {
+      title
+        .querySelectorAll(".title-subpkg-sep, .title-subpkg")
+        .forEach((n) => n.remove());
+      if (!active) return;
+      title.appendChild(h("span", { class: "title-subpkg-sep" }, " / "));
+      title.appendChild(h("span", { class: "id-subpkg title-subpkg" }, active));
+    };
+
+    const openContents = (subpkg) => {
+      if (activeModal) activeModal.close();
+      setActiveSubpkg(subpkg);
+      setTitleSubpkg(subpkg);
+      const modal = renderContentsModal(name, version, release, subpkg, () => {
+        activeModal = null;
+        setActiveSubpkg(null);
+        setTitleSubpkg(null);
+      });
+      activeModal = modal;
+      root.appendChild(modal.backdrop);
+      fetchPackageContents(name, version, release, contentsRepo, subpkg)
         .then((text) => {
-          const body = modal.querySelector(".contents-body");
+          const body = modal.backdrop.querySelector(".contents-body");
           if (body) body.textContent = text;
         })
         .catch((e) => {
-          const body = modal.querySelector(".contents-body");
+          const body = modal.backdrop.querySelector(".contents-body");
           if (body) body.textContent = `(contents fetch failed: ${e})`;
         });
+    };
+
+    slot.appendChild(
+      renderPackageDetail(
+        res.data,
+        name,
+        version,
+        release,
+        build,
+        requestedRepo,
+        requestedSubpkg,
+        openContents,
+      ),
+    );
+    // A deep link (?subpkg= in the hash) opens the modal on first paint;
+    // every open/close after that is DOM-only.
+    if (requestedSubpkg) {
+      openContents(requestedSubpkg);
     }
     return root;
   }
 
-  // Modal containing one subpackage's contents listing. Close via
-  // the X, the backdrop, or Esc -- all three navigate back to the
-  // n-v-r view (i.e. drop subpkg from the hash query), which the
-  // router then rerenders without the modal.
-  function renderContentsModal(name, version, release, subpkg, closeHref) {
+  // Modal containing one subpackage's contents listing. Pure DOM: the
+  // X, the backdrop, and Esc all call close(), which removes the node
+  // and invokes the caller's onClose -- no hash navigation, so the host
+  // page is not re-fetched or re-rendered. Returns { backdrop, close }
+  // so the caller can also dismiss it programmatically (e.g. when the
+  // operator picks a different subpackage). The onClose callback is
+  // where a caller wires whatever it wants close to mean: the
+  // package-detail page clears its in-page highlight; the
+  // designer-target page navigates the hash back to the bare view.
+  function renderContentsModal(name, version, release, subpkg, onClose) {
     const nvr = `${name}-${version}-${release}`;
+    let closed = false;
+    const teardown = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onHashChange);
+    };
     const close = () => {
-      window.location.hash = closeHref;
+      if (closed) return;
+      closed = true;
+      teardown();
+      backdrop.remove();
+      if (onClose) onClose();
     };
     const backdrop = h(
       "div",
@@ -4557,9 +4638,13 @@
         "a",
         {
           class: "modal-close",
-          href: closeHref,
+          href: "#",
           title: "close",
           "aria-label": "close",
+          onclick: (ev) => {
+            ev.preventDefault();
+            close();
+          },
         },
         "x",
       ),
@@ -4568,22 +4653,24 @@
     dialog.appendChild(header);
     dialog.appendChild(body);
     backdrop.appendChild(dialog);
-    // Esc dismisses. All SPA navigation is hash-based, so removing
-    // the keydown handler on hashchange covers every exit path
-    // (backdrop click, X, Esc, browser back/forward, direct nav).
     const onKey = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
         close();
       }
     };
+    // A hash change means the SPA router is about to replace the whole
+    // view (the backdrop goes with it); just drop the document-level
+    // handlers so they don't outlive the modal. This does NOT call
+    // onClose -- the new route owns the page now, and for hash-driven
+    // callers firing onClose here would clobber the navigation.
     const onHashChange = () => {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", onHashChange);
+      closed = true;
+      teardown();
     };
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", onHashChange);
-    return backdrop;
+    return { backdrop, close };
   }
 
   function firstRepoForBuild(build) {
@@ -4656,7 +4743,7 @@
     return subpackageOrder(a) - subpackageOrder(b) || a.localeCompare(b);
   }
 
-  function renderPackageDetail(d, name, version, release, build, repo, activeSubpkg) {
+  function renderPackageDetail(d, name, version, release, build, repo, activeSubpkg, onSubpkgClick) {
     const wrap = h("div", { class: "packages-detail" });
     wrap.appendChild(
       h(
@@ -4691,7 +4778,7 @@
         });
       });
     });
-    wrap.appendChild(renderSubpkgOutputsTable(rows, activeSubpkg));
+    wrap.appendChild(renderSubpkgOutputsTable(rows, activeSubpkg, onSubpkgClick));
     return wrap;
   }
 
