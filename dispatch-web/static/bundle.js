@@ -1560,7 +1560,34 @@
       titleSlot.appendChild(document.createTextNode(" / job "));
       titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
       metaSlot.appendChild(renderJobMeta(job, recipeMap, run));
-      const outputs = renderJobOutputs(job, scratchAttempt);
+      // In-place contents modal for this job's outputs, matching the
+      // package-detail and designer-target views. A left-click opens the
+      // listing with no hash navigation; contents read from this job's
+      // scratch publish when present, else the stage repo. Null n-v-r
+      // (pre-migration job with no artifacts and no recipe map hit)
+      // leaves the outputs unlinked.
+      const nvr = jobNvrParts(job, recipeMap);
+      let openContents = null;
+      if (nvr) {
+        openContents = makeContentsModalOpener({
+          root,
+          slot: outputsSlot,
+          name: nvr.name,
+          version: nvr.version,
+          release: nvr.release,
+          titleEl: null,
+          fetchText: (subpkg) =>
+            fetchPackageContents(
+              nvr.name,
+              nvr.version,
+              nvr.release,
+              null,
+              subpkg,
+              scratchAttempt ? jobId : null,
+            ),
+        });
+      }
+      const outputs = renderJobOutputs(job, scratchAttempt, openContents);
       if (outputs) outputsSlot.appendChild(outputs);
     } catch (e) {
       metaSlot.appendChild(renderError(e));
@@ -1651,7 +1678,7 @@
   // matching scratch attempt on (subpkg, arch). When the dispatcher
   // returns no artifacts, falls back to the scratch packages alone
   // (no sha256). Returns null when neither source has rows.
-  function renderJobOutputs(j, scratchAttempt) {
+  function renderJobOutputs(j, scratchAttempt, onSubpkgClick) {
     const artifacts = j && Array.isArray(j.artifacts) ? j.artifacts : [];
     const sizes = new Map();
     if (scratchAttempt && Array.isArray(scratchAttempt.packages)) {
@@ -1695,7 +1722,7 @@
       "div",
       null,
       h("h2", null, `outputs (${rows.length})`),
-      renderSubpkgOutputsTable(rows),
+      renderSubpkgOutputsTable(rows, null, onSubpkgClick),
     );
   }
 
@@ -1753,12 +1780,19 @@
       const isActive = activeSubpkg && r.subpkg === activeSubpkg;
       let subCell = "";
       if (showSub) {
-        subCell = r.href
+        // Clickable when there's a navigable href OR an in-place opener.
+        // With an opener, a plain left-click opens the contents modal in
+        // place; modifier-clicks fall through to the href (open-in-new-
+        // tab / bookmark of the deep link) when one exists. Rows with no
+        // href but an opener still open in place (job-detail scratch-only
+        // outputs have nowhere to navigate, but their contents are
+        // inspectable).
+        subCell = (r.href || onSubpkgClick)
           ? h(
               "a",
               {
                 class: isActive ? "id-subpkg active" : "id-subpkg",
-                href: r.href,
+                href: r.href || "#",
                 onclick: onSubpkgClick
                   ? (ev) => {
                       if (
@@ -3842,42 +3876,47 @@
       }
       const d = await r.json();
       clear(slot);
-      slot.appendChild(renderTargetDetail(d, targetId));
-      // Modal: opens when both scratch=<job_id> and subpkg=<name> are
-      // in the URL hash query. The build-outputs subpackage links on
-      // this page set both; close paths drop both, returning to the
-      // bare target view.
-      if (requestedScratch && requestedSubpkg && d.target) {
-        const t = d.target;
-        if (t.name && t.version != null && t.release != null) {
-          const closeHref = `#/designer/targets/${encodeURIComponent(targetId)}`;
-          const modal = renderContentsModal(
-            t.name,
-            String(t.version),
-            String(t.release),
-            requestedSubpkg,
-            () => {
-              window.location.hash = closeHref;
-            },
-          );
-          root.appendChild(modal.backdrop);
-          fetchPackageContents(
-            t.name,
-            String(t.version),
-            String(t.release),
-            null,
-            requestedSubpkg,
-            requestedScratch,
-          )
-            .then((text) => {
-              const body = modal.backdrop.querySelector(".contents-body");
-              if (body) body.textContent = text;
-            })
-            .catch((e) => {
-              const body = modal.backdrop.querySelector(".contents-body");
-              if (body) body.textContent = `(contents fetch failed: ${e})`;
-            });
-        }
+      // In-place contents modal for the build-outputs subpackages. The
+      // scratch job-id comes from the proposal's winning attempt; a
+      // left-click opens the modal with no hash navigation (so this whole
+      // target view is not re-fetched), while modifier-clicks still
+      // follow the ?scratch=&subpkg= deep link. Null when there's no
+      // resolvable scratch attempt (then build outputs render unlinked).
+      const resolved = resolveBuildOutputAttempt(d);
+      const t = d.target;
+      let openContents = null;
+      if (
+        resolved &&
+        t &&
+        t.name &&
+        t.version != null &&
+        t.release != null
+      ) {
+        const jobId = resolved.attempt.job_id;
+        openContents = makeContentsModalOpener({
+          root,
+          slot,
+          name: t.name,
+          version: String(t.version),
+          release: String(t.release),
+          titleEl: null,
+          fetchText: (subpkg) =>
+            fetchPackageContents(
+              t.name,
+              String(t.version),
+              String(t.release),
+              null,
+              subpkg,
+              jobId,
+            ),
+        });
+      }
+      slot.appendChild(renderTargetDetail(d, targetId, openContents));
+      // A deep link (?scratch=&subpkg= in the hash, set by a modifier-
+      // click or a bookmark) opens the modal on first paint; every
+      // open/close after that is DOM-only.
+      if (requestedScratch && requestedSubpkg && openContents) {
+        openContents(requestedSubpkg);
       }
     } catch (e) {
       clear(slot);
@@ -3886,7 +3925,7 @@
     return root;
   }
 
-  function renderTargetDetail(d, targetId) {
+  function renderTargetDetail(d, targetId, onSubpkgClick) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
@@ -3953,7 +3992,7 @@
     // copies them across). Skipped silently when the journal has
     // no winning attempt with a job_id (pre-migration data or a
     // target that never reached pass).
-    const buildOutputs = renderTargetBuildOutputs(d, targetId);
+    const buildOutputs = renderTargetBuildOutputs(d, targetId, onSubpkgClick);
     if (buildOutputs) {
       wrap.appendChild(buildOutputs);
     }
@@ -4003,7 +4042,7 @@
     return { proposal, attempt };
   }
 
-  function renderTargetBuildOutputs(d, targetId) {
+  function renderTargetBuildOutputs(d, targetId, onSubpkgClick) {
     const resolved = resolveBuildOutputAttempt(d);
     if (!resolved) return null;
     const { attempt, proposal } = resolved;
@@ -4054,7 +4093,13 @@
             return;
           }
           slot.appendChild(
-            renderBuildOutputsTable(scratchAttempt, t, targetId, attempt.job_id),
+            renderBuildOutputsTable(
+              scratchAttempt,
+              t,
+              targetId,
+              attempt.job_id,
+              onSubpkgClick,
+            ),
           );
         })
         .catch((e) => {
@@ -4069,7 +4114,7 @@
     return wrap;
   }
 
-  function renderBuildOutputsTable(scratchAttempt, t, targetId, jobId) {
+  function renderBuildOutputsTable(scratchAttempt, t, targetId, jobId, onSubpkgClick) {
     // The scratch attempt may carry packages for several recipes if
     // the worker built more than one (unlikely in designer's
     // one-recipe-per-attempt flow, but we filter defensively anyway).
@@ -4093,7 +4138,7 @@
         `#/designer/targets/${encodeURIComponent(targetId)}` +
         `?scratch=${encodeURIComponent(jobId)}&subpkg=${encodeURIComponent(p.subpkg)}`,
     }));
-    return renderSubpkgOutputsTable(rows);
+    return renderSubpkgOutputsTable(rows, null, onSubpkgClick);
   }
 
   // -- View: audit ---------------------------------------------------
@@ -4524,55 +4569,18 @@
     // stays the page's resting state. Opening and closing it is pure
     // DOM -- no hash churn, so the heavy /local/packages enumeration is
     // not re-run on every toggle. The active highlight and the title
-    // breadcrumb are kept in lockstep with the open modal here.
-    let activeModal = null;
-
-    const setActiveSubpkg = (active) => {
-      slot
-        .querySelectorAll("tr.active")
-        .forEach((r) => r.classList.remove("active"));
-      slot
-        .querySelectorAll("a.id-subpkg.active")
-        .forEach((a) => a.classList.remove("active"));
-      if (!active) return;
-      slot
-        .querySelectorAll(`tr[data-subpkg="${active}"]`)
-        .forEach((r) => r.classList.add("active"));
-      slot.querySelectorAll("a.id-subpkg").forEach((a) => {
-        if (a.textContent === active) a.classList.add("active");
-      });
-    };
-
-    const setTitleSubpkg = (active) => {
-      title
-        .querySelectorAll(".title-subpkg-sep, .title-subpkg")
-        .forEach((n) => n.remove());
-      if (!active) return;
-      title.appendChild(h("span", { class: "title-subpkg-sep" }, " / "));
-      title.appendChild(h("span", { class: "id-subpkg title-subpkg" }, active));
-    };
-
-    const openContents = (subpkg) => {
-      if (activeModal) activeModal.close();
-      setActiveSubpkg(subpkg);
-      setTitleSubpkg(subpkg);
-      const modal = renderContentsModal(name, version, release, subpkg, () => {
-        activeModal = null;
-        setActiveSubpkg(null);
-        setTitleSubpkg(null);
-      });
-      activeModal = modal;
-      root.appendChild(modal.backdrop);
-      fetchPackageContents(name, version, release, contentsRepo, subpkg)
-        .then((text) => {
-          const body = modal.backdrop.querySelector(".contents-body");
-          if (body) body.textContent = text;
-        })
-        .catch((e) => {
-          const body = modal.backdrop.querySelector(".contents-body");
-          if (body) body.textContent = `(contents fetch failed: ${e})`;
-        });
-    };
+    // breadcrumb are kept in lockstep with the open modal by the shared
+    // controller.
+    const openContents = makeContentsModalOpener({
+      root,
+      slot,
+      name,
+      version,
+      release,
+      titleEl: title,
+      fetchText: (subpkg) =>
+        fetchPackageContents(name, version, release, contentsRepo, subpkg),
+    });
 
     slot.appendChild(
       renderPackageDetail(
@@ -4671,6 +4679,64 @@
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", onHashChange);
     return { backdrop, close };
+  }
+
+  // Shared in-place contents-modal controller used by every view that
+  // lists subpackage outputs (package-detail, designer-target build
+  // outputs, job-detail outputs). Opening/closing is pure DOM -- no
+  // hash navigation -- so the heavy host view is never re-fetched on a
+  // toggle. `slot` is the container whose rows/links carry the active
+  // highlight; `titleEl`, when given, gets a " / <subpkg>" breadcrumb
+  // appended while the modal is open. `fetchText(subpkg)` supplies the
+  // body. Returns openContents(subpkg).
+  function makeContentsModalOpener(opts) {
+    const { root, slot, name, version, release, titleEl, fetchText } = opts;
+    let activeModal = null;
+    const setActiveSubpkg = (active) => {
+      slot
+        .querySelectorAll("tr.active")
+        .forEach((r) => r.classList.remove("active"));
+      slot
+        .querySelectorAll("a.id-subpkg.active")
+        .forEach((a) => a.classList.remove("active"));
+      if (!active) return;
+      slot
+        .querySelectorAll(`tr[data-subpkg="${active}"]`)
+        .forEach((r) => r.classList.add("active"));
+      slot.querySelectorAll("a.id-subpkg").forEach((a) => {
+        if (a.textContent === active) a.classList.add("active");
+      });
+    };
+    const setTitleSubpkg = (active) => {
+      if (!titleEl) return;
+      titleEl
+        .querySelectorAll(".title-subpkg-sep, .title-subpkg")
+        .forEach((n) => n.remove());
+      if (!active) return;
+      titleEl.appendChild(h("span", { class: "title-subpkg-sep" }, " / "));
+      titleEl.appendChild(h("span", { class: "id-subpkg title-subpkg" }, active));
+    };
+    return (subpkg) => {
+      if (activeModal) activeModal.close();
+      setActiveSubpkg(subpkg);
+      setTitleSubpkg(subpkg);
+      const modal = renderContentsModal(name, version, release, subpkg, () => {
+        activeModal = null;
+        setActiveSubpkg(null);
+        setTitleSubpkg(null);
+      });
+      activeModal = modal;
+      root.appendChild(modal.backdrop);
+      fetchText(subpkg)
+        .then((text) => {
+          const body = modal.backdrop.querySelector(".contents-body");
+          if (body) body.textContent = text;
+        })
+        .catch((e) => {
+          const body = modal.backdrop.querySelector(".contents-body");
+          if (body) body.textContent = `(contents fetch failed: ${e})`;
+        });
+    };
   }
 
   function firstRepoForBuild(build) {
