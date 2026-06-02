@@ -10,13 +10,16 @@
 //! they test without a loaded registry; [`plan_registry`] is the thin
 //! adapter the daemon driver and `dispatch-cli converge` actually call.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use autobuilder_api::JobState;
 use autobuilder_deps::{RecipeName, Registry};
 use repo_layout::pkgs_path;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// One recipe a convergence pass dispatched, with the run it minted.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -38,6 +41,10 @@ pub struct ConvergeReport {
     pub buildable: usize,
     pub blocked: usize,
     pub built: usize,
+    /// Buildable recipes held out of dispatch by the failure backoff
+    /// (deps unchanged + awaiting retry, or retry-exhausted). Surfaced
+    /// so a quiet convergence loop is explained rather than mysterious.
+    pub suppressed: usize,
 }
 
 /// Minimal per-recipe input to [`plan`]: identity plus the deps that
@@ -182,6 +189,15 @@ pub struct BlockedRecipe {
     pub waiting_on: Vec<String>,
 }
 
+/// A recipe the failure backoff is holding out of dispatch, with why.
+/// `reason` is flattened, so the JSON is `{name, kind, ...}`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SuppressedRecipe {
+    pub name: String,
+    #[serde(flatten)]
+    pub reason: SuppressReason,
+}
+
 /// Read-only convergence status for one registry: the planner's
 /// partition (built / buildable-now / blocked) plus, for each blocked
 /// recipe, which build-deps aren't built yet. Drives the dispatch-web
@@ -196,14 +212,24 @@ pub struct ConvergenceStatus {
     pub built: Vec<String>,
     pub buildable: Vec<String>,
     pub blocked: Vec<BlockedRecipe>,
+    /// Buildable recipes held out of dispatch by the failure backoff,
+    /// each with its reason. The "why is X not converging?" surface;
+    /// empty when `error` is set or the registry is fully healthy.
+    pub suppressed: Vec<SuppressedRecipe>,
 }
 
 /// Compute the convergence status of `registry` against `stage_root`.
+/// `guards` / `now` / `backoff` drive the `suppressed` set (the same
+/// inputs the driver's [`select_dispatch`] uses, so the read view never
+/// disagrees with what the daemon dispatches).
 pub fn convergence_status(
     registry_name: &str,
     registry: &Registry,
     stage_root: &Path,
     arch: &str,
+    guards: &JobGuards,
+    now: i64,
+    backoff: &BackoffCfg,
 ) -> ConvergenceStatus {
     let built: BTreeSet<&RecipeName> = registry
         .recipes
@@ -240,13 +266,209 @@ pub fn convergence_status(
             }
         })
         .collect();
+    let current_nvr = |r: &RecipeName| {
+        registry
+            .recipes
+            .get(r)
+            .map(|rec| (rec.version.clone(), rec.release))
+    };
+    let current_fingerprint = |r: &RecipeName| Some(dep_fingerprint(registry, r, stage_root, arch));
+    let suppressed = suppressed_recipes(&plan, guards, now, backoff, &current_nvr, &current_fingerprint)
+        .into_iter()
+        .map(|(name, reason)| SuppressedRecipe {
+            name: name.as_str().to_string(),
+            reason,
+        })
+        .collect();
     ConvergenceStatus {
         registry: registry_name.to_string(),
         error: None,
         built: names(&plan.built),
         buildable: names(&plan.buildable),
         blocked,
+        suppressed,
     }
+}
+
+/// Walk `recipe`'s transitive build-dep closure, name-sorted and
+/// deduplicated; `recipe` itself is excluded. `deps_of` returns a
+/// recipe's direct build-deps (needed + host-only); a name it doesn't
+/// know yields no further edges but is still returned, so a fingerprint
+/// over the closure still notices it (dis)appearing. Decoupled from
+/// `Registry` so the graph walk tests without a loaded registry.
+fn build_dep_closure<F>(recipe: &RecipeName, deps_of: &F) -> BTreeSet<RecipeName>
+where
+    F: Fn(&RecipeName) -> Vec<RecipeName>,
+{
+    let mut seen: BTreeSet<RecipeName> = BTreeSet::new();
+    let mut queue: VecDeque<RecipeName> = deps_of(recipe).into();
+    while let Some(d) = queue.pop_front() {
+        if !seen.insert(d.clone()) {
+            continue;
+        }
+        for dd in deps_of(&d) {
+            queue.push_back(dd);
+        }
+    }
+    seen
+}
+
+/// Hash the dep-closure pkg-meta into a fingerprint. `nvr_of` returns
+/// each dep's current `(version, release)`; `None` (dep not in the
+/// registry) and "no pkg-meta on disk" each contribute a stable marker
+/// so a vanished or not-yet-built dep still moves the hash. Pure given
+/// `stage_root`, so it tests without a `Registry`.
+fn closure_fingerprint<F>(
+    closure: &BTreeSet<RecipeName>,
+    nvr_of: &F,
+    stage_root: &Path,
+    arch: &str,
+) -> String
+where
+    F: Fn(&RecipeName) -> Option<(String, u64)>,
+{
+    let mut lines: Vec<String> = Vec::new();
+    for dep in closure {
+        let name = dep.as_str();
+        match nvr_of(dep) {
+            Some((version, release)) => {
+                let metas = pkgmeta_lines(stage_root, name, &version, release, arch);
+                if metas.is_empty() {
+                    lines.push(format!("{name}\0\0MISSING"));
+                } else {
+                    for m in metas {
+                        lines.push(format!("{name}\0{m}"));
+                    }
+                }
+            }
+            None => lines.push(format!("{name}\0\0UNKNOWN")),
+        }
+    }
+    lines.sort();
+    let mut h = Sha256::new();
+    for l in &lines {
+        h.update(l.as_bytes());
+        h.update([b'\n']);
+    }
+    hex::encode(h.finalize())
+}
+
+/// Hash every subpackage pkg-meta of `name` at `version`/`release`
+/// present under `stage_root`, one `"<subpkg>\0<arch>\0<sha256hex>"`
+/// line per file (unsorted). Empty vec when nothing is on disk; the
+/// caller turns that into a stable marker so a not-yet-built or
+/// vanished dep still moves the fingerprint.
+fn pkgmeta_lines(
+    stage_root: &Path,
+    name: &str,
+    version: &str,
+    release: u64,
+    arch: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let pkgs_dir = stage_root.join("pkgs").join(name);
+    let Ok(entries) = std::fs::read_dir(&pkgs_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let subpkg = entry.file_name();
+        let Some(subpkg) = subpkg.to_str() else {
+            continue;
+        };
+        for a in [arch, "noarch"] {
+            let meta = pkgs_path(stage_root, name, subpkg, version, release, a);
+            if let Ok(bytes) = std::fs::read(&meta) {
+                let mut h = Sha256::new();
+                h.update(&bytes);
+                out.push(format!("{subpkg}\0{a}\0{}", hex::encode(h.finalize())));
+            }
+        }
+    }
+    out
+}
+
+/// Fingerprint the dependency-closure inputs of `recipe`: a hash over
+/// the pkg-meta of every package in its transitive build-dep closure,
+/// at each dep's current N-V-R in `stage_root`. The failure backoff
+/// records this on a failed job and re-derives it each pass; a
+/// mismatch means a dependency was rebuilt with different content --
+/// payload OR manifest, since this hashes the pkg-meta the sysroot
+/// assembly actually consumes, so a metadata-only fix is caught where
+/// a payload hash would miss it -- and lifts the backoff. Walks the
+/// registry graph rather than pkg-resolve's runtime closure:
+/// deterministic and in-process, at the build-dep granularity the
+/// backoff cares about. See `docs/design/rebuilds.md` "Failure
+/// backoff".
+pub fn dep_fingerprint(
+    registry: &Registry,
+    recipe: &RecipeName,
+    stage_root: &Path,
+    arch: &str,
+) -> String {
+    let deps_of = |r: &RecipeName| {
+        registry
+            .recipes
+            .get(r)
+            .map(|rec| {
+                rec.build_deps_needed
+                    .iter()
+                    .chain(rec.build_deps_host_only.iter())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let nvr_of = |r: &RecipeName| {
+        registry
+            .recipes
+            .get(r)
+            .map(|rec| (rec.version.clone(), rec.release))
+    };
+    let closure = build_dep_closure(recipe, &deps_of);
+    closure_fingerprint(&closure, &nvr_of, stage_root, arch)
+}
+
+/// Tunables for the timed-retry arm of the failure backoff. See
+/// `docs/design/rebuilds.md` "Failure backoff".
+#[derive(Debug, Clone, Copy)]
+pub struct BackoffCfg {
+    /// Base delay (seconds) before the first same-input retry; doubles
+    /// with each subsequent consecutive failure.
+    pub retry_base_secs: u64,
+    /// Consecutive same-input failures after which the recipe is
+    /// suppressed permanently (no further auto-retry) until its inputs
+    /// change or an operator rebuilds.
+    pub max_auto_retries: u32,
+}
+
+/// Why a buildable recipe is held out of the dispatch set by the
+/// failure backoff. Rendered in the convergence status surface so a
+/// stuck recipe is never silently invisible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SuppressReason {
+    /// Same recipe + same dep-closure fingerprint failed; waiting for
+    /// the timed retry. `retry_at` is the unix second it next fires.
+    AwaitingRetry { retry_at: i64, failures: u32 },
+    /// Hit `max_auto_retries`; frozen until inputs change or an
+    /// operator rebuild.
+    Exhausted { failures: u32 },
+}
+
+/// The latest-failure record for one recipe: the N-V-R and
+/// dependency-closure fingerprint it failed at, plus how many
+/// consecutive same-recipe failures lead up to now and when the last
+/// one finished (the clock the timed retry counts from).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedGuard {
+    pub version: String,
+    pub release: u64,
+    pub fingerprint: String,
+    pub consecutive: u32,
+    pub last_finished: String,
 }
 
 /// Recipe-name guard sets derived from the job store, keyed by name
@@ -261,95 +483,202 @@ pub struct JobGuards {
     /// on disk yet, so the built-state check alone wouldn't stop it).
     pub in_flight: BTreeSet<String>,
     /// Recipes whose most-recent terminal job Failed, mapped to the
-    /// N-V-R `(version, release)` that job built. Convergence
-    /// suppresses a recipe only when this recorded N-V-R equals the
-    /// recipe's *current* N-V-R -- a failed build of the same inputs
-    /// it would build now. A new release (the operator/designer fixed
-    /// and re-promoted the recipe) no longer matches, so the backoff
-    /// lifts automatically; this is what `docs/design/rebuilds.md`
-    /// means by "stays failed ... until its inputs change". An
-    /// operator `rebuild` or a later Succeeded job also clears it.
-    pub failed: BTreeMap<String, (String, u64)>,
+    /// [`FailedGuard`] describing that failure. A recipe is suppressed
+    /// only when its current N-V-R *and* dep-closure fingerprint both
+    /// still match the failed job's -- the same recipe failing on the
+    /// same dependency artifacts. A release bump or a rebuilt
+    /// dependency lifts it; an unchanged-input failure gets a bounded
+    /// timed retry. See `docs/design/rebuilds.md` "Failure backoff".
+    pub failed: BTreeMap<String, FailedGuard>,
 }
 
 /// Partition jobs into the convergence guard sets. Takes
-/// `(recipe, version, release, state, finished_at)` tuples rather than
-/// `Job` so it tests without constructing the full job row.
-/// `finished_at` is the RFC3339 timestamp (lexicographically ordered
-/// == chronological); for each recipe the latest terminal job decides
-/// `failed`, carrying the N-V-R it built so the caller can compare it
-/// to the recipe's current N-V-R.
+/// `(recipe, version, release, state, finished_at, dep_fingerprint)`
+/// tuples rather than `Job` so it tests without constructing the full
+/// job row. `finished_at` is the RFC3339 timestamp (lexicographically
+/// ordered == chronological). For each recipe the latest terminal job
+/// decides whether it is in backoff; `consecutive` counts the trailing
+/// run of failures (most-recent terminal jobs that all Failed, back to
+/// the first Succeeded).
 pub fn partition_jobs<'a, I>(jobs: I) -> JobGuards
 where
-    I: IntoIterator<Item = (&'a str, &'a str, u64, JobState, Option<&'a str>)>,
+    I: IntoIterator<Item = (&'a str, &'a str, u64, JobState, Option<&'a str>, &'a str)>,
 {
     let mut in_flight = BTreeSet::new();
-    // recipe -> (latest finished_at seen, that job's (version, release), failed)
-    let mut latest: BTreeMap<String, (String, (String, u64), bool)> = BTreeMap::new();
-    for (recipe, version, release, state, finished_at) in jobs {
+    // recipe -> terminal jobs: (finished_at, version, release, failed, fingerprint)
+    let mut terminal: BTreeMap<String, Vec<(String, String, u64, bool, String)>> = BTreeMap::new();
+    for (recipe, version, release, state, finished_at, fingerprint) in jobs {
         match state {
             JobState::Pending | JobState::Running => {
                 in_flight.insert(recipe.to_string());
             }
             JobState::Succeeded | JobState::Failed => {
-                let fa = finished_at.unwrap_or_default().to_string();
-                let failed = matches!(state, JobState::Failed);
-                let nvr = (version.to_string(), release);
-                latest
-                    .entry(recipe.to_string())
-                    .and_modify(|(prev_fa, prev_nvr, prev_failed)| {
-                        if fa >= *prev_fa {
-                            *prev_fa = fa.clone();
-                            *prev_nvr = nvr.clone();
-                            *prev_failed = failed;
-                        }
-                    })
-                    .or_insert((fa, nvr, failed));
+                terminal.entry(recipe.to_string()).or_default().push((
+                    finished_at.unwrap_or_default().to_string(),
+                    version.to_string(),
+                    release,
+                    matches!(state, JobState::Failed),
+                    fingerprint.to_string(),
+                ));
             }
             // Cancelled / Interrupted / Skipped: not a verdict on the
             // recipe; ignore for backoff.
             _ => {}
         }
     }
-    let failed = latest
-        .into_iter()
-        .filter(|(_, (_, _, failed))| *failed)
-        .map(|(name, (_, nvr, _))| (name, nvr))
-        .collect();
+    let mut failed = BTreeMap::new();
+    for (recipe, mut terminals) in terminal {
+        terminals.sort_by(|a, b| a.0.cmp(&b.0));
+        let latest = terminals.last().expect("non-empty by construction");
+        if !latest.3 {
+            continue; // latest terminal succeeded -> not in backoff
+        }
+        let consecutive = terminals.iter().rev().take_while(|t| t.3).count() as u32;
+        failed.insert(
+            recipe,
+            FailedGuard {
+                version: latest.1.clone(),
+                release: latest.2,
+                fingerprint: latest.4.clone(),
+                consecutive,
+                last_finished: latest.0.clone(),
+            },
+        );
+    }
     JobGuards { in_flight, failed }
 }
 
+fn parse_unix(rfc3339: &str) -> Option<i64> {
+    OffsetDateTime::parse(rfc3339, &Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp())
+}
+
+/// The backoff verdict for one buildable recipe.
+enum Verdict {
+    /// Dispatchable now: no guard, or the guard lifted (N-V-R bumped,
+    /// dependency changed, or the timed retry came due).
+    Ready,
+    /// A build is in flight; skip, but not "stuck".
+    InFlight,
+    /// Held by the failure backoff, with the reason for the surface.
+    Suppressed(SuppressReason),
+}
+
+/// Decide the backoff verdict for `recipe`. `current_fingerprint` is
+/// invoked lazily -- only when there is a same-N-V-R failed guard to
+/// compare against -- so the (I/O-bearing) hash is computed only for
+/// suppression candidates, not every buildable recipe.
+fn backoff_verdict<N, P>(
+    recipe: &RecipeName,
+    guards: &JobGuards,
+    now: i64,
+    cfg: &BackoffCfg,
+    current_nvr: &N,
+    current_fingerprint: &P,
+) -> Verdict
+where
+    N: Fn(&RecipeName) -> Option<(String, u64)>,
+    P: Fn(&RecipeName) -> Option<String>,
+{
+    if guards.in_flight.contains(recipe.as_str()) {
+        return Verdict::InFlight;
+    }
+    let Some(g) = guards.failed.get(recipe.as_str()) else {
+        return Verdict::Ready;
+    };
+    // N-V-R changed (release bump) -> inputs changed, retry.
+    match current_nvr(recipe) {
+        Some((cv, cr)) if cv == g.version && cr == g.release => {}
+        _ => return Verdict::Ready,
+    }
+    // Dep-closure fingerprint changed -> a dependency was rebuilt,
+    // retry. An empty recorded fingerprint (pre-v6 row or a build
+    // dispatched outside convergence) never matches, so it never
+    // freezes -- the safe direction.
+    match current_fingerprint(recipe) {
+        Some(fp) if !g.fingerprint.is_empty() && fp == g.fingerprint => {}
+        _ => return Verdict::Ready,
+    }
+    // Same recipe, same dependency artifacts: bounded timed retry.
+    if g.consecutive > cfg.max_auto_retries {
+        return Verdict::Suppressed(SuppressReason::Exhausted {
+            failures: g.consecutive,
+        });
+    }
+    let shift = g.consecutive.saturating_sub(1).min(20);
+    let delay = cfg.retry_base_secs.saturating_mul(1u64 << shift);
+    let retry_at = parse_unix(&g.last_finished)
+        .map(|t| t.saturating_add(delay as i64))
+        .unwrap_or(i64::MAX);
+    if now >= retry_at {
+        Verdict::Ready
+    } else {
+        Verdict::Suppressed(SuppressReason::AwaitingRetry {
+            retry_at,
+            failures: g.consecutive,
+        })
+    }
+}
+
 /// From a plan + the job guards, pick the recipes to dispatch this
-/// pass: buildable, not already in flight, not in failure backoff,
-/// capped at `budget`. Preserves the plan's (name-sorted) order so
-/// dispatch is deterministic. `current_nvr` returns a recipe's current
-/// `(version, release)`; a recipe is suppressed by `guards.failed`
-/// only when its recorded failed N-V-R equals its current one (an
-/// unchanged-inputs failure). When the registry bumped the release,
-/// the failed N-V-R no longer matches and the recipe is retried.
-pub fn select_dispatch<'a, F>(
+/// pass: buildable, not in flight, and not held by the failure backoff
+/// (see [`backoff_verdict`]), capped at `budget`. Preserves the plan's
+/// name-sorted order so dispatch is deterministic. `now` is the
+/// current unix second (the timed-retry clock); `current_nvr` and
+/// `current_fingerprint` return a recipe's present N-V-R and
+/// dependency-closure fingerprint.
+pub fn select_dispatch<N, P>(
     plan: &ConvergencePlan,
     guards: &JobGuards,
     budget: usize,
-    current_nvr: F,
+    now: i64,
+    cfg: &BackoffCfg,
+    current_nvr: N,
+    current_fingerprint: P,
 ) -> Vec<RecipeName>
 where
-    F: Fn(&RecipeName) -> Option<(&'a str, u64)>,
+    N: Fn(&RecipeName) -> Option<(String, u64)>,
+    P: Fn(&RecipeName) -> Option<String>,
 {
     plan.buildable
         .iter()
         .filter(|r| {
-            if guards.in_flight.contains(r.as_str()) {
-                return false;
-            }
-            let suppressed = match (guards.failed.get(r.as_str()), current_nvr(r)) {
-                (Some((fv, fr)), Some((cv, cr))) => fv.as_str() == cv && *fr == cr,
-                _ => false,
-            };
-            !suppressed
+            matches!(
+                backoff_verdict(r, guards, now, cfg, &current_nvr, &current_fingerprint),
+                Verdict::Ready
+            )
         })
         .take(budget)
         .cloned()
+        .collect()
+}
+
+/// The buildable recipes the failure backoff is holding out of
+/// dispatch, each with why. Drives the convergence status surface;
+/// computed from the same [`backoff_verdict`] [`select_dispatch`] uses,
+/// so the surface never disagrees with what got dispatched. In-flight
+/// recipes are not surfaced -- they are progressing, not stuck.
+pub fn suppressed_recipes<N, P>(
+    plan: &ConvergencePlan,
+    guards: &JobGuards,
+    now: i64,
+    cfg: &BackoffCfg,
+    current_nvr: N,
+    current_fingerprint: P,
+) -> Vec<(RecipeName, SuppressReason)>
+where
+    N: Fn(&RecipeName) -> Option<(String, u64)>,
+    P: Fn(&RecipeName) -> Option<String>,
+{
+    plan.buildable
+        .iter()
+        .filter_map(
+            |r| match backoff_verdict(r, guards, now, cfg, &current_nvr, &current_fingerprint) {
+                Verdict::Suppressed(reason) => Some((r.clone(), reason)),
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -467,34 +796,83 @@ mod tests {
     #[test]
     fn partition_jobs_splits_in_flight_and_latest_failed() {
         let guards = partition_jobs([
-            ("a", "1", 1, JobState::Running, None),
-            ("b", "1", 1, JobState::Pending, None),
+            ("a", "1", 1, JobState::Running, None, ""),
+            ("b", "1", 1, JobState::Pending, None, ""),
             // c failed, then later succeeded -> not in failure backoff.
-            ("c", "1", 1, JobState::Failed, Some("2026-05-26T01:00:00Z")),
-            ("c", "1", 1, JobState::Succeeded, Some("2026-05-26T02:00:00Z")),
-            // d succeeded, then later failed -> in backoff, at NVR (9.0, 2).
-            ("d", "9.0", 2, JobState::Succeeded, Some("2026-05-26T01:00:00Z")),
-            ("d", "9.0", 2, JobState::Failed, Some("2026-05-26T02:00:00Z")),
+            ("c", "1", 1, JobState::Failed, Some("2026-05-26T01:00:00Z"), "fp"),
+            ("c", "1", 1, JobState::Succeeded, Some("2026-05-26T02:00:00Z"), "fp"),
+            // d succeeded, then later failed -> in backoff at NVR (9.0, 2),
+            // fingerprint "fpd", one trailing failure.
+            ("d", "9.0", 2, JobState::Succeeded, Some("2026-05-26T01:00:00Z"), "fpd"),
+            ("d", "9.0", 2, JobState::Failed, Some("2026-05-26T02:00:00Z"), "fpd"),
             // e was cancelled -> ignored entirely.
-            ("e", "1", 1, JobState::Cancelled, Some("2026-05-26T03:00:00Z")),
+            ("e", "1", 1, JobState::Cancelled, Some("2026-05-26T03:00:00Z"), ""),
         ]);
         assert_eq!(
             guards.in_flight,
             ["a", "b"].iter().map(|s| s.to_string()).collect()
         );
         let mut want = BTreeMap::new();
-        want.insert("d".to_string(), ("9.0".to_string(), 2u64));
+        want.insert("d".to_string(), fg("9.0", 2, "fpd", 1, "2026-05-26T02:00:00Z"));
         assert_eq!(guards.failed, want);
     }
 
-    /// Helper: a current-N-V-R lookup from a static table.
-    fn nvr_table<'a>(pairs: &'a [(&'a str, &'a str, u64)]) -> impl Fn(&RecipeName) -> Option<(&'a str, u64)> {
+    #[test]
+    fn partition_jobs_counts_trailing_consecutive_failures() {
+        // succeed, then three failures in a row at the same N-V-R ->
+        // consecutive = 3; an earlier success does not count.
+        let guards = partition_jobs([
+            ("z", "1", 1, JobState::Succeeded, Some("2026-05-26T00:00:00Z"), "f0"),
+            ("z", "1", 1, JobState::Failed, Some("2026-05-26T01:00:00Z"), "f1"),
+            ("z", "1", 1, JobState::Failed, Some("2026-05-26T02:00:00Z"), "f1"),
+            ("z", "1", 1, JobState::Failed, Some("2026-05-26T03:00:00Z"), "f1"),
+        ]);
+        let g = guards.failed.get("z").expect("z in backoff");
+        assert_eq!(g.consecutive, 3);
+        assert_eq!(g.last_finished, "2026-05-26T03:00:00Z");
+        assert_eq!(g.fingerprint, "f1");
+    }
+
+    const TEST_CFG: BackoffCfg = BackoffCfg {
+        retry_base_secs: 3600,
+        max_auto_retries: 3,
+    };
+
+    fn fg(version: &str, release: u64, fingerprint: &str, consecutive: u32, last: &str) -> FailedGuard {
+        FailedGuard {
+            version: version.to_string(),
+            release,
+            fingerprint: fingerprint.to_string(),
+            consecutive,
+            last_finished: last.to_string(),
+        }
+    }
+
+    /// Current-N-V-R lookup from a static table (owned, matching the
+    /// `select_dispatch` closure contract).
+    fn nvr_table<'a>(
+        pairs: &'a [(&'a str, &'a str, u64)],
+    ) -> impl Fn(&RecipeName) -> Option<(String, u64)> + 'a {
         move |r: &RecipeName| {
             pairs
                 .iter()
                 .find(|(n, _, _)| *n == r.as_str())
-                .map(|(_, v, rel)| (*v, *rel))
+                .map(|(_, v, rel)| (v.to_string(), *rel))
         }
+    }
+
+    /// Current dep-closure fingerprint lookup from a static table.
+    fn fp_table<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&RecipeName) -> Option<String> + 'a {
+        move |r: &RecipeName| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == r.as_str())
+                .map(|(_, f)| f.to_string())
+        }
+    }
+
+    fn unix(rfc3339: &str) -> i64 {
+        parse_unix(rfc3339).expect("parse")
     }
 
     #[test]
@@ -504,41 +882,185 @@ mod tests {
             ..Default::default()
         };
         let mut failed = BTreeMap::new();
-        // c failed at its current N-V-R (1.0, 1) -> suppressed.
-        failed.insert("c".to_string(), ("1.0".to_string(), 1u64));
+        // c failed at its current N-V-R + fingerprint, within the retry
+        // window -> suppressed.
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 1, "2026-05-26T00:00:00Z"));
         let guards = JobGuards {
             in_flight: ["b"].iter().map(|s| s.to_string()).collect(),
             failed,
         };
         let nvr = nvr_table(&[("a", "1.0", 1), ("b", "1.0", 1), ("c", "1.0", 1), ("d", "1.0", 1)]);
+        let fp = fp_table(&[("c", "fpc")]);
+        // Ten seconds after the failure: well inside the 3600s base.
+        let now = unix("2026-05-26T00:00:00Z") + 10;
         // a and d are eligible; budget 1 takes only the first (sorted).
-        assert_eq!(select_dispatch(&plan, &guards, 1, &nvr), names(&["a"]));
-        assert_eq!(select_dispatch(&plan, &guards, 9, &nvr), names(&["a", "d"]));
+        assert_eq!(select_dispatch(&plan, &guards, 1, now, &TEST_CFG, &nvr, &fp), names(&["a"]));
+        assert_eq!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp), names(&["a", "d"]));
         // Zero budget dispatches nothing.
-        assert!(select_dispatch(&plan, &guards, 0, &nvr).is_empty());
+        assert!(select_dispatch(&plan, &guards, 0, now, &TEST_CFG, &nvr, &fp).is_empty());
     }
 
     #[test]
     fn select_dispatch_retries_failed_recipe_after_release_bump() {
-        // The kbd deadlock: c failed at (1.0, 1); the registry now
-        // carries (1.0, 2). The failed N-V-R no longer matches the
-        // current one, so c is dispatched again instead of frozen.
+        // c failed at (1.0, 1); the registry now carries (1.0, 2). The
+        // failed N-V-R no longer matches, so c is dispatched again.
         let plan = ConvergencePlan {
             buildable: names(&["c"]),
             ..Default::default()
         };
         let mut failed = BTreeMap::new();
-        failed.insert("c".to_string(), ("1.0".to_string(), 1u64));
-        let guards = JobGuards {
-            in_flight: BTreeSet::new(),
-            failed,
-        };
-        // Still failed at the same N-V-R -> suppressed.
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 1, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let fp = fp_table(&[("c", "fpc")]);
+        let now = unix("2026-05-26T00:00:00Z") + 10;
+        // Same N-V-R + fingerprint, inside window -> suppressed.
         let same = nvr_table(&[("c", "1.0", 1)]);
-        assert!(select_dispatch(&plan, &guards, 9, &same).is_empty());
+        assert!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &same, &fp).is_empty());
         // Release bumped to 2 -> backoff lifts.
         let bumped = nvr_table(&[("c", "1.0", 2)]);
-        assert_eq!(select_dispatch(&plan, &guards, 9, &bumped), names(&["c"]));
+        assert_eq!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &bumped, &fp), names(&["c"]));
+    }
+
+    #[test]
+    fn select_dispatch_retries_when_dependency_fingerprint_changes() {
+        // The gmp -> gcc case: c failed at (1.0, 1) with dep fingerprint
+        // "old"; a dependency has since been rebuilt so the current
+        // fingerprint is "new". Same N-V-R, but inputs changed -> retry
+        // immediately, even inside the timed-retry window.
+        let plan = ConvergencePlan {
+            buildable: names(&["c"]),
+            ..Default::default()
+        };
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "old", 1, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let now = unix("2026-05-26T00:00:00Z") + 10;
+        // Fingerprint unchanged -> still suppressed.
+        let same_fp = fp_table(&[("c", "old")]);
+        assert!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &same_fp).is_empty());
+        // Dependency rebuilt -> fingerprint changed -> dispatched.
+        let new_fp = fp_table(&[("c", "new")]);
+        assert_eq!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &new_fp), names(&["c"]));
+    }
+
+    #[test]
+    fn select_dispatch_empty_recorded_fingerprint_never_freezes() {
+        // A pre-v6 failure (or a build dispatched outside convergence)
+        // has an empty recorded fingerprint. Empty never matches a
+        // current fingerprint, so the recipe is retried, not frozen.
+        let plan = ConvergencePlan { buildable: names(&["c"]), ..Default::default() };
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "", 1, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let fp = fp_table(&[("c", "anything")]);
+        let now = unix("2026-05-26T00:00:00Z") + 10;
+        assert_eq!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp), names(&["c"]));
+    }
+
+    #[test]
+    fn select_dispatch_timed_retry_fires_and_widens() {
+        let plan = ConvergencePlan { buildable: names(&["c"]), ..Default::default() };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let fp = fp_table(&[("c", "fpc")]);
+        let t0 = "2026-05-26T00:00:00Z";
+
+        // First failure (consecutive 1): retry due at t0 + base(3600).
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 1, t0));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        assert!(select_dispatch(&plan, &guards, 9, unix(t0) + 3599, &TEST_CFG, &nvr, &fp).is_empty());
+        assert_eq!(
+            select_dispatch(&plan, &guards, 9, unix(t0) + 3600, &TEST_CFG, &nvr, &fp),
+            names(&["c"])
+        );
+
+        // Second failure (consecutive 2): window doubles to 2*base.
+        let mut failed2 = BTreeMap::new();
+        failed2.insert("c".to_string(), fg("1.0", 1, "fpc", 2, t0));
+        let guards2 = JobGuards { in_flight: BTreeSet::new(), failed: failed2 };
+        assert!(select_dispatch(&plan, &guards2, 9, unix(t0) + 7199, &TEST_CFG, &nvr, &fp).is_empty());
+        assert_eq!(
+            select_dispatch(&plan, &guards2, 9, unix(t0) + 7200, &TEST_CFG, &nvr, &fp),
+            names(&["c"])
+        );
+    }
+
+    #[test]
+    fn select_dispatch_exhausts_after_max_retries() {
+        // consecutive (4) > max_auto_retries (3): frozen for good, even
+        // far in the future. Only a release bump / dep change / operator
+        // rebuild gets it moving.
+        let plan = ConvergencePlan { buildable: names(&["c"]), ..Default::default() };
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 4, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let fp = fp_table(&[("c", "fpc")]);
+        let far = unix("2026-05-26T00:00:00Z") + 10_000_000;
+        assert!(select_dispatch(&plan, &guards, 9, far, &TEST_CFG, &nvr, &fp).is_empty());
+    }
+
+    #[test]
+    fn suppressed_recipes_surfaces_reasons() {
+        // c: awaiting a timed retry; d: exhausted. Both buildable.
+        let plan = ConvergencePlan { buildable: names(&["c", "d"]), ..Default::default() };
+        let mut failed = BTreeMap::new();
+        failed.insert("c".to_string(), fg("1.0", 1, "fpc", 1, "2026-05-26T00:00:00Z"));
+        failed.insert("d".to_string(), fg("2.0", 1, "fpd", 5, "2026-05-26T00:00:00Z"));
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("c", "1.0", 1), ("d", "2.0", 1)]);
+        let fp = fp_table(&[("c", "fpc"), ("d", "fpd")]);
+        let now = unix("2026-05-26T00:00:00Z") + 10;
+        let sup = suppressed_recipes(&plan, &guards, now, &TEST_CFG, &nvr, &fp);
+        assert_eq!(sup.len(), 2);
+        let c = &sup.iter().find(|(r, _)| r.as_str() == "c").unwrap().1;
+        assert_eq!(
+            *c,
+            SuppressReason::AwaitingRetry { retry_at: unix("2026-05-26T00:00:00Z") + 3600, failures: 1 }
+        );
+        let d = &sup.iter().find(|(r, _)| r.as_str() == "d").unwrap().1;
+        assert_eq!(*d, SuppressReason::Exhausted { failures: 5 });
+    }
+
+    #[test]
+    fn build_dep_closure_is_transitive() {
+        // c -> b -> a (each direct dep listed). Closure of c is {a, b}.
+        let edges = |r: &RecipeName| match r.as_str() {
+            "c" => names(&["b"]),
+            "b" => names(&["a"]),
+            _ => Vec::new(),
+        };
+        let cl = build_dep_closure(&RecipeName::from("c"), &edges);
+        assert_eq!(cl, [RecipeName::from("a"), RecipeName::from("b")].into_iter().collect());
+    }
+
+    #[test]
+    fn closure_fingerprint_tracks_pkgmeta_byte_changes() {
+        // The crux of the gmp incident: a manifest-only change (same
+        // path, different bytes) must move the fingerprint.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let meta = pkgs_path(root, "gmp", "devel", "6.3.0", 2, "noarch");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"filesystem = \"\"\n").unwrap();
+
+        let closure: BTreeSet<RecipeName> = [RecipeName::from("gmp")].into_iter().collect();
+        let nvr = |r: &RecipeName| (r.as_str() == "gmp").then(|| ("6.3.0".to_string(), 2u64));
+        let before = closure_fingerprint(&closure, &nvr, root, "x86_64");
+
+        // Same N-V-R, manifest rewritten with new bytes.
+        std::fs::write(&meta, b"[deps.requires]\n").unwrap();
+        let after = closure_fingerprint(&closure, &nvr, root, "x86_64");
+        assert_ne!(before, after, "manifest byte change must move the fingerprint");
+
+        // A dep with no pkg-meta on disk is stable but distinct from a
+        // present one.
+        let nvr_missing = |r: &RecipeName| (r.as_str() == "gmp").then(|| ("9.9".to_string(), 9u64));
+        let missing = closure_fingerprint(&closure, &nvr_missing, root, "x86_64");
+        assert_ne!(missing, after);
+        assert_eq!(missing, closure_fingerprint(&closure, &nvr_missing, root, "x86_64"));
     }
 
     #[test]

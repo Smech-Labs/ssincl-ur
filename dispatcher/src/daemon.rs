@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use time::OffsetDateTime;
 use tokio::net::UnixListener;
 
 use autobuilder_api::{BuildMode, JobFailureKind, JobState, RecipeName, RegistryName, RunId, Trigger};
@@ -329,12 +330,16 @@ async fn converge_loop(app: AppState) {
         while rx.try_recv().is_ok() {}
 
         let report = converge_once(&app, None).await;
-        if !report.dispatched.is_empty() {
+        // Log when something was dispatched, or when nothing was but
+        // recipes are stuck in backoff -- otherwise a loop quietly
+        // sitting on suppressed recipes looks identical to "all done".
+        if !report.dispatched.is_empty() || report.suppressed > 0 {
             eprintln!(
-                "converge: dispatched {} recipe(s) ({} built, {} blocked)",
+                "converge: dispatched {} recipe(s) ({} built, {} blocked, {} suppressed)",
                 report.dispatched.len(),
                 report.built,
-                report.blocked
+                report.blocked,
+                report.suppressed
             );
         }
     }
@@ -391,9 +396,10 @@ pub(crate) async fn converge_once(
         buildable: plan.buildable,
         blocked: plan.blocked,
         built: plan.built,
+        suppressed: plan.suppressed,
         dispatched: Vec::new(),
     };
-    for (registry, recipe, mode) in plan.dispatch {
+    for (registry, recipe, mode, fingerprint) in plan.dispatch {
         let req = DispatchRequest {
             kind: DispatchKind::Registry {
                 registry: registry.clone(),
@@ -404,6 +410,21 @@ pub(crate) async fn converge_once(
         };
         match app.scheduler.dispatch_run(req) {
             Ok(run_id) => {
+                // Stamp the dep-closure fingerprint on the minted run's
+                // job(s) before executing, so a later failure records
+                // the dep state this build consumed. Best-effort: a
+                // missed stamp leaves the fingerprint empty, which never
+                // freezes (the safe direction).
+                if !fingerprint.is_empty() {
+                    if let Ok(jobs) = app.store.list_jobs(&JobFilter {
+                        run_id: Some(run_id.clone()),
+                        ..Default::default()
+                    }) {
+                        for j in &jobs {
+                            let _ = app.store.set_dep_fingerprint(&j.id, &fingerprint);
+                        }
+                    }
+                }
                 let exec = app.executor.clone();
                 let id = run_id.clone();
                 tokio::task::spawn_blocking(move || {
@@ -423,36 +444,62 @@ pub(crate) async fn converge_once(
     report
 }
 
-/// Build the convergence guard for one registry from only the jobs
-/// whose run belongs to it (`reg_run_ids`). Scoping here -- rather than
-/// partitioning every job store-wide -- is what keeps a _scratch build,
-/// or a same-named recipe in another registry, from suppressing or
-/// unblocking this registry's convergence.
+/// Build the convergence guard for one registry from only the backoff
+/// rows whose run belongs to it (`reg_run_ids`). Scoping here -- rather
+/// than partitioning every job store-wide -- is what keeps a _scratch
+/// build, or a same-named recipe in another registry, from suppressing
+/// or unblocking this registry's convergence.
 fn registry_guards(
-    jobs: &[autobuilder_api::Job],
+    rows: &[crate::state::BackoffRow],
     reg_run_ids: &std::collections::BTreeSet<String>,
 ) -> crate::convergence::JobGuards {
     crate::convergence::partition_jobs(
-        jobs.iter()
-            .filter(|j| reg_run_ids.contains(j.run_id.as_str()))
-            .map(|j| {
+        rows.iter()
+            .filter(|r| reg_run_ids.contains(r.run_id.as_str()))
+            .map(|r| {
                 (
-                    j.recipe.as_str(),
-                    j.version.as_str(),
-                    j.release,
-                    j.state,
-                    j.finished_at.as_deref(),
+                    r.recipe.as_str(),
+                    r.version.as_str(),
+                    r.release,
+                    r.state,
+                    r.finished_at.as_deref(),
+                    r.dep_fingerprint.as_str(),
                 )
             }),
     )
 }
 
-/// The dispatch list + summary counts for one convergence pass.
+/// Build the failure-backoff guard for one registry: all backoff rows,
+/// scoped to the runs whose `registry` is this one (so scratch builds
+/// and other registries neither suppress nor unblock it). Shared by the
+/// convergence driver and the read-only status endpoint so both judge
+/// suppression from identical inputs.
+pub(crate) fn registry_backoff_guards(
+    store: &dyn StateStore,
+    registry_name: &str,
+    default_stage_repo: &str,
+) -> crate::convergence::JobGuards {
+    let rows = store.list_backoff_rows().unwrap_or_default();
+    let reg_run_ids: std::collections::BTreeSet<String> = store
+        .list_runs(&autobuilder_api::StageRepoName::from(default_stage_repo))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|run| run.registry.as_str() == registry_name)
+        .map(|run| run.id.as_str().to_string())
+        .collect();
+    registry_guards(&rows, &reg_run_ids)
+}
+
+/// The dispatch list + summary counts for one convergence pass. Each
+/// dispatch entry carries the dependency-closure fingerprint computed
+/// for it, so the caller can stamp it on the minted job for the failure
+/// backoff to compare against later.
 struct PassPlan {
-    dispatch: Vec<(RegistryName, RecipeName, BuildMode)>,
+    dispatch: Vec<(RegistryName, RecipeName, BuildMode, String)>,
     buildable: usize,
     blocked: usize,
     built: usize,
+    suppressed: usize,
 }
 
 /// Plan one convergence pass: for each registry (optionally just
@@ -475,13 +522,21 @@ fn compute_pass_plan(
         buildable: 0,
         blocked: 0,
         built: 0,
+        suppressed: 0,
     };
-    let jobs = match store.list_jobs(&JobFilter::default()) {
-        Ok(j) => j,
+    let rows = match store.list_backoff_rows() {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("converge: list_jobs failed: {e}");
+            eprintln!("converge: list_backoff_rows failed: {e}");
             return plan;
         }
+    };
+    // The timed-retry clock, sampled once per pass so every recipe's
+    // backoff window is judged against the same instant.
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let backoff_cfg = crate::convergence::BackoffCfg {
+        retry_base_secs: cfg.retry_base_secs,
+        max_auto_retries: cfg.max_auto_retries,
     };
     // The concurrency budget is GLOBAL: the worker pool is shared
     // across every registry, so a build in flight anywhere counts
@@ -489,8 +544,8 @@ fn compute_pass_plan(
     // per-registry below (a _scratch build or a same-named recipe in
     // another registry must not suppress this registry's convergence).
     let mut budget = cfg.max_in_flight.saturating_sub(
-        jobs.iter()
-            .filter(|j| matches!(j.state, JobState::Pending | JobState::Running))
+        rows.iter()
+            .filter(|r| matches!(r.state, JobState::Pending | JobState::Running))
             .count(),
     );
     for reg in registries {
@@ -529,21 +584,57 @@ fn compute_pass_plan(
             .filter(|run| run.registry.as_str() == reg.name)
             .map(|run| run.id.as_str().to_string())
             .collect();
-        let guards = registry_guards(&jobs, &reg_run_ids);
+        let guards = registry_guards(&rows, &reg_run_ids);
         let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
         plan.blocked += registry_plan.blocked.len();
-        for recipe in crate::convergence::select_dispatch(&registry_plan, &guards, budget, |r| {
+        let current_nvr = |r: &autobuilder_deps::RecipeName| {
             registry
                 .recipes
                 .get(r)
-                .map(|rec| (rec.version.as_str(), rec.release))
-        }) {
+                .map(|rec| (rec.version.clone(), rec.release))
+        };
+        // Lazily evaluated -- select_dispatch only calls it for a
+        // recipe with a same-N-V-R failed guard, so the dep-closure
+        // hash runs for suppression candidates, not every buildable.
+        let current_fingerprint = |r: &autobuilder_deps::RecipeName| {
+            Some(crate::convergence::dep_fingerprint(
+                &registry,
+                r,
+                &stage.root,
+                &cfg.arch,
+            ))
+        };
+        plan.suppressed += crate::convergence::suppressed_recipes(
+            &registry_plan,
+            &guards,
+            now,
+            &backoff_cfg,
+            &current_nvr,
+            &current_fingerprint,
+        )
+        .len();
+        for recipe in crate::convergence::select_dispatch(
+            &registry_plan,
+            &guards,
+            budget,
+            now,
+            &backoff_cfg,
+            &current_nvr,
+            &current_fingerprint,
+        ) {
+            // Recompute the fingerprint for the recipe we are about to
+            // dispatch (it had no failed guard, so select_dispatch did
+            // not compute one) and carry it so the minted job records
+            // the dep state this build consumes.
+            let fingerprint =
+                crate::convergence::dep_fingerprint(&registry, &recipe, &stage.root, &cfg.arch);
             plan.dispatch.push((
                 RegistryName::from(reg.name.as_str()),
                 RecipeName::from(recipe.as_str()),
                 reg.default_mode,
+                fingerprint,
             ));
             budget -= 1;
         }
@@ -721,35 +812,30 @@ mod tests {
 
     #[test]
     fn registry_guards_scope_to_their_registrys_runs() {
-        use autobuilder_api::{JobId, RunId};
-        let job = |run: &str, recipe: &str, state: JobState, fin: Option<&str>| autobuilder_api::Job {
-            id: JobId::from(format!("J-{run}-{recipe}").as_str()),
-            run_id: RunId::from(run),
-            recipe: RecipeName::from(recipe),
-            layer: 0,
-            state,
-            started_at: None,
-            finished_at: fin.map(|s| s.to_string()),
-            duration_s: None,
-            artifacts: Vec::new(),
-            log_path: None,
-            failure_kind: None,
-            version: "2.9.0".into(),
-            release: 3,
+        let row = |run: &str, recipe: &str, state: JobState, fin: Option<&str>| {
+            crate::state::BackoffRow {
+                run_id: run.to_string(),
+                recipe: recipe.to_string(),
+                version: "2.9.0".into(),
+                release: 3,
+                state,
+                finished_at: fin.map(|s| s.to_string()),
+                dep_fingerprint: String::new(),
+            }
         };
-        let jobs = vec![
+        let rows = vec![
             // kbd FAILED under a _scratch run...
-            job("scratch", "kbd", JobState::Failed, Some("2026-06-01T00:00:00Z")),
+            row("scratch", "kbd", JobState::Failed, Some("2026-06-01T00:00:00Z")),
             // ...and is merely in flight under the dev run.
-            job("dev", "kbd", JobState::Pending, None),
+            row("dev", "kbd", JobState::Pending, None),
         ];
         // Scoped to the dev run, the scratch failure is invisible -- kbd
         // is not in failure backoff (only in-flight under dev).
-        let dev = registry_guards(&jobs, &["dev".to_string()].into_iter().collect());
+        let dev = registry_guards(&rows, &["dev".to_string()].into_iter().collect());
         assert!(dev.failed.is_empty(), "scratch failure must not pollute dev guard");
         assert!(dev.in_flight.contains("kbd"));
         // Scoped to the scratch run, the failure IS recorded.
-        let scratch = registry_guards(&jobs, &["scratch".to_string()].into_iter().collect());
+        let scratch = registry_guards(&rows, &["scratch".to_string()].into_iter().collect());
         assert!(scratch.failed.contains_key("kbd"));
     }
 

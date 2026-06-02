@@ -543,7 +543,13 @@ async fn converge_status(
     let registries = app.registries.clone();
     let stage_repos = app.stage_repos.clone();
     let arch = app.converge.arch.clone();
+    let store = app.store.clone();
+    let backoff = crate::convergence::BackoffCfg {
+        retry_base_secs: app.converge.retry_base_secs,
+        max_auto_retries: app.converge.max_auto_retries,
+    };
     let out = tokio::task::spawn_blocking(move || {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         registries
             .iter()
             .map(|reg| {
@@ -559,12 +565,22 @@ async fn converge_status(
                     };
                 };
                 match autobuilder_deps::load(&reg.local_path) {
-                    Ok(registry) => crate::convergence::convergence_status(
-                        &reg.name,
-                        &registry,
-                        &stage.root,
-                        &arch,
-                    ),
+                    Ok(registry) => {
+                        let guards = crate::daemon::registry_backoff_guards(
+                            &*store,
+                            &reg.name,
+                            &reg.default_stage_repo,
+                        );
+                        crate::convergence::convergence_status(
+                            &reg.name,
+                            &registry,
+                            &stage.root,
+                            &arch,
+                            &guards,
+                            now,
+                            &backoff,
+                        )
+                    }
                     Err(e) => crate::convergence::ConvergenceStatus {
                         registry: reg.name.clone(),
                         error: Some(e.to_string()),

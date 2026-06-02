@@ -142,6 +142,19 @@ pub struct ConvergeConfig {
     /// (`pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`).
     #[serde(default = "default_converge_arch")]
     pub arch: String,
+    /// Failure-backoff timed retry (see `docs/design/rebuilds.md`
+    /// "Failure backoff"): base delay, in seconds, before the first
+    /// retry of a same-input failure. Doubles with each subsequent
+    /// consecutive failure. Wide by default -- a stuck bootstrap should
+    /// not re-burn the box.
+    #[serde(default = "default_converge_retry_base_secs")]
+    pub retry_base_secs: u64,
+    /// Consecutive same-input failures after which a recipe is
+    /// suppressed permanently (no further auto-retry) until its inputs
+    /// change or an operator rebuilds. Low by default -- "self-healing"
+    /// must not decay into "silently retrying forever".
+    #[serde(default = "default_converge_max_auto_retries")]
+    pub max_auto_retries: u32,
 }
 
 impl Default for ConvergeConfig {
@@ -151,8 +164,18 @@ impl Default for ConvergeConfig {
             interval_secs: default_converge_interval_secs(),
             max_in_flight: default_converge_max_in_flight(),
             arch: default_converge_arch(),
+            retry_base_secs: default_converge_retry_base_secs(),
+            max_auto_retries: default_converge_max_auto_retries(),
         }
     }
+}
+
+fn default_converge_retry_base_secs() -> u64 {
+    3600
+}
+
+fn default_converge_max_auto_retries() -> u32 {
+    3
 }
 
 fn default_converge_enabled() -> bool {
