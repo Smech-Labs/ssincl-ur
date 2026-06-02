@@ -4,6 +4,19 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-02"
 notes = """
+2026-06-02: /usr-merge enforcement (two parts). (1) The autotools probe
+policy (src/default_probes.toml) now forces --bindir=$prefix/bin
+--sbindir=$prefix/sbin alongside --libdir; most packages already default
+there, but util-linux and shadow hardcode bindir=/bin/sbindir=/sbin in
+configure.ac, which collided with filesystem's /bin,/sbin merge symlinks.
+(2) emit hard-errors on the remaining class: check_usrmerge (pipeline.rs)
+rejects any non-filesystem package shipping a path on or under a
+filesystem-owned symlink (skeleton_symlinks collects them; skeleton_dirs
+only saw Directory entries, so merge symlinks slipped the dir-prune).
+New Error::UsrMergeViolation. The skeleton dir-prune for /usr/** was and
+remains correct -- that was never the bug. util-linux/shadow recipes need
+no change; they self-correct on rebuild. cargo test green.
+
 2026-06-02: best-probe-wins probe selection. When more than one probe
 applies to a single source tree, the highest-precedence applying probe
 runs and the rest are ignored (was: every applying probe runs, overlap a

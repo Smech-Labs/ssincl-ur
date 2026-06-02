@@ -97,6 +97,12 @@ args = [
     "--sysconfdir=$sysconfdir",
     "--localstatedir=$localstatedir",
     "--libdir=$prefix/$libdir",
+    # /usr-merge: force bin/sbin under $prefix. Most packages already
+    # default bindir to $exec_prefix/bin, but some (util-linux, shadow)
+    # hardcode bindir=/bin, sbindir=/sbin in configure.ac for "essential"
+    # tools -- which collides with filesystem's /bin,/sbin symlinks.
+    "--bindir=$prefix/bin",
+    "--sbindir=$prefix/sbin",
     "--build=$arch-pc-linux-gnu",
     "--host=$arch-pc-linux-gnu",
     "$probe_args",

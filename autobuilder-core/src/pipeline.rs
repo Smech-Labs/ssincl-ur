@@ -348,6 +348,11 @@ pub fn run(
     )?;
 
     let skeleton = skeleton_dirs(&config.closure_manifests);
+    check_usrmerge(
+        &identity.name,
+        &subpackages,
+        &skeleton_symlinks(&config.closure_manifests),
+    )?;
     let license_hint = tree.recipe.recipe.license_hint.trim();
     let (mut manifests, payloads) = emit_manifests(
         &identity,
@@ -579,6 +584,52 @@ fn skeleton_dirs(closure: &[Manifest]) -> BTreeSet<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Merge-dir symlinks the skeleton package owns: `/bin -> usr/bin`,
+/// `/sbin -> usr/sbin`, `/lib`, `/lib64`. urlinux is /usr-native, so
+/// nothing but `filesystem` may put a file on or under these paths --
+/// doing so collides with the symlink at install time. Empty when the
+/// closure carries no `filesystem` (its own build, or a closure-less
+/// test run), in which case no violation can be detected.
+fn skeleton_symlinks(closure: &[Manifest]) -> BTreeSet<String> {
+    closure
+        .iter()
+        .filter(|m| m.package.name == SKELETON_PACKAGE)
+        .flat_map(|m| m.files.iter())
+        .filter_map(|fe| match fe {
+            FileEntry::Symlink(s) => Some(s.path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Hard-error if `package` ships any entry on or under a filesystem-owned
+/// merge-dir symlink (see [`skeleton_symlinks`]). The skeleton package
+/// itself is exempt -- it legitimately declares the symlinks.
+fn check_usrmerge(
+    package: &str,
+    subpackages: &BTreeMap<String, Vec<FileEntry>>,
+    symlinks: &BTreeSet<String>,
+) -> Result<(), Error> {
+    if package == SKELETON_PACKAGE {
+        return Ok(());
+    }
+    for files in subpackages.values() {
+        for fe in files {
+            let path = fe.path();
+            for sym in symlinks {
+                if path == sym || path.starts_with(&format!("{sym}/")) {
+                    return Err(Error::UsrMergeViolation {
+                        package: package.to_string(),
+                        path: path.to_string(),
+                        symlink: sym.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1476,7 +1527,7 @@ mod skeleton_prune_tests {
     use super::*;
     use pkg_format::{
         Deps, DirectoryEntry, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
-        RegularFile, Signature,
+        RegularFile, Signature, SymlinkEntry,
     };
 
     fn dir(path: &str) -> FileEntry {
@@ -1486,6 +1537,21 @@ mod skeleton_prune_tests {
             uid: 0,
             gid: 0,
         })
+    }
+
+    fn sym(path: &str, target: &str) -> FileEntry {
+        FileEntry::Symlink(SymlinkEntry {
+            path: path.into(),
+            target: target.into(),
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn fs_manifest(files: Vec<FileEntry>) -> Manifest {
+        let mut m = closure_manifest("filesystem", &[]);
+        m.files = files;
+        m
     }
 
     fn closure_manifest(name: &str, dirs: &[&str]) -> Manifest {
@@ -1539,6 +1605,94 @@ mod skeleton_prune_tests {
         let closure = vec![closure_manifest("libmd", &["/usr/lib64/x"])];
         assert!(skeleton_dirs(&closure).is_empty());
         assert!(skeleton_dirs(&[]).is_empty());
+    }
+
+    #[test]
+    fn skeleton_symlinks_collects_only_filesystem_symlinks() {
+        let closure = vec![
+            fs_manifest(vec![
+                sym("/bin", "usr/bin"),
+                sym("/sbin", "usr/sbin"),
+                dir("/usr"),
+            ]),
+            closure_manifest("libmd", &["/usr/lib64/private"]),
+        ];
+        let set = skeleton_symlinks(&closure);
+        assert!(set.contains("/bin"));
+        assert!(set.contains("/sbin"));
+        // Directory entries are not symlinks.
+        assert!(!set.contains("/usr"));
+    }
+
+    fn subpkg_with(files: Vec<FileEntry>) -> BTreeMap<String, Vec<FileEntry>> {
+        let mut m = BTreeMap::new();
+        m.insert("main".to_string(), files);
+        m
+    }
+
+    #[test]
+    fn check_usrmerge_rejects_file_under_merge_symlink() {
+        let syms: BTreeSet<String> = ["/bin".to_string(), "/sbin".to_string()].into();
+        let subs = subpkg_with(vec![
+            FileEntry::Regular(RegularFile {
+                path: "/bin/mount".into(),
+                ..Default::default()
+            }),
+            dir("/usr/bin"),
+        ]);
+        match check_usrmerge("util-linux", &subs, &syms) {
+            Err(Error::UsrMergeViolation { package, path, symlink }) => {
+                assert_eq!(package, "util-linux");
+                assert_eq!(path, "/bin/mount");
+                assert_eq!(symlink, "/bin");
+            }
+            other => panic!("expected UsrMergeViolation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_usrmerge_rejects_bare_dir_at_merge_point() {
+        // util-linux also ships a real `/bin` directory entry, which would
+        // shadow the symlink. The exact-match arm catches it.
+        let syms: BTreeSet<String> = ["/bin".to_string()].into();
+        let subs = subpkg_with(vec![dir("/bin")]);
+        assert!(matches!(
+            check_usrmerge("util-linux", &subs, &syms),
+            Err(Error::UsrMergeViolation { .. })
+        ));
+    }
+
+    #[test]
+    fn check_usrmerge_allows_usr_paths() {
+        let syms: BTreeSet<String> = ["/bin".to_string(), "/sbin".to_string()].into();
+        let subs = subpkg_with(vec![
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/mount".into(),
+                ..Default::default()
+            }),
+            // A path that merely shares the symlink's name as a prefix
+            // component is not under it.
+            dir("/usr/sbindir"),
+        ]);
+        assert!(check_usrmerge("util-linux", &subs, &syms).is_ok());
+    }
+
+    #[test]
+    fn check_usrmerge_exempts_skeleton_package() {
+        // filesystem legitimately declares the symlinks themselves.
+        let syms: BTreeSet<String> = ["/bin".to_string()].into();
+        let subs = subpkg_with(vec![sym("/bin", "usr/bin")]);
+        assert!(check_usrmerge(SKELETON_PACKAGE, &subs, &syms).is_ok());
+    }
+
+    #[test]
+    fn check_usrmerge_noop_without_skeleton_symlinks() {
+        let syms: BTreeSet<String> = BTreeSet::new();
+        let subs = subpkg_with(vec![FileEntry::Regular(RegularFile {
+            path: "/bin/mount".into(),
+            ..Default::default()
+        })]);
+        assert!(check_usrmerge("util-linux", &subs, &syms).is_ok());
     }
 
     #[test]
