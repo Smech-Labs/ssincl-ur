@@ -223,6 +223,11 @@ fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
     assert!(script.contains("'--localstatedir=/var'"));
     // Default env returns libdir=lib64 (urlinux x86_64 convention).
     assert!(script.contains("'--libdir=/usr/lib64'"));
+    // /usr-merge: bin/sbin forced under /usr so packages that hardcode
+    // bindir=/bin in configure.ac (util-linux, shadow) do not collide
+    // with filesystem's /bin,/sbin symlinks.
+    assert!(script.contains("'--bindir=/usr/bin'"));
+    assert!(script.contains("'--sbindir=/usr/sbin'"));
 }
 
 #[test]
