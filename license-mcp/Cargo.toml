@@ -14,6 +14,9 @@ name = "license-mcp"
 path = "src/bin/license-mcp.rs"
 
 [dependencies]
+# Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
+# lives in autobuilder-license; license-mcp builds its own store from it.
+autobuilder-license = { path = "../autobuilder-license" }
 # Detection engine. Same version as autobuilder-license uses;
 # the two crates will share a Store API down the line.
 askalono = { version = "0.5", default-features = false, features = ["spdx"] }

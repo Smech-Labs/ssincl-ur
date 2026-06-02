@@ -53,6 +53,18 @@ impl TemplateStore {
         Self::default()
     }
 
+    /// Build the tier-2 store from autobuilder-license's bundled SPDX
+    /// corpus -- the reviewed plain-text license templates. This is what
+    /// the server loads at startup so whole-license-text files match
+    /// without an agent round-trip.
+    pub fn builtin() -> Self {
+        let mut store = Self::new();
+        for &(spdx, text) in autobuilder_license::CORPUS {
+            store.add(spdx, text);
+        }
+        store
+    }
+
     /// Insert a template. `spdx` is the canonical SPDX
     /// identifier (or, for tier-3 header snippets, the SPDX
     /// expression the agent decided the snippet represents);
@@ -397,5 +409,28 @@ keep both pieces. If it works, you owe pizza. That is the deal.
         let third = match_store(MIT_REAL_INSTANCE.as_bytes(), &store);
         assert_eq!(first, second);
         assert_eq!(second, third);
+    }
+
+    #[test]
+    fn builtin_store_is_populated_from_autobuilder_license_corpus() {
+        // Tier 2 is no longer empty: the server loads the reviewed
+        // SPDX corpus from autobuilder-license at startup.
+        let store = TemplateStore::builtin();
+        assert!(!store.is_empty());
+        assert_eq!(store.len(), autobuilder_license::CORPUS.len());
+    }
+
+    #[test]
+    fn builtin_store_matches_a_real_world_mit_file() {
+        // The whole point of wiring tier 2: an in-the-wild MIT LICENSE
+        // matches without any agent round-trip.
+        let store = TemplateStore::builtin();
+        match match_store(MIT_REAL_INSTANCE.as_bytes(), &store) {
+            StoreMatchOutcome::Found { spdx, score } => {
+                assert_eq!(spdx, "MIT");
+                assert!(score >= HIGH_CONFIDENCE, "score {score} below high-confidence");
+            }
+            other => panic!("expected high-confidence MIT, got {other:?}"),
+        }
     }
 }

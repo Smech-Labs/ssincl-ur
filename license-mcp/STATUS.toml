@@ -2,9 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-05-21"
+last_updated = "2026-06-02"
 notes = """
-2026-05-21 (latest): slice 7 -- blacklist + translations --
+2026-06-02 (latest): tier-2 builtin store wired + workspace join.
+license-mcp is now a root workspace member (dropped its temporary
+[workspace] block; added to root Cargo.toml members in an isolated
+commit). It depends on autobuilder-license and builds its tier-2
+TemplateStore from the shared reviewed corpus
+(autobuilder_license::CORPUS, newly pub) via TemplateStore::builtin(),
+loaded into ctx.builtin_store in the bin's serve subcommand. Tier 2 is
+no longer empty: a whole-license file (e.g. an in-the-wild MIT LICENSE)
+now matches without an agent round-trip. Two new store_match tests pin
+this (builtin store len == CORPUS len; real-world MIT -> Found@>=0.9).
+Next: register the server in .mcp.json and drive a live scaffold-time
+scan (libbsd: COPYING + per-file headers -> resolve_unknown ->
+aggregate -> recipe license_hint) as the end-to-end acceptance gate.
+
+2026-05-21 (previous): slice 7 -- blacklist + translations --
 landed. MVP acceptance gates from the spec are met.
 
 Migration 0003 adds two curated tables:
@@ -98,14 +112,10 @@ Progress 95% -> 100% on the spec's check-listed items;
 end-to-end test against a real upstream tarball remains as
 the final manual acceptance gate.
 
-Workspace-join sequencing per the root CLAUDE.md: the
-temporary [workspace] block here is dropped, and the crate's
-directory is added to the root Cargo.toml `members` array,
-in a single isolated commit. That commit must not bundle any
-other change. The autobuilder-license dep joins at the same
-time so the bin's serve subcommand can populate
-ctx.builtin_store from autobuilder_license::builtin_store()
-(and tier-2 tests can drop their inline MIT_TEMPLATE).
+Workspace-join sequencing per the root CLAUDE.md: DONE 2026-06-02 (see
+latest note). The autobuilder-license dep joined at the same time so the
+bin's serve subcommand populates ctx.builtin_store from the shared
+corpus.
 
 Deferred follow-on: seed the blacklist + translations tables
 from autospec's license_blacklist (99 tokens) and
