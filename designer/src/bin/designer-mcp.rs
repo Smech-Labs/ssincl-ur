@@ -56,9 +56,14 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // targets stuck at `proposed` from operator hand-edits or the
     // (now-removed) TUI approve-fallback path. Failure logs and
     // continues; reconcile is idempotent at the next start.
-    let canonical_root = Config::read(&dirs.config_path)
-        .ok()
-        .and_then(|c| c.canonical_recipes_root)
+    let cfg = Config::read(&dirs.config_path).ok();
+    let canonical_root = cfg
+        .as_ref()
+        .and_then(|c| c.canonical_recipes_root.clone())
+        .map(PathBuf::from);
+    let stage_root = cfg
+        .as_ref()
+        .and_then(|c| c.scratch_stage_repo_root.clone())
         .map(PathBuf::from);
     designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
@@ -69,6 +74,11 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // clear error, matching the TUI.
     if let Some(root) = canonical_root {
         ctx = ctx.with_canonical_root(root);
+    }
+    // Thread the stage repo root so the read-only inspect tools can
+    // attach the pkg-meta + contents half of the review diff.
+    if let Some(root) = stage_root {
+        ctx = ctx.with_stage_root(root);
     }
     // Optional dispatcher: present iff config.toml + token are
     // readable and the socket is bindable. Failure here is logged

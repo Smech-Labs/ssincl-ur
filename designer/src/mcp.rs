@@ -67,6 +67,11 @@ pub struct Context<'a> {
     /// refuses, matching the TUI's behaviour after the bare-
     /// fallback was removed.
     pub canonical_recipes_root: Option<PathBuf>,
+    /// On-disk stage repo root (`Config::scratch_stage_repo_root`).
+    /// Lets `attempt_inspect` / `proposal_inspect` attach the binary
+    /// (pkg-meta + contents) half of the review diff. `None` keeps the
+    /// recipe diff working and omits the binary half.
+    pub scratch_stage_repo_root: Option<PathBuf>,
 }
 
 impl<'a> Context<'a> {
@@ -78,6 +83,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         }
     }
 
@@ -90,6 +96,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         }
     }
 
@@ -99,6 +106,13 @@ impl<'a> Context<'a> {
     /// enforces).
     pub fn with_canonical_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.canonical_recipes_root = Some(root.into());
+        self
+    }
+
+    /// Attach the stage repo root so the read-only inspect tools can
+    /// compute the pkg-meta + contents half of the review diff.
+    pub fn with_stage_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.scratch_stage_repo_root = Some(root.into());
         self
     }
 
@@ -674,10 +688,10 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "target_inspect" => tool_target_inspect(journal, &args),
         "block_inspect" => tool_block_inspect(journal, &args),
         "closure_status" => tool_closure_status(journal, &args),
-        "attempt_inspect" => tool_attempt_inspect(journal, &args),
+        "attempt_inspect" => tool_attempt_inspect(ctx, &args),
         "attempt_log_tail" => tool_attempt_log_tail(journal, &args),
         "proposal_list" => tool_proposal_list(journal, &args),
-        "proposal_inspect" => tool_proposal_inspect(journal, &args),
+        "proposal_inspect" => tool_proposal_inspect(ctx, &args),
         "block_list" => tool_block_list(journal, &args),
         "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
@@ -937,13 +951,31 @@ fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
-fn tool_attempt_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+/// Project a [`Context`]'s recipe + stage roots into [`DiffRoots`].
+/// Registry / stage-repo names are derived from the path basenames
+/// (cosmetic, for the diff's destination block).
+fn diff_roots<'a>(ctx: &'a Context<'a>) -> crate::proposal_diff::DiffRoots<'a> {
+    let basename = |p: &'a std::path::Path| p.file_name().and_then(|s| s.to_str());
+    crate::proposal_diff::DiffRoots {
+        canonical_root: ctx.canonical_recipes_root.as_deref(),
+        stage_root: ctx.scratch_stage_repo_root.as_deref(),
+        registry_name: ctx.canonical_recipes_root.as_deref().and_then(basename),
+        stage_repo_name: ctx.scratch_stage_repo_root.as_deref().and_then(basename),
+    }
+}
+
+fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let journal = ctx.journal;
     let id_str = arg_string(args, "id")?;
     let id = AttemptId::from(id_str.as_str());
     let a = journal
         .get_attempt(&id)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let diff = match crate::proposal_diff::build_attempt_diff(journal, &diff_roots(ctx), &id) {
+        Ok(d) => serde_json::to_value(&d).unwrap_or(Value::Null),
+        Err(e) => json!({ "error": e }),
+    };
     Ok(json!({
         "id": a.id,
         "target_id": a.target_id,
@@ -959,6 +991,7 @@ fn tool_attempt_inspect(journal: &Journal, args: &Value) -> Result<Value, String
         "log_path": a.log_path,
         "budget_class": a.budget_class,
         "created_at": a.created_at,
+        "diff": diff,
     }))
 }
 
@@ -1074,7 +1107,8 @@ fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> 
     Ok(json!({ "proposals": proposals }))
 }
 
-fn tool_proposal_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let journal = ctx.journal;
     let id_str = arg_string(args, "id")?;
     let id = ProposalId::from(id_str.as_str());
     let p = journal
@@ -1087,6 +1121,10 @@ fn tool_proposal_inspect(journal: &Journal, args: &Value) -> Result<Value, Strin
     let attempt = journal
         .get_attempt(&p.winning_attempt_id)
         .map_err(|e| format!("sqlite: {e}"))?;
+    let diff = match crate::proposal_diff::build_proposal_diff(journal, &diff_roots(ctx), &id) {
+        Ok(d) => serde_json::to_value(&d).unwrap_or(Value::Null),
+        Err(e) => json!({ "error": e }),
+    };
     Ok(json!({
         "id": p.id,
         "target_id": p.target_id,
@@ -1110,6 +1148,7 @@ fn tool_proposal_inspect(journal: &Journal, args: &Value) -> Result<Value, Strin
             "run_id": a.run_id,
             "finished_at": a.finished_at,
         })),
+        "diff": diff,
     }))
 }
 
@@ -2430,6 +2469,15 @@ mod tests {
         assert_eq!(body["run_id"], "01KAB000000000000000000000");
         assert_eq!(body["log_path"], "/log");
         assert_eq!(body["budget_class"], "default");
+        // The review diff rides along: no canonical root in this
+        // read-only ctx -> "new", and the mutation chain is present.
+        assert_eq!(body["diff"]["kind"], "new");
+        assert_eq!(body["diff"]["target_name"], "m4");
+        assert_eq!(body["diff"]["mutation_chain"].as_array().unwrap().len(), 1);
+        assert!(body["diff"]["mutation_chain"][0]["mutation"]
+            .as_str()
+            .unwrap()
+            .contains("\"k\":\"v\""));
     }
 
     #[test]
