@@ -1,0 +1,882 @@
+//! Review-time diff between an attempt (or the proposal that wraps
+//! its winning attempt) and the *target repo's current version of the
+//! same package it updates*.
+//!
+//! Designer owns the canonical recipe tree (`canonical_recipes_root`)
+//! and reads published `pkg-meta` from the stage repo
+//! (`scratch_stage_repo_root`), so it can answer, for any attempt:
+//!
+//! - **provenance** -- which closure, what authored it (the knowledge
+//!   rule + mutation behind the winning attempt, or `seed` / `manual`),
+//!   the full root-to-leaf mutation chain;
+//! - **destination** -- the registry + stage repo it would land in;
+//! - **classification** -- `new` (no canonical recipe yet) vs `update`;
+//! - **recipe diff** -- per recipe-component file: added / removed /
+//!   modified (unified diff) / unchanged. Always available, so every
+//!   step is inspectable *before* a proposal is ever filed;
+//! - **pkg-meta + contents diff** -- per built subpackage, the
+//!   `pkg-meta` unified diff and the file-contents delta against the
+//!   currently-canonical NVR (best-effort; only when the attempt built).
+//!
+//! The same core feeds both the designer-api `GET .../diff` endpoints
+//! and the designer-mcp `*_inspect` tools, so the web and MCP surfaces
+//! stay in lockstep.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use similar::TextDiff;
+
+use crate::id::{AttemptId, ProposalId};
+use crate::journal::Journal;
+
+/// Filesystem + naming roots the diff needs. All optional: a
+/// scratch-only / unconfigured instance still returns provenance +
+/// the recipe diff against whatever canonical tree it has, degrading
+/// the binary diff gracefully.
+pub struct DiffRoots<'a> {
+    pub canonical_root: Option<&'a Path>,
+    pub stage_root: Option<&'a Path>,
+    pub registry_name: Option<&'a str>,
+    pub stage_repo_name: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttemptDiff {
+    pub attempt_id: AttemptId,
+    pub target_id: String,
+    pub target_name: String,
+    /// `"new"` when no canonical recipe exists yet, else `"update"`.
+    pub kind: &'static str,
+    pub provenance: Provenance,
+    pub destination: Destination,
+    /// Root-first chain of every attempt from the target's first try
+    /// to this one, each with its full (untruncated) mutation JSON.
+    pub mutation_chain: Vec<ChainStep>,
+    pub recipe: RecipeDiff,
+    pub subpackages: Vec<SubpkgDiff>,
+    /// Present only via [`build_proposal_diff`]: the proposal row that
+    /// wraps this (winning) attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ProposalInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Provenance {
+    pub closure_id: String,
+    pub closure_name: String,
+    pub author: Author,
+    /// 1-based position of this attempt among the target's attempts,
+    /// chronological, and the total count ("3rd of 5").
+    pub attempt_ordinal: usize,
+    pub attempts_total: usize,
+    pub verdict: Option<String>,
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Author {
+    /// `"rule"` | `"seed"` | `"manual"`.
+    pub kind: &'static str,
+    pub rule_id: Option<String>,
+    pub rule_slug: Option<String>,
+    /// The winning attempt's full mutation JSON.
+    pub mutation: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Destination {
+    pub registry: Option<String>,
+    pub recipe_dest: Option<String>,
+    pub stage_repo: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChainStep {
+    pub attempt_id: AttemptId,
+    pub parent_id: Option<AttemptId>,
+    pub rule_slug: Option<String>,
+    pub verdict: Option<String>,
+    pub job_id: Option<String>,
+    pub mutation: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecipeDiff {
+    pub candidate_dir: String,
+    pub canonical_dir: Option<String>,
+    pub files: Vec<RecipeFileDiff>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecipeFileDiff {
+    /// Path relative to the recipe dir, forward-slashed.
+    pub name: String,
+    /// `"added"` | `"removed"` | `"modified"` | `"unchanged"`.
+    pub status: &'static str,
+    /// Unified diff for `modified` text files. `None` otherwise (and
+    /// for non-UTF8 files, where `note` explains).
+    pub unidiff: Option<String>,
+    /// Full new content for `added` text files (the "full resulting
+    /// recipe" half of a NEW review).
+    pub new_text: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubpkgDiff {
+    pub subpkg: String,
+    pub arch: String,
+    pub new_nvr: Option<String>,
+    pub baseline_nvr: Option<String>,
+    /// Unified diff of the on-disk `pkg-meta` TOML (baseline -> new).
+    /// `None` for a NEW package or when one side is missing.
+    pub unidiff: Option<String>,
+    /// Full new `pkg-meta` text -- the "full resulting pkg-meta".
+    pub new_pkgmeta_text: Option<String>,
+    /// Added / removed / changed file entries vs the canonical NVR.
+    /// `None` for NEW or when one side is missing.
+    pub contents_delta: Option<ContentsDelta>,
+    /// Full file listing of the new build (one rendered line per entry).
+    pub new_contents: Option<Vec<String>>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContentsDelta {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProposalInfo {
+    pub id: ProposalId,
+    pub rationale: String,
+    pub state: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+}
+
+/// Build the diff for a single attempt. Errors as a human string so
+/// the HTTP and MCP layers can surface it uniformly.
+pub fn build_attempt_diff(
+    journal: &Journal,
+    roots: &DiffRoots<'_>,
+    attempt_id: &AttemptId,
+) -> Result<AttemptDiff, String> {
+    let attempt = journal
+        .get_attempt(attempt_id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {} not found", attempt_id.as_str()))?;
+    let target = journal
+        .get_target(&attempt.target_id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {} has no target row", attempt_id.as_str()))?;
+    let closure = journal
+        .get_closure(&target.closure_id)
+        .map_err(|e| format!("sqlite: {e}"))?;
+
+    // Provenance: ordinal within the target's chronological attempts.
+    let all = journal
+        .list_attempts_for_target(&target.id)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    let ordinal = all
+        .iter()
+        .position(|a| a.id == attempt.id)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let rule_slug = match attempt.rule_id.as_ref() {
+        Some(rid) => journal
+            .get_rule(rid)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .map(|r| r.slug),
+        None => None,
+    };
+    let author_kind = if attempt.rule_id.is_some() {
+        "rule"
+    } else if attempt.parent_id.is_none() {
+        "seed"
+    } else {
+        "manual"
+    };
+    let provenance = Provenance {
+        closure_id: target.closure_id.to_string(),
+        closure_name: closure.map(|c| c.name).unwrap_or_default(),
+        author: Author {
+            kind: author_kind,
+            rule_id: attempt.rule_id.as_ref().map(|r| r.to_string()),
+            rule_slug,
+            mutation: attempt.mutation.clone(),
+        },
+        attempt_ordinal: ordinal,
+        attempts_total: all.len(),
+        verdict: attempt.verdict.map(|v| v.as_str().to_string()),
+        job_id: attempt.job_id.clone(),
+    };
+
+    // Classification + destination.
+    let canonical_dir = roots
+        .canonical_root
+        .map(|r| r.join("recipes").join(&target.name));
+    let kind = match canonical_dir.as_deref() {
+        Some(d) if d.is_dir() => "update",
+        _ => "new",
+    };
+    let destination = Destination {
+        registry: roots.registry_name.map(|s| s.to_string()),
+        recipe_dest: canonical_dir.as_ref().map(|d| d.display().to_string()),
+        stage_repo: roots.stage_repo_name.map(|s| s.to_string()),
+    };
+
+    let mutation_chain = build_chain(journal, &attempt)?;
+
+    let candidate_dir = PathBuf::from(&attempt.recipe_path);
+    let recipe = build_recipe_diff(&candidate_dir, canonical_dir.as_deref());
+
+    let subpackages = build_subpkg_diffs(
+        roots.stage_root,
+        &target.name,
+        &candidate_dir,
+        canonical_dir.as_deref(),
+        kind == "update",
+    );
+
+    Ok(AttemptDiff {
+        attempt_id: attempt.id.clone(),
+        target_id: target.id.to_string(),
+        target_name: target.name,
+        kind,
+        provenance,
+        destination,
+        mutation_chain,
+        recipe,
+        subpackages,
+        proposal: None,
+    })
+}
+
+/// Build the diff for a proposal: resolve its winning attempt and
+/// decorate the attempt diff with the proposal row.
+pub fn build_proposal_diff(
+    journal: &Journal,
+    roots: &DiffRoots<'_>,
+    proposal_id: &ProposalId,
+) -> Result<AttemptDiff, String> {
+    let p = journal
+        .get_proposal(proposal_id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("proposal {} not found", proposal_id.as_str()))?;
+    let mut diff = build_attempt_diff(journal, roots, &p.winning_attempt_id)?;
+    diff.proposal = Some(ProposalInfo {
+        id: p.id,
+        rationale: p.rationale,
+        state: p.state.as_str().to_string(),
+        created_at: p.created_at,
+        decided_at: p.decided_at,
+        decided_by: p.decided_by,
+        decision_note: p.decision_note,
+    });
+    Ok(diff)
+}
+
+/// Walk `parent_id` from `attempt` back to the root, returning the
+/// chain root-first. Bounded to guard against a malformed cycle.
+fn build_chain(journal: &Journal, attempt: &crate::rows::Attempt) -> Result<Vec<ChainStep>, String> {
+    let mut steps: Vec<ChainStep> = Vec::new();
+    let mut cur = Some(attempt.clone());
+    let mut guard = 0;
+    while let Some(a) = cur {
+        let rule_slug = match a.rule_id.as_ref() {
+            Some(rid) => journal
+                .get_rule(rid)
+                .map_err(|e| format!("sqlite: {e}"))?
+                .map(|r| r.slug),
+            None => None,
+        };
+        let parent = a.parent_id.clone();
+        steps.push(ChainStep {
+            attempt_id: a.id.clone(),
+            parent_id: a.parent_id.clone(),
+            rule_slug,
+            verdict: a.verdict.map(|v| v.as_str().to_string()),
+            job_id: a.job_id.clone(),
+            mutation: a.mutation.clone(),
+        });
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+        cur = match parent {
+            Some(pid) => journal.get_attempt(&pid).map_err(|e| format!("sqlite: {e}"))?,
+            None => None,
+        };
+    }
+    steps.reverse();
+    Ok(steps)
+}
+
+fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> RecipeDiff {
+    let cand = list_files_rel(candidate_dir);
+    let canon = canonical_dir.map(list_files_rel).unwrap_or_default();
+
+    let mut names: Vec<&String> = cand.keys().chain(canon.keys()).collect();
+    names.sort();
+    names.dedup();
+
+    let mut files = Vec::new();
+    for name in names {
+        let new_p = cand.get(name);
+        let old_p = canon.get(name);
+        let file = match (old_p, new_p) {
+            (None, Some(np)) => match read_text(np) {
+                Some(t) => RecipeFileDiff {
+                    name: name.clone(),
+                    status: "added",
+                    unidiff: None,
+                    new_text: Some(t),
+                    note: None,
+                },
+                None => RecipeFileDiff {
+                    name: name.clone(),
+                    status: "added",
+                    unidiff: None,
+                    new_text: None,
+                    note: Some("binary file".into()),
+                },
+            },
+            (Some(_), None) => RecipeFileDiff {
+                name: name.clone(),
+                status: "removed",
+                unidiff: None,
+                new_text: None,
+                note: None,
+            },
+            (Some(op), Some(np)) => {
+                let (old_t, new_t) = (read_text(op), read_text(np));
+                match (old_t, new_t) {
+                    (Some(o), Some(n)) if o == n => RecipeFileDiff {
+                        name: name.clone(),
+                        status: "unchanged",
+                        unidiff: None,
+                        new_text: None,
+                        note: None,
+                    },
+                    (Some(o), Some(n)) => RecipeFileDiff {
+                        name: name.clone(),
+                        status: "modified",
+                        unidiff: Some(unified(&o, &n, name)),
+                        new_text: None,
+                        note: None,
+                    },
+                    _ => RecipeFileDiff {
+                        name: name.clone(),
+                        status: "modified",
+                        unidiff: None,
+                        new_text: None,
+                        note: Some("binary file".into()),
+                    },
+                }
+            }
+            (None, None) => unreachable!(),
+        };
+        files.push(file);
+    }
+
+    RecipeDiff {
+        candidate_dir: candidate_dir.display().to_string(),
+        canonical_dir: canonical_dir.map(|d| d.display().to_string()),
+        files,
+    }
+}
+
+fn build_subpkg_diffs(
+    stage_root: Option<&Path>,
+    name: &str,
+    candidate_dir: &Path,
+    canonical_dir: Option<&Path>,
+    is_update: bool,
+) -> Vec<SubpkgDiff> {
+    let Some(stage_root) = stage_root else {
+        return Vec::new();
+    };
+    let Some((new_v, new_r)) = read_recipe_nvr(candidate_dir) else {
+        return Vec::new();
+    };
+    let new_metas = collect_pkg_metas(stage_root, name, &new_v, new_r);
+    if new_metas.is_empty() {
+        return Vec::new();
+    }
+    let baseline = canonical_dir
+        .filter(|_| is_update)
+        .and_then(read_recipe_nvr);
+    let base_metas = match &baseline {
+        Some((bv, br)) => collect_pkg_metas(stage_root, name, bv, *br),
+        None => Vec::new(),
+    };
+    let new_nvr = format!("{name}-{new_v}-{new_r}");
+    let baseline_nvr = baseline.as_ref().map(|(v, r)| format!("{name}-{v}-{r}"));
+    let same_nvr = baseline
+        .as_ref()
+        .map(|(v, r)| v == &new_v && *r == new_r)
+        .unwrap_or(false);
+
+    let key = |m: &PkgMeta| (m.subpkg.clone(), m.arch.clone());
+    let mut keys: Vec<(String, String)> = new_metas
+        .iter()
+        .chain(base_metas.iter())
+        .map(key)
+        .collect();
+    keys.sort();
+    keys.dedup();
+
+    let mut out = Vec::new();
+    for (subpkg, arch) in keys {
+        let nm = new_metas.iter().find(|m| m.subpkg == subpkg && m.arch == arch);
+        let bm = base_metas.iter().find(|m| m.subpkg == subpkg && m.arch == arch);
+        let (unidiff, contents_delta, note) = match (bm, nm) {
+            (Some(b), Some(n)) if is_update => {
+                let ud = if same_nvr {
+                    None
+                } else {
+                    Some(unified(&b.text, &n.text, "pkg-meta"))
+                };
+                let note = if same_nvr {
+                    Some("same NVR -- binary diff best-effort (bump release to compare)".into())
+                } else {
+                    None
+                };
+                (ud, Some(contents_delta(&b.manifest, &n.manifest, &subpkg)), note)
+            }
+            _ => (None, None, None),
+        };
+        let (new_pkgmeta_text, new_contents) = match nm {
+            Some(n) => (Some(n.text.clone()), Some(render_contents(&n.manifest))),
+            None => (None, None),
+        };
+        out.push(SubpkgDiff {
+            subpkg,
+            arch,
+            new_nvr: nm.map(|_| new_nvr.clone()),
+            baseline_nvr: bm.and(baseline_nvr.clone()),
+            unidiff,
+            new_pkgmeta_text,
+            contents_delta,
+            new_contents,
+            note,
+        });
+    }
+    out
+}
+
+struct PkgMeta {
+    subpkg: String,
+    arch: String,
+    text: String,
+    manifest: pkg_format::Manifest,
+}
+
+/// Recursively collect every parseable `pkg-meta` under
+/// `<stage_root>/pkgs/<name>/` whose NVR matches, keyed by subpkg/arch.
+fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32) -> Vec<PkgMeta> {
+    let root = stage_root.join("pkgs").join(name);
+    let mut paths = Vec::new();
+    collect_pkg_meta_paths(&root, &mut paths);
+    let mut out = Vec::new();
+    for p in paths {
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(manifest) = pkg_format::parse(text.as_bytes()) else {
+            continue;
+        };
+        if manifest.package.version != version || manifest.package.release != release {
+            continue;
+        }
+        out.push(PkgMeta {
+            subpkg: manifest.package.subpkg.clone(),
+            arch: manifest.package.arch.clone(),
+            text,
+            manifest,
+        });
+    }
+    out
+}
+
+fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_pkg_meta_paths(&p, out);
+        } else if p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta") {
+            out.push(p);
+        }
+    }
+}
+
+fn contents_delta(old: &pkg_format::Manifest, new: &pkg_format::Manifest, subpkg: &str) -> ContentsDelta {
+    let width = subpkg.len().max(4);
+    let oldmap: BTreeMap<&str, &pkg_format::FileEntry> =
+        old.files.iter().map(|e| (e.path(), e)).collect();
+    let newmap: BTreeMap<&str, &pkg_format::FileEntry> =
+        new.files.iter().map(|e| (e.path(), e)).collect();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    for (path, e) in &newmap {
+        match oldmap.get(path) {
+            None => added.push(pkg_format::contents::render_entry(subpkg, e, width)),
+            Some(o) if o != e => {
+                changed.push(pkg_format::contents::render_entry(subpkg, e, width))
+            }
+            Some(_) => {}
+        }
+    }
+    for (path, e) in &oldmap {
+        if !newmap.contains_key(path) {
+            removed.push(pkg_format::contents::render_entry(subpkg, e, width));
+        }
+    }
+    ContentsDelta {
+        added,
+        removed,
+        changed,
+    }
+}
+
+fn render_contents(m: &pkg_format::Manifest) -> Vec<String> {
+    let width = m.package.subpkg.len().max(4);
+    m.files
+        .iter()
+        .map(|e| pkg_format::contents::render_entry(&m.package.subpkg, e, width))
+        .collect()
+}
+
+/// Parse `[recipe].version` (string) + `[recipe].release` (int) from
+/// `<dir>/recipe.toml`. `None` when absent or unparseable.
+fn read_recipe_nvr(dir: &Path) -> Option<(String, u32)> {
+    let text = std::fs::read_to_string(dir.join("recipe.toml")).ok()?;
+    let doc: toml::Value = toml::from_str(&text).ok()?;
+    let recipe = doc.get("recipe")?;
+    let version = recipe.get("version")?.as_str()?.to_string();
+    let release = recipe.get("release")?.as_integer()? as u32;
+    Some((version, release))
+}
+
+/// Recursively list files (not dirs) under `dir`, keyed by their
+/// forward-slashed path relative to `dir`.
+fn list_files_rel(dir: &Path) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    walk_files(dir, dir, &mut out);
+    out
+}
+
+fn walk_files(base: &Path, dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            walk_files(base, &p, out);
+        } else if ft.is_file() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                let key = rel.components().filter_map(|c| c.as_os_str().to_str()).collect::<Vec<_>>().join("/");
+                out.insert(key, p.clone());
+            }
+        }
+    }
+}
+
+fn read_text(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok()
+}
+
+fn unified(old: &str, new: &str, label: &str) -> String {
+    let diff = TextDiff::from_lines(old, new);
+    format!(
+        "{}",
+        diff.unified_diff()
+            .header(&format!("a/{label}"), &format!("b/{label}"))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AttemptVerdict;
+    use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+
+    fn write_recipe(dir: &Path, body: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("recipe.toml"), body).unwrap();
+    }
+
+    fn roots_for<'a>(canonical: Option<&'a Path>, stage: Option<&'a Path>) -> DiffRoots<'a> {
+        DiffRoots {
+            canonical_root: canonical,
+            stage_root: stage,
+            registry_name: Some("dev"),
+            stage_repo_name: Some("stage-dev"),
+        }
+    }
+
+    fn seed(j: &Journal, name: &str, recipe_path: &Path) -> AttemptId {
+        let c = j
+            .insert_closure(&NewClosure {
+                name: "stage1".into(),
+                spec_path: "/tmp/s.toml".into(),
+            })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: name.into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(recipe_path.to_str().unwrap().into()),
+            })
+            .unwrap();
+        j.insert_attempt(&NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: recipe_path.to_str().unwrap().into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn classifies_new_when_no_canonical_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.0\"\nrelease=1\n");
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+
+        let roots = roots_for(Some(&canon), None);
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+        assert_eq!(d.kind, "new");
+        assert_eq!(d.target_name, "m4");
+        assert_eq!(d.provenance.author.kind, "seed");
+        assert_eq!(d.provenance.attempt_ordinal, 1);
+        // recipe.toml shows up as an added file with full text.
+        let f = d.recipe.files.iter().find(|f| f.name == "recipe.toml").unwrap();
+        assert_eq!(f.status, "added");
+        assert!(f.new_text.as_ref().unwrap().contains("name=\"m4\""));
+    }
+
+    #[test]
+    fn classifies_update_and_diffs_modified_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.5\"\nrelease=1\n");
+        let canon = tmp.path().join("canon");
+        let canon_recipe = canon.join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4\"\nrelease=1\n");
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+
+        let roots = roots_for(Some(&canon), None);
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+        assert_eq!(d.kind, "update");
+        assert_eq!(
+            d.destination.recipe_dest.as_deref().unwrap(),
+            canon_recipe.display().to_string()
+        );
+        let f = d.recipe.files.iter().find(|f| f.name == "recipe.toml").unwrap();
+        assert_eq!(f.status, "modified");
+        let ud = f.unidiff.as_ref().unwrap();
+        assert!(ud.contains("-version=\"1.4\""), "{ud}");
+        assert!(ud.contains("+version=\"1.5\""), "{ud}");
+    }
+
+    #[test]
+    fn detects_added_and_removed_recipe_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        std::fs::create_dir_all(cand.join("patches")).unwrap();
+        std::fs::write(cand.join("patches/new.patch"), "--- a\n+++ b\n").unwrap();
+        let canon = tmp.path().join("canon");
+        let canon_recipe = canon.join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        std::fs::write(canon_recipe.join("overrides.toml"), "[probes]\n").unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        let roots = roots_for(Some(&canon), None);
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+
+        let added = d.recipe.files.iter().find(|f| f.name == "patches/new.patch").unwrap();
+        assert_eq!(added.status, "added");
+        let removed = d.recipe.files.iter().find(|f| f.name == "overrides.toml").unwrap();
+        assert_eq!(removed.status, "removed");
+        let unchanged = d.recipe.files.iter().find(|f| f.name == "recipe.toml").unwrap();
+        assert_eq!(unchanged.status, "unchanged");
+    }
+
+    #[test]
+    fn mutation_chain_is_root_first_with_full_mutations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        let j = Journal::open_in_memory().unwrap();
+
+        let c = j
+            .insert_closure(&NewClosure { name: "s".into(), spec_path: "/x".into() })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: "m4".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(cand.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let root = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: cand.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let child = j
+            .insert_attempt(&NewAttempt {
+                target_id: t,
+                parent_id: Some(root.clone()),
+                recipe_path: cand.to_str().unwrap().into(),
+                mutation: "{\"add_build_deps\":[\"gzip\"]}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+
+        let roots = roots_for(None, None);
+        let d = build_attempt_diff(&j, &roots, &child).unwrap();
+        assert_eq!(d.mutation_chain.len(), 2);
+        assert_eq!(d.mutation_chain[0].attempt_id, root);
+        assert_eq!(d.mutation_chain[1].attempt_id, child);
+        assert!(d.mutation_chain[1].mutation.contains("gzip"));
+        assert_eq!(d.provenance.author.kind, "manual");
+    }
+
+    #[test]
+    fn proposal_wrapper_carries_proposal_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        j.attempt_finish(&aid, AttemptVerdict::Pass, None, None).unwrap();
+        let target_id = j.get_attempt(&aid).unwrap().unwrap().target_id;
+        let pid = j
+            .propose_promotion(&NewProposal {
+                target_id,
+                winning_attempt_id: aid.clone(),
+                rationale: "clean pass".into(),
+            })
+            .unwrap();
+
+        let roots = roots_for(None, None);
+        let d = build_proposal_diff(&j, &roots, &pid).unwrap();
+        let p = d.proposal.unwrap();
+        assert_eq!(p.id, pid);
+        assert_eq!(p.rationale, "clean pass");
+        assert_eq!(p.state, "pending");
+        assert_eq!(d.attempt_id, aid);
+    }
+
+    fn meta_at(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, extra_file: Option<&str>) {
+        let dir = stage
+            .join("pkgs")
+            .join(name)
+            .join(sub)
+            .join(ver)
+            .join(rel.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        let z = "0".repeat(64);
+        let sig = "0".repeat(128);
+        let mut files = String::from(
+            "[[files]]\ntype = \"directory\"\nmode = \"0755\"\npath = \"/usr/bin\"\n\n\
+             [[files]]\ntype = \"regular\"\nmode = \"0755\"\npath = \"/usr/bin/m4\"\n\
+             sha256 = \"",
+        );
+        files.push_str(&z);
+        files.push_str("\"\nsize = 100\n");
+        if let Some(p) = extra_file {
+            files.push_str(&format!(
+                "\n[[files]]\ntype = \"regular\"\nmode = \"0644\"\npath = \"{p}\"\nsha256 = \"{z}\"\nsize = 7\n"
+            ));
+        }
+        let body = format!(
+            "[package]\nname = \"{name}\"\nsubpkg = \"{sub}\"\nversion = \"{ver}\"\nrelease = {rel}\narch = \"x86_64\"\n\n\
+             [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{z}\"\nsize = 10\n\n\
+             [deps.requires]\n[deps.provides]\n[deps.conflicts]\n\n\
+             [multi-installable]\nenabled = false\n\n\
+             [drops.sysusers]\n[drops.tmpfiles]\n[drops.preset]\n\n\
+             [license]\nspdx = \"MIT\"\nfiles = []\n\n\
+             {files}\n\
+             [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{z}\"\nvalue = \"{sig}\"\n"
+        );
+        std::fs::write(dir.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn pkgmeta_and_contents_delta_against_baseline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.5\"\nrelease=1\n");
+        let canon = tmp.path().join("canon");
+        let canon_recipe = canon.join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4\"\nrelease=1\n");
+        let stage = tmp.path().join("stage");
+        // baseline 1.4-1 (no extra file), new 1.5-1 (adds /usr/bin/m4x).
+        meta_at(&stage, "m4", "main", "1.4", 1, None);
+        meta_at(&stage, "m4", "main", "1.5", 1, Some("/usr/bin/m4x"));
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        let roots = roots_for(Some(&canon), Some(&stage));
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+
+        assert_eq!(d.kind, "update");
+        assert_eq!(d.subpackages.len(), 1);
+        let s = &d.subpackages[0];
+        assert_eq!(s.subpkg, "main");
+        assert_eq!(s.new_nvr.as_deref(), Some("m4-1.5-1"));
+        assert_eq!(s.baseline_nvr.as_deref(), Some("m4-1.4-1"));
+        let ud = s.unidiff.as_ref().unwrap();
+        assert!(ud.contains("1.4") && ud.contains("1.5"), "{ud}");
+        let cd = s.contents_delta.as_ref().unwrap();
+        assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
+        assert!(cd.removed.is_empty(), "{cd:?}");
+        assert!(s.new_contents.as_ref().unwrap().iter().any(|l| l.contains("/usr/bin/m4")));
+    }
+
+    #[test]
+    fn missing_attempt_errors() {
+        let j = Journal::open_in_memory().unwrap();
+        let roots = roots_for(None, None);
+        let err = build_attempt_diff(&j, &roots, &AttemptId::from("01NOPE")).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+    }
+}

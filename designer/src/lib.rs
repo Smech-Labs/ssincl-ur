@@ -34,6 +34,7 @@ pub mod manifest_scan;
 pub mod mcp;
 pub mod model;
 pub mod promote;
+pub mod proposal_diff;
 pub mod recipe_gen;
 pub mod reconcile;
 pub mod review;
@@ -50,6 +51,7 @@ pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use flow::{AcceptOutcome, apply_accept};
 pub use promote::{PromoteOutcome, RebuildRequest, promote_proposal};
+pub use proposal_diff::{AttemptDiff, DiffRoots, build_attempt_diff, build_proposal_diff};
 pub use reconcile::{ReconcileOutcome, reconcile_and_log, reconcile_registry_with_targets};
 pub use recipe_gen::{
     FetchAndWriteOutcome, FetchSpec, StubRecipe, VerifyMode, fetch_and_write_stub,
