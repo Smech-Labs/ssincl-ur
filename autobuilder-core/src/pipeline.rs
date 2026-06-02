@@ -327,6 +327,7 @@ pub fn run(
     )?;
 
     let skeleton = skeleton_dirs(&config.closure_manifests);
+    let license_hint = tree.recipe.recipe.license_hint.trim();
     let (mut manifests, payloads) = emit_manifests(
         &identity,
         &subpackages,
@@ -335,6 +336,7 @@ pub fn run(
         &merged_root,
         &tree.overrides,
         &skeleton,
+        license_hint,
     )?;
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
@@ -358,6 +360,24 @@ pub fn run(
         warnings.push(Warning::new(
             "unsigned",
             "no signing_key supplied; manifests carry a placeholder ed25519 signature and must be re-signed before publication.",
+        ));
+    }
+    // Cross-check the authoritative `license_hint` against askalono's
+    // independent read. A hint that is not valid SPDX still ships (the author's
+    // declaration is what we carry) but is flagged. A non-NOASSERTION askalono
+    // aggregate that differs from the hint means the scan saw a license the
+    // recipe does not mention -- the hint may be incomplete.
+    if autobuilder_license::SpdxExpression::parse(license_hint).is_err() {
+        warnings.push(Warning::new(
+            "license-hint-invalid-spdx",
+            format!("recipe license_hint {license_hint:?} is not a valid SPDX expression; shipped verbatim as the manifest aggregate"),
+        ));
+    }
+    let detected = licenses.aggregate.as_str();
+    if detected != "NOASSERTION" && detected != license_hint {
+        warnings.push(Warning::new(
+            "license-aggregate-divergence",
+            format!("askalono detected {detected:?} but recipe license_hint is {license_hint:?}; the hint is authoritative -- reconcile if the scan is right"),
         ));
     }
     if !licenses.low_confidence.is_empty() {
@@ -540,6 +560,7 @@ fn skeleton_dirs(closure: &[Manifest]) -> BTreeSet<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -548,6 +569,7 @@ fn emit_manifests(
     merged_root: &Path,
     overrides: &crate::overrides::OverridesToml,
     skeleton: &BTreeSet<String>,
+    license_hint: &str,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
@@ -569,6 +591,16 @@ fn emit_manifests(
             .filter(|fe| !matches!(fe, FileEntry::Directory(d) if skeleton.contains(&d.path)))
             .cloned()
             .collect();
+        // Drop a subpackage that carries nothing after the prune. A pure
+        // library's `main` bucket catches only skeleton dirs (the .so, headers
+        // and docs route to libs/devel/doc); once pruned it is empty and must
+        // not ship as a hollow package. The whole-install non-empty check ran
+        // earlier (check_install_nonempty), so this only suppresses an empty
+        // *subpackage*, never an empty build.
+        if files.is_empty() {
+            eprintln!("autobuilder-core: dropping empty subpackage {subpkg:?}");
+            continue;
+        }
         let header = PackageHeader {
             name: identity.name.clone(),
             subpkg: subpkg.clone(),
@@ -578,7 +610,12 @@ fn emit_manifests(
         };
 
         let license = License {
-            spdx: licenses.aggregate.as_str().to_string(),
+            // The recipe's `license_hint` is the authoritative aggregate: the
+            // author (or a scaffold-time license-mcp scan) declared it, and it
+            // survives non-canonical license docs that askalono cannot match
+            // (e.g. libbsd's DEP-5 `COPYING`). askalono's per-file matches stay
+            // below as corroborating evidence; run() cross-checks the two.
+            spdx: license_hint.to_string(),
             files: {
                 // Source-relative paths come out of askalono; the
                 // license_install pass produced a remap to the
@@ -1530,6 +1567,7 @@ mod skeleton_prune_tests {
             root,
             &overrides,
             &skeleton,
+            "BSD-3-Clause",
         )
         .unwrap();
 
@@ -1541,5 +1579,102 @@ mod skeleton_prune_tests {
         assert!(paths.contains(&"/usr/lib64/libbsd.so.0"));
         // Payload is built from the pruned list -- it must round-trip.
         assert_eq!(payloads.len(), 1);
+    }
+
+    #[test]
+    fn emit_uses_license_hint_as_authoritative_aggregate() {
+        // askalono found nothing (NOASSERTION, empty per_file) -- the manifest
+        // aggregate must still be the recipe's license_hint, verbatim.
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let rel = "usr/lib64/libbsd.so.0";
+        let on_disk = root.join(rel);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, b"").unwrap();
+
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert(
+            "libs".into(),
+            vec![FileEntry::Regular(RegularFile {
+                path: format!("/{rel}"),
+                ..Default::default()
+            })],
+        );
+
+        let identity = PackageIdentity {
+            name: "libbsd".into(),
+            version: "0.12.2".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        assert_eq!(licenses.aggregate.as_str(), "NOASSERTION");
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let hint = "BSD-3-Clause AND ISC AND MIT";
+
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &BTreeSet::new(),
+            hint,
+        )
+        .unwrap();
+        assert_eq!(manifests[0].license.spdx, hint);
+    }
+
+    #[test]
+    fn emit_drops_empty_subpackage_keeps_nonempty() {
+        // `main` holds only skeleton dirs (pruned to empty) -> dropped.
+        // `libs` ships a real file -> kept.
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let rel = "usr/lib64/libbsd.so.0";
+        let on_disk = root.join(rel);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, b"").unwrap();
+
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("main".into(), vec![dir("/usr"), dir("/usr/lib64")]);
+        subpackages.insert(
+            "libs".into(),
+            vec![FileEntry::Regular(RegularFile {
+                path: format!("/{rel}"),
+                ..Default::default()
+            })],
+        );
+
+        let identity = PackageIdentity {
+            name: "libbsd".into(),
+            version: "0.12.2".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let skeleton: BTreeSet<String> =
+            ["/usr", "/usr/lib64"].iter().map(|s| s.to_string()).collect();
+
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &skeleton,
+            "BSD-3-Clause",
+        )
+        .unwrap();
+
+        let subpkgs: Vec<&str> = manifests.iter().map(|m| m.package.subpkg.as_str()).collect();
+        assert_eq!(subpkgs, vec!["libs"], "empty main must be dropped");
     }
 }
