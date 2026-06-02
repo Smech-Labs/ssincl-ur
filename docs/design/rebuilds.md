@@ -148,10 +148,56 @@ Bounds the loop must respect:
 - **Concurrency cap.** A pass dispatches at most a bounded number of
   recipes; it does not fire the whole buildable frontier at once.
 - **Failure does not spin.** A recipe whose build failed at its
-  current N-V-R is not retried every tick. It stays failed (blocking
-  its consumers, not its siblings) until its inputs change or an
-  operator forces a `rebuild`. Convergence fills gaps; it does not
-  paper over a broken recipe.
+  current inputs is not retried every tick -- see [Failure
+  backoff](#failure-backoff). It stays failed (blocking its consumers,
+  not its siblings) until its inputs change, a bounded timed retry
+  fires, or an operator forces a `rebuild`. Convergence fills gaps; it
+  does not paper over a broken recipe.
+
+### Failure backoff
+
+A failed build must not hot-loop, but "stays failed until its inputs
+change" is only correct if "inputs" means what the build actually
+consumed -- the recipe *and* the artifacts of its dependency closure.
+The backoff keys on both:
+
+1. **N-V-R.** The recorded failed job carries the (version, release)
+   it built. A registry release bump no longer matches, so the backoff
+   lifts -- the operator/designer fixed and re-promoted the recipe.
+2. **Dependency-closure fingerprint.** The failed job also records a
+   hash over the `pkg-meta` of every package in its transitive
+   build-dep closure (walked through `build_deps` needed + host-only).
+   When a dependency is rebuilt with different content -- including a
+   metadata-only change like a manifest-format fix, which a payload
+   hash alone would miss -- the fingerprint no longer matches and the
+   backoff lifts. A dependency rebuilt to a byte-identical artifact
+   (the reproducibility guarantee) does not change the fingerprint, so
+   it does not by itself trigger a retry; that residual case is the
+   timed retry below. This is what makes a clean rebuild self-heal:
+   wiping `pkgs/` re-runs every dependency, so every fingerprint a
+   stuck consumer recorded is superseded and its backoff lifts on the
+   next pass -- no operator `rebuild` needed.
+
+When neither key changed -- the same recipe failed on the same
+dependency artifacts -- the failure is either a genuine recipe bug or
+transient infrastructure (disk-full, OOM, a flaky race). The backoff
+gives it a bounded, widening **timed retry**: the n-th consecutive
+same-input failure is retried after `retry_base_secs * 2^(n-1)`, up to
+`max_auto_retries`, after which the recipe is suppressed permanently
+and waits for an operator `rebuild` or a fix. Wide intervals and a low
+cap keep a broken bootstrap from burning the box; the cap is what
+keeps "self-healing" from decaying into "silently retrying forever."
+
+A successful build at the current N-V-R clears the backoff outright;
+an operator `rebuild` bypasses it (see the CLI surface above).
+
+**Visibility.** A backoff-suppressed recipe is neither built nor
+blocked-on-a-dep, so without a dedicated surface it is invisible --
+the convergence loop just goes quiet. `convergence_status` reports a
+`suppressed` set alongside built / buildable / blocked, each entry
+carrying why it is held (deps unchanged, awaiting a timed retry, or
+gave-up after the retry cap). This is the data the `dispatch-web`
+health badge and per-recipe rebuild action render.
 
 ### Relationship to the ABI cascade
 
@@ -186,13 +232,14 @@ the other's trigger.
 - Resumability of `rebuild-world` -- crash mid-run today restarts
   from the top. Acceptable for the first slice; revisit when world
   rebuilds become long enough to matter.
-- UI surface in `dispatch-web` -- per-recipe "Redesign" and "Rebuild"
-  buttons + a "Rebuild world" action. Wired after the CLI lands.
-- Convergence failure backoff -- the first slice keeps a failed
-  recipe out of the dispatch set by N-V-R (its failed build is
-  recorded; it is not re-attempted until inputs change). A richer
-  backoff/visibility surface (why is recipe X not converging?) is a
-  later iteration.
-- Input-hash staleness for the built-state check, shared with the
+- UI surface in `dispatch-web` -- a convergence health badge + the
+  `suppressed` set rendered with a per-recipe "Rebuild" action (and
+  "Redesign" / "Rebuild world"). The data surface
+  (`convergence_status.suppressed`, see [Failure
+  backoff](#failure-backoff)) lands first; the buttons are wired on
+  top of it.
+- Input-hash staleness for the *built-state check*, shared with the
   `rebuild-world` "smart variant" -- rebuild on changed inputs/rules,
-  not just absent N-V-R.
+  not just absent N-V-R. Distinct from the backoff's dependency-closure
+  fingerprint (which gates *retry of a failure*, not *re-build of a
+  success*); the two could share the hashing primitive later.
