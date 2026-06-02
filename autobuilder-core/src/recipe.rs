@@ -102,6 +102,12 @@ pub struct ExtraDeps {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Probes {
     pub disabled: BTreeSet<String>,
+    /// Force this probe to win best-probe-wins, if it applies. `None`
+    /// leaves the global precedence (`ProbePolicy` order) in charge.
+    pub preferred: Option<String>,
+    /// Opt out of best-probe-wins: run every applying probe (and check
+    /// their owned-file sets do not overlap). Default false.
+    pub allow_multiple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +242,10 @@ struct RawExtraDeps {
 struct RawProbes {
     #[serde(default)]
     disabled: Vec<String>,
+    #[serde(default)]
+    preferred: Option<String>,
+    #[serde(default)]
+    allow_multiple: bool,
 }
 
 fn default_true() -> bool {
@@ -365,6 +375,11 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         }
         disabled.insert(name);
     }
+    if let Some(p) = &raw.probes.preferred {
+        if p.is_empty() {
+            return Err(Error::ProbesPreferredEmpty);
+        }
+    }
 
     let mut prepend = Vec::with_capacity(raw.classify.prepend.len());
     for r in raw.classify.prepend {
@@ -416,7 +431,11 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             extra_requires: raw.deps.extra_requires,
             extra_conflicts: raw.deps.extra_conflicts,
         },
-        probes: Probes { disabled },
+        probes: Probes {
+            disabled,
+            preferred: raw.probes.preferred,
+            allow_multiple: raw.probes.allow_multiple,
+        },
         probe_args,
         build: BuildSection {
             serial: raw.build.serial,
@@ -1010,6 +1029,62 @@ cmake = ["-DBUILD_TESTING=OFF"]
             r.probe_args.get("cmake").map(Vec::as_slice),
             Some(["-DBUILD_TESTING=OFF".to_string()].as_slice()),
         );
+        // Defaults when the keys are absent.
+        assert_eq!(r.probes.preferred, None);
+        assert!(!r.probes.allow_multiple);
+    }
+
+    #[test]
+    fn probes_preferred_and_allow_multiple_parse() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probes]
+preferred = "autotools"
+allow_multiple = true
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.probes.preferred.as_deref(), Some("autotools"));
+        assert!(r.probes.allow_multiple);
+    }
+
+    #[test]
+    fn probes_preferred_empty_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probes]
+preferred = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::ProbesPreferredEmpty)));
     }
 
     #[test]

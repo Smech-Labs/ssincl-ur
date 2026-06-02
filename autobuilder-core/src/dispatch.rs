@@ -61,6 +61,44 @@ pub fn filter_disabled<'a>(
         .collect()
 }
 
+/// Pick the single winning probe under best-probe-wins.
+///
+/// `order` is the global precedence (highest first), from
+/// [`crate::ProbePolicy::probe_order`]. The winner is the applying probe
+/// with the lowest index in `order`; an applying probe absent from
+/// `order` ranks last, ties broken by input position, so selection is
+/// total and deterministic even for a partial order (tests). In
+/// production the order is complete, so every applying probe is ranked.
+///
+/// `preferred` (a recipe's `[probes].preferred`) forces a winner: if set
+/// and that probe applies, it wins regardless of precedence. If set but
+/// the named probe is *not* in `applying` (it doesn't apply, or was
+/// disabled), that is a hard error -- silently falling back to precedence
+/// would defeat the operator's point, which is usually to dodge a
+/// green-but-wrong default.
+///
+/// Returns `None` only when `applying` is empty.
+pub fn select_winner<'a>(
+    applying: &[&'a dyn Probe],
+    order: &[String],
+    preferred: Option<&str>,
+) -> Result<Option<&'a dyn Probe>, Error> {
+    if let Some(pref) = preferred {
+        return match applying.iter().find(|p| p.name() == pref) {
+            Some(p) => Ok(Some(*p)),
+            None => Err(Error::PreferredProbeNotApplying {
+                probe: pref.to_string(),
+            }),
+        };
+    }
+    let rank = |name: &str| order.iter().position(|o| o == name).unwrap_or(usize::MAX);
+    Ok(applying
+        .iter()
+        .enumerate()
+        .min_by_key(|(i, p)| (rank(p.name()), *i))
+        .map(|(_, p)| *p))
+}
+
 /// Collect build plans from a set of applying probes.
 ///
 /// Order matches the input slice. Output is deterministic given
@@ -218,6 +256,70 @@ mod tests {
     fn build_plans_on_empty_applying_returns_empty() {
         let plans = build_plans(&[], Path::new("/src"), &env());
         assert!(plans.is_empty());
+    }
+
+    fn order(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn select_winner_empty_applying_is_none() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("a", false)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        assert!(select_winner(&applying, &order(&["a"]), None).unwrap().is_none());
+    }
+
+    #[test]
+    fn select_winner_single_applying_wins_regardless_of_order() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let w = select_winner(&applying, &order(&["meson", "cmake"]), None).unwrap();
+        assert_eq!(w.unwrap().name(), "autotools");
+    }
+
+    #[test]
+    fn select_winner_picks_lowest_rank() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true), boxed("cmake", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        // cmake outranks autotools in this order, even though autotools
+        // is first in the input slice.
+        let w = select_winner(&applying, &order(&["meson", "cmake", "autotools"]), None).unwrap();
+        assert_eq!(w.unwrap().name(), "cmake");
+    }
+
+    #[test]
+    fn select_winner_unranked_ranks_last() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("stranger", true), boxed("cmake", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let w = select_winner(&applying, &order(&["cmake"]), None).unwrap();
+        assert_eq!(w.unwrap().name(), "cmake");
+    }
+
+    #[test]
+    fn select_winner_all_unranked_breaks_tie_by_input_order() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("x", true), boxed("y", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let w = select_winner(&applying, &order(&["meson"]), None).unwrap();
+        assert_eq!(w.unwrap().name(), "x");
+    }
+
+    #[test]
+    fn select_winner_preferred_wins_over_precedence() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true), boxed("cmake", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let w = select_winner(&applying, &order(&["cmake", "autotools"]), Some("autotools")).unwrap();
+        assert_eq!(w.unwrap().name(), "autotools");
+    }
+
+    #[test]
+    fn select_winner_preferred_not_applying_errors() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("cmake", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        match select_winner(&applying, &order(&["cmake"]), Some("autotools")) {
+            Err(Error::PreferredProbeNotApplying { probe }) => assert_eq!(probe, "autotools"),
+            Err(e) => panic!("expected PreferredProbeNotApplying, got {e:?}"),
+            Ok(_) => panic!("expected PreferredProbeNotApplying, got Ok"),
+        }
     }
 
     #[test]

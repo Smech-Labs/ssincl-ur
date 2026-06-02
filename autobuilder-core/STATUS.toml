@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-01"
+last_updated = "2026-06-02"
 notes = """
+2026-06-02: best-probe-wins probe selection. When more than one probe
+applies to a single source tree, the highest-precedence applying probe
+runs and the rest are ignored (was: every applying probe runs, overlap a
+hard error). Precedence is the new top-level `order` key in ProbePolicy
+(src/default_probes.toml), validated at load to name exactly the policy's
+[probe.*] tables (unranked table or order entry with no table = hard
+error); ProbePolicy::probe_order() exposes it. dispatch::select_winner
+picks the winner: lowest `order` index, [probes].preferred overrides,
+an unranked probe ranks last with input-order tiebreak. The pipeline runs
+only the winner and scopes the owned_files overlap check to the new
+[probes].allow_multiple opt-out (run every applying probe). New [probes]
+recipe fields: preferred (force a winner; naming a non-applying probe is
+Error::PreferredProbeNotApplying) and allow_multiple. Spec:
+docs/components/autobuilder-probes.md "Probe precedence (best-probe-wins)".
+Cross-lane compile-compat only: autobuilder-deps/tests/common/mod.rs Probes
+literal switched to ..Default::default() to absorb the two new fields.
+cargo test --workspace green.
+
 2026-06-01: IMPLEMENTED -- soname autodep replaces directory-ownership
 requires; the seed-name leak (2026-05-29) and ELF-NEEDED gap (2026-05-27)
 are now CLOSED in code. emit_manifests no longer derives requires from

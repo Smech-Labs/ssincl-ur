@@ -32,6 +32,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         deps: ExtraDeps::default(),
         probes: Probes {
             disabled: BTreeSet::new(),
+            ..Default::default()
         },
         probe_args: BTreeMap::new(),
         build: BuildSection::default(),

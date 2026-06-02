@@ -66,6 +66,11 @@ pub struct OverridesToml {
     pub extra_env: Vec<(String, String)>,
     pub probe_args: BTreeMap<String, Vec<String>>,
     pub disabled_probes: BTreeSet<String>,
+    /// `[probes].preferred` -- force this probe to win best-probe-wins.
+    pub preferred_probe: Option<String>,
+    /// `[probes].allow_multiple` -- run every applying probe instead of
+    /// selecting one, and check their owned-file sets do not overlap.
+    pub allow_multiple_probes: bool,
     pub classify: ClassifyOverrides,
     pub build_deps: BuildDepsOverrides,
     pub stage: StageOverrides,
@@ -86,6 +91,8 @@ impl OverridesToml {
             extra_env,
             probe_args: recipe.probe_args.clone(),
             disabled_probes: recipe.probes.disabled.clone(),
+            preferred_probe: recipe.probes.preferred.clone(),
+            allow_multiple_probes: recipe.probes.allow_multiple,
             classify: recipe.classify.clone(),
             build_deps: BuildDepsOverrides {
                 needed: recipe.build_deps.needed.clone(),

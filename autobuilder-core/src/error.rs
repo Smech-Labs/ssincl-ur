@@ -103,6 +103,12 @@ pub enum Error {
     #[error("recipe.toml: [probes].disabled entry must be a non-empty probe name")]
     ProbesDisabledNameEmpty,
 
+    #[error("recipe.toml: [probes].preferred must be a non-empty probe name")]
+    ProbesPreferredEmpty,
+
+    #[error("recipe.toml: [probes].preferred names {probe:?}, which does not apply to this source tree (not detected, or disabled)")]
+    PreferredProbeNotApplying { probe: String },
+
     #[error("recipe.toml: [build_deps] entry is empty")]
     BuildDepsNameEmpty,
 

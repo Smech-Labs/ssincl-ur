@@ -30,7 +30,7 @@ mod unpack;
 #[cfg(test)]
 mod test_elf;
 
-pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled};
+pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled, select_winner};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::OverridesToml;

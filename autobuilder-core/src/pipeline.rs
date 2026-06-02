@@ -19,7 +19,8 @@ use std::path::Path;
 use crate::recipe::RecipeHeader;
 use crate::result::Warning;
 
-use crate::dispatch::{ProbePlan, detect_applying, filter_disabled};
+use crate::dispatch::{ProbePlan, detect_applying, filter_disabled, select_winner};
+use crate::probe_policy::ProbePolicy;
 use crate::error::Error;
 use crate::fetch::fetch;
 use crate::probe::{BuildEnv, Probe};
@@ -217,25 +218,44 @@ pub fn run(
 
     let applying = detect_applying(probes, &config.work_root)?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
-    if applying.is_empty() {
+    let applying_names = applying.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+
+    // best-probe-wins: one probe runs, picked by ProbePolicy precedence
+    // (or `[probes].preferred`). `[probes].allow_multiple` opts back into
+    // running every applying probe -- the only mode where two probes can
+    // collide on owned files, so the overlap check is scoped to it.
+    let allow_multiple = tree.overrides.allow_multiple_probes;
+    let selected: Vec<&dyn Probe> = if allow_multiple {
+        applying
+    } else {
+        select_winner(
+            &applying,
+            ProbePolicy::active().probe_order(),
+            tree.overrides.preferred_probe.as_deref(),
+        )?
+        .into_iter()
+        .collect()
+    };
+
+    if selected.is_empty() {
         eprintln!("autobuilder-core: no probes apply to source tree");
+    } else if allow_multiple {
+        eprintln!("autobuilder-core: probes applying (allow_multiple): {applying_names}");
     } else {
         eprintln!(
-            "autobuilder-core: probes applying: {}",
-            applying
-                .iter()
-                .map(|p| p.name())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "autobuilder-core: probe selected: {} (applying: {applying_names})",
+            selected[0].name()
         );
     }
 
     log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
 
-    let plans = collect_build_plans(&applying, tree, &config.work_root, config.sysroot.as_deref());
+    let plans = collect_build_plans(&selected, tree, &config.work_root, config.sysroot.as_deref());
 
-    check_owned_files_overlap(&applying, &config.work_root)?;
+    if allow_multiple {
+        check_owned_files_overlap(&selected, &config.work_root)?;
+    }
 
     eprintln!("autobuilder-core: executing {} build plan(s):", plans.len());
     for pp in &plans {

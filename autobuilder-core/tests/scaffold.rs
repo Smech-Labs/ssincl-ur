@@ -321,7 +321,7 @@ impl Probe for RecordingProbe {
 fn run_collects_build_plans_with_per_probe_staging() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let plans_a = Arc::new(Mutex::new(Vec::new()));
     let plans_b = Arc::new(Mutex::new(Vec::new()));
@@ -378,6 +378,9 @@ fn run_routes_per_probe_args_from_recipe_to_buildenv() {
         &sha,
         None,
         r#"
+[probes]
+allow_multiple = true
+
 [probe_args]
 autotools = ["--disable-shared", "--with-foo=bar"]
 cmake = ["-DBUILD_TESTING=OFF"]
@@ -412,6 +415,130 @@ unused-probe = ["--should-not-reach-anyone"]
     let b = plans_b.lock().unwrap();
     assert_eq!(a[0].4, vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()]);
     assert_eq!(b[0].4, vec!["-DBUILD_TESTING=OFF".to_string()]);
+}
+
+#[test]
+fn run_best_probe_wins_runs_only_the_winner() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    // No allow_multiple: best-probe-wins selects one. The builtin policy
+    // ranks cmake above autotools, so cmake runs and autotools does not.
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+
+    let plans_a = Arc::new(Mutex::new(Vec::new()));
+    let plans_b = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: plans_a.clone(),
+        }),
+        Box::new(RecordingProbe {
+            name: "cmake",
+            plans_seen: plans_b.clone(),
+        }),
+    ];
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    assert!(plans_a.lock().unwrap().is_empty(), "autotools lost, must not run");
+    assert_eq!(plans_b.lock().unwrap().len(), 1, "cmake won, runs once");
+}
+
+#[test]
+fn run_preferred_probe_overrides_precedence() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[probes]\npreferred = \"autotools\"\n",
+    );
+
+    let plans_a = Arc::new(Mutex::new(Vec::new()));
+    let plans_b = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: plans_a.clone(),
+        }),
+        Box::new(RecordingProbe {
+            name: "cmake",
+            plans_seen: plans_b.clone(),
+        }),
+    ];
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    assert_eq!(plans_a.lock().unwrap().len(), 1, "preferred autotools runs");
+    assert!(plans_b.lock().unwrap().is_empty(), "cmake yields to preferred");
+}
+
+#[test]
+fn run_preferred_probe_that_does_not_apply_errors() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[probes]\npreferred = \"meson\"\n",
+    );
+
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(RecordingProbe {
+            name: "cmake",
+            plans_seen: Arc::new(Mutex::new(Vec::new())),
+        }),
+    ];
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    match run(&tree, &probes, &config, None) {
+        Err(Error::PreferredProbeNotApplying { probe }) => assert_eq!(probe, "meson"),
+        Err(e) => panic!("expected PreferredProbeNotApplying, got {e:?}"),
+        Ok(_) => panic!("expected PreferredProbeNotApplying, got Ok"),
+    }
 }
 
 struct OwnsProbe {
@@ -461,11 +588,32 @@ fn minimal_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
     (tree_root, sha, cache_root)
 }
 
+/// Like [`minimal_tree_dir`] but opts into `[probes].allow_multiple`, so
+/// every applying probe runs (and the owned-files overlap check fires).
+/// Tests of the multi-probe path use this; best-probe-wins otherwise
+/// selects a single winner and the other probes never run.
+fn multi_probe_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
+    let tree_root = tmp_root.join("tree");
+    let cache_root = tmp_root.join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[probes]\nallow_multiple = true\n",
+    );
+    (tree_root, sha, cache_root)
+}
+
 #[test]
 fn run_accepts_disjoint_probe_owned_files() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(OwnsProbe {
@@ -493,7 +641,7 @@ fn run_accepts_disjoint_probe_owned_files() {
 fn run_rejects_overlapping_probe_owned_files() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(OwnsProbe {
@@ -568,7 +716,7 @@ impl Probe for InstallingProbe {
 fn run_reaches_classify_after_install() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(InstallingProbe {
@@ -600,7 +748,7 @@ fn run_reaches_classify_after_install() {
 fn run_merges_per_probe_staging_into_one_tree() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(InstallingProbe {
@@ -638,7 +786,7 @@ fn run_fails_closed_when_two_probes_stage_the_same_file() {
     // silently keeping the first probe's bytes.
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
 
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(InstallingProbe {
