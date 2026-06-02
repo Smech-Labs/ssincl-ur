@@ -1241,6 +1241,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "similar",
  "smallvec",
  "tempfile",
  "thiserror 1.0.69",
@@ -2198,6 +2199,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "license-mcp"
+version = "0.0.0"
+dependencies = [
+ "askalono",
+ "autobuilder-api",
+ "autobuilder-license",
+ "base64",
+ "dispatch-token",
+ "ed25519-dalek",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "spdx",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tiny_http",
+ "toml",
+ "ulid",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2868,6 +2891,7 @@ dependencies = [
  "pkg-format",
  "pkg-payload",
  "pkg-tuf",
+ "repo-layout",
  "serde_json",
  "sha2",
  "tar",
