@@ -5729,18 +5729,64 @@
 
   // -- Router --------------------------------------------------------
 
+  // Per-view auto-refresh cadence, keyed by the first path segment (so
+  // a key covers both a list and its detail pages, e.g. 'builds' ==
+  // #/builds and #/builds/<id>). These are the views whose content
+  // tracks mutable backend state -- build queues, designer activity,
+  // package/repo growth -- and so drift stale on an idle dashboard tab.
+  // Static-definition views (registries, recipes, catalog, trust) are
+  // omitted on purpose. Activity owns its own 15s poll and job-detail
+  // is live over SSE, so both stay out. Values are deliberately slow:
+  // this is "keep an unattended tab current", not live monitoring.
+  const VIEW_REFRESH_MS = {
+    builds: 120000,
+    convergence: 120000,
+    runs: 120000,
+    audit: 120000,
+    scratch: 120000,
+    designer: 180000,
+    stages: 180000,
+    packages: 180000,
+    repos: 180000,
+  };
+
+  // Re-render the current view in place on its cadence. Skips the tick
+  // (and re-arms) while the tab is hidden or a contents modal is open,
+  // so a background tab does no work and an open modal is never yanked
+  // out from under the reader. The timer lives in pollTimers, so any
+  // navigation cancels it via closeStreams().
+  function scheduleAutoRefresh(parts) {
+    const key = parts.length === 0 ? "activity" : parts[0];
+    const ms = VIEW_REFRESH_MS[key];
+    if (!ms) return;
+    const handle = setTimeout(() => {
+      if (document.hidden || document.querySelector(".modal-backdrop")) {
+        scheduleAutoRefresh(parts);
+        return;
+      }
+      route({ keepScroll: true, soft: true });
+    }, ms);
+    pollTimers.push(handle);
+  }
+
   // opts.keepScroll: in-place refreshes (decision buttons, token
   // set/clear) re-render the current view and want the scroll
   // position held. Navigation (hashchange passes its Event here, which
   // lacks keepScroll) falls through to the natural top-of-page reset.
+  // opts.soft: an auto-refresh re-render -- swap the rebuilt view in
+  // only once it is ready, with no intervening loading placeholder, so
+  // the current content does not blink out on every tick.
   async function route(opts) {
     const keepScroll = opts && opts.keepScroll === true;
+    const soft = opts && opts.soft === true;
     const y = window.scrollY;
     closeStreams();
     const main = document.getElementById("main");
     if (!main) return;
-    clear(main);
-    main.appendChild(renderLoading());
+    if (!soft) {
+      clear(main);
+      main.appendChild(renderLoading());
+    }
 
     const raw = window.location.hash.replace(/^#\/?/, "");
     const [pathStr, queryStr] = raw.split("?", 2);
@@ -5845,7 +5891,8 @@
     }
     clear(main);
     main.appendChild(view);
-    if (keepScroll) window.scrollTo(0, y);
+    if (keepScroll || soft) window.scrollTo(0, y);
+    scheduleAutoRefresh(parts);
   }
 
   function buildNav() {
