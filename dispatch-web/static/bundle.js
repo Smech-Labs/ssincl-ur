@@ -5872,13 +5872,127 @@
             h("td", null, p.decided_by || p.created_by || "--"),
             h(
               "td",
-              { class: "snippet", title: p.snippet_head || "" },
-              ellipsize(p.snippet_head || "", 80),
+              { class: "snippet" },
+              h(
+                "a",
+                {
+                  href: "#",
+                  class: "snippet-link",
+                  title: "compare the matched snippet against the reference license",
+                  onclick: (ev) => {
+                    ev.preventDefault();
+                    openLicenseCompareModal(p);
+                  },
+                },
+                ellipsize(p.snippet_head || "(empty)", 80),
+              ),
             ),
           );
         }),
       ),
     );
+  }
+
+  // Side-by-side review modal for one license pattern: the matched
+  // header snippet on the left, the canonical SPDX reference text on the
+  // right, so the operator can eyeball the diff before promote/retire.
+  // The truncated `snippet_head` in the table row isn't enough to judge
+  // a match. Pure DOM, attached to <body>: the backdrop is position-
+  // fixed full-screen, and Esc / backdrop-click / a route change all
+  // tear it down. Both panes load from the per-pattern detail endpoint
+  // (full snippet_text + corpus reference_text, null when the spdx has
+  // no bundled template).
+  function openLicenseCompareModal(p) {
+    let closed = false;
+    const teardown = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+      }
+    };
+    const onHashChange = () => {
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const backdrop = h("div", {
+      class: "modal-backdrop",
+      onclick: (ev) => {
+        if (ev.target === ev.currentTarget) close();
+      },
+    });
+    const header = h(
+      "div",
+      { class: "modal-header" },
+      h("h2", null, `${p.spdx || "(no spdx)"} -- ${p.status}`),
+      h(
+        "a",
+        {
+          class: "modal-close",
+          href: "#",
+          title: "close",
+          "aria-label": "close",
+          onclick: (ev) => {
+            ev.preventDefault();
+            close();
+          },
+        },
+        "x",
+      ),
+    );
+    const snippetPre = h("pre", { class: "compare-text" }, "loading...");
+    const referencePre = h("pre", { class: "compare-text" }, "loading...");
+    const body = h(
+      "div",
+      { class: "compare-body" },
+      h(
+        "div",
+        { class: "compare-pane" },
+        h("h3", null, "matched snippet"),
+        snippetPre,
+      ),
+      h(
+        "div",
+        { class: "compare-pane" },
+        h("h3", null, `reference (${p.spdx || "?"})`),
+        referencePre,
+      ),
+    );
+    const dialog = h(
+      "div",
+      { class: "modal-dialog modal-license-compare", role: "dialog" },
+      header,
+      body,
+    );
+    backdrop.appendChild(dialog);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("hashchange", onHashChange);
+    document.body.appendChild(backdrop);
+
+    apiGet(`/license/v1/patterns/${encodeURIComponent(p.id)}`)
+      .then((d) => {
+        snippetPre.textContent = d.snippet_text || "(empty)";
+        if (d.reference_text) {
+          referencePre.textContent = d.reference_text;
+        } else {
+          referencePre.textContent =
+            `(no reference template bundled for ${d.spdx || "this spdx"})`;
+          referencePre.classList.add("muted");
+        }
+      })
+      .catch((e) => {
+        snippetPre.textContent = `(detail fetch failed: ${e})`;
+      });
   }
 
   // position held. Navigation (hashchange passes its Event here, which

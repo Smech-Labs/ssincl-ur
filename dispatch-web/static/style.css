@@ -582,6 +582,46 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
   background: var(--bg-panel);
 }
 
+/* License snippet-vs-reference compare modal: two equal panes, each
+   scrolling independently, so the matched header and the canonical SPDX
+   text sit side by side. */
+.modal-license-compare { width: 80vw; }
+.compare-body {
+  display: flex;
+  gap: 1px;
+  background: var(--border);
+  overflow: hidden;
+}
+.compare-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+}
+.compare-pane h3 {
+  margin: 0;
+  padding: 0.5em 1em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--fg-mute);
+  border-bottom: 1px solid var(--border);
+}
+.compare-pane .compare-text {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+  margin: 0;
+  padding: 0.8em 1em;
+  max-height: calc(90vh - 6em);
+}
+.compare-pane .compare-text.muted { color: var(--fg-mute); font-style: italic; }
+table.license-patterns a.snippet-link { color: var(--fg-mute); text-decoration: none; }
+table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration: underline; }
+
 /* Designer view */
 /* Designer tables have wildly different column shapes -- short
    counters next to long free-text "summary" / "detail" /
