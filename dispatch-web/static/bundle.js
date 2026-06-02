@@ -109,6 +109,29 @@
     return json;
   }
 
+  // GET a /designer/v1 read endpoint with the operator's bearer. The
+  // review-diff endpoints are Viewer-gated, so unlike the tokenless
+  // /local/* reads these carry the pasted approval token; a missing
+  // token reads back as 401 here and the panel shows the reason.
+  async function apiGet(path) {
+    const headers = { Accept: "application/json" };
+    const tok = getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const r = await fetch(path, { headers });
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body */
+    }
+    if (!r.ok) {
+      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      throw new Error(`${r.status}: ${msg}`);
+    }
+    return json;
+  }
+
   // A decision-action button. On click it runs `run()` (which POSTs
   // to designer-api), then re-renders the current view. `run()` may
   // resolve to the sentinel `false` to abort quietly (e.g. the
@@ -3172,6 +3195,267 @@
     );
   }
 
+  // -- Review diff (proposal_diff core, via designer-api) ------------
+  //
+  // One renderer for an attempt's (or proposal's winning attempt's)
+  // diff against the target repo's current version of the same
+  // package: provenance FROM box, destination TO box, the full
+  // root-first mutation chain, the per-file recipe diff, and the
+  // per-subpackage pkg-meta diff + file-contents delta. Used both on
+  // the pending-proposal panel and per-attempt-row on the target page.
+
+  // Colorize a unified diff into per-line spans (ASCII +/-/@ markers).
+  function renderUnidiff(text) {
+    const pre = h("pre", { class: "unidiff" });
+    for (const line of String(text).split("\n")) {
+      let cls = null;
+      if (line.startsWith("+++") || line.startsWith("---")) cls = "diff-file";
+      else if (line.startsWith("@@")) cls = "diff-hunk";
+      else if (line.startsWith("+")) cls = "diff-add";
+      else if (line.startsWith("-")) cls = "diff-del";
+      pre.appendChild(h("span", { class: cls }, line + "\n"));
+    }
+    return pre;
+  }
+
+  function diffKindBadge(kind) {
+    const upd = kind === "update";
+    return h(
+      "span",
+      { class: upd ? "diff-badge upd" : "diff-badge new" },
+      upd ? "UPDATE" : "NEW",
+    );
+  }
+
+  function renderDiffFromTo(diff) {
+    const prov = diff.provenance || {};
+    const author = prov.author || {};
+    const dest = diff.destination || {};
+    const authorLabel = author.kind === "rule"
+      ? `rule ${author.rule_slug || author.rule_id || "?"}`
+      : author.kind || "--";
+    const from = h(
+      "dl",
+      { class: "review-dl" },
+      h("dt", null, "closure"),
+      h("dd", null, h("a", { href: "#/designer" }, prov.closure_name || prov.closure_id || "--")),
+      h("dt", null, "author"),
+      h("dd", null, authorLabel),
+      h("dt", null, "attempt"),
+      h(
+        "dd",
+        null,
+        `${shortHash(diff.attempt_id)} (${prov.attempt_ordinal} of ${prov.attempts_total})` +
+          (prov.verdict ? ` -- ${prov.verdict}` : ""),
+      ),
+    );
+    const to = h(
+      "dl",
+      { class: "review-dl" },
+      h("dt", null, "registry"),
+      h("dd", null, dest.registry || "--"),
+      h("dt", null, "recipe dest"),
+      h("dd", { class: "path" }, dest.recipe_dest || "--"),
+      h("dt", null, "stage repo"),
+      h("dd", null, dest.stage_repo || "--"),
+    );
+    return h(
+      "div",
+      { class: "review-fromto" },
+      h("div", { class: "review-box" }, h("h4", null, "FROM"), from),
+      h("div", { class: "review-box" }, h("h4", null, "TO"), to),
+    );
+  }
+
+  function renderMutationChain(chain) {
+    if (!chain || !chain.length) return null;
+    const wrap = h("div", { class: "mutation-chain" });
+    chain.forEach((step, i) => {
+      wrap.appendChild(
+        h(
+          "details",
+          { class: "chain-step", open: i === chain.length - 1 },
+          h(
+            "summary",
+            null,
+            h("span", { class: "chain-ord" }, `#${i + 1}`),
+            " ",
+            h("span", { class: "id-target" }, shortHash(step.attempt_id)),
+            step.rule_slug ? h("span", { class: "chain-rule" }, ` rule:${step.rule_slug}`) : null,
+            step.verdict ? h("span", { class: "chain-verdict" }, ` ${step.verdict}`) : null,
+          ),
+          h("pre", { class: "toml" }, step.mutation || "{}"),
+        ),
+      );
+    });
+    return wrap;
+  }
+
+  function renderRecipeDiffSection(recipe) {
+    const wrap = h("div", { class: "recipe-diff" });
+    if (!recipe || !recipe.files || !recipe.files.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no recipe files)"));
+      return wrap;
+    }
+    for (const f of recipe.files) {
+      let body;
+      if (f.note) body = h("p", { class: "note" }, f.note);
+      else if (f.unidiff) body = renderUnidiff(f.unidiff);
+      else if (f.new_text != null) body = h("pre", { class: "toml" }, f.new_text);
+      else if (f.status === "removed") {
+        body = h("p", { class: "note" }, "(removed -- in target repo, dropped by this proposal)");
+      } else body = h("p", { class: "note" }, "(unchanged)");
+      const open = f.status === "modified" || f.status === "added";
+      wrap.appendChild(
+        h(
+          "details",
+          { class: `recipe-file df-${f.status}`, open },
+          h(
+            "summary",
+            null,
+            h("span", { class: "recipe-file-name" }, f.name),
+            " ",
+            h("span", { class: `df-tag df-${f.status}` }, f.status),
+          ),
+          body,
+        ),
+      );
+    }
+    return wrap;
+  }
+
+  function renderContentsDelta(cd) {
+    const sec = (label, lines, cls) => {
+      if (!lines || !lines.length) return null;
+      return h(
+        "details",
+        { class: "recipe-file", open: true },
+        h("summary", null, `${label} (${lines.length})`),
+        h("pre", { class: `contents-${cls}` }, lines.join("\n")),
+      );
+    };
+    const wrap = h("div", { class: "contents-delta" });
+    const parts = [
+      sec("added", cd.added, "add"),
+      sec("removed", cd.removed, "del"),
+      sec("changed", cd.changed, "chg"),
+    ].filter(Boolean);
+    if (!parts.length) {
+      wrap.appendChild(h("p", { class: "note" }, "(no file changes)"));
+      return wrap;
+    }
+    parts.forEach((p) => wrap.appendChild(p));
+    return wrap;
+  }
+
+  function renderSubpkgDiffSection(subs) {
+    const wrap = h("div", { class: "subpkg-diff" });
+    if (!subs || !subs.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no build outputs for this attempt)"));
+      return wrap;
+    }
+    for (const s of subs) {
+      const head = `${s.subpkg}/${s.arch}  ${s.new_nvr || "--"}` +
+        (s.baseline_nvr ? `  (was ${s.baseline_nvr})` : "");
+      const box = h("div", { class: "subpkg-box" }, h("h4", null, head));
+      if (s.note) box.appendChild(h("p", { class: "note" }, s.note));
+      if (s.unidiff) {
+        box.appendChild(
+          h(
+            "details",
+            { class: "recipe-file", open: true },
+            h("summary", null, "pkg-meta diff"),
+            renderUnidiff(s.unidiff),
+          ),
+        );
+      }
+      if (s.new_pkgmeta_text != null) {
+        box.appendChild(
+          h(
+            "details",
+            { class: "recipe-file" },
+            h("summary", null, "full pkg-meta"),
+            h("pre", { class: "toml" }, s.new_pkgmeta_text),
+          ),
+        );
+      }
+      if (s.contents_delta) {
+        box.appendChild(renderContentsDelta(s.contents_delta));
+      } else if (s.new_contents) {
+        box.appendChild(
+          h(
+            "details",
+            { class: "recipe-file" },
+            h("summary", null, `contents (${s.new_contents.length})`),
+            h("pre", { class: "toml" }, s.new_contents.join("\n")),
+          ),
+        );
+      }
+      wrap.appendChild(box);
+    }
+    return wrap;
+  }
+
+  function renderAttemptDiff(diff) {
+    const wrap = h("div", { class: "attempt-diff" });
+    wrap.appendChild(
+      h(
+        "div",
+        { class: "diff-title" },
+        diffKindBadge(diff.kind),
+        " ",
+        h("span", { class: "id-target" }, diff.target_name || diff.target_id),
+      ),
+    );
+    wrap.appendChild(renderDiffFromTo(diff));
+    const chain = renderMutationChain(diff.mutation_chain);
+    if (chain) {
+      wrap.appendChild(h("h5", null, `mutation chain (${diff.mutation_chain.length})`));
+      wrap.appendChild(chain);
+    }
+    wrap.appendChild(h("h5", null, "recipe"));
+    wrap.appendChild(renderRecipeDiffSection(diff.recipe));
+    wrap.appendChild(h("h5", null, "package"));
+    wrap.appendChild(renderSubpkgDiffSection(diff.subpackages));
+    return wrap;
+  }
+
+  // Lazily fetch + render a diff into a container element. `kind` is
+  // "attempts" or "proposals".
+  function renderDiffPanel(kind, id) {
+    const body = h("div", { class: "diff-panel" });
+    body.appendChild(renderLoading());
+    apiGet(`/designer/v1/${kind}/${encodeURIComponent(id)}/diff`)
+      .then((d) => {
+        clear(body);
+        body.appendChild(renderAttemptDiff(d));
+      })
+      .catch((e) => {
+        clear(body);
+        body.appendChild(
+          h("div", { class: "err" }, `diff unavailable: ${(e && e.message) || e}`),
+        );
+      });
+    return body;
+  }
+
+  // Toggle a full-width diff row beneath an attempts-table row.
+  function toggleAttemptDiffRow(btn, attemptId) {
+    const tr = btn.closest("tr");
+    if (!tr) return;
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("attempt-diff-row")) {
+      next.remove();
+      btn.textContent = "diff";
+      return;
+    }
+    const cell = h("td", { colspan: String(tr.children.length) });
+    cell.appendChild(renderDiffPanel("attempts", attemptId));
+    const row = h("tr", { class: "attempt-diff-row" }, cell);
+    tr.parentNode.insertBefore(row, tr.nextElementSibling);
+    btn.textContent = "hide";
+  }
+
   function renderAttemptsTable(attempts) {
     return h(
       "table",
@@ -3193,6 +3477,7 @@
           h("th", null, "verdict"),
           h("th", null, "budget"),
           h("th", null, "build"),
+          h("th", null, "review"),
         ),
       ),
       h(
@@ -3237,6 +3522,19 @@
                     a.run_id,
                   )
                 : "--",
+            ),
+            h(
+              "td",
+              null,
+              h(
+                "button",
+                {
+                  class: "act",
+                  title: "show this attempt's recipe + pkg-meta diff vs the target repo",
+                  onclick: (ev) => toggleAttemptDiffRow(ev.currentTarget, a.id),
+                },
+                "diff",
+              ),
             ),
           );
         }),
@@ -3566,6 +3864,8 @@
     );
     if (d.pending_proposal) {
       wrap.appendChild(renderProposalsTable([d.pending_proposal]));
+      wrap.appendChild(h("h3", null, "review diff (vs target repo)"));
+      wrap.appendChild(renderDiffPanel("proposals", d.pending_proposal.id));
     }
 
     wrap.appendChild(h("h2", null, `decided proposals (${d.decided_proposals.length})`));
