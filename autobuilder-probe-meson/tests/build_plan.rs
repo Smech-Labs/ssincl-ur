@@ -52,7 +52,7 @@ fn plan_propagates_source_date_epoch() {
 }
 
 #[test]
-fn setup_passes_fhs_prefixes_release_and_no_wrap_download() {
+fn setup_passes_fhs_prefixes_buildtype_and_no_wrap_download() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[0] {
         Phase::Configure(c) => c,
@@ -63,7 +63,7 @@ fn setup_passes_fhs_prefixes_release_and_no_wrap_download() {
     assert_eq!(cmd.args[1], "/src/foo/build");
     assert_eq!(cmd.args[2], "/src/foo");
     assert!(cmd.args.iter().any(|a| a == "--prefix=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "--buildtype=release"));
+    assert!(cmd.args.iter().any(|a| a == "--buildtype=debugoptimized"));
     assert!(cmd.args.iter().any(|a| a == "--wrap-mode=nodownload"));
 }
 
