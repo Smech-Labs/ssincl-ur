@@ -1710,13 +1710,40 @@
   function renderSubpkgOutputsTable(rows, activeSubpkg) {
     const sorted = rows.slice().sort(
       (a, b) =>
-        subpackageOrder(a.subpkg) - subpackageOrder(b.subpkg) ||
-        a.subpkg.localeCompare(b.subpkg) ||
+        compareSubpkgNames(a.subpkg, b.subpkg) ||
         (a.arch || "").localeCompare(b.arch || ""),
     );
+    const nonLang = sorted.filter((r) => !isLangSubpkg(r.subpkg));
+    const lang = sorted.filter((r) => isLangSubpkg(r.subpkg));
+    const wrap = h("div", { class: "subpkg-outputs" });
+    if (nonLang.length) {
+      wrap.appendChild(outputsTable(nonLang, activeSubpkg));
+    }
+    if (lang.length) {
+      const count = new Set(lang.map((r) => r.subpkg)).size;
+      // Default closed; auto-open only when the active subpackage is a
+      // lang one (so a deep-link to e.g. lang/fr lands open).
+      const open = activeSubpkg && isLangSubpkg(activeSubpkg);
+      wrap.appendChild(
+        h(
+          "details",
+          { class: "lang-section", open: open ? "open" : null },
+          h("summary", null, `lang/* (${count} subpackage${count === 1 ? "" : "s"})`),
+          outputsTable(lang, activeSubpkg),
+        ),
+      );
+    }
+    if (!nonLang.length && !lang.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no subpackages)"));
+    }
+    return wrap;
+  }
+
+  // One subpackage-outputs <table> for an already-sorted row list.
+  function outputsTable(list, activeSubpkg) {
     const trs = [];
     let lastSub = null;
-    for (const r of sorted) {
+    for (const r of list) {
       const showSub = r.subpkg !== lastSub;
       lastSub = r.subpkg;
       const isActive = activeSubpkg && r.subpkg === activeSubpkg;
@@ -3364,34 +3391,54 @@
       wrap.appendChild(h("p", { class: "empty" }, "(no build outputs for this attempt)"));
       return wrap;
     }
-    for (const s of subs) {
-      const head = `${s.subpkg}/${s.arch}  ${s.new_nvr || "--"}` +
-        (s.baseline_nvr ? `  (was ${s.baseline_nvr})` : "");
-      const box = h("div", { class: "subpkg-box" }, h("h4", null, head));
-      if (s.note) box.appendChild(h("p", { class: "note" }, s.note));
-      if (s.unidiff) {
-        box.appendChild(
-          h(
-            "details",
-            { class: "recipe-file", open: true },
-            h("summary", null, "pkg-meta diff"),
-            renderUnidiff(s.unidiff),
-          ),
-        );
-      }
-      if (s.new_pkgmeta_text != null) {
-        box.appendChild(lazyPre("full pkg-meta", () => s.new_pkgmeta_text));
-      }
-      if (s.contents_delta) {
-        box.appendChild(renderContentsDelta(s.contents_delta));
-      } else if (s.new_contents) {
-        box.appendChild(
-          lazyPre(`contents (${s.new_contents.length})`, () => s.new_contents.join("\n")),
-        );
-      }
-      wrap.appendChild(box);
+    const sorted = subs.slice().sort(
+      (a, b) =>
+        compareSubpkgNames(a.subpkg, b.subpkg) ||
+        (a.arch || "").localeCompare(b.arch || ""),
+    );
+    sorted
+      .filter((s) => !isLangSubpkg(s.subpkg))
+      .forEach((s) => wrap.appendChild(subpkgDiffBox(s)));
+    const lang = sorted.filter((s) => isLangSubpkg(s.subpkg));
+    if (lang.length) {
+      const count = new Set(lang.map((s) => s.subpkg)).size;
+      const det = h(
+        "details",
+        { class: "lang-section" },
+        h("summary", null, `lang/* (${count} subpackage${count === 1 ? "" : "s"})`),
+      );
+      lang.forEach((s) => det.appendChild(subpkgDiffBox(s)));
+      wrap.appendChild(det);
     }
     return wrap;
+  }
+
+  function subpkgDiffBox(s) {
+    const head = `${s.subpkg}/${s.arch}  ${s.new_nvr || "--"}` +
+      (s.baseline_nvr ? `  (was ${s.baseline_nvr})` : "");
+    const box = h("div", { class: "subpkg-box" }, h("h4", null, head));
+    if (s.note) box.appendChild(h("p", { class: "note" }, s.note));
+    if (s.unidiff) {
+      box.appendChild(
+        h(
+          "details",
+          { class: "recipe-file", open: true },
+          h("summary", null, "pkg-meta diff"),
+          renderUnidiff(s.unidiff),
+        ),
+      );
+    }
+    if (s.new_pkgmeta_text != null) {
+      box.appendChild(lazyPre("full pkg-meta", () => s.new_pkgmeta_text));
+    }
+    if (s.contents_delta) {
+      box.appendChild(renderContentsDelta(s.contents_delta));
+    } else if (s.new_contents) {
+      box.appendChild(
+        lazyPre(`contents (${s.new_contents.length})`, () => s.new_contents.join("\n")),
+      );
+    }
+    return box;
   }
 
   function renderAttemptDiff(diff) {
@@ -4208,6 +4255,44 @@
     return root;
   }
 
+  // Subpackage names for one build row: ordinary subpackages linked
+  // inline, all locale `lang/**` collapsed into a single "lang/* (N)"
+  // summary that links to the package detail (where lang is itself a
+  // collapsed section).
+  function renderSubpkgNameList(b) {
+    const nonLang = b.subpackages.filter((s) => !isLangSubpkg(s));
+    const lang = b.subpackages.filter(isLangSubpkg);
+    const out = [];
+    nonLang.forEach((s, i) => {
+      if (i) out.push(", ");
+      out.push(
+        h(
+          "a",
+          {
+            class: "id-subpkg",
+            href: nvrHref(b.name, b.version, b.release, b.repos[0], s),
+          },
+          s,
+        ),
+      );
+    });
+    if (lang.length) {
+      if (nonLang.length) out.push(", ");
+      out.push(
+        h(
+          "a",
+          {
+            class: "id-subpkg subs-lang",
+            href: nvrHref(b.name, b.version, b.release, b.repos[0]),
+            title: lang.join(", "),
+          },
+          `lang/* (${lang.length})`,
+        ),
+      );
+    }
+    return out;
+  }
+
   function renderPackagesList(d, opts) {
     const activeRepo = (opts && opts.activeRepo) || "";
     const filterOptions = (opts && opts.filterOptions) || d.repos_included || [];
@@ -4304,17 +4389,7 @@
               h(
                 "td",
                 { class: "subs", title: b.subpackages.join(", ") },
-                b.subpackages.map((s, i) => [
-                  i ? ", " : null,
-                  h(
-                    "a",
-                    {
-                      class: "id-subpkg",
-                      href: nvrHref(b.name, b.version, b.release, b.repos[0], s),
-                    },
-                    s,
-                  ),
-                ]),
+                renderSubpkgNameList(b),
               ),
               h("td", null, b.arches.join(", ")),
             ),
@@ -4357,7 +4432,7 @@
         name: b.name,
         version: b.version,
         release: b.release,
-        subpackages: [...b.subpackages].sort(),
+        subpackages: [...b.subpackages].sort(compareSubpkgNames),
         arches: [...b.arches].sort(),
         repos: [...b.repos].sort(),
       }))
@@ -4564,10 +4639,21 @@
     return { subpackages };
   }
 
+  // Canonical subpackage ordering, used in EVERY view that lists
+  // subpackages: main first, then ordinary subpackages, then
+  // debuginfo, then locale `lang/**` last. lang/** is always collapsed
+  // into a default-closed section by the renderers.
   function subpackageOrder(name) {
     if (name === "main") return 0;
-    if (name === "lang" || name.startsWith("lang/")) return 2;
+    if (name === "debuginfo") return 2;
+    if (isLangSubpkg(name)) return 3;
     return 1;
+  }
+  function isLangSubpkg(name) {
+    return name === "lang" || name.startsWith("lang/");
+  }
+  function compareSubpkgNames(a, b) {
+    return subpackageOrder(a) - subpackageOrder(b) || a.localeCompare(b);
   }
 
   function renderPackageDetail(d, name, version, release, build, repo, activeSubpkg) {

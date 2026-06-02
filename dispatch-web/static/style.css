@@ -827,3 +827,17 @@ details.build-outputs > summary {
   margin: 0.4em 0;
 }
 details.build-outputs > summary:hover { color: var(--link); }
+
+/* Collapsed locale section: lang/** is grouped + closed by default in
+   every view that lists subpackages (outputs tables, diff, detail). */
+details.lang-section { margin: 0.3em 0 0.6em; }
+details.lang-section > summary {
+  cursor: pointer;
+  color: var(--fg-mute);
+  font-family: var(--mono);
+  font-size: 0.9em;
+  padding: 0.25em 0;
+}
+details.lang-section > summary:hover { color: var(--link); }
+/* Inline "lang/* (N)" summary in comma-list cells (#/packages, repos) */
+.subs-lang { color: var(--fg-mute); font-style: italic; }
