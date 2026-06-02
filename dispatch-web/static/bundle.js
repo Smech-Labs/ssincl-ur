@@ -5412,10 +5412,59 @@
     return root;
   }
 
+  // Time until a future unix-second instant, e.g. a backoff retry_at.
+  function fmtRetryIn(unixSec) {
+    if (!unixSec) return "--";
+    const ds = unixSec - Math.floor(Date.now() / 1000);
+    if (ds <= 0) return "due now";
+    if (ds < 60) return `in ${ds}s`;
+    if (ds < 3600) return `in ${Math.floor(ds / 60)}m`;
+    if (ds < 86400) return `in ${Math.floor(ds / 3600)}h`;
+    return `in ${Math.floor(ds / 86400)}d`;
+  }
+
+  // Convergence health for one registry. Red = recipes stuck in the
+  // failure backoff (the signal a quiet loop would otherwise hide);
+  // amber = work still to do; green = fully built.
+  function convergenceHealth(reg) {
+    const suppressed = (reg.suppressed || []).length;
+    const buildable = (reg.buildable || []).length;
+    const blocked = (reg.blocked || []).length;
+    if (suppressed > 0) return { cls: "red", label: `stuck (${suppressed})` };
+    if (buildable > 0 || blocked > 0) return { cls: "amber", label: "working" };
+    return { cls: "green", label: "converged" };
+  }
+
+  // Render reason for a suppressed recipe (SuppressReason, flattened).
+  function suppressReason(s) {
+    const n = s.failures || 0;
+    const plural = n === 1 ? "" : "s";
+    if (s.kind === "exhausted") {
+      return {
+        cls: "reason-exhausted",
+        text: `retry-exhausted after ${n} failure${plural} -- needs an operator rebuild`,
+      };
+    }
+    if (s.kind === "awaiting_retry") {
+      return {
+        cls: "reason-awaiting",
+        text: `deps unchanged -- retry ${fmtRetryIn(s.retry_at)} (${n} failure${plural})`,
+      };
+    }
+    return { cls: "", text: JSON.stringify(s) };
+  }
+
+  function healthBadge(reg) {
+    const health = convergenceHealth(reg);
+    return h("span", { class: `health health-${health.cls}` }, health.label);
+  }
+
   function renderConvergenceRegistry(reg) {
     const wrap = h("div", { class: "converge-registry" });
     if (reg.error) {
-      wrap.appendChild(h("h2", null, reg.registry));
+      wrap.appendChild(
+        h("h2", null, reg.registry, h("span", { class: "health health-red" }, "error")),
+      );
       wrap.appendChild(
         h("div", { class: "err" }, `registry failed to load: ${reg.error}`),
       );
@@ -5424,13 +5473,37 @@
     const built = reg.built || [];
     const buildable = reg.buildable || [];
     const blocked = reg.blocked || [];
-    wrap.appendChild(
-      h(
-        "h2",
-        null,
-        `${reg.registry} -- ${built.length} built / ${buildable.length} buildable / ${blocked.length} blocked`,
-      ),
-    );
+    const suppressed = reg.suppressed || [];
+    let summary = `${reg.registry} -- ${built.length} built / ${buildable.length} buildable / ${blocked.length} blocked`;
+    if (suppressed.length) summary += ` / ${suppressed.length} suppressed`;
+    wrap.appendChild(h("h2", null, summary, healthBadge(reg)));
+    if (suppressed.length) {
+      wrap.appendChild(h("h3", null, `suppressed -- not converging (${suppressed.length})`));
+      wrap.appendChild(
+        h(
+          "table",
+          { class: "converge-suppressed" },
+          h(
+            "thead",
+            null,
+            h("tr", null, h("th", null, "recipe"), h("th", null, "why")),
+          ),
+          h(
+            "tbody",
+            null,
+            suppressed.map((s) => {
+              const r = suppressReason(s);
+              return h(
+                "tr",
+                null,
+                h("td", null, s.name),
+                h("td", { class: r.cls }, r.text),
+              );
+            }),
+          ),
+        ),
+      );
+    }
     if (buildable.length) {
       wrap.appendChild(h("h3", null, `buildable now (${buildable.length})`));
       wrap.appendChild(h("p", { class: "converge-list" }, buildable.join(", ")));

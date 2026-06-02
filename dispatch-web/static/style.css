@@ -9,6 +9,7 @@
   --link: #0b5fff;
   --ok: #0a7d2c;
   --fail: #b00020;
+  --warn: #b8860b;
   --running: #b8860b;
   --pending: #888;
   --cancelled: #888;
@@ -685,6 +686,25 @@ table.designer-curation td.pattern { font-family: var(--mono); }
 .token-bar .token-unset { color: var(--fail); }
 
 /* Convergence view */
+.health {
+  display: inline-block;
+  font-size: 0.7em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 7px;
+  border-radius: 10px;
+  vertical-align: middle;
+  margin-left: 0.5em;
+  border: 1px solid currentColor;
+}
+.health-green { color: var(--ok); }
+.health-amber { color: var(--warn); }
+.health-red   { color: var(--fail); }
+table.converge-suppressed { margin-bottom: 0.8em; }
+table.converge-suppressed td:first-child { font-family: var(--mono); }
+.converge-suppressed .reason-exhausted { color: var(--fail); }
+.converge-suppressed .reason-awaiting { color: var(--warn); }
 .converge-registry { margin-bottom: 1.5em; }
 .converge-list {
   font-family: var(--mono);
