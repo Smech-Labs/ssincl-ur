@@ -143,6 +143,12 @@ fn unpack_tar(
 ) -> Result<Option<String>, Error> {
     let (strip, prefix) = detect_strip_components(bytes, archive)?;
     let mut ar = tar::Archive::new(io::Cursor::new(bytes));
+    // Hard links carry an archive-root-relative target; they must be
+    // stripped and rebased onto `dest` exactly like the entry path,
+    // and they may reference a member that extracts later in the
+    // stream, so create them in a second pass once every regular file
+    // is on disk. (target-under-dest, link-source-under-dest)
+    let mut hardlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in ar.entries().map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
@@ -151,6 +157,9 @@ fn unpack_tar(
             path: archive.to_path_buf(),
             source,
         })?;
+        if is_pax_metadata(&entry) {
+            continue;
+        }
         let entry_path = entry
             .path()
             .map_err(|source| Error::Read {
@@ -175,12 +184,68 @@ fn unpack_tar(
                 source,
             })?;
         }
+        if entry.header().entry_type() == tar::EntryType::Link {
+            let Some(link_src) = rebase_link_target(&entry, strip, archive)? else {
+                continue;
+            };
+            hardlinks.push((target, dest.join(link_src)));
+            continue;
+        }
         entry.unpack(&target).map_err(|source| Error::Read {
             path: archive.to_path_buf(),
             source,
         })?;
     }
+    for (target, link_src) in hardlinks {
+        let _ = fs::remove_file(&target);
+        fs::hard_link(&link_src, &target).map_err(|source| Error::Read {
+            path: target.clone(),
+            source,
+        })?;
+    }
     Ok(prefix)
+}
+
+/// True for pax extended-header pseudo-entries (the per-file `x`
+/// records and the archive-wide `g` global header). The tar crate
+/// consumes most of these internally, but a `pax_global_header` is
+/// surfaced as a visible entry named `pax_global_header`; letting it
+/// through poisons top-level-strip detection (it reads as a second,
+/// differing top component) and would extract a junk file at the root.
+fn is_pax_metadata<R: Read>(entry: &tar::Entry<'_, R>) -> bool {
+    let et = entry.header().entry_type();
+    et.is_pax_global_extensions() || et.is_pax_local_extensions()
+}
+
+/// Resolve a hard-link entry's target into a `dest`-relative path,
+/// applying the same `strip` the entry path got. Returns `None` for a
+/// link whose target strips away to nothing (the stripped top-level
+/// component itself); rejects absolute / `..`-bearing targets the same
+/// way entry paths are rejected.
+fn rebase_link_target<R: Read>(
+    entry: &tar::Entry<'_, R>,
+    strip: usize,
+    archive: &Path,
+) -> Result<Option<PathBuf>, Error> {
+    let link = entry
+        .link_name()
+        .map_err(|source| Error::Read {
+            path: archive.to_path_buf(),
+            source,
+        })?
+        .ok_or_else(|| Error::Read {
+            path: archive.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidData, "hard link without target"),
+        })?
+        .into_owned();
+    check_safe_relative(&link).map_err(|_| Error::UnpackUnsafePath {
+        archive: archive.to_path_buf(),
+        entry: link.clone(),
+    })?;
+    match strip_path(&link, strip) {
+        Some(rel) if !rel.as_os_str().is_empty() => Ok(Some(rel)),
+        _ => Ok(None),
+    }
 }
 
 /// Determine whether all entries share a single top-level directory
@@ -206,6 +271,9 @@ fn detect_strip_components(
             path: archive.to_path_buf(),
             source,
         })?;
+        if is_pax_metadata(&entry) {
+            continue;
+        }
         let p = entry.path().map_err(|source| Error::Read {
             path: archive.to_path_buf(),
             source,
@@ -705,6 +773,73 @@ mod tests {
         assert!(strip_path(Path::new("a"), 1).unwrap().as_os_str().is_empty());
         // Stripping more components than the path has: None.
         assert!(strip_path(Path::new("a"), 2).is_none());
+    }
+
+    // -- pax extended headers (real-world GNU release tarballs) --
+
+    // Regression: a `pax_global_header` member (git-archive / GNU
+    // `make dist` carry one with the commit sha) is surfaced by the
+    // tar crate as a visible entry. It used to poison top-level-strip
+    // detection -- read as a second, differing top component, it forced
+    // strip=0, so nothing was stripped and the probe found no
+    // `configure` at the root (real trigger: e2fsprogs-1.47.0, which
+    // routed to a novel_failure). The header must be skipped, the
+    // single top-level dir stripped, and no junk file left behind.
+    const FIXTURE_PAX_GLOBAL: &[u8] =
+        include_bytes!("../tests/fixtures/pax-global-header.tar.gz");
+
+    #[test]
+    fn unpack_skips_pax_global_header_and_strips_prefix() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("foo-1.0.tar.gz");
+        write(&archive, FIXTURE_PAX_GLOBAL);
+
+        let dest = tmp.path().join("out");
+        let prefix = unpack(&archive, &dest).unwrap();
+        assert_eq!(prefix.as_deref(), Some("foo-1.0"));
+        assert_eq!(read(&dest.join("configure")), b"#!/bin/sh\n");
+        assert_eq!(read(&dest.join("src").join("main.c")), b"int main(){return 0;}\n");
+        assert!(!dest.join("foo-1.0").exists(), "top-level prefix must be stripped");
+        assert!(
+            !dest.join("pax_global_header").exists(),
+            "pax global header must not extract as a file"
+        );
+    }
+
+    // Regression: a hard-link entry carries an archive-root-relative
+    // target. When the top-level dir is stripped and entries are
+    // rebased under `dest`, the link target must get the same strip;
+    // handing the raw target to tar's `entry.unpack` made it hard-link
+    // to a non-existent CWD-relative path and fail NotFound (real
+    // trigger: shadow's `tests/su/09/...` >100-byte hard links).
+    const FIXTURE_HARDLINK_STRIPPED: &[u8] =
+        include_bytes!("../tests/fixtures/hardlink-stripped.tar.gz");
+
+    #[test]
+    fn unpack_rebases_hardlink_target_through_strip() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("pkg.tar.gz");
+        write(&archive, FIXTURE_HARDLINK_STRIPPED);
+
+        let dest = tmp.path().join("out");
+        let prefix = unpack(&archive, &dest).unwrap();
+        assert_eq!(prefix.as_deref(), Some("shadow-4.14"));
+
+        let real = dest
+            .join("tests/su/09/hardlink_to_the_above_also_long_enough_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+        let link = dest
+            .join("tests/su/09/expected_output_long_filename_to_exceed_one_hundred_bytes_total_xxxxxxx");
+        assert_eq!(read(&real), b"data\n");
+        assert_eq!(read(&link), b"data\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                fs::metadata(&real).unwrap().ino(),
+                fs::metadata(&link).unwrap().ino(),
+                "hard link must share an inode with its target"
+            );
+        }
     }
 
     // -- unknown format --
