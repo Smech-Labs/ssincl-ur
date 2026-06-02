@@ -60,8 +60,8 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service
-UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
@@ -106,14 +106,15 @@ help:
 	@echo "  3. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
 	@echo "                         sysusers) and load the 'stage1' designer closure"
 	@echo "  4. make install-units install the systemd user units"
-	@echo "  5. make enable        enable + start dispatcher, designer-run, dispatch-web"
+	@echo "  5. make enable        enable + start all user units (dispatcher, designer-run,"
+	@echo "                        dispatch-web, designer-api, license-api)"
 	@echo "                        (designer-run then builds the closure from step 3)"
 	@echo
 	@echo "  make all              shortcut for steps 1 + 2 + 4 (seed, init, install-units)."
 	@echo "                        Run 'make seed-recipes' and 'make enable' after it."
 	@echo
 	@echo "Day-to-day:"
-	@echo "  make restart          restart the three user units"
+	@echo "  make restart          restart all user units"
 	@echo "  make shutdown         stop all user units"
 	@echo "  make seed-suggest     queue the rest of stage1 (toolchain + core userland) as NAME-ONLY"
 	@echo "                        seeds in the 'stage1' closure; the upstream-resolver fills in"
