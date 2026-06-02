@@ -116,6 +116,11 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.canonical_recipes_root.clone())
         .map(PathBuf::from);
+    let scratch_stage_repo_root = config
+        .as_ref()
+        .and_then(|c| c.scratch_stage_repo_root.clone())
+        .map(PathBuf::from);
+    let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
 
     let socket = socket_override
         .map(PathBuf::from)
@@ -130,6 +135,8 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         registry: registry.clone(),
         pid_path: Some(dirs.pid_path.clone()),
         canonical_recipes_root,
+        scratch_stage_repo_root,
+        stage_repo,
         data_dirs: Some(dirs.clone()),
     });
 

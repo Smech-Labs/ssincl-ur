@@ -44,6 +44,14 @@ pub struct ApiState {
     pub registry: Option<String>,
     pub pid_path: Option<PathBuf>,
     pub canonical_recipes_root: Option<PathBuf>,
+    /// On-disk root of the stage repo designer publishes builds into
+    /// (`Config::scratch_stage_repo_root`). Used by the read-only
+    /// review-diff endpoints to locate published `pkg-meta`. `None`
+    /// disables the binary half of the diff (recipe diff still works).
+    pub scratch_stage_repo_root: Option<PathBuf>,
+    /// Name of that stage repo (`Config::scratch_stage_repo`), surfaced
+    /// in the diff's destination block. Cosmetic; `None` omits it.
+    pub stage_repo: Option<String>,
     pub data_dirs: Option<DataDirs>,
 }
 
@@ -109,6 +117,22 @@ pub fn handle_request(
     // Unauthenticated liveness probe.
     if method == "GET" && segs == ["designer", "v1", "healthz"] {
         return HttpResponse::ok(json!({ "status": "ok", "registry": state.registry }));
+    }
+
+    // Read-only review-diff endpoints. Viewer-gated (read), but
+    // matched here (before the generic dispatch) so the GET method
+    // is routed explicitly.
+    if method == "GET" {
+        if let ["designer", "v1", "attempts", id, "diff"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                attempt_diff(st, id)
+            });
+        }
+        if let ["designer", "v1", "proposals", id, "diff"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                proposal_diff(st, id)
+            });
+        }
     }
 
     if segs.len() < 2 || segs[0] != "designer" || segs[1] != "v1" {
@@ -208,6 +232,48 @@ fn req_str(body: &Value, key: &str) -> Result<String, HttpResponse> {
 
 fn opt_str(body: &Value, key: &str) -> Option<String> {
     body.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+// ---- read-only review-diff handlers -------------------------------
+
+fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
+    crate::proposal_diff::DiffRoots {
+        canonical_root: state.canonical_recipes_root.as_deref(),
+        stage_root: state.scratch_stage_repo_root.as_deref(),
+        registry_name: state.registry.as_deref(),
+        stage_repo_name: state.stage_repo.as_deref(),
+    }
+}
+
+fn diff_response<T: serde::Serialize>(r: Result<T, String>) -> HttpResponse {
+    match r {
+        Ok(v) => match serde_json::to_value(&v) {
+            Ok(body) => HttpResponse::ok(body),
+            Err(e) => HttpResponse::err(500, format!("serialize diff: {e}")),
+        },
+        Err(e) if e.contains("not found") => HttpResponse::err(404, e),
+        Err(e) => HttpResponse::err(500, e),
+    }
+}
+
+fn attempt_diff(state: &ApiState, id: &str) -> HttpResponse {
+    let journal = state.journal();
+    let id = crate::id::AttemptId::from(id);
+    diff_response(crate::proposal_diff::build_attempt_diff(
+        &journal,
+        &diff_roots(state),
+        &id,
+    ))
+}
+
+fn proposal_diff(state: &ApiState, id: &str) -> HttpResponse {
+    let journal = state.journal();
+    let id = ProposalId::from(id);
+    diff_response(crate::proposal_diff::build_proposal_diff(
+        &journal,
+        &diff_roots(state),
+        &id,
+    ))
 }
 
 // ---- handlers (actor is always claims.sub) ------------------------
@@ -672,6 +738,8 @@ mod tests {
             registry: registry.map(|s| s.to_string()),
             pid_path: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
+            stage_repo: None,
             data_dirs: None,
         }
     }
@@ -682,6 +750,69 @@ mod tests {
         let r = handle_request(&st, "GET", "/designer/v1/healthz", None, "");
         assert_eq!(r.status, 200);
         assert_eq!(r.body["registry"], json!("dev"));
+    }
+
+    #[test]
+    fn attempt_diff_requires_a_token() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(&st, "GET", "/designer/v1/attempts/AID/diff", None, "");
+        assert_eq!(r.status, 401);
+    }
+
+    #[test]
+    fn viewer_can_read_attempt_diff() {
+        use crate::rows::{NewAttempt, NewClosure, NewTarget};
+        let st = state_with(Some("dev"));
+        let aid = {
+            let j = st.journal();
+            let c = j
+                .insert_closure(&NewClosure { name: "s".into(), spec_path: "/x".into() })
+                .unwrap();
+            let t = j
+                .insert_target(&NewTarget {
+                    closure_id: c,
+                    name: "m4".into(),
+                    upstream: "u".into(),
+                    topo_rank: 0,
+                    recipe_path: Some("/no/such/cand".into()),
+                })
+                .unwrap();
+            j.insert_attempt(&NewAttempt {
+                target_id: t,
+                parent_id: None,
+                recipe_path: "/no/such/cand".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap()
+        };
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "GET",
+            &format!("/designer/v1/attempts/{}/diff", aid.as_str()),
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert_eq!(r.body["kind"], json!("new"));
+        assert_eq!(r.body["target_name"], json!("m4"));
+        assert_eq!(r.body["provenance"]["author"]["kind"], json!("seed"));
+    }
+
+    #[test]
+    fn viewer_diff_of_missing_attempt_is_404_past_authz() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/attempts/01JZZZZZZZZZZZZZZZZZZZZZZZ/diff",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 404);
     }
 
     #[test]
