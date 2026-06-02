@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use dispatcher::{
-    AuditEntry, AuthorizationDecision, BuildMode, Config, Daemon, DispatchKind, DispatchRequest, Error,
+    AuditEntry, AuthorizationDecision, BackoffRow, BuildMode, Config, Daemon, DispatchKind, DispatchRequest, Error,
     JobFilter, JobId, PublishItem, PublishOutcome, RegistryConfig, Role, RunId, RunSummary,
     Scheduler,
     Signature, SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
@@ -193,6 +193,9 @@ impl StateStore for StubState {
     ) -> Result<(), Error> {
         Err(Error::NotImplemented)
     }
+    fn set_dep_fingerprint(&self, _: &JobId, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn bump_interrupt_count(&self, _: &JobId) -> Result<u32, Error> {
         Ok(1)
     }
@@ -204,6 +207,9 @@ impl StateStore for StubState {
         Err(Error::NotImplemented)
     }
     fn list_jobs(&self, _: &JobFilter) -> Result<Vec<dispatcher::Job>, Error> {
+        Ok(Vec::new())
+    }
+    fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error> {
         Ok(Vec::new())
     }
     fn get_job(&self, _: &JobId) -> Result<Option<dispatcher::Job>, Error> {

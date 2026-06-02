@@ -27,6 +27,24 @@ pub struct AuditEntry {
     pub token_claims_hash: String,
 }
 
+/// The convergence-backoff projection of a job row: only the columns
+/// the failure-backoff guard reads, fetched in one query so the daemon
+/// doesn't pay for full [`Job`] hydration (event log path, artifacts
+/// JSON) on every pass. `run_id` scopes the row to a registry's runs;
+/// `dep_fingerprint` is the v6 dependency-closure hash. See
+/// [`crate::convergence::partition_jobs`] and
+/// `docs/design/rebuilds.md` "Failure backoff".
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BackoffRow {
+    pub run_id: String,
+    pub recipe: String,
+    pub version: String,
+    pub release: u64,
+    pub state: JobState,
+    pub finished_at: Option<String>,
+    pub dep_fingerprint: String,
+}
+
 /// A run record persisted to disk and copied into the stage repo's
 /// `runs/<run-id>/manifest.toml`.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,6 +84,17 @@ pub trait StateStore: Send + Sync {
     /// against `Config.interrupt_retry_cap` to decide resume vs. give
     /// up. Unknown job ids return [`Error::JobNotFound`].
     fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error>;
+    /// Record the dependency-closure fingerprint a convergence dispatch
+    /// computed for this job, captured right after the job row is
+    /// created. The failure backoff later compares this recorded value
+    /// (on the latest failed job) against the recipe's *current*
+    /// fingerprint to decide whether a dependency changed since the
+    /// failure. Unconditional and idempotent; an unknown job id is a
+    /// no-op (mirrors [`Self::set_job_failure_kind`]). Builds dispatched
+    /// outside convergence (operator `rebuild`, scratch) leave it empty
+    /// -- empty never matches a current fingerprint, so it never
+    /// suppresses. See `docs/design/rebuilds.md` "Failure backoff".
+    fn set_dep_fingerprint(&self, id: &JobId, fingerprint: &str) -> Result<(), Error>;
     /// Replace the job's persisted artifacts list. Called by the
     /// worker once a publish completes so consumers of `get_job` /
     /// `list_jobs` (notably dispatch-web) can see the n-v-r the
@@ -83,6 +112,12 @@ pub trait StateStore: Send + Sync {
     /// reconnect.
     fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error>;
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error>;
+    /// Fetch every job's [`BackoffRow`] projection (all runs,
+    /// store-wide). The convergence driver filters these by
+    /// registry-scoped run ids to build the per-registry failure
+    /// backoff. One narrow query per pass instead of hydrating full
+    /// [`Job`] rows.
+    fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error>;
     fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
     fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error>;
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;

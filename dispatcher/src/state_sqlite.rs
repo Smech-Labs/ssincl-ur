@@ -27,7 +27,7 @@ use autobuilder_api::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
-use crate::state::{AuditEntry, JobFilter, StateStore};
+use crate::state::{AuditEntry, BackoffRow, JobFilter, StateStore};
 
 /// SQLite-backed state store.
 pub struct SqliteStateStore {
@@ -124,6 +124,16 @@ const MIGRATIONS: &[&str] = &[
     // docs/design/rebuilds.md "Convergence failure backoff".
     "ALTER TABLE jobs ADD COLUMN version TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE jobs ADD COLUMN release INTEGER NOT NULL DEFAULT 0;",
+    // v6: dependency-closure fingerprint, captured at dispatch. A hash
+    // over the pkg-meta of every package in the job's transitive
+    // build-dep closure. Lets convergence lift its failure backoff when
+    // a dependency is rebuilt with different content (including a
+    // metadata-only manifest fix a payload hash would miss) even though
+    // the recipe's own N-V-R is unchanged. Empty backfills pre-v6 rows
+    // -- empty never equals a current fingerprint, so they never
+    // suppress (the safe direction: retry, don't freeze). See
+    // docs/design/rebuilds.md "Failure backoff".
+    "ALTER TABLE jobs ADD COLUMN dep_fingerprint TEXT NOT NULL DEFAULT '';",
 ];
 
 impl SqliteStateStore {
@@ -530,6 +540,18 @@ impl StateStore for SqliteStateStore {
         Ok(())
     }
 
+    fn set_dep_fingerprint(&self, id: &JobId, fingerprint: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        // Idempotent, state-agnostic, no-op on unknown id -- same
+        // contract as set_job_failure_kind. Stamped once at dispatch
+        // while the job is still Pending.
+        let _ = conn.execute(
+            "UPDATE jobs SET dep_fingerprint = ?1 WHERE id = ?2",
+            params![fingerprint, id.as_str()],
+        )?;
+        Ok(())
+    }
+
     fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error> {
         let conn = self.lock_conn()?;
         let n = conn.execute(
@@ -632,6 +654,40 @@ impl StateStore for SqliteStateStore {
                 }
             }
             out = keep;
+        }
+        Ok(out)
+    }
+
+    fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT run_id, recipe, version, release, state, finished_at, dep_fingerprint
+             FROM jobs",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let state_str: String = row.get("state")?;
+            Ok((
+                row.get::<_, String>("run_id")?,
+                row.get::<_, String>("recipe")?,
+                row.get::<_, String>("version")?,
+                row.get::<_, u64>("release")?,
+                state_str,
+                row.get::<_, Option<String>>("finished_at")?,
+                row.get::<_, String>("dep_fingerprint")?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (run_id, recipe, version, release, state_str, finished_at, dep_fingerprint) = r?;
+            out.push(BackoffRow {
+                run_id,
+                recipe,
+                version,
+                release,
+                state: parse_job_state(&state_str)?,
+                finished_at,
+                dep_fingerprint,
+            });
         }
         Ok(out)
     }
@@ -815,5 +871,75 @@ mod tests {
         }
         let store = SqliteStateStore::open(dir.path()).expect("reopen");
         assert_eq!(store.schema_version().unwrap() as usize, MIGRATIONS.len());
+    }
+
+    fn seed_job(store: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str) {
+        let run = Run {
+            id: RunId(run_id.to_string()),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            registry: RegistryName::from("dev"),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("stage-dev"),
+            started_at: "2026-06-02T00:00:00Z".to_string(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        };
+        store.create_run(&run).expect("create_run");
+        let job = Job {
+            id: JobId(job_id.to_string()),
+            run_id: RunId(run_id.to_string()),
+            recipe: RecipeName::from(recipe),
+            layer: 0,
+            state: JobState::Pending,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: "1.0".to_string(),
+            release: 1,
+        };
+        store.create_job(&job).expect("create_job");
+    }
+
+    #[test]
+    fn dep_fingerprint_roundtrips_through_backoff_rows() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_job(&store, "run1", "job1", "gcc");
+
+        // Fresh row: v6 default is empty, not NULL.
+        let rows = store.list_backoff_rows().expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].dep_fingerprint, "");
+        assert_eq!(rows[0].recipe, "gcc");
+        assert_eq!(rows[0].run_id, "run1");
+        assert_eq!(rows[0].version, "1.0");
+        assert_eq!(rows[0].release, 1);
+
+        store
+            .set_dep_fingerprint(&JobId("job1".to_string()), "deadbeef")
+            .expect("set fp");
+        let rows = store.list_backoff_rows().expect("rows");
+        assert_eq!(rows[0].dep_fingerprint, "deadbeef");
+    }
+
+    #[test]
+    fn set_dep_fingerprint_on_unknown_job_is_a_noop() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        // Mirrors set_job_failure_kind: unknown id is silently Ok, not
+        // an error -- the convergence stamp races job cleanup.
+        store
+            .set_dep_fingerprint(&JobId("ghost".to_string()), "x")
+            .expect("noop ok");
     }
 }

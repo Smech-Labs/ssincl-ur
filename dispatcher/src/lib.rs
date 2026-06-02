@@ -64,7 +64,7 @@ pub use scheduler::{DispatchKind, DispatchRequest, Scheduler};
 pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use signing_hot::HotSigningService;
-pub use state::{AuditEntry, JobFilter, RunRecord, StateStore};
+pub use state::{AuditEntry, BackoffRow, JobFilter, RunRecord, StateStore};
 pub use state_sqlite::SqliteStateStore;
 pub use executor::LayerExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
