@@ -64,7 +64,7 @@ fn configure_passes_fhs_prefixes_and_build_dir() {
     assert!(cmd.args.iter().any(|a| a == "-B"));
     assert!(cmd.args.iter().any(|a| a == "/src/foo/build"));
     assert!(cmd.args.iter().any(|a| a == "-DCMAKE_INSTALL_PREFIX=/usr"));
-    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_BUILD_TYPE=Release"));
+    assert!(cmd.args.iter().any(|a| a == "-DCMAKE_BUILD_TYPE=RelWithDebInfo"));
 }
 
 #[test]
