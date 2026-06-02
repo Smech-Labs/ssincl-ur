@@ -273,7 +273,7 @@ pub fn convergence_status(
             .map(|rec| (rec.version.clone(), rec.release))
     };
     let current_fingerprint = |r: &RecipeName| Some(dep_fingerprint(registry, r, stage_root, arch));
-    let suppressed = suppressed_recipes(&plan, guards, now, backoff, &current_nvr, &current_fingerprint)
+    let suppressed = suppressed_recipes(&plan, guards, now, backoff, current_nvr, current_fingerprint)
         .into_iter()
         .map(|(name, reason)| SuppressedRecipe {
             name: name.as_str().to_string(),
@@ -504,22 +504,28 @@ pub fn partition_jobs<'a, I>(jobs: I) -> JobGuards
 where
     I: IntoIterator<Item = (&'a str, &'a str, u64, JobState, Option<&'a str>, &'a str)>,
 {
+    struct TerminalJob {
+        finished_at: String,
+        version: String,
+        release: u64,
+        failed: bool,
+        fingerprint: String,
+    }
     let mut in_flight = BTreeSet::new();
-    // recipe -> terminal jobs: (finished_at, version, release, failed, fingerprint)
-    let mut terminal: BTreeMap<String, Vec<(String, String, u64, bool, String)>> = BTreeMap::new();
+    let mut terminal: BTreeMap<String, Vec<TerminalJob>> = BTreeMap::new();
     for (recipe, version, release, state, finished_at, fingerprint) in jobs {
         match state {
             JobState::Pending | JobState::Running => {
                 in_flight.insert(recipe.to_string());
             }
             JobState::Succeeded | JobState::Failed => {
-                terminal.entry(recipe.to_string()).or_default().push((
-                    finished_at.unwrap_or_default().to_string(),
-                    version.to_string(),
+                terminal.entry(recipe.to_string()).or_default().push(TerminalJob {
+                    finished_at: finished_at.unwrap_or_default().to_string(),
+                    version: version.to_string(),
                     release,
-                    matches!(state, JobState::Failed),
-                    fingerprint.to_string(),
-                ));
+                    failed: matches!(state, JobState::Failed),
+                    fingerprint: fingerprint.to_string(),
+                });
             }
             // Cancelled / Interrupted / Skipped: not a verdict on the
             // recipe; ignore for backoff.
@@ -528,20 +534,20 @@ where
     }
     let mut failed = BTreeMap::new();
     for (recipe, mut terminals) in terminal {
-        terminals.sort_by(|a, b| a.0.cmp(&b.0));
+        terminals.sort_by(|a, b| a.finished_at.cmp(&b.finished_at));
         let latest = terminals.last().expect("non-empty by construction");
-        if !latest.3 {
+        if !latest.failed {
             continue; // latest terminal succeeded -> not in backoff
         }
-        let consecutive = terminals.iter().rev().take_while(|t| t.3).count() as u32;
+        let consecutive = terminals.iter().rev().take_while(|t| t.failed).count() as u32;
         failed.insert(
             recipe,
             FailedGuard {
-                version: latest.1.clone(),
-                release: latest.2,
-                fingerprint: latest.4.clone(),
+                version: latest.version.clone(),
+                release: latest.release,
+                fingerprint: latest.fingerprint.clone(),
                 consecutive,
-                last_finished: latest.0.clone(),
+                last_finished: latest.finished_at.clone(),
             },
         );
     }
