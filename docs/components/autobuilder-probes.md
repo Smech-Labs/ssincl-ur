@@ -8,7 +8,7 @@ This document covers all `autobuilder-probe-*` crates as a group; they share tem
 
 ## Purpose
 
-A probe identifies whether its build system applies to a given source tree, claims the file-set it owns, and emits a build plan (sequence of phase commands for `pkg-build`). Multiple probes can apply to one source tree; their owned-file sets must not overlap.
+A probe identifies whether its build system applies to a given source tree, claims the file-set it owns, and emits a build plan (sequence of phase commands for `pkg-build`). More than one probe's `applies()` can be true for a single source tree (a package shipping both `configure` and `CMakeLists.txt`); when that happens, **best-probe-wins**: exactly one probe runs, chosen by the global precedence order (see [Probe precedence](#probe-precedence-best-probe-wins)). Running multiple probes against one tree is an opt-in exception (`[probes].allow_multiple`), and only then must their owned-file sets not overlap.
 
 ## Probes (one crate each)
 
@@ -25,6 +25,7 @@ A probe identifies whether its build system applies to a given source tree, clai
 | `autobuilder-probe-yarn` | Node / yarn |
 | `autobuilder-probe-maven` | Java / Maven |
 | `autobuilder-probe-gradle` | Java / Gradle |
+| `autobuilder-probe-make` | plain top-level `Makefile` (catch-all, lowest precedence) |
 
 ## Position in architecture
 
@@ -54,7 +55,7 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 ## Key invariants
 
 - `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs).
-- `owned_files()` declares ownership conservatively. Overlap with another applying probe must be a deliberate, documented design decision (not silent).
+- `owned_files()` declares ownership conservatively. Under best-probe-wins only one probe runs, so cross-probe overlap is moot; it is checked (and must not occur) only under `[probes].allow_multiple`, where running several probes against one tree is a deliberate, documented design decision.
 - `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware.
 - **libdir is read from `BuildEnv`, never hardcoded.** Probes thread
   `env.libdir` into their `--libdir` / `-DCMAKE_INSTALL_LIBDIR` /
@@ -80,18 +81,30 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 - [ ] At least 3 end-to-end builds succeed and produce sensible manifests.
 - [ ] Coverage >=90%.
 
-## Probe priority for Phase 3 MVP
+## Probe precedence (best-probe-wins)
 
-The first four probes (covering ~70% of common upstreams):
+When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order shipped as `autobuilder-core/probes_default.toml`:
 
-1. **autotools** -- most ubiquitous on Linux.
-2. **cmake** -- second most common, especially in C++.
-3. **meson** -- modern C/C++ default.
-4. **cargo** -- needed for the toolchain itself.
+```toml
+order = [
+    "cargo", "meson", "cmake", "autotools", "go",
+    "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "make",
+]
+```
 
-The other 7 follow once the autobuilder is operational with the first four.
+Array index is precedence; index 0 is highest. The bias is "prefer the modern, ecosystem-native build system." The rungs that actually fire are `meson > cmake > autotools` (the C/C++ trio), `pep517 > setuptools` and `yarn > npm` (modern beats legacy within an ecosystem), and `make` last -- the `Makefile` catch-all backs off to every more-specific marker. Cross-ecosystem ranks (cargo vs meson, go vs cmake, ...) never co-apply in practice and are fixed only for determinism.
 
-**make** -- plain top-level `Makefile` only (no autoconf, cmake, meson, cargo, or go marker). The probe backs off when any more-specific marker is present, so the more-specific probes own those trees. Primary customers in the urlinux dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match.
+The order is baked into autobuilder-core (via `include_str!` of the shipped file) so a missing file never bricks the pipeline; an external `probes_default.toml` may override it. On load, autobuilder-core asserts the order names exactly the set of registered probes -- an unranked shipped probe, or a name no probe provides, is a hard error. Adding a probe crate without ranking it fails loudly rather than silently producing an undefined winner.
+
+### Per-recipe overrides
+
+A recipe's `[probes]` table overrides the global default for that one source tree:
+
+- `disabled = ["cmake"]` -- remove a probe from contention; the next-highest applying probe wins. Use when the front-runner is a broken or wrong build system for this package.
+- `preferred = "autotools"` -- force a specific probe to win if it applies. Use when the global precedence picks a green-but-wrong build system, e.g. an autotools-canonical C library that also ships a secondary `CMakeLists.txt`. (The `cmake > autotools` rung is where this override is expected to recur.)
+- `allow_multiple = true` -- opt out of best-probe-wins and run every applying probe. Reserved for packages that genuinely need more than one build system; the execution path is deferred until a real consumer exists. This is the only mode in which the cross-probe `owned_files()` overlap check applies.
+
+The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the urlinux dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last, any explicit back-off in its `applies()` is subsumed by precedence (harmless, but redundant once best-probe-wins lands).
 
 ## No-probe handling
 

@@ -1,0 +1,30 @@
+# Global probe precedence -- highest first.
+#
+# Consulted only when more than one probe's applies() is true for a single
+# source tree: the highest-ranked applying probe wins and runs, the rest are
+# ignored (best-probe-wins). A recipe's [probes] table overrides this per
+# source tree (preferred / disabled / allow_multiple). Baked into
+# autobuilder-core via include_str!; an external copy of this file, if present,
+# overrides the baked default.
+#
+# Bias: prefer the modern, ecosystem-native build system. The rungs that
+# actually fire are meson > cmake > autotools, pep517 > setuptools, yarn > npm,
+# and make last (the Makefile catch-all). Cross-ecosystem ranks (cargo vs
+# meson, go vs cmake, ...) never co-apply and are fixed only for determinism.
+#
+# Every shipped probe must appear here exactly once; autobuilder-core asserts
+# this on load, so adding a probe crate without ranking it fails loudly.
+order = [
+    "cargo",
+    "meson",
+    "cmake",
+    "autotools",
+    "go",
+    "pep517",
+    "setuptools",
+    "gradle",
+    "maven",
+    "yarn",
+    "npm",
+    "make",
+]
