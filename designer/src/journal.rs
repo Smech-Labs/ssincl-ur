@@ -439,6 +439,27 @@ impl Journal {
     /// parent targets transition back to `Building` and re-enter
     /// the design loop. This is what closes the dep-discovery loop:
     /// X paused on Y resumes the moment Y has a successful attempt.
+    /// Attach a `recipe_path` to a target that had none, without
+    /// changing its state. Used when the runner resolves a bare
+    /// build-dep seed against an existing canonical recipe.
+    pub fn set_target_recipe_path(
+        &self,
+        id: &TargetId,
+        recipe_path: &str,
+    ) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE targets SET recipe_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![recipe_path, &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotImplemented("target not found in set_target_recipe_path"));
+        }
+        self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })
+    }
+
     pub fn advance_target_state(
         &self,
         id: &TargetId,

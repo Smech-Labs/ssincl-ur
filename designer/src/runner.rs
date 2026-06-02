@@ -715,11 +715,24 @@ impl Runner {
         // is iteration state (mutable).
         let recipe_path = match target.recipe_path.as_deref() {
             Some(p) => PathBuf::from(p),
-            None => {
-                return Ok(BeginOutcome::Done(
-                    self.surface_missing_recipe_path(target)?,
-                ));
-            }
+            // A bare build-dep seed (no recipe_path) may name a
+            // package urlinux already has a canonical recipe for --
+            // a local-source one like `filesystem` (no upstream
+            // tarball exists) or an upstream one like `libxcrypt`.
+            // Resolve against the registry before declaring it needs
+            // an upstream URL; only block when the name is unknown.
+            None => match self.registry_recipe_dir(&target.name) {
+                Some(dir) => {
+                    let attached = dir.to_string_lossy().into_owned();
+                    self.journal.set_target_recipe_path(&target.id, &attached)?;
+                    dir
+                }
+                None => {
+                    return Ok(BeginOutcome::Done(
+                        self.surface_missing_recipe_path(target)?,
+                    ));
+                }
+            },
         };
 
         // Move to building, insert attempts row.
@@ -1689,6 +1702,22 @@ impl Runner {
         // No-op when not Helped: leave the row Neutral. refine_rule_application
         // explicitly rejects Neutral as a refinement value.
         Ok(())
+    }
+
+    /// Probe the canonical recipe registry for a recipe named
+    /// `name`. Returns the absolute recipe-directory path when
+    /// `<canonical_recipes_root>/recipes/<name>/recipe.toml` exists.
+    /// `submit_scratch` requires an absolute, daemon-readable dir, so
+    /// the path is canonicalized. `None` when the registry root is
+    /// unconfigured or the recipe is absent.
+    fn registry_recipe_dir(&self, name: &str) -> Option<PathBuf> {
+        let root = self.config.canonical_recipes_root.as_deref()?;
+        let dir = Path::new(root).join("recipes").join(name);
+        if dir.join("recipe.toml").is_file() {
+            std::fs::canonicalize(&dir).ok()
+        } else {
+            None
+        }
     }
 
     fn surface_missing_recipe_path(&self, target: &Target) -> Result<Step, Error> {
@@ -2935,6 +2964,49 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             }
             other => panic!("expected NeedRecipePath, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn seed_without_recipe_path_resolves_against_canonical_registry() {
+        // A bare build-dep seed whose name matches an existing
+        // canonical recipe must attach that recipe and dispatch --
+        // not open an UpstreamUrlMissing block. Mirrors the
+        // `filesystem` / `libxcrypt` case (local-source and upstream
+        // recipes that already exist in data/recipes/dev).
+        let tmp = tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        let recipe_dir = registry.join("recipes").join("m4");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        std::fs::write(recipe_dir.join("recipe.toml"), "[recipe]\nname = \"m4\"\n").unwrap();
+
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITHOUT_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.canonical_recipes_root = Some(registry.to_string_lossy().into());
+
+        let step = runner.run_once().unwrap();
+        let target_id = match step {
+            Step::Proposed { target_id, .. } => target_id,
+            other => panic!("expected Proposed (registry recipe resolved + built), got {other:?}"),
+        };
+        let target = runner.journal.get_target(&target_id).unwrap().unwrap();
+        let attached = target.recipe_path.expect("recipe_path attached from registry");
+        assert_eq!(
+            std::path::Path::new(&attached),
+            std::fs::canonicalize(&recipe_dir).unwrap(),
+            "attached path should be the canonical registry recipe dir"
+        );
+        let attempts = runner.journal.list_attempts_for_target(&target_id).unwrap();
+        assert!(!attempts.is_empty(), "resolved seed should have dispatched");
     }
 
     #[test]
