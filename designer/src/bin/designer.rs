@@ -69,18 +69,22 @@ usage:
                                                       under data/designer/candidates/<name>/<id>/.
                                                       --license is REQUIRED with --from-url
                                                       (SPDX expression; no placeholder accepted).
-    designer redo         <data-dir> <closure> <name> --recipe-path PATH
+    designer redo         <data-dir> <closure> <name> --recipe-path PATH [--no-release-bump]
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
                                                       data/recipes/<reg>/recipes/<pkg>/);
-                                                      the recipe is cloned verbatim into a
-                                                      fresh candidate dir under
-                                                      data/designer/candidates/<name>/ and
-                                                      a new target row is filed under
-                                                      <closure>. Output is reviewed via
-                                                      `designer review` exactly like a
-                                                      from-scratch designer attempt.
+                                                      the recipe is cloned into a fresh
+                                                      candidate dir under
+                                                      data/designer/candidates/<name>/ with
+                                                      [recipe].release bumped +1 (so the
+                                                      rebuild supersedes the already-built
+                                                      N-V-R), and a new target row is filed
+                                                      under <closure>. Pass --no-release-bump
+                                                      to clone verbatim without bumping.
+                                                      Output is reviewed via `designer
+                                                      review` exactly like a from-scratch
+                                                      designer attempt.
     designer suggest      <data-dir> <name> --closure <closure> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       --closure binds it to an existing
@@ -452,6 +456,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let seed_name = &args[2];
     let mut recipe_path_arg: Option<String> = None;
     let mut upstream: Option<String> = None;
+    let mut bump_release = true;
     let mut i = 3;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -466,6 +471,10 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let next = match flag {
             "--recipe-path" => take_value(&mut recipe_path_arg, &args, i),
             "--upstream" => take_value(&mut upstream, &args, i),
+            "--no-release-bump" => {
+                bump_release = false;
+                Ok(i)
+            }
             other => {
                 eprintln!("designer redo: unknown flag {other:?}");
                 return ExitCode::from(2);
@@ -498,7 +507,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let candidate_dir = match designer::redo_from_recipe(&dirs, seed_name, &src) {
+    let (candidate_dir, bumped) = match designer::redo_from_recipe(&dirs, seed_name, &src, bump_release) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("designer redo: clone recipe: {e}");
@@ -534,6 +543,10 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let upstream_for_row = upstream
         .unwrap_or_else(|| format!("(redo of {})", src.display()));
     let recipe_path_str = candidate_dir.display().to_string();
+    let release_line = match bumped {
+        Some(r) => format!("release bumped to {r}"),
+        None => "release unchanged (--no-release-bump)".to_string(),
+    };
 
     // If a target with this name already exists in the closure --
     // including a terminal `promoted` one -- re-open it against the
@@ -589,7 +602,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     )
     .unwrap_or(0);
     println!(
-        "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  build_deps:   {auto_seeded} suggestion(s)"
+        "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  {release_line}\n  build_deps:   {auto_seeded} suggestion(s)"
     );
     ExitCode::SUCCESS
 }

@@ -520,18 +520,27 @@ pub fn add_build_dep(
     Ok(candidate_dir)
 }
 
+/// Clone an existing recipe directory into a fresh candidate dir.
+///
+/// When `bump_release` is set, `[recipe].release` is incremented by
+/// one in the clone (and the recipe is re-emitted in canonical R1
+/// order) so the redo lands a distinct N-V-R that supersedes the
+/// already-built artifact. When clear, the recipe is cloned verbatim
+/// byte-for-byte. Returns the candidate dir plus the new release when
+/// a bump was applied.
 pub fn redo_from_recipe(
     dirs: &DataDirs,
     name: &str,
     src_recipe_dir: &Path,
-) -> Result<PathBuf, Error> {
+    bump_release: bool,
+) -> Result<(PathBuf, Option<u32>), Error> {
     let src_recipe_path = src_recipe_dir.join("recipe.toml");
     let bytes = std::fs::read(&src_recipe_path)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", src_recipe_path.display()),
     })?;
-    let _doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", src_recipe_path.display()),
     })?;
@@ -539,7 +548,43 @@ pub fn redo_from_recipe(
     let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
     std::fs::create_dir_all(candidate_dir.join("patches"))?;
-    Ok(candidate_dir)
+    let bumped = if bump_release {
+        let next = bump_recipe_release(&mut doc, &candidate_dir)?;
+        write_recipe_doc(&candidate_dir, &doc)?;
+        Some(next)
+    } else {
+        None
+    };
+    Ok((candidate_dir, bumped))
+}
+
+/// Increment `[recipe].release` by one in `doc`, returning the new
+/// value.
+fn bump_recipe_release(doc: &mut toml::Value, candidate_dir: &Path) -> Result<u32, Error> {
+    let root = recipe_root_table(doc, candidate_dir)?;
+    let recipe = root
+        .get_mut("recipe")
+        .and_then(|v| v.as_table_mut())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe]",
+            reason: format!(
+                "[recipe] in {} is missing or not a table",
+                candidate_dir.join("recipe.toml").display()
+            ),
+        })?;
+    let current = recipe
+        .get("release")
+        .and_then(toml::Value::as_integer)
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe].release",
+            reason: format!(
+                "[recipe].release in {} is missing or not an integer",
+                candidate_dir.join("recipe.toml").display()
+            ),
+        })?;
+    let next = current + 1;
+    recipe.insert("release".to_string(), toml::Value::Integer(next));
+    Ok(next as u32)
 }
 
 fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
@@ -1148,15 +1193,16 @@ needed = "not an array"
     }
 
     #[test]
-    fn redo_from_recipe_clones_recipe_into_fresh_candidate_dir() {
+    fn redo_from_recipe_no_bump_clones_verbatim_into_fresh_candidate_dir() {
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         crate::init_data_dir(&dirs).unwrap();
         let src = make_recipe_dir(&tmp, BASE_RECIPE);
         std::fs::write(src.join("upstream-key.asc"), b"-----BEGIN PGP-----\n").unwrap();
 
-        let out = redo_from_recipe(&dirs, "m4", &src).expect("redo");
+        let (out, bumped) = redo_from_recipe(&dirs, "m4", &src, false).expect("redo");
 
+        assert_eq!(bumped, None);
         assert!(out.starts_with(dirs.candidates.join("m4")));
         assert_eq!(read(&out.join("recipe.toml")), BASE_RECIPE);
         assert_eq!(
@@ -1167,13 +1213,51 @@ needed = "not an array"
     }
 
     #[test]
+    fn redo_from_recipe_bumps_release_by_one() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+
+        let (out, bumped) = redo_from_recipe(&dirs, "m4", &src, true).expect("redo");
+
+        assert_eq!(bumped, Some(2));
+        let body = read(&out.join("recipe.toml"));
+        assert!(body.contains("release = 2"), "expected bumped release, got:\n{body}");
+        assert!(!body.contains("release = 1"), "stale release left behind:\n{body}");
+    }
+
+    #[test]
+    fn redo_from_recipe_rejects_non_integer_release() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let broken = r#"[recipe]
+name = "m4"
+version = "1.4.19"
+release = "oops"
+description = ""
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
+"#;
+        let src = make_recipe_dir(&tmp, broken);
+        let err = redo_from_recipe(&dirs, "m4", &src, true).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("release"), "expected release error, got: {msg}");
+    }
+
+    #[test]
     fn redo_from_recipe_produces_fresh_candidate_dir_per_call() {
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         crate::init_data_dir(&dirs).unwrap();
         let src = make_recipe_dir(&tmp, BASE_RECIPE);
-        let a = redo_from_recipe(&dirs, "m4", &src).unwrap();
-        let b = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        let (a, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
+        let (b, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
         assert_ne!(a, b);
         assert!(a.is_dir() && b.is_dir());
     }
@@ -1187,7 +1271,7 @@ needed = "not an array"
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("recipe.toml"), BASE_RECIPE).unwrap();
 
-        let out = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
         assert!(out.join("patches").is_dir());
     }
 
@@ -1203,7 +1287,7 @@ needed = "not an array"
         std::fs::write(&configure, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&configure, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let out = redo_from_recipe(&dirs, "m4", &src).unwrap();
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
 
         let mode = std::fs::metadata(out.join("source/configure"))
             .unwrap()
@@ -1220,7 +1304,7 @@ needed = "not an array"
         let src = tmp.path().join("empty");
         std::fs::create_dir_all(&src).unwrap();
 
-        let err = redo_from_recipe(&dirs, "m4", &src).unwrap_err();
+        let err = redo_from_recipe(&dirs, "m4", &src, true).unwrap_err();
         let _ = err;
         assert!(!dirs.candidates.join("m4").exists());
     }
@@ -1234,7 +1318,7 @@ needed = "not an array"
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("recipe.toml"), b"this is not toml = [[[").unwrap();
 
-        let err = redo_from_recipe(&dirs, "m4", &src).unwrap_err();
+        let err = redo_from_recipe(&dirs, "m4", &src, true).unwrap_err();
         let msg = format!("{err}");
         assert!(
             msg.contains("parse") || msg.contains("recipe.toml"),
