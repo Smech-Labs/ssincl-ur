@@ -4,6 +4,23 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-06-02"
 notes = """
+2026-06-02: StripPolicy gained a third variant, SeparateRequired, for
+conditional eu-strip enforcement. Both Separate variants run the strip
+pass; they differ only on a missing eu-strip -- Separate logs a soft
+warning and ships unstripped (host-toolchain builds: stage0 seed builds
+and host_only recipes, which rely on the host's eu-strip), while
+SeparateRequired returns the new Error::StripToolUnavailable (sysroot-
+assembled stage1+ builds, where the dispatcher provisions elfutils into
+the closure, so a miss is a real regression). StripPolicy grew is_on()
+and requires_tool() helpers; strip_staging takes a require_tool flag;
+run_with_strip now gates on strip.is_on(). The dispatcher's
+effective_strip(WORKER_STRIP_POLICY, sysroot.is_some()) picks the
+variant per build. This completes the bring-up TODO recorded below
+("flip the autobuilder to Separate + make absence hard-fail once
+[elfutils reaches the buildroot]") -- elfutils 0.190-2 is now in
+stage-dev providing /usr/bin/eu-strip, so sysroot builds strip for real
+and emit the debuginfo subpackage.
+
 2026-06-02: cmake/meson repro gates re-pointed at the debuginfo-
 emitting form, matching the updated production probes. The cmake probe
 now sets CMAKE_BUILD_TYPE=RelWithDebInfo and meson sets

@@ -492,6 +492,7 @@ fn run_real_pipeline(
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
+    let run_strip = effective_strip(WORKER_STRIP_POLICY, sysroot.is_some());
 
     // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
     // keep the host bind-source path string stable across the
@@ -529,7 +530,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
-            strip: WORKER_STRIP_POLICY,
+            strip: run_strip,
         },
         Some(&privkey),
     )?;
@@ -588,7 +589,7 @@ fn run_real_pipeline(
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
-            strip: WORKER_STRIP_POLICY,
+            strip: run_strip,
         },
         Some(&privkey),
     )?;
@@ -673,10 +674,12 @@ fn publish_outcome_to_count(
 ///   the work_root are expected to differ by their parent dir (the
 ///   pipeline writes into per-run staging trees) and are not part of
 ///   the gate.
-/// Strip policy for every build this worker dispatches. Single source
-/// of truth: fed both to `RunConfig.strip` (pkg-build runs the strip
-/// pass) and to the sysroot assembly (which provisions the toolchain
-/// that pass needs). Flip to `Off` to disable stripping fleet-wide.
+/// Fleet-wide strip switch for every build this worker dispatches. Fed to
+/// the sysroot assembly (which provisions the eu-strip toolchain the pass
+/// needs) and, via `effective_strip`, to each `RunConfig.strip`:
+/// sysroot-assembled builds upgrade to `SeparateRequired` (missing
+/// eu-strip hard-fails), host-toolchain builds stay best-effort
+/// `Separate`. Flip to `Off` to disable stripping fleet-wide.
 const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
     autobuilder_core::StripPolicy::Separate;
 
@@ -696,12 +699,29 @@ fn with_strip_toolchain(
     mut deps: Vec<String>,
     strip: autobuilder_core::StripPolicy,
 ) -> Vec<String> {
-    if matches!(strip, autobuilder_core::StripPolicy::Separate)
-        && !deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG)
-    {
+    if strip.is_on() && !deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG) {
         deps.push(STRIP_TOOLCHAIN_PKG.to_string());
     }
     deps
+}
+
+/// Per-build strip policy. A sysroot-assembled build (stage1+) provisions
+/// elfutils into its closure via `with_strip_toolchain`, so a missing
+/// eu-strip there is a regression -- hard-fail with `SeparateRequired`. A
+/// host-toolchain build (no assembled sysroot: stage0 seed builds,
+/// `host_only` recipes) relies on the host's eu-strip, which may be
+/// absent, so it stays best-effort `Separate`. `Off` stays off.
+fn effective_strip(
+    base: autobuilder_core::StripPolicy,
+    has_sysroot: bool,
+) -> autobuilder_core::StripPolicy {
+    if !base.is_on() {
+        autobuilder_core::StripPolicy::Off
+    } else if has_sysroot {
+        autobuilder_core::StripPolicy::SeparateRequired
+    } else {
+        autobuilder_core::StripPolicy::Separate
+    }
 }
 
 /// Decide whether this build needs a pre-assembled sysroot and, if
@@ -1379,6 +1399,24 @@ mod tests {
             autobuilder_core::StripPolicy::Off,
         );
         assert_eq!(deps, vec!["filesystem".to_string()]);
+    }
+
+    #[test]
+    fn effective_strip_hardfails_only_with_a_sysroot() {
+        use autobuilder_core::StripPolicy;
+        // sysroot-assembled (stage1+): missing eu-strip must hard-fail.
+        assert_eq!(
+            effective_strip(StripPolicy::Separate, true),
+            StripPolicy::SeparateRequired
+        );
+        // host-toolchain (no sysroot): stay best-effort.
+        assert_eq!(
+            effective_strip(StripPolicy::Separate, false),
+            StripPolicy::Separate
+        );
+        // fleet switch off: stays off regardless of sysroot.
+        assert_eq!(effective_strip(StripPolicy::Off, true), StripPolicy::Off);
+        assert_eq!(effective_strip(StripPolicy::Off, false), StripPolicy::Off);
     }
 
     #[test]

@@ -74,14 +74,15 @@ pub fn run_with_timeout_hostname(
 
 /// Like [`run_with_timeout_hostname`], but with an explicit [`StripPolicy`].
 ///
-/// `StripPolicy::Separate` runs the strip pass between the install phase
-/// and the staging walk: ELF binaries are stripped and their debug data
-/// separated into `/usr/lib/debug` (see `docs/design/debuginfo.md`), and
-/// the build-ids are stamped onto the emitted file entries. The eu-strip
-/// separation runs inside the build sandbox against the buildroot's
-/// toolchain; a missing eu-strip is a soft warning in the log, not a
-/// failure. `StripPolicy::Off` (what the other entry points pass) skips
-/// the pass entirely.
+/// Either `Separate` variant runs the strip pass between the install
+/// phase and the staging walk: ELF binaries are stripped and their debug
+/// data separated into `/usr/lib/debug` (see `docs/design/debuginfo.md`),
+/// and the build-ids are stamped onto the emitted file entries. The
+/// eu-strip separation runs inside the build sandbox against the
+/// buildroot's toolchain. The variants differ only on a missing eu-strip:
+/// `Separate` logs a soft warning and ships unstripped, `SeparateRequired`
+/// returns `Error::StripToolUnavailable`. `StripPolicy::Off` (what the
+/// other entry points pass) skips the pass entirely.
 pub fn run_with_strip(
     plan: BuildPlan,
     staging: &Path,
@@ -180,7 +181,7 @@ pub fn run_with_strip(
     // mutates binary content, so the per-file hashes the walk captures
     // must describe the stripped binaries that actually ship.
     let mut build_ids = std::collections::BTreeMap::new();
-    if matches!(strip, StripPolicy::Separate) {
+    if strip.is_on() {
         let staging_in_sandbox = translate_to_in_sandbox(staging, plan.work_dir.as_deref());
         let step = strip_staging(
             staging,
@@ -190,6 +191,7 @@ pub fn run_with_strip(
             plan.work_dir.as_deref(),
             phase_timeout,
             hostname.as_deref(),
+            strip.requires_tool(),
         )?;
         for w in &step.warnings {
             tee_to_stderr(&mut log, format!("WARNING: {w}\n").as_bytes());

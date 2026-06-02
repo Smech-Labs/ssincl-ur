@@ -26,15 +26,34 @@ const EU_STRIP: &str = "/usr/bin/eu-strip";
 
 /// Whether the runner strips ELF and emits a separate debug tree.
 ///
-/// `Off` is the default during bring-up: until elfutils is in the
-/// buildroot, a strip-enabled build with no eu-strip would otherwise
-/// have nothing to do. `Separate` turns stripping on; a missing eu-strip
-/// is then a soft warning (binaries ship unstripped), not a hard failure.
+/// `Off` skips the pass entirely. `Separate` and `SeparateRequired` both
+/// strip; they differ only in how a missing eu-strip is handled:
+///
+/// - `Separate` -- best-effort. eu-strip absence is a soft warning
+///   (binaries ship unstripped, no debuginfo). Used for host-toolchain
+///   builds (stage0 seed builds, `host_only` recipes) that rely on the
+///   host's eu-strip, which may be absent.
+/// - `SeparateRequired` -- eu-strip absence is a hard error. Used for
+///   sysroot-assembled builds (stage1+), where the dispatcher provisions
+///   elfutils into the closure, so a miss signals a real regression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StripPolicy {
     #[default]
     Off,
     Separate,
+    SeparateRequired,
+}
+
+impl StripPolicy {
+    /// True when the strip pass runs at all (either `Separate` variant).
+    pub fn is_on(self) -> bool {
+        !matches!(self, StripPolicy::Off)
+    }
+
+    /// True when a missing eu-strip must hard-fail the build.
+    pub fn requires_tool(self) -> bool {
+        matches!(self, StripPolicy::SeparateRequired)
+    }
 }
 
 /// Outcome of the strip pass: build-ids to stamp onto the walked file
@@ -56,6 +75,7 @@ pub(crate) fn strip_staging(
     work_dir: Option<&Path>,
     timeout: Duration,
     hostname: Option<&str>,
+    require_tool: bool,
 ) -> Result<StripStep, Error> {
     let entries = pkg_strip::scan(staging_host).map_err(Error::Strip)?;
     let mut step = StripStep { build_ids: BTreeMap::new(), warnings: Vec::new() };
@@ -84,6 +104,9 @@ pub(crate) fn strip_staging(
     };
 
     if !sep.eu_strip_available() {
+        if require_tool {
+            return Err(Error::StripToolUnavailable { count: entries.len() });
+        }
         step.warnings.push(format!(
             "strip enabled but {EU_STRIP} is unavailable in the build environment; \
              shipping {n} ELF file(s) unstripped and emitting no debuginfo",
@@ -237,6 +260,17 @@ mod tests {
     }
 
     #[test]
+    fn strip_policy_is_on_and_requires_tool() {
+        assert!(!StripPolicy::Off.is_on());
+        assert!(StripPolicy::Separate.is_on());
+        assert!(StripPolicy::SeparateRequired.is_on());
+
+        assert!(!StripPolicy::Off.requires_tool());
+        assert!(!StripPolicy::Separate.requires_tool());
+        assert!(StripPolicy::SeparateRequired.requires_tool());
+    }
+
+    #[test]
     fn apply_build_ids_stamps_only_matching_regular_files() {
         let mut files = vec![
             reg("/usr/bin/foo"),
@@ -284,6 +318,7 @@ mod tests {
             None,
             Duration::from_secs(60),
             None,
+            false,
         )
         .unwrap();
         assert!(step.build_ids.is_empty());

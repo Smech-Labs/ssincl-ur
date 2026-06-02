@@ -2,8 +2,19 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-01"
+last_updated = "2026-06-02"
 notes = """
+2026-06-02: eu-strip absence is now conditionally fatal. effective_strip
+upgrades the fleet WORKER_STRIP_POLICY to StripPolicy::SeparateRequired
+for sysroot-assembled builds (which provision elfutils into the closure
+via with_strip_toolchain) and leaves host-toolchain builds (no assembled
+sysroot: stage0 seed builds, host_only recipes) at best-effort Separate.
+So a sysroot build whose closure somehow lacks /usr/bin/eu-strip now
+fails the run (Error::StripToolUnavailable) instead of silently shipping
+unstripped, symbol-less binaries; host builds still fall back softly.
+Backs the cmake/meson debuginfo work now that elfutils 0.190-2 is in
+stage-dev.
+
 2026-06-01: convergence guards are now per-registry, not store-wide.
 compute_pass_plan derived one JobGuards from list_jobs across ALL
 registries, so a recipe name that exists in more than one registry --

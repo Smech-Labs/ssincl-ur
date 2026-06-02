@@ -75,10 +75,11 @@ pub struct RunConfig {
     /// "Directory co-ownership and runtime requires".) Not consumed today.
     pub closure_manifests: Vec<pkg_format::Manifest>,
     /// Whether the build strips ELF and emits a separate debug tree.
-    /// Production callers pass `StripPolicy::Separate`; until elfutils
-    /// is in the buildroot a missing eu-strip is a soft warning, so this
-    /// is safe to leave on. Tests pass `StripPolicy::Off` to stay
-    /// independent of whether the host happens to ship eu-strip. See
+    /// Sysroot-assembled production builds pass `StripPolicy::SeparateRequired`
+    /// (a missing eu-strip hard-fails, since the dispatcher provisions
+    /// elfutils into the closure); host-toolchain builds pass `Separate`
+    /// (best-effort). Tests pass `StripPolicy::Off` to stay independent of
+    /// whether the host happens to ship eu-strip. See
     /// `docs/design/debuginfo.md`.
     pub strip: StripPolicy,
 }

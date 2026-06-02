@@ -69,4 +69,8 @@ pub enum Error {
     SubgidMissing { reason: String },
     #[error("strip pass failed: {0}")]
     Strip(#[source] pkg_strip::Error),
+    #[error(
+        "strip required but eu-strip is unavailable in the build environment; refusing to ship {count} ELF file(s) without debuginfo"
+    )]
+    StripToolUnavailable { count: usize },
 }
