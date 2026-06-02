@@ -5387,8 +5387,12 @@
 
   // Read-only convergence status from the dispatcher
   // (GET /api/v1/converge/status, reusing the same planner the daemon
-  // driver runs). Per registry: built / buildable-now / blocked, and
-  // for each blocked recipe the build-deps it's still waiting on.
+  // driver runs). Per registry: built / building-now / buildable-now /
+  // blocked, and for each blocked recipe the build-deps it's still
+  // waiting on. "building now" is derived client-side from the live
+  // job list (recipes with a running job) -- the planner's static
+  // partition can't see in-flight work, so a recipe whose deps are all
+  // built reads as "buildable" even while a worker is mid-build.
   async function viewConvergence() {
     const root = h("section");
     root.appendChild(h("h1", null, "Convergence"));
@@ -5396,20 +5400,35 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const data = await api("/api/v1/converge/status");
+      const [data, jobs] = await Promise.all([
+        api("/api/v1/converge/status"),
+        api("/api/v1/jobs").catch(() => []),
+      ]);
       clear(slot);
       if (!data || !data.length) {
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
+      const building = buildingRecipeSet(jobs);
       for (const reg of data) {
-        slot.appendChild(renderConvergenceRegistry(reg));
+        slot.appendChild(renderConvergenceRegistry(reg, building));
       }
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
     }
     return root;
+  }
+
+  // Recipe names with an in-flight build right now. Drives the
+  // "building now" split of the convergence buildable set.
+  function buildingRecipeSet(jobs) {
+    const set = new Set();
+    if (!Array.isArray(jobs)) return set;
+    for (const j of jobs) {
+      if (j && j.state === "running" && j.recipe) set.add(j.recipe);
+    }
+    return set;
   }
 
   // Time until a future unix-second instant, e.g. a backoff retry_at.
@@ -5459,7 +5478,7 @@
     return h("span", { class: `health health-${health.cls}` }, health.label);
   }
 
-  function renderConvergenceRegistry(reg) {
+  function renderConvergenceRegistry(reg, buildingSet) {
     const wrap = h("div", { class: "converge-registry" });
     if (reg.error) {
       wrap.appendChild(
@@ -5471,10 +5490,14 @@
       return wrap;
     }
     const built = reg.built || [];
-    const buildable = reg.buildable || [];
     const blocked = reg.blocked || [];
     const suppressed = reg.suppressed || [];
-    let summary = `${reg.registry} -- ${built.length} built / ${buildable.length} buildable / ${blocked.length} blocked`;
+    // A buildable recipe with a live job is "building now", not merely
+    // "buildable" -- split it out so the two read as distinct states.
+    const running = buildingSet || new Set();
+    const building = (reg.buildable || []).filter((n) => running.has(n));
+    const buildable = (reg.buildable || []).filter((n) => !running.has(n));
+    let summary = `${reg.registry} -- ${built.length} built / ${building.length} building / ${buildable.length} buildable / ${blocked.length} blocked`;
     if (suppressed.length) summary += ` / ${suppressed.length} suppressed`;
     wrap.appendChild(h("h2", null, summary, healthBadge(reg)));
     if (suppressed.length) {
@@ -5503,6 +5526,10 @@
           ),
         ),
       );
+    }
+    if (building.length) {
+      wrap.appendChild(h("h3", null, `building now (${building.length})`));
+      wrap.appendChild(h("p", { class: "converge-list converge-building" }, building.join(", ")));
     }
     if (buildable.length) {
       wrap.appendChild(h("h3", null, `buildable now (${buildable.length})`));

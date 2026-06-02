@@ -712,6 +712,7 @@ table.converge-suppressed td:first-child { font-family: var(--mono); }
   color: var(--fg-mute);
   word-break: break-word;
 }
+.converge-list.converge-building { color: var(--warn); }
 table.converge-blocked { margin-bottom: 0.8em; }
 table.converge-blocked td:first-child { font-family: var(--mono); }
 .converge-built > summary { cursor: pointer; color: var(--fg-mute); }

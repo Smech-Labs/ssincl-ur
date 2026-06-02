@@ -3,8 +3,22 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-05-30"
+last_updated = "2026-06-02"
 notes = """
+2026-06-02: convergence view splits "building now" out of
+"buildable now". The dispatcher planner partitions statically
+(built / buildable / blocked) and cannot see in-flight work, so a
+recipe whose deps are all built reads as "buildable" even while a
+worker is mid-build. viewConvergence now also fetches /api/v1/jobs
+(already proxied) and buildingRecipeSet() collects recipe names
+with a state==running job; renderConvergenceRegistry splits the
+reg.buildable list into building (in the running set) vs buildable
+(the rest), renders a new "building now (N)" section above
+"buildable now", and folds the count into the h2 summary.
+health stays amber (reg.buildable unchanged). New .converge-building
+rule (warn colour) in style.css. bundle.js + style.css only; node
+--check OK, 31 crate tests green.
+
 2026-05-30: drop sources.toml / overrides.toml special-cases.
 recipe.toml is now the only well-known file the recipe-detail
 view promotes to the top of the list; everything else
