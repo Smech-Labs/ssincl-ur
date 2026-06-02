@@ -817,3 +817,13 @@ details.review-lazy > summary {
   padding: 0.3em 0;
 }
 details.review-lazy > summary:hover { text-decoration: underline; }
+
+/* Collapsible build-outputs section (summary stands in for its old h2) */
+details.build-outputs { margin: 1em 0; }
+details.build-outputs > summary {
+  cursor: pointer;
+  font-size: 1.3em;
+  font-weight: 600;
+  margin: 0.4em 0;
+}
+details.build-outputs > summary:hover { color: var(--link); }

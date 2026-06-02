@@ -3857,6 +3857,20 @@
     );
     wrap.appendChild(meta);
 
+    // Pending proposal first (right under the summary table): it's the
+    // actionable section, and its review diff is what an operator opens
+    // this page to decide on. The review diff (vs the target repo)
+    // follows immediately, above recipe files / build outputs.
+    wrap.appendChild(
+      h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
+    );
+    if (d.pending_proposal) {
+      wrap.appendChild(renderProposalsTable([d.pending_proposal]));
+      wrap.appendChild(
+        renderLazyDiff("review diff (vs target repo)", "proposals", d.pending_proposal.id),
+      );
+    }
+
     if (t.recipe_path) {
       wrap.appendChild(h("h2", null, "recipe files"));
       wrap.appendChild(renderRecipeFilesInspector(t.recipe_path));
@@ -3874,16 +3888,6 @@
     const buildOutputs = renderTargetBuildOutputs(d, targetId);
     if (buildOutputs) {
       wrap.appendChild(buildOutputs);
-    }
-
-    wrap.appendChild(
-      h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
-    );
-    if (d.pending_proposal) {
-      wrap.appendChild(renderProposalsTable([d.pending_proposal]));
-      wrap.appendChild(
-        renderLazyDiff("review diff (vs target repo)", "proposals", d.pending_proposal.id),
-      );
     }
 
     wrap.appendChild(h("h2", null, `decided proposals (${d.decided_proposals.length})`));
@@ -3937,51 +3941,63 @@
     const { attempt, proposal } = resolved;
     const t = d.target;
     if (!t || !t.name || t.version == null || t.release == null) return null;
-    const wrap = h("section", { class: "build-outputs" });
     const heading = proposal.state === "pending"
       ? "build outputs (pending proposal)"
       : `build outputs (last ${proposal.state} proposal)`;
-    wrap.appendChild(h("h2", null, heading));
+    // Collapsible + lazy: the review diff above already surfaces the
+    // resulting contents, so this stays closed until the operator wants
+    // the scratch-repo subpackage table; it fetches on first expand.
+    const wrap = h("details", { class: "build-outputs" }, h("summary", null, heading));
     const slot = h("div");
     wrap.appendChild(slot);
-    slot.appendChild(renderLoading());
-    fetch("/local/scratch", { headers: { Accept: "application/json" } })
-      .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
-      .then((res) => {
-        clear(slot);
-        if (!res.ok && res.status === 404) {
-          slot.appendChild(
-            h("p", { class: "empty" }, `no scratch outputs: ${res.data && res.data.reason || "not configured"}`),
+    let loaded = false;
+    function load() {
+      if (loaded) return;
+      loaded = true;
+      slot.appendChild(renderLoading());
+      fetch("/local/scratch", { headers: { Accept: "application/json" } })
+        .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
+        .then((res) => {
+          clear(slot);
+          if (!res.ok && res.status === 404) {
+            slot.appendChild(
+              h("p", { class: "empty" }, `no scratch outputs: ${res.data && res.data.reason || "not configured"}`),
+            );
+            return;
+          }
+          if (!res.ok) {
+            loaded = false;
+            slot.appendChild(
+              h("div", { class: "err" }, `scratch read failed: ${res.data && res.data.reason || res.status}`),
+            );
+            return;
+          }
+          const scratchAttempt = (res.data.attempts || []).find(
+            (a) => a.job_id === attempt.job_id,
           );
-          return;
-        }
-        if (!res.ok) {
+          if (!scratchAttempt || !scratchAttempt.packages.length) {
+            slot.appendChild(
+              h(
+                "p",
+                { class: "empty" },
+                `(scratch attempt ${attempt.job_id} not on disk -- may have been swept; expected at <scratch_root>/${attempt.job_id}/)`,
+              ),
+            );
+            return;
+          }
           slot.appendChild(
-            h("div", { class: "err" }, `scratch read failed: ${res.data && res.data.reason || res.status}`),
+            renderBuildOutputsTable(scratchAttempt, t, targetId, attempt.job_id),
           );
-          return;
-        }
-        const scratchAttempt = (res.data.attempts || []).find(
-          (a) => a.job_id === attempt.job_id,
-        );
-        if (!scratchAttempt || !scratchAttempt.packages.length) {
-          slot.appendChild(
-            h(
-              "p",
-              { class: "empty" },
-              `(scratch attempt ${attempt.job_id} not on disk -- may have been swept; expected at <scratch_root>/${attempt.job_id}/)`,
-            ),
-          );
-          return;
-        }
-        slot.appendChild(
-          renderBuildOutputsTable(scratchAttempt, t, targetId, attempt.job_id),
-        );
-      })
-      .catch((e) => {
-        clear(slot);
-        slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${e}`));
-      });
+        })
+        .catch((e) => {
+          loaded = false;
+          clear(slot);
+          slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${e}`));
+        });
+    }
+    wrap.addEventListener("toggle", () => {
+      if (wrap.open) load();
+    });
     return wrap;
   }
 
