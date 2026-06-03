@@ -83,6 +83,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
+        .route("/api/v1/runs", get(list_runs))
         .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/registries", get(list_registries))
         .route(
@@ -319,6 +320,22 @@ async fn get_job(
         .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("job {id}")))?;
     annotate_log_path(&app, &mut job);
     Ok(Json(job))
+}
+
+/// GET /api/v1/runs -- list every run (all stage repos), newest
+/// first.
+///
+/// dispatch-web's builds list joins this onto `/api/v1/jobs` to label
+/// each build's target: convergence runs carry the registry +
+/// stage_repo; scratch/closure dispatches carry the `_scratch`
+/// registry sentinel and a `recipe_path`.
+async fn list_runs(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Run>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let runs = app.store.list_all_runs().map_err(ApiErr::from)?;
+    Ok(Json(runs))
 }
 
 /// GET /api/v1/runs/{id} -- return one Run record.

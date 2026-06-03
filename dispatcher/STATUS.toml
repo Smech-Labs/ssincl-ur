@@ -4,6 +4,15 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-03"
 notes = """
+2026-06-03: GET /api/v1/runs lists every run (all stage repos),
+newest first, behind the Viewer role. New StateStore::list_all_runs
+(default empty for stubs; SqliteStateStore SELECTs the full runs
+table ordered by started_at). dispatch-web's builds list joins it
+onto /api/v1/jobs to label each build's target: convergence runs
+carry registry + stage_repo, scratch/closure dispatches carry the
+"_scratch" registry sentinel + recipe_path. +2 api tests (lists
+convergence + scratch runs from one call; 401 without auth).
+
 2026-06-03: run records are now written on run completion.
 publisher_fs::write_run_record existed but had no production caller,
 so <stage-repo>/runs/<id>/manifest.toml was never written and

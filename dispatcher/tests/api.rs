@@ -623,6 +623,67 @@ async fn get_run_without_auth_returns_401() {
 }
 
 #[tokio::test]
+async fn list_runs_returns_all_runs_across_repos() {
+    // dispatch-web's builds list joins this onto /api/v1/jobs to
+    // label each build's target. Lock that both a convergence run
+    // (registry + stage_repo) and a scratch run (_scratch + recipe_path)
+    // come back from one call.
+    let fx = build_fixture();
+    let mk = |id: &str, registry: &str, recipe_path: Option<&str>| Run {
+        id: RunId::from(id),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from(registry),
+        registry_sha: "0".repeat(64),
+        stage_repo: StageRepoName::from("stage-dev"),
+        started_at: format!("2026-05-20T10:00:0{id}Z"),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: recipe_path.map(String::from),
+    };
+    fx.state.create_run(&mk("1", "dev", None)).unwrap();
+    fx.state
+        .create_run(&mk("2", "_scratch", Some("/abs/recipe")))
+        .unwrap();
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/runs")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let runs: Vec<Run> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runs.len(), 2);
+    let conv = runs.iter().find(|r| r.id == RunId::from("1")).unwrap();
+    assert_eq!(conv.registry, RegistryName::from("dev"));
+    assert_eq!(conv.stage_repo, StageRepoName::from("stage-dev"));
+    assert!(conv.recipe_path.is_none());
+    let scratch = runs.iter().find(|r| r.id == RunId::from("2")).unwrap();
+    assert_eq!(scratch.registry, RegistryName::from("_scratch"));
+    assert_eq!(scratch.recipe_path.as_deref(), Some("/abs/recipe"));
+}
+
+#[tokio::test]
+async fn list_runs_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/runs")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn list_registries_returns_configured() {
     let fx = build_fixture();
     let (name, value) = auth_header(Role::Viewer);

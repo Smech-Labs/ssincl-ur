@@ -717,6 +717,17 @@ impl StateStore for SqliteStateStore {
         Ok(out)
     }
 
+    fn list_all_runs(&self) -> Result<Vec<Run>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT * FROM runs ORDER BY started_at DESC")?;
+        let rows = stmt.query_map([], row_to_run)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+        Ok(out)
+    }
+
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT * FROM runs WHERE id = ?1")?;

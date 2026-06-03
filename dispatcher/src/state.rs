@@ -120,6 +120,13 @@ pub trait StateStore: Send + Sync {
     fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error>;
     fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error>;
     fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error>;
+    /// Every run across all stage repos, newest first. Powers the
+    /// API run-index (`GET /api/v1/runs`) that dispatch-web joins onto
+    /// the jobs list to label each build's target. Default returns
+    /// empty so stub stores need not implement it.
+    fn list_all_runs(&self) -> Result<Vec<Run>, Error> {
+        Ok(Vec::new())
+    }
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
