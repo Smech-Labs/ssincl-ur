@@ -33,7 +33,7 @@ pkg-fetch = { path = "../pkg-fetch" }
 pkg-format = { path = "../pkg-format" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
+toml = { workspace = true, features = ["preserve_order"] }
 thiserror = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ulid = "1"

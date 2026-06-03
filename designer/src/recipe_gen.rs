@@ -21,8 +21,9 @@
 //! `[env]`. Recipe mutation helpers (`add_build_dep`,
 //! `stamp_probe_args`, `set_overrides_build_serial`) preserve this
 //! order through [`write_recipe_doc`] -- they re-emit the canonical
-//! shape rather than just calling `toml::to_string_pretty` on the
-//! mutated `toml::Value`.
+//! section order rather than just dumping the mutated `toml::Value`,
+//! and (via the `toml` crate's `preserve_order` feature) keep each
+//! section's keys in their on-disk order.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -445,6 +446,33 @@ const CANONICAL_SECTION_ORDER: &[&str] = &[
     "env",
 ];
 
+/// Hard key order for the `[recipe]` section. Unlike every other
+/// section (whose keys keep their insertion / on-disk order via the
+/// `toml` crate's `preserve_order` feature), `[recipe]` is forced to
+/// `name -> version -> release -> ...` in all cases, so a recipe that
+/// arrives with scrambled keys (e.g. an older alphabetized one) is
+/// rewritten into the canonical N-V-R shape. Keys not listed here keep
+/// their existing order and follow these.
+const CANONICAL_RECIPE_KEY_ORDER: &[&str] =
+    &["name", "version", "release", "description", "license_hint"];
+
+/// Return `tbl` with the keys in `order` emitted first (in that
+/// order), followed by any remaining keys in their existing order.
+fn pin_key_order(tbl: &toml::value::Table, order: &[&str]) -> toml::value::Table {
+    let mut out = toml::value::Table::new();
+    for key in order {
+        if let Some(v) = tbl.get(*key) {
+            out.insert((*key).to_string(), v.clone());
+        }
+    }
+    for (key, value) in tbl {
+        if !order.contains(&key.as_str()) {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    out
+}
+
 /// Write `recipe.toml` with sections in canonical R1 order so a
 /// version bump produces a small contiguous diff and the
 /// reproducibility gate's serialization check stays stable.
@@ -459,9 +487,14 @@ fn write_recipe_doc(candidate_dir: &Path, doc: &toml::Value) -> Result<(), Error
 /// Render `doc` as a TOML string with sections in canonical R1
 /// order. `doc` must be a `Value::Table`. Each section is serialized
 /// independently (as a single-key wrapper) so the order is dictated
-/// by [`CANONICAL_SECTION_ORDER`] regardless of the toml crate's
-/// alphabetical sub-table emission. Sections not in the canonical
-/// list sort alphabetically and follow the canonical ones.
+/// by [`CANONICAL_SECTION_ORDER`]. Keys within a section keep their
+/// insertion order (the `toml` crate's `preserve_order` feature backs
+/// tables with an `IndexMap`), so a freshly built stub follows the
+/// authored field order and a re-written recipe preserves the order
+/// already on disk -- with one exception: the `[recipe]` section's
+/// keys are hard-pinned to [`CANONICAL_RECIPE_KEY_ORDER`] in all
+/// cases. Sections not in the canonical list sort alphabetically and
+/// follow the canonical ones.
 fn render_canonical_recipe(doc: &toml::Value) -> Result<String, String> {
     let root = doc
         .as_table()
@@ -483,9 +516,15 @@ fn render_canonical_recipe(doc: &toml::Value) -> Result<String, String> {
 
     let mut out = String::new();
     for (key, value) in sections {
+        let normalized = match (key.as_str(), value.as_table()) {
+            ("recipe", Some(tbl)) => {
+                toml::Value::Table(pin_key_order(tbl, CANONICAL_RECIPE_KEY_ORDER))
+            }
+            _ => value.clone(),
+        };
         let mut wrapper = toml::value::Table::new();
-        wrapper.insert(key, value.clone());
-        let chunk = toml::to_string_pretty(&toml::Value::Table(wrapper))
+        wrapper.insert(key, normalized);
+        let chunk = toml::to_string(&toml::Value::Table(wrapper))
             .map_err(|e| format!("serialize: {e}"))?;
         if !out.is_empty() && !out.ends_with("\n\n") {
             out.push('\n');
@@ -888,6 +927,47 @@ mod tests {
         let bd_pos = body.find("[build_deps]").unwrap();
         assert!(r_pos < s_pos, "[recipe] must precede [[source]]: {body}");
         assert!(s_pos < bd_pos, "[[source]] must precede [build_deps]: {body}");
+
+        // Keys within a section keep their authored order, not the
+        // toml crate's alphabetical BTreeMap order (which would sort
+        // release before version). Guards the `preserve_order`
+        // feature against silent removal.
+        let name_pos = body.find("name =").unwrap();
+        let version_pos = body.find("version =").unwrap();
+        let release_pos = body.find("release =").unwrap();
+        assert!(
+            name_pos < version_pos && version_pos < release_pos,
+            "recipe keys must stay name -> version -> release: {body}"
+        );
+        // Arrays stay inline (to_string, not to_string_pretty).
+        assert!(
+            body.contains("needed = [\"filesystem\"]"),
+            "build_deps.needed must be an inline array: {body}"
+        );
+    }
+
+    #[test]
+    fn render_repins_scrambled_recipe_keys_to_nvr() {
+        // A recipe that arrives alphabetized (the old regression
+        // shape: description, license_hint, name, release, version)
+        // must be rewritten N-V-R regardless of input order.
+        let scrambled = "\
+[recipe]
+description = \"d\"
+license_hint = \"MIT\"
+name = \"foo\"
+release = 2
+version = \"1.0\"
+";
+        let doc: toml::Value = toml::from_str(scrambled).unwrap();
+        let out = render_canonical_recipe(&doc).unwrap();
+        let name_pos = out.find("name =").unwrap();
+        let version_pos = out.find("version =").unwrap();
+        let release_pos = out.find("release =").unwrap();
+        assert!(
+            name_pos < version_pos && version_pos < release_pos,
+            "scrambled [recipe] must be re-pinned to name -> version -> release: {out}"
+        );
     }
 
     #[test]
