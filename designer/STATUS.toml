@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-05-31"
+last_updated = "2026-06-03"
 notes = """
+2026-06-03: promote no longer wipes a recipe whose candidate IS the
+canonical dir. A baseline like `filesystem` has no upstream tarball, so
+begin_target resolves its bare seed (no recipe_path) via
+registry_recipe_dir straight to <canonical>/recipes/filesystem and
+stamps that onto the winning attempt. promote_proposal's copy_recipe_tree
+then ran with src == dest: it `remove_dir_all(dest)`'d -- deleting the
+source too -- and copied an empty tree back, leaving an empty
+recipes/filesystem that still appeared in registry.toml, breaking
+registry load (reported live on another machine: accepting the
+filesystem proposal emptied the recipe dir). Fix: copy_recipe_tree
+canonicalizes src; when dest exists and src == dest (or src is inside
+dest), it treats the copy as a metadata-only no-op, counting the files
+already in place instead of delete-then-copy. Promotion still advances
+proposal->approved and target->promoted (idempotent). Other recipes are
+unaffected -- their attempt path is a candidate under
+data/designer/candidates/. Test:
+promote_preserves_recipe_when_candidate_is_the_canonical_dir. 526 -> 527.
+
 2026-05-31: clone_dir_contents preserves exec bits; recipe equality is
 mode-aware. redo_from_recipe / add_build_dep clone a recipe tree via
 clone_dir_contents, which read + write_atomic'd every file -- writing

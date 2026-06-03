@@ -225,7 +225,23 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
             ),
         });
     }
+    // The winning attempt's recipe_path can already BE the canonical
+    // destination: a baseline like `filesystem` has no upstream tarball,
+    // so begin_target resolves its bare seed straight to
+    // <canonical>/recipes/<name> and the attempt builds the recipe in
+    // place. Promotion is then a metadata-only step. Deleting dest here
+    // would also delete the source (same directory), leaving an empty
+    // recipe dir that still appears in registry.toml -- breaking
+    // registry load. Detect the overlap via canonical paths and treat
+    // the copy as a no-op, counting the files already in place.
+    let src_canon = fs::canonicalize(src).map_err(io_err("canonicalize src", src))?;
     if dest.exists() {
+        let dest_canon = fs::canonicalize(dest).map_err(io_err("canonicalize dest", dest))?;
+        if src_canon == dest_canon || src_canon.starts_with(&dest_canon) {
+            let mut count = 0;
+            count_files(&src_canon, &mut count)?;
+            return Ok(count);
+        }
         fs::remove_dir_all(dest).map_err(io_err("remove_dir_all dest", dest))?;
     }
     if let Some(parent) = dest.parent() {
@@ -234,6 +250,22 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     let mut count = 0;
     copy_dir_recursive(src, dest, &mut count)?;
     Ok(count)
+}
+
+/// Count regular files under `dir`, recursively. Used for the
+/// no-op (source-is-destination) promotion path where there is
+/// nothing to copy but the outcome still reports a file count.
+fn count_files(dir: &Path, count: &mut usize) -> Result<(), Error> {
+    for entry in fs::read_dir(dir).map_err(io_err("read_dir", dir))? {
+        let entry = entry.map_err(io_err("read_dir entry", dir))?;
+        let ft = entry.file_type().map_err(io_err("file_type", &entry.path()))?;
+        if ft.is_dir() {
+            count_files(&entry.path(), count)?;
+        } else if ft.is_file() {
+            *count += 1;
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path, count: &mut usize) -> Result<(), Error> {
@@ -579,6 +611,48 @@ mod tests {
         let r = fs::read_to_string(prior.join("recipe.toml")).unwrap();
         assert!(r.contains("name = \"hello\""));
         assert!(!r.contains("OLD"));
+    }
+
+    #[test]
+    fn promote_preserves_recipe_when_candidate_is_the_canonical_dir() {
+        // Regression: a baseline like `filesystem` has no upstream
+        // tarball, so begin_target resolves its bare seed straight to
+        // <canonical>/recipes/<name> and the winning attempt's
+        // recipe_path IS the canonical destination. Promotion must be a
+        // no-op copy -- the old delete-then-copy wiped the source (same
+        // dir) and left an empty recipe that still appeared in
+        // registry.toml, breaking registry load.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let in_place = canon.join("recipes/filesystem");
+        fs::create_dir_all(in_place.join("patches")).unwrap();
+        fs::write(
+            in_place.join("recipe.toml"),
+            "[recipe]\nname = \"filesystem\"\nversion = \"1.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+        fs::write(in_place.join("patches/p.patch"), "--- a\n+++ b\n").unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "filesystem", &in_place);
+
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+
+        // Files survived and were counted; nothing was deleted.
+        assert_eq!(outcome.files_copied, 2);
+        let r = fs::read_to_string(in_place.join("recipe.toml")).unwrap();
+        assert!(r.contains("name = \"filesystem\""), "recipe.toml was wiped: {r}");
+        assert!(in_place.join("patches/p.patch").is_file(), "patches lost");
+
+        // Journal state still advances.
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Approved
+        );
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
     }
 
     #[test]
