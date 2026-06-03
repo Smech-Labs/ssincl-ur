@@ -5801,31 +5801,35 @@
 
   // Review buckets, in the operator's vocabulary. "pending" is the work
   // queue (seeded, not yet human-reviewed, not matching); "active" is
-  // reviewed + live in the matcher; "rejected" is reviewed + thrown out.
+  // reviewed + live in the matcher. The two terminal buckets split by how
+  // the pattern died: "rejected" was a candidate turned down at review
+  // (never went live); "retired" was once active and later pulled. Both
+  // are status=retired in the journal; retired_from disambiguates.
   // Inaction alone defines pending -- there is no separate defer state.
-  function licenseBucket(status) {
-    if (status === "proposed" || status === "curated") return "active";
-    if (status === "retired") return "rejected";
+  function licenseBucket(p) {
+    if (p.status === "proposed" || p.status === "curated") return "active";
+    if (p.status === "retired") {
+      return p.retired_from === "candidate" ? "rejected" : "retired";
+    }
     return "pending"; // candidate (or anything unexpected) needs review
   }
 
-  function renderLicenseCorpus(stats, patterns) {
+  function renderLicenseCorpus(_stats, patterns) {
     const wrap = h("div", { class: "license-corpus" });
-    const s = stats || {};
-    const pending = s.candidate || 0;
-    const active = (s.proposed || 0) + (s.curated || 0);
-    const rejected = s.retired || 0;
-    const total = s.total != null ? s.total : pending + active + rejected;
-    wrap.appendChild(
-      h("p", { class: "corpus-stats" },
-        `pending ${pending}  |  active ${active}  |  rejected ${rejected}  |  total ${total}`),
-    );
     if (!patterns.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "no patterns yet"));
+      wrap.appendChild(h("p", { class: "corpus-stats" }, "no patterns yet"));
       return wrap;
     }
-    const buckets = { pending: [], active: [], rejected: [] };
-    for (const p of patterns) buckets[licenseBucket(p.status)].push(p);
+    const buckets = { pending: [], active: [], rejected: [], retired: [] };
+    for (const p of patterns) buckets[licenseBucket(p)].push(p);
+    // Counts come from the patterns themselves so the rejected/retired
+    // split stays accurate (corpus_stats only knows status=retired).
+    wrap.appendChild(
+      h("p", { class: "corpus-stats" },
+        `pending ${buckets.pending.length}  |  active ${buckets.active.length}` +
+        `  |  rejected ${buckets.rejected.length}  |  retired ${buckets.retired.length}` +
+        `  |  total ${patterns.length}`),
+    );
     // Pending is a FIFO queue -- oldest first, so review works through
     // the backlog in order and nothing lingers unseen at the bottom.
     buckets.pending.sort((a, b) =>
@@ -5834,10 +5838,14 @@
       String(b.decided_at || "").localeCompare(String(a.decided_at || ""));
     buckets.active.sort(byDecided);
     buckets.rejected.sort(byDecided);
+    buckets.retired.sort(byDecided);
 
     wrap.appendChild(renderPendingSection(buckets.pending));
     if (buckets.active.length) wrap.appendChild(renderActiveSection(buckets.active));
-    if (buckets.rejected.length) wrap.appendChild(renderRejectedSection(buckets.rejected));
+    if (buckets.rejected.length)
+      wrap.appendChild(renderTerminalSection("rejected", buckets.rejected));
+    if (buckets.retired.length)
+      wrap.appendChild(renderTerminalSection("retired", buckets.retired));
     return wrap;
   }
 
@@ -5890,13 +5898,13 @@
 
   // Pending = the review queue. Every row is unreviewed; the "source"
   // column names the seeder (machine) so it can never be mistaken for a
-  // human review. Promote (correct) or retire (wrong) dequeues it.
+  // human review. Accept (correct -> active) or reject (wrong) dequeues.
   function renderPendingSection(rows) {
     if (!rows.length) {
       return h(
         "div",
         { class: "license-section" },
-        h("h3", null, "PENDING REVIEW (0)"),
+        h("h3", null, "pending review (0)"),
         h("p", { class: "empty" }, "nothing awaiting review -- queue clear"),
       );
     }
@@ -5905,15 +5913,15 @@
         "tr",
         null,
         h("td", { class: "actions" }, [
-          decideBtn("promote", "ok", () => licensePromote(p)),
-          decideBtn("retire", "no", () => licenseRetire(p)),
+          decideBtn("accept", "ok", () => licensePromote(p)),
+          decideBtn("reject", "no", () => licenseRetire(p)),
         ]),
         h("td", null, p.spdx || "--"),
         licenseSnippetCell(p),
         h("td", { class: "muted" }, `seeded by ${p.created_by || "?"}`),
       ),
     );
-    return licenseSection("PENDING REVIEW", rows.length,
+    return licenseSection("pending review", rows.length,
       ["actions", "spdx", "snippet", "source"], body);
   }
 
@@ -5940,13 +5948,15 @@
         licenseSnippetCell(p),
       );
     });
-    return licenseSection("ACTIVE", rows.length,
+    return licenseSection("active", rows.length,
       ["actions", "spdx", "state", "hits", "reviewed by", "when", "snippet"], body);
   }
 
-  // Rejected = reviewed and thrown out. Terminal; the reason is the
-  // why-it-was-wrong record kept for audit.
-  function renderRejectedSection(rows) {
+  // Terminal buckets (rejected / retired). Both are status=retired; they
+  // differ only in whether the pattern had ever gone active. No actions
+  // -- terminal. The reason is the why-it-was-killed record kept for
+  // audit.
+  function renderTerminalSection(title, rows) {
     const body = rows.map((p) =>
       h(
         "tr",
@@ -5959,7 +5969,7 @@
         licenseSnippetCell(p),
       ),
     );
-    return licenseSection("REJECTED", rows.length,
+    return licenseSection(title, rows.length,
       ["spdx", "reviewed by", "when", "reason", "snippet"], body);
   }
 
