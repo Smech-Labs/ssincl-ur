@@ -9,6 +9,7 @@ fn builtin_store_contains_expected_corpus() {
         "Apache-2.0",
         "BSD-2-Clause",
         "BSD-3-Clause",
+        "BSD-4-Clause-UC",
         "GPL-2.0-only",
         "GPL-3.0-only",
         "ISC",
@@ -41,6 +42,15 @@ fn apache_text_matches_apache() {
     let apache = include_str!("../licenses/Apache-2.0.txt");
     let result = store.inner().analyze(&TextData::from(apache));
     assert_eq!(result.name, "Apache-2.0");
+    assert!(result.score > 0.9, "score was {}", result.score);
+}
+
+#[test]
+fn bsd_4_clause_uc_text_matches_itself() {
+    let store = builtin_store();
+    let bsd4 = include_str!("../licenses/BSD-4-Clause-UC.txt");
+    let result = store.inner().analyze(&TextData::from(bsd4));
+    assert_eq!(result.name, "BSD-4-Clause-UC");
     assert!(result.score > 0.9, "score was {}", result.score);
 }
 

@@ -22,6 +22,10 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("Apache-2.0", include_str!("../licenses/Apache-2.0.txt")),
     ("BSD-2-Clause", include_str!("../licenses/BSD-2-Clause.txt")),
     ("BSD-3-Clause", include_str!("../licenses/BSD-3-Clause.txt")),
+    (
+        "BSD-4-Clause-UC",
+        include_str!("../licenses/BSD-4-Clause-UC.txt"),
+    ),
     ("GPL-2.0-only", include_str!("../licenses/GPL-2.0-only.txt")),
     ("GPL-3.0-only", include_str!("../licenses/GPL-3.0-only.txt")),
     ("ISC", include_str!("../licenses/ISC.txt")),
