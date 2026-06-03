@@ -619,7 +619,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 }
 .compare-pane .compare-text.muted { color: var(--fg-mute); font-style: italic; }
 .compare-pane .compare-text mark.cmp-hit {
-  background: #fdf3c4;
+  background: #d6f5dd;
   color: inherit;
   border-radius: 2px;
 }
