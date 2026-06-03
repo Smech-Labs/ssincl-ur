@@ -97,9 +97,13 @@ impl Daemon {
                 ))
             }
         };
+        let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> = Arc::new(
+            crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(&config.stage_repos),
+        );
         let executor = Arc::new(
             LayerExecutor::new(store.clone(), harness, bus.clone(), config.max_parallel_builds)
-                .with_eager_gc(&config.state_dir, &config.gc),
+                .with_eager_gc(&config.state_dir, &config.gc)
+                .with_run_record_sink(run_record_sink),
         );
 
         let app_state = AppState {

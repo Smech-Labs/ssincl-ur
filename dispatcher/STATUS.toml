@@ -2,8 +2,25 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-02"
+last_updated = "2026-06-03"
 notes = """
+2026-06-03: run records are now written on run completion.
+publisher_fs::write_run_record existed but had no production caller,
+so <stage-repo>/runs/<id>/manifest.toml was never written and
+dispatch-web's #/runs (cross-repo run timeline) was always empty.
+LayerExecutor gains an optional run-record sink
+(with_run_record_sink, an Arc<dyn StageRepoPublisher>); execute_run
+writes the finished RunRecord { run, jobs } into run.stage_repo
+after stamping finished_at, best-effort (log-not-fail). Scratch
+runs (registry "_scratch" / recipe_path set) are skipped -- they're
+throwaway and the read side does not enumerate them. The daemon
+wires a FilesystemPublisher::from_stage_repo_configs sink (no TUF
+signer needed -- the record is unsigned TOML). +2 executor tests
+(registry run writes the record; scratch run does not). Full
+crate suite green; clippy clean on changed lines.
+Cross-component: requested by the maintainer alongside the
+dispatch-web #/builds target column.
+
 2026-06-02: eu-strip absence is now conditionally fatal. effective_strip
 upgrades the fleet WORKER_STRIP_POLICY to StripPolicy::SeparateRequired
 for sysroot-assembled builds (which provision elfutils into the closure

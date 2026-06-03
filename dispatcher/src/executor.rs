@@ -38,7 +38,8 @@ use std::path::PathBuf;
 use crate::Error;
 use crate::config::GcConfig;
 use crate::event_bus::{EventBus, EventMessage};
-use crate::state::{JobFilter, StateStore};
+use crate::publisher::StageRepoPublisher;
+use crate::state::{JobFilter, RunRecord, StateStore};
 use crate::worker::{WorkerExit, WorkerHarness};
 
 /// A blocking counting semaphore that caps how many worker
@@ -96,6 +97,11 @@ pub struct LayerExecutor {
     /// the build tree is pure derived output. `None` disables eager
     /// reap (the periodic sweep still runs). See [`Self::with_eager_gc`].
     gc_work_root: Option<PathBuf>,
+    /// When set, `execute_run` writes a `runs/<run-id>/manifest.toml`
+    /// run record into the run's stage repo on completion (registry
+    /// runs only -- scratch runs are throwaway and skipped). `None`
+    /// leaves the write off. See [`Self::with_run_record_sink`].
+    run_record_sink: Option<Arc<dyn StageRepoPublisher>>,
 }
 
 impl std::fmt::Debug for LayerExecutor {
@@ -117,6 +123,7 @@ impl LayerExecutor {
             bus,
             gate: BuildGate::new(max_parallel_builds),
             gc_work_root: None,
+            run_record_sink: None,
         }
     }
 
@@ -128,6 +135,15 @@ impl LayerExecutor {
         if gc.enabled {
             self.gc_work_root = Some(state_dir.join("work"));
         }
+        self
+    }
+
+    /// Attach a stage-repo sink that receives a `runs/<run-id>/
+    /// manifest.toml` record when a run finishes. The record is what
+    /// the read side (dispatch-web `/local/runs`) enumerates. Only
+    /// registry runs are recorded; scratch runs are skipped.
+    pub fn with_run_record_sink(mut self, sink: Arc<dyn StageRepoPublisher>) -> Self {
+        self.run_record_sink = Some(sink);
         self
     }
 
@@ -242,7 +258,55 @@ impl LayerExecutor {
 
         self.state
             .set_run_finished_at(run_id, &now_rfc3339())?;
+        self.write_run_record(run_id);
         Ok(())
+    }
+
+    /// Best-effort publish of the finished run's `runs/<run-id>/
+    /// manifest.toml`. Skips scratch runs (throwaway; the read side
+    /// does not enumerate them) and any run whose stage repo the sink
+    /// does not know. A write failure is logged, never propagated --
+    /// the run itself already completed.
+    fn write_run_record(&self, run_id: &RunId) {
+        let Some(sink) = &self.run_record_sink else {
+            return;
+        };
+        let run = match self.state.get_run(run_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!(
+                    "run-record: get_run({}) failed: {e}",
+                    run_id.as_str()
+                );
+                return;
+            }
+        };
+        if run.registry.as_str() == "_scratch" || run.recipe_path.is_some() {
+            return;
+        }
+        let jobs = match self.state.list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        }) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!(
+                    "run-record: list_jobs({}) failed: {e}",
+                    run_id.as_str()
+                );
+                return;
+            }
+        };
+        let stage_repo = run.stage_repo.clone();
+        let record = RunRecord { run, jobs };
+        if let Err(e) = sink.write_run_record(&stage_repo, &record) {
+            eprintln!(
+                "run-record: write {}/{} failed: {e}",
+                stage_repo.as_str(),
+                run_id.as_str()
+            );
+        }
     }
 
     /// Returns true if the transition was applied (state changed),

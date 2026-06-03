@@ -10,9 +10,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, GcConfig, JobFilter, JobId, JobState,
-    LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler,
-    SqliteStateStore, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher, GcConfig, Job,
+    JobFilter, JobId, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig,
+    RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore, StageRepoName,
+    StageRepoPublisher, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 /// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
@@ -719,4 +720,106 @@ fn executor_caps_concurrent_workers_across_runs() {
     assert!(max <= 2, "never more than the cap in flight, saw {max}");
     assert!(max >= 2, "the cap should allow real overlap, saw {max}");
     assert_eq!(*harness.current.lock().unwrap(), 0, "all permits released");
+}
+
+/// A registry run that finishes writes a runs/<run-id>/manifest.toml
+/// record into its stage repo -- the artefact dispatch-web's
+/// /local/runs view enumerates.
+#[test]
+fn executor_writes_run_record_for_registry_run() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Release);
+
+    let stage_root = fx.state_dir.parent().unwrap().join("repo").join("test-stage");
+    let sink: Arc<dyn StageRepoPublisher> = Arc::new(FilesystemPublisher::new(std::iter::once((
+        "test-stage".to_string(),
+        stage_root.clone(),
+    ))));
+    let exec = make_exec(
+        fx.state.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+    )
+    .with_run_record_sink(sink);
+    exec.execute_run(&run_id).expect("execute");
+
+    let manifest = stage_root
+        .join("runs")
+        .join(run_id.as_str())
+        .join("manifest.toml");
+    assert!(
+        manifest.is_file(),
+        "run record must be written: {}",
+        manifest.display()
+    );
+    let body = fs::read_to_string(&manifest).unwrap();
+    assert!(body.contains(run_id.as_str()), "record names the run");
+    assert!(body.contains("finished_at"), "record carries finish time");
+    assert!(
+        body.contains("\"m4\"") || body.contains("m4"),
+        "record carries the run's jobs"
+    );
+}
+
+/// A scratch run (registry "_scratch") is throwaway; no run record is
+/// written even when a sink is attached.
+#[test]
+fn executor_skips_run_record_for_scratch_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
+
+    let run_id = RunId::from("01SCRATCHRUN0000000000000R");
+    let run = Run {
+        id: run_id.clone(),
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+        mode: BuildMode::Bootstrap,
+        registry: RegistryName::from("_scratch"),
+        registry_sha: String::new(),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-06-03T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: Some("/tmp/scratch-recipe".into()),
+    };
+    state.create_run(&run).unwrap();
+    let job = Job {
+        id: JobId::from("01SCRATCHJOB0000000000000J"),
+        run_id: run_id.clone(),
+        recipe: "scratchpkg".into(),
+        layer: 0,
+        state: JobState::Pending,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+        log_path: None,
+        failure_kind: None,
+        version: String::new(),
+        release: 0,
+    };
+    state.create_job(&job).unwrap();
+
+    let stage_root = dir.path().join("repo").join("test-stage");
+    let sink: Arc<dyn StageRepoPublisher> = Arc::new(FilesystemPublisher::new(std::iter::once((
+        "test-stage".to_string(),
+        stage_root.clone(),
+    ))));
+    let exec = make_exec(state.clone() as Arc<dyn StateStore>, Arc::new(NoopWorkerHarness))
+        .with_run_record_sink(sink);
+    exec.execute_run(&run_id).expect("execute");
+
+    assert!(
+        !stage_root.join("runs").exists(),
+        "scratch run must not write a run record"
+    );
 }
