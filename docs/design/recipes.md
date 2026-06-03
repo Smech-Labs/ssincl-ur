@@ -106,14 +106,76 @@ source `url`/`sha256` in `[[source]]`, and the occasional patch
 rebase in `[[patch]]`. Section 4 is what a human authored once and
 rarely revisits.
 
+### Canonical formatting
+
+R1-R4 fix the *order of sections*. A second, purely lexical layer
+fixes how each section is *written*, so every writer (the generator,
+the `upstream-watcher` bot, the designer's promote step) emits
+byte-identical TOML and the reproducibility gate has one
+serialization to check against. `designer fmt <recipe-dir>` rewrites
+a recipe into this form; `designer fmt --check` (alias `designer
+lint`) reports deviations and exits non-zero without writing.
+
+- **F1 -- Key order within a section.** Three sections pin a key
+  prefix; any remaining keys keep their existing relative order
+  after it:
+  - `[recipe]`: `name`, `version`, `release`, `description`,
+    `license_hint`, then the rest (e.g. `arch`).
+  - `[[source]]`: `name`, `url`, `sha256`, then the rest
+    (`unpack_to`, or `path` for an in-tree source).
+  - `[[patch]]`: `file`, `strip`, `stage`, then the rest.
+
+  Every other table keeps its authored key order. This pins identity
+  and the churn-heavy source/patch keys to a fixed shape while
+  leaving the stable tables (whose keys a human authored once) alone.
+- **F2 -- One space around `=`.** No alignment padding, ever. A key
+  rename never reflows the keys around it. `name = "m4"`, never
+  `name      = "m4"`.
+- **F3 -- Flush keys, indented nesting.** Keys sit flush-left under
+  their `[header]`. Only the *elements* of a multiline value are
+  indented -- 4 spaces per level.
+- **F4 -- Dependency arrays are one-per-line.** The string-array
+  values in `[build_deps]` and any `[*_deps]` table (`needed`,
+  `host_only`, `extra_requires`, `extra_conflicts`) render one entry
+  per line, 4-space indented, each with a trailing comma. An empty
+  array stays inline as `[]`. A one-line add/remove then produces a
+  one-line diff.
+- **F5 -- One blank line between sections.** Exactly one, never two;
+  none between keys within a section (a comment line is not a blank
+  line).
+- **F6 -- Comments are preserved.** Formatting reorders and
+  respaces; it never drops a comment. A comment travels with the
+  section or key it immediately precedes.
+
+```toml
+[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = "GNU hello, the world's most overengineered greeter"
+license_hint = "GPL-3.0-or-later"
+
+[[patch]]
+file = "0001-fix.patch"
+strip = 1
+stage = "build"
+
+[build_deps]
+needed = [
+    "filesystem",
+    "gcc",
+]
+host_only = []
+```
+
 ### `[recipe]` -- identity
 
 ```toml
 [recipe]
-name         = "hello"
-version      = "1.0.0"
-release      = 1
-description  = "GNU hello, the world's most overengineered greeter"
+name = "hello"
+version = "1.0.0"
+release = 1
+description = "GNU hello, the world's most overengineered greeter"
 license_hint = "GPL-3.0-or-later"
 ```
 
@@ -140,16 +202,16 @@ out of the recipe directory, no network).
 ```toml
 # Remote source: fetched, verified against sha256, unpacked.
 [[source]]
-name      = "main"
-url       = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
-sha256    = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
+name = "main"
+url = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
+sha256 = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
 unpack_to = "."
 
 # A second remote source unpacked into a subdirectory.
 [[source]]
-name      = "gmp"
-url       = "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz"
-sha256    = "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+name = "gmp"
+url = "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz"
+sha256 = "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
 unpack_to = "gmp"
 ```
 
@@ -158,8 +220,8 @@ unpack_to = "gmp"
 # no fake URL, no primed cache. The path every "virtual" package
 # (filesystem, os-release, sysusers, ...) takes.
 [[source]]
-name      = "main"
-path      = "source"
+name = "main"
+path = "source"
 unpack_to = "."
 ```
 
@@ -177,25 +239,25 @@ the section entirely for a recipe that ships no patches.
 
 ```toml
 [[patch]]
-file  = "0001-add-bootstrap-makefile.patch"
-stage = "pre-probe"
+file = "0001-add-bootstrap-makefile.patch"
 strip = 1
+stage = "pre-probe"
 
 [[patch]]
-file  = "0002-portability.patch"
-stage = "build"
+file = "0002-portability.patch"
 strip = 1
+stage = "build"
 ```
 
 - `file` -- the patch filename, resolved relative to the recipe's
   `patches/` directory. (`file = "0001-x.patch"` is
   `<recipe>/patches/0001-x.patch`.) Blobs stay cornered under
   `patches/`; the recipe document references them by name.
+- `strip` (default `1`) -- the `patch -p<N>` strip count.
 - `stage` (default `"build"`) -- one of `pre-probe` (before
   build-system autodetect), `build` (between probe and build phase),
   `post-build` (after build). Within a stage, patches apply in array
   order.
-- `strip` (default `1`) -- the `patch -p<N>` strip count.
 
 A single patch failure is a hard error: any patches already applied
 in that stage are reverse-applied so the source tree is left in its
@@ -215,8 +277,17 @@ R1 as listed here.
 # run. `needed` also surfaces as Requires on the produced manifests;
 # `host_only` does not (build-time tools that must not propagate --
 # e.g. autoreconf-generation tools). DAG edges are drawn from both.
-needed    = ["filesystem", "gcc", "binutils", "make"]
-host_only = ["autoconf", "automake", "libtool"]
+needed = [
+    "filesystem",
+    "gcc",
+    "binutils",
+    "make",
+]
+host_only = [
+    "autoconf",
+    "automake",
+    "libtool",
+]
 
 [stage]
 # Optional pin into the bootstrap chain. Most recipes leave this
@@ -239,7 +310,7 @@ reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 [deps]
 # Extra runtime relationships the autodep pass cannot infer.
 # Use sparingly -- prefer letting ELF-NEEDED autodep do the work.
-extra_requires  = []
+extra_requires = []
 extra_conflicts = []
 
 [probes]
@@ -267,9 +338,9 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   toolchain-flags.md anticipates, not a per-package convenience. The
 #   ISA/opt baseline (-march=x86-64-v2 etc.) is NOT affected -- the core
 #   still builds for the CPU baseline.
-serial       = true
+serial = true
 timeout_secs = 172800
-hardening    = false
+hardening = false
 
 [classify]
 # Prepend classify rules ahead of the defaults. Each rule routes a
@@ -295,31 +366,42 @@ ordering carries meaning.
 
 ```toml
 [recipe]
-name         = "gcc"
-version      = "14.2.0"
-release      = 2
-description  = "GNU Compiler Collection"
+name = "gcc"
+version = "14.2.0"
+release = 2
+description = "GNU Compiler Collection"
 license_hint = "GPL-3.0-or-later WITH GCC-exception-3.1"
 
 [[source]]
-name      = "gcc"
-url       = "https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"
-sha256    = "a7b3c1f2e0c1bf3b1cd619d9c8b1a8a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4"
+name = "gcc"
+url = "https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"
+sha256 = "a7b3c1f2e0c1bf3b1cd619d9c8b1a8a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4"
 unpack_to = "."
 
 [[patch]]
-file  = "0001-usr-native-dynamic-linker.patch"
-stage = "pre-probe"
+file = "0001-usr-native-dynamic-linker.patch"
 strip = 1
+stage = "pre-probe"
 
 [[patch]]
-file  = "0002-deterministic-ar.patch"
-stage = "build"
+file = "0002-deterministic-ar.patch"
 strip = 1
+stage = "build"
 
 [build_deps]
-needed    = ["filesystem", "binutils", "gmp", "mpfr", "mpc", "isl"]
-host_only = ["autoconf", "automake", "libtool"]
+needed = [
+    "filesystem",
+    "binutils",
+    "gmp",
+    "mpfr",
+    "mpc",
+    "isl",
+]
+host_only = [
+    "autoconf",
+    "automake",
+    "libtool",
+]
 
 [stage]
 min = "stage0"
@@ -333,7 +415,7 @@ reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 
 [build]
-serial       = true
+serial = true
 timeout_secs = 172800
 
 [env]
@@ -495,15 +577,15 @@ file's `BuildRequires:` lines.
 
 ```toml
 [recipe]
-name         = "<name>"
-version      = "<upstream-version>"
-release      = 1
+name = "<name>"
+version = "<upstream-version>"
+release = 1
 license_hint = "<SPDX-expression>"
 
 [[source]]
-name      = "main"
-url       = "TODO"
-sha256    = "TODO"
+name = "main"
+url = "TODO"
+sha256 = "TODO"
 unpack_to = "."
 
 [build_deps]
@@ -533,6 +615,11 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
   tolerates it, the generator and bot emit one order; an
   out-of-order file produces noisy diffs and trips the repro gate's
   serialization check.
+- **Hand-formatting against the canonical layer (F1-F6).** Aligning
+  `=` into columns, reordering `[recipe]` to alphabetical, collapsing
+  `[build_deps]` onto one line -- all of it gets reverted by
+  `designer fmt`. Run the formatter instead of fighting it; `designer
+  lint` is the gate that catches a drifted recipe.
 - **Recipes referencing other recipes by path.** Recipes name urlinux
   package names; the runner translates names -> manifests -> sandbox
   rootfs. A recipe must not need to know where another recipe's tree
