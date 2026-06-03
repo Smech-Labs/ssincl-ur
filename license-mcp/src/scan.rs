@@ -164,7 +164,11 @@ pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
 /// Maximum snippet length surfaced to the agent when a file
 /// becomes an Unknown. Bytes past this are clipped; UTF-8 chars
 /// straddling the boundary are truncated cleanly.
-const UNKNOWN_SNIPPET_BYTES: usize = 1000;
+// Backstop ceiling on a captured snippet. With comment-aware capture
+// (`header_snippet`) this is the cap for files that open with no comment
+// header (plain LICENSE / COPYING / data) or whose header runs longer
+// than this; commented source is trimmed to its header well under it.
+const UNKNOWN_SNIPPET_BYTES: usize = 4096;
 
 /// Apply the full per-file detection ladder to every
 /// submission. Returns a [`ScanReport`].
@@ -348,7 +352,7 @@ fn scan_one(
     // unknowns table; standalone scan_submissions callers see
     // the synthetic ULID here.
     let id = ulid::Ulid::new().to_string();
-    let snippet = first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
+    let snippet = header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
     (
         PerFile {
             label: sub.label.to_string(),
@@ -377,9 +381,92 @@ fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String) -> Unkno
     Unknown {
         id: ulid::Ulid::new().to_string(),
         label: sub.label.to_string(),
-        snippet: first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES),
+        snippet: header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES),
         suggested_spdx: Some(suggested_spdx),
     }
+}
+
+/// Capture the license-bearing head of a file. Decodes up to `cap`
+/// bytes of UTF-8 (the backstop ceiling), then -- when the text opens
+/// with a comment header -- trims to the end of that leading
+/// comment+blank block, stopping at the first line of real code so the
+/// snippet is the header alone, not the header plus trailing source.
+/// Files that do not open with a comment (plain LICENSE / COPYING, data
+/// files) keep the full capped head. A header that runs past the cap
+/// keeps the full capped head too.
+fn header_snippet(bytes: &[u8], cap: usize) -> String {
+    let text = first_utf8_snippet(bytes, cap);
+    match header_block_end(&text) {
+        Some(end) => text[..end].trim_end().to_string(),
+        None => text,
+    }
+}
+
+/// Byte offset of the first real-code line after a leading comment
+/// header, or `None` when the text does not open with a comment (no
+/// trimming) or the header runs to the end of the captured text. Tracks
+/// `/* ... */` block state and recognizes `//`, `;`, and `#` line
+/// comments; a `#` line is a comment only when it is not a C
+/// preprocessor directive (so a file that opens with `#include` is code,
+/// not a script header).
+fn header_block_end(text: &str) -> Option<usize> {
+    let mut in_block = false;
+    let mut opened = false;
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let body = line.trim();
+
+        if in_block {
+            if body.contains("*/") {
+                in_block = false;
+            }
+            continue;
+        }
+        if body.is_empty() || body.starts_with("#!") {
+            continue;
+        }
+        if body.starts_with("/*") {
+            opened = true;
+            if !block_closes_on_line(body) {
+                in_block = true;
+            }
+            continue;
+        }
+        if body.starts_with("//") || body.starts_with(';') || is_hash_comment(body) {
+            opened = true;
+            continue;
+        }
+        return if opened { Some(line_start) } else { None };
+    }
+    None
+}
+
+/// True when a line that opened a `/* ... */` block also closes it on
+/// the same line (a one-line `/* ... */` comment).
+fn block_closes_on_line(body: &str) -> bool {
+    match body.find("/*") {
+        Some(i) => body[i + 2..].contains("*/"),
+        None => false,
+    }
+}
+
+/// A `#`-prefixed line is a comment (shell / Python / make) unless it is
+/// a C preprocessor directive, which is code.
+fn is_hash_comment(body: &str) -> bool {
+    if !body.starts_with('#') || body.starts_with("#!") {
+        return false;
+    }
+    const DIRECTIVES: &[&str] = &[
+        "include", "define", "if", "ifdef", "ifndef", "endif", "else", "elif", "undef",
+        "pragma", "error", "warning", "import", "line",
+    ];
+    let rest = body[1..].trim_start();
+    !DIRECTIVES.iter().any(|d| {
+        rest.strip_prefix(d)
+            .is_some_and(|after| after.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric()))
+    })
 }
 
 /// Extract up to `max_bytes` of UTF-8 from the start of
@@ -681,6 +768,59 @@ copies or substantial portions of the Software.
         );
         assert_eq!(DetectionSource::LowConfidence.as_str(), "low_confidence");
         assert_eq!(DetectionSource::NoMatch.as_str(), "no_match");
+    }
+
+    #[test]
+    fn header_snippet_trims_multiblock_header_at_first_code_line() {
+        // The OpenBSD strlcpy.c shape libbsd vendors: an RCS-tag
+        // one-line comment, a blank, the ISC license block, then code.
+        let file = b"/*\t$OpenBSD: strlcpy.c,v 1.12 millert Exp $\t*/\n\
+\n\
+/*\n\
+ * Copyright (c) 1998 Todd C. Miller\n\
+ *\n\
+ * Permission to use, copy, modify, and distribute this software.\n\
+ */\n\
+\n\
+#include <sys/types.h>\n\
+#include <string.h>\n\
+\n\
+size_t strlcpy(char *dst, const char *src, size_t siz) { return 0; }\n";
+        let snip = header_snippet(file, UNKNOWN_SNIPPET_BYTES);
+        assert!(snip.contains("$OpenBSD"), "keeps the RCS tag block");
+        assert!(snip.contains("Permission to use"), "keeps the license block");
+        assert!(snip.trim_end().ends_with("*/"), "ends at the header close: {snip:?}");
+        assert!(!snip.contains("#include"), "stops before code: {snip:?}");
+        assert!(!snip.contains("strlcpy(char"), "stops before code");
+    }
+
+    #[test]
+    fn header_snippet_handles_slash_slash_and_hash_headers() {
+        let cpp = b"// Copyright 2020 Example\n// Licensed under MIT.\nint main() {}\n";
+        let snip = header_snippet(cpp, UNKNOWN_SNIPPET_BYTES);
+        assert_eq!(snip, "// Copyright 2020 Example\n// Licensed under MIT.");
+
+        let sh = b"#!/bin/sh\n# Copyright 2020 Example\n# SPDX stuff\necho hi\n";
+        let snip = header_snippet(sh, UNKNOWN_SNIPPET_BYTES);
+        assert!(snip.contains("# Copyright"), "keeps the # header: {snip:?}");
+        assert!(!snip.contains("echo hi"), "stops before code: {snip:?}");
+    }
+
+    #[test]
+    fn header_snippet_keeps_full_head_for_markerless_and_code_first_files() {
+        // A plain LICENSE body (no comment markers) is not trimmed.
+        let license = b"ISC License\n\nPermission to use, copy, modify ...\n";
+        assert_eq!(
+            header_snippet(license, UNKNOWN_SNIPPET_BYTES),
+            first_utf8_snippet(license, UNKNOWN_SNIPPET_BYTES),
+        );
+        // A file that opens with `#include` is code, not a # header, so
+        // there is no leading comment to trim to -- keep the capped head.
+        let code = b"#include <stdio.h>\nint main() { return 0; }\n";
+        assert_eq!(
+            header_snippet(code, UNKNOWN_SNIPPET_BYTES),
+            first_utf8_snippet(code, UNKNOWN_SNIPPET_BYTES),
+        );
     }
 
     #[test]
