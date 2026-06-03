@@ -121,6 +121,15 @@ table.layer-jobs {
 .license-corpus .corpus-stats { color: var(--fg-mute); font-family: var(--mono); }
 table.license-patterns td.snippet { width: 100%; color: var(--fg-mute); font-family: var(--mono); }
 .license-corpus .muted { color: var(--fg-mute); font-style: italic; }
+.license-corpus td.muted { color: var(--fg-mute); font-style: italic; }
+.license-corpus .license-section { margin-top: 1.4em; }
+.license-corpus .license-section h3 {
+  font-family: var(--mono);
+  font-size: 0.95em;
+  margin: 0 0 0.4em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border);
+}
 
 /* Builds list: opt out of the universal fixed-width layout.
    Most columns here are very short ("duration", "jobs", a status

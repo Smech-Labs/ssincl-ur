@@ -5799,98 +5799,168 @@
     return root;
   }
 
+  // Review buckets, in the operator's vocabulary. "pending" is the work
+  // queue (seeded, not yet human-reviewed, not matching); "active" is
+  // reviewed + live in the matcher; "rejected" is reviewed + thrown out.
+  // Inaction alone defines pending -- there is no separate defer state.
+  function licenseBucket(status) {
+    if (status === "proposed" || status === "curated") return "active";
+    if (status === "retired") return "rejected";
+    return "pending"; // candidate (or anything unexpected) needs review
+  }
+
   function renderLicenseCorpus(stats, patterns) {
     const wrap = h("div", { class: "license-corpus" });
-    const counts = ["candidate", "proposed", "curated", "retired", "total"]
-      .map((k) => `${k} ${stats && stats[k] != null ? stats[k] : 0}`)
-      .join("  |  ");
-    wrap.appendChild(h("p", { class: "corpus-stats" }, counts));
+    const s = stats || {};
+    const pending = s.candidate || 0;
+    const active = (s.proposed || 0) + (s.curated || 0);
+    const rejected = s.retired || 0;
+    const total = s.total != null ? s.total : pending + active + rejected;
+    wrap.appendChild(
+      h("p", { class: "corpus-stats" },
+        `pending ${pending}  |  active ${active}  |  rejected ${rejected}  |  total ${total}`),
+    );
     if (!patterns.length) {
       wrap.appendChild(h("p", { class: "empty" }, "no patterns yet"));
       return wrap;
     }
-    wrap.appendChild(renderLicensePatternsTable(patterns));
+    const buckets = { pending: [], active: [], rejected: [] };
+    for (const p of patterns) buckets[licenseBucket(p.status)].push(p);
+    // Pending is a FIFO queue -- oldest first, so review works through
+    // the backlog in order and nothing lingers unseen at the bottom.
+    buckets.pending.sort((a, b) =>
+      String(a.created_at).localeCompare(String(b.created_at)));
+    const byDecided = (a, b) =>
+      String(b.decided_at || "").localeCompare(String(a.decided_at || ""));
+    buckets.active.sort(byDecided);
+    buckets.rejected.sort(byDecided);
+
+    wrap.appendChild(renderPendingSection(buckets.pending));
+    if (buckets.active.length) wrap.appendChild(renderActiveSection(buckets.active));
+    if (buckets.rejected.length) wrap.appendChild(renderRejectedSection(buckets.rejected));
     return wrap;
   }
 
-  function renderLicensePatternsTable(patterns) {
-    const rank = { candidate: 0, proposed: 1, curated: 2, retired: 3 };
-    const rankOf = (s) => (rank[s] != null ? rank[s] : 9);
-    const sorted = patterns.slice().sort(
-      (a, b) =>
-        rankOf(a.status) - rankOf(b.status) ||
-        String(a.created_at).localeCompare(String(b.created_at)),
-    );
+  function licensePromote(p) {
+    return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/promote`, {});
+  }
+  function licenseRetire(p) {
+    const reason = window.prompt("retire -- reason (required):");
+    if (reason === null || !reason.trim()) return false;
+    return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/retire`, {
+      reason: reason.trim(),
+    });
+  }
+  function licenseSnippetCell(p) {
     return h(
-      "table",
-      { class: "license-patterns" },
+      "td",
+      { class: "snippet" },
       h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "actions"),
-          h("th", null, "spdx"),
-          h("th", null, "status"),
-          h("th", null, "hits"),
-          h("th", null, "by"),
-          h("th", null, "snippet"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        sorted.map((p) => {
-          const promote = () =>
-            apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/promote`, {});
-          const retire = () => {
-            const reason = window.prompt("retire -- reason (required):");
-            if (reason === null || !reason.trim()) return false;
-            return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/retire`, {
-              reason: reason.trim(),
-            });
-          };
-          let actions;
-          if (p.status === "candidate" || p.status === "proposed") {
-            actions = [
-              decideBtn("promote", "ok", promote),
-              decideBtn("retire", "no", retire),
-            ];
-          } else if (p.status === "curated") {
-            actions = decideBtn("retire", "no", retire);
-          } else {
-            actions = h("span", { class: "muted", title: p.retire_reason || "" }, "retired");
-          }
-          return h(
-            "tr",
-            null,
-            h("td", { class: "actions" }, actions),
-            h("td", null, p.spdx || "--"),
-            h("td", null, p.status),
-            h("td", null, String(p.hit_count != null ? p.hit_count : 0)),
-            h("td", null, p.decided_by || p.created_by || "--"),
-            h(
-              "td",
-              { class: "snippet" },
-              h(
-                "a",
-                {
-                  href: "#",
-                  class: "snippet-link",
-                  title: "compare the matched snippet against the reference license",
-                  onclick: (ev) => {
-                    ev.preventDefault();
-                    openLicenseCompareModal(p);
-                  },
-                },
-                ellipsize(p.snippet_head || "(empty)", 80),
-              ),
-            ),
-          );
-        }),
+        "a",
+        {
+          href: "#",
+          class: "snippet-link",
+          title: "compare the matched snippet against the reference license",
+          onclick: (ev) => {
+            ev.preventDefault();
+            openLicenseCompareModal(p);
+          },
+        },
+        ellipsize(p.snippet_head || "(empty)", 80),
       ),
     );
+  }
+  // Relative review time with the exact timestamp on hover.
+  function whenCell(iso) {
+    return h("td", { class: "muted", title: iso || "" }, iso ? fmtAgo(iso) : "--");
+  }
+  function licenseSection(title, count, headerCells, rows) {
+    return h(
+      "div",
+      { class: "license-section" },
+      h("h3", null, `${title} (${count})`),
+      h(
+        "table",
+        { class: "license-patterns" },
+        h("thead", null, h("tr", null, headerCells.map((c) => h("th", null, c)))),
+        h("tbody", null, rows),
+      ),
+    );
+  }
+
+  // Pending = the review queue. Every row is unreviewed; the "source"
+  // column names the seeder (machine) so it can never be mistaken for a
+  // human review. Promote (correct) or retire (wrong) dequeues it.
+  function renderPendingSection(rows) {
+    if (!rows.length) {
+      return h(
+        "div",
+        { class: "license-section" },
+        h("h3", null, "PENDING REVIEW (0)"),
+        h("p", { class: "empty" }, "nothing awaiting review -- queue clear"),
+      );
+    }
+    const body = rows.map((p) =>
+      h(
+        "tr",
+        null,
+        h("td", { class: "actions" }, [
+          decideBtn("promote", "ok", () => licensePromote(p)),
+          decideBtn("retire", "no", () => licenseRetire(p)),
+        ]),
+        h("td", null, p.spdx || "--"),
+        licenseSnippetCell(p),
+        h("td", { class: "muted" }, `seeded by ${p.created_by || "?"}`),
+      ),
+    );
+    return licenseSection("PENDING REVIEW", rows.length,
+      ["actions", "spdx", "snippet", "source"], body);
+  }
+
+  // Active = reviewed and live in the matcher (proposed or curated). The
+  // reviewer + when stamp is the record that you handled it. Proposed
+  // rows still promote (-> curated, hit-gated); curated rows only retire.
+  function renderActiveSection(rows) {
+    const body = rows.map((p) => {
+      const actions = p.status === "curated"
+        ? decideBtn("retire", "no", () => licenseRetire(p))
+        : [
+            decideBtn("promote", "ok", () => licensePromote(p)),
+            decideBtn("retire", "no", () => licenseRetire(p)),
+          ];
+      return h(
+        "tr",
+        null,
+        h("td", { class: "actions" }, actions),
+        h("td", null, p.spdx || "--"),
+        h("td", null, p.status),
+        h("td", null, String(p.hit_count != null ? p.hit_count : 0)),
+        h("td", null, p.decided_by || "?"),
+        whenCell(p.decided_at),
+        licenseSnippetCell(p),
+      );
+    });
+    return licenseSection("ACTIVE", rows.length,
+      ["actions", "spdx", "state", "hits", "reviewed by", "when", "snippet"], body);
+  }
+
+  // Rejected = reviewed and thrown out. Terminal; the reason is the
+  // why-it-was-wrong record kept for audit.
+  function renderRejectedSection(rows) {
+    const body = rows.map((p) =>
+      h(
+        "tr",
+        null,
+        h("td", null, p.spdx || "--"),
+        h("td", null, p.decided_by || "?"),
+        whenCell(p.decided_at),
+        h("td", { class: "muted", title: p.retire_reason || "" },
+          ellipsize(p.retire_reason || "--", 60)),
+        licenseSnippetCell(p),
+      ),
+    );
+    return licenseSection("REJECTED", rows.length,
+      ["spdx", "reviewed by", "when", "reason", "snippet"], body);
   }
 
   // Side-by-side review modal for one license pattern: the matched
