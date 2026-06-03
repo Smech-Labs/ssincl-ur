@@ -5981,10 +5981,13 @@
 
     apiGet(`/license/v1/patterns/${encodeURIComponent(p.id)}`)
       .then((d) => {
-        snippetPre.textContent = d.snippet_text || "(empty)";
+        const snip = d.snippet_text || "(empty)";
         if (d.reference_text) {
-          referencePre.textContent = d.reference_text;
+          const { segA, segB } = cmpHighlight(snip, d.reference_text);
+          renderCompareSegments(snippetPre, segA);
+          renderCompareSegments(referencePre, segB);
         } else {
+          snippetPre.textContent = snip;
           referencePre.textContent =
             `(no reference template bundled for ${d.spdx || "this spdx"})`;
           referencePre.classList.add("muted");
@@ -5993,6 +5996,136 @@
       .catch((e) => {
         snippetPre.textContent = `(detail fetch failed: ${e})`;
       });
+  }
+
+  // Word-level common-block highlighter for the compare modal. Both
+  // texts are tokenized into word / gap tokens; the words are LCS-
+  // aligned, and only runs of >= CMP_MIN_RUN words that stay contiguous
+  // on *both* sides are marked -- so solid shared blocks light up while
+  // scattered stopword coincidences ("the", "of") do not. Returns a
+  // {hit} segment list per side for renderCompareSegments. The O(n*m)
+  // table is capped; past CMP_MAX_CELLS both sides render unmarked
+  // rather than stalling the UI (snippet patterns are small, but a
+  // whole-LICENSE-file snippet against full GPL could blow up).
+  const CMP_MIN_RUN = 3;
+  const CMP_MAX_CELLS = 4000000;
+
+  function cmpTokenize(text) {
+    const toks = [];
+    const re = /\s+|\S+/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const raw = m[0];
+      if (/^\s/.test(raw)) {
+        toks.push({ raw, norm: null });
+      } else {
+        const norm = raw
+          .toLowerCase()
+          .replace(/^[^a-z0-9]+/, "")
+          .replace(/[^a-z0-9]+$/, "");
+        toks.push({ raw, norm: norm || null });
+      }
+    }
+    return toks;
+  }
+
+  // LCS over two normalized-word arrays. Returns the matched index
+  // pairs [ai, bi] in increasing order. Table is row-major (n+1)x(m+1).
+  function cmpLcsPairs(a, b) {
+    const n = a.length;
+    const mm = b.length;
+    const W = mm + 1;
+    const dp = new Int32Array((n + 1) * W);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = mm - 1; j >= 0; j--) {
+        dp[i * W + j] =
+          a[i] === b[j]
+            ? dp[(i + 1) * W + (j + 1)] + 1
+            : Math.max(dp[(i + 1) * W + j], dp[i * W + (j + 1)]);
+      }
+    }
+    const pairs = [];
+    let i = 0;
+    let j = 0;
+    while (i < n && j < mm) {
+      if (a[i] === b[j]) {
+        pairs.push([i, j]);
+        i++;
+        j++;
+      } else if (dp[(i + 1) * W + j] >= dp[i * W + (j + 1)]) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    return pairs;
+  }
+
+  // A gap token (whitespace or pure punctuation) between two marked
+  // words joins the run, so a highlighted block reads as one continuous
+  // span instead of word-islands separated by un-marked spaces.
+  function cmpFillGaps(toks, hit) {
+    for (let i = 1; i < toks.length - 1; i++) {
+      if (toks[i].norm === null && hit[i - 1] && hit[i + 1]) hit[i] = true;
+    }
+  }
+
+  function cmpSegments(toks, hit) {
+    const segs = [];
+    for (let i = 0; i < toks.length; i++) {
+      const last = segs[segs.length - 1];
+      if (last && last.hit === hit[i]) last.text += toks[i].raw;
+      else segs.push({ text: toks[i].raw, hit: hit[i] });
+    }
+    return segs;
+  }
+
+  function cmpHighlight(snippetText, referenceText) {
+    const ta = cmpTokenize(snippetText);
+    const tb = cmpTokenize(referenceText);
+    const wa = [];
+    const wb = [];
+    ta.forEach((t, idx) => {
+      if (t.norm) wa.push({ tok: idx, norm: t.norm });
+    });
+    tb.forEach((t, idx) => {
+      if (t.norm) wb.push({ tok: idx, norm: t.norm });
+    });
+    const hitA = new Array(ta.length).fill(false);
+    const hitB = new Array(tb.length).fill(false);
+    if (wa.length && wb.length && wa.length * wb.length <= CMP_MAX_CELLS) {
+      const pairs = cmpLcsPairs(
+        wa.map((x) => x.norm),
+        wb.map((x) => x.norm),
+      );
+      let runStart = 0;
+      for (let k = 1; k <= pairs.length; k++) {
+        const cont =
+          k < pairs.length &&
+          pairs[k][0] === pairs[k - 1][0] + 1 &&
+          pairs[k][1] === pairs[k - 1][1] + 1;
+        if (!cont) {
+          if (k - runStart >= CMP_MIN_RUN) {
+            for (let r = runStart; r < k; r++) {
+              hitA[wa[pairs[r][0]].tok] = true;
+              hitB[wb[pairs[r][1]].tok] = true;
+            }
+          }
+          runStart = k;
+        }
+      }
+      cmpFillGaps(ta, hitA);
+      cmpFillGaps(tb, hitB);
+    }
+    return { segA: cmpSegments(ta, hitA), segB: cmpSegments(tb, hitB) };
+  }
+
+  function renderCompareSegments(pre, segs) {
+    clear(pre);
+    for (const s of segs) {
+      if (s.hit) pre.appendChild(h("mark", { class: "cmp-hit" }, s.text));
+      else pre.appendChild(document.createTextNode(s.text));
+    }
   }
 
   // position held. Navigation (hashchange passes its Event here, which
