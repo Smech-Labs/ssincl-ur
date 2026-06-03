@@ -307,6 +307,41 @@ fn serve_data_dir_local_designer_target_route_is_registered_and_404s_when_absent
 }
 
 #[test]
+fn serve_data_dir_local_designer_run_index_route_is_registered_and_404s_when_absent() {
+    // The builds list joins /local/designer/run-index onto the runs
+    // list to name the closure behind a closure build. Confirm the
+    // route is wired and short-circuits to 404 (not 405 / proxy hit)
+    // when no designer journal exists; the projection is covered by
+    // the designer.rs unit tests.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let result = wait_for_status(
+        &listen,
+        "/local/designer/run-index",
+        Duration::from_secs(5),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        result.expect("/local/designer/run-index"),
+        404,
+        "unconfigured-data-dir path must short-circuit to 404"
+    );
+}
+
+#[test]
 fn serve_data_dir_local_packages_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();

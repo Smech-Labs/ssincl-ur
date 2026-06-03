@@ -5,6 +5,26 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-03"
 notes = """
+2026-06-03 (later): builds "target" column now names the thing and
+links to it. The first cut showed bare "closure"/"convergence"
+strings inferred from /local/scratch + recent designer attempts
+(capped at 50). Reworked to authoritative + complete sources:
+viewBuildsList now joins GET /api/v1/runs (new dispatcher run-index
+endpoint -- registry / stage_repo / recipe_path per run) and a new
+/local/designer/run-index (designer.rs load_run_index: a complete,
+uncapped run_id -> closure/target map via attempts JOIN targets
+JOIN closures). classifyBuildTarget returns a {kind,label,href,
+title} chip: closure builds show the closure name (e.g. "rebuild")
+linked to #/designer/targets/<target_id>; convergence builds show
+the stage repo (e.g. "stage-dev") linked to #/repos/<stage_repo>;
+a non-designer scratch dispatch reads bare "scratch". Dropped the
+/local/scratch + /local/designer fetches and the job-id/run-id set
+heuristics. New designer-run-index loader (+2 unit tests, +1 smoke
+route test); renderBuildTarget renders an <a> when linkable.
+style.css gains a.build-target-* rules. node --check OK; 111 lib +
+32 smoke + 8 proxy green. Requires the dispatcher restarted to
+serve /api/v1/runs.
+
 2026-06-03: builds list gains a "target" column. Jobs carry no
 registry (only the Run record does, fetched per-build on the
 detail page), so the list infers the target from cheap local

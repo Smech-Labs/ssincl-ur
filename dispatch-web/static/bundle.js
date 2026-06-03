@@ -986,21 +986,19 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const [jobs, recipeMap, scratch, designer] = await Promise.all([
+      const [jobs, recipeMap, runs, runIndex] = await Promise.all([
         api("/api/v1/jobs"),
         fetchRecipeNvrMap(),
-        fetch("/local/scratch", { headers: { Accept: "application/json" } })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
-        fetch("/local/designer", { headers: { Accept: "application/json" } })
+        api("/api/v1/runs").catch(() => []),
+        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
       const builds = groupBuilds(
         jobs,
         recipeMap,
-        scratchJobIdSet(scratch),
-        designerRunIdSet(designer),
+        runMetaMap(runs),
+        runClosureMap(runIndex),
       );
       clear(slot);
       slot.appendChild(renderBuildsTable(builds));
@@ -1015,43 +1013,56 @@
   // wire shape). Builds compose jobs across layers. The internal
   // field names stay run_id / byRun to mirror /api/v1/jobs; only
   // the user-facing terminology and URLs use "build".
-  // Scratch attempts are keyed by job-id (one dir per worker job
-  // under <repo>/scratch/). Returns the set of job-ids so a build
-  // can be flagged scratch when any of its jobs published there.
-  function scratchJobIdSet(scratch) {
-    const s = new Set();
-    for (const a of (scratch && scratch.attempts) || []) {
-      if (a.job_id) s.add(a.job_id);
-    }
-    return s;
+  // run-id -> Run record (registry / stage_repo / recipe_path) from
+  // GET /api/v1/runs. The authoritative source for a build's target.
+  function runMetaMap(runs) {
+    const m = new Map();
+    for (const r of runs || []) m.set(r.id, r);
+    return m;
   }
 
-  // Designer attempts carry the scratch build's run_id directly --
-  // those builds are closure iterations (designer-driven), distinct
-  // from a manually-dispatched scratch build.
-  function designerRunIdSet(designer) {
-    const s = new Set();
-    for (const a of (designer && designer.recent_attempts) || []) {
-      if (a.run_id) s.add(a.run_id);
-    }
-    return s;
+  // run-id -> closure/target back-link from /local/designer/run-index
+  // (complete, not capped at the recent-attempts limit). Present only
+  // for designer-dispatched closure builds.
+  function runClosureMap(runIndex) {
+    const m = new Map();
+    for (const r of (runIndex && runIndex.runs) || []) m.set(r.run_id, r);
+    return m;
   }
 
-  // Target classification for the builds list. Jobs don't carry the
-  // registry (only the Run record does, fetched per-build on the
-  // detail page), so the list infers the target from the cheap
-  // local signals: a designer attempt's run_id -> closure, a scratch
-  // job-id -> scratch, everything else -> the dev-registry
-  // convergence.
-  function classifyBuildTarget(r, scratchJobIds, designerRunIds) {
-    if (designerRunIds.has(r.run_id)) return "closure";
-    for (const j of r.jobs) {
-      if (scratchJobIds.has(j.id)) return "scratch";
+  // Classify a build's target into a {kind, label, href, title} chip.
+  // A run is a closure iteration when the designer run-index names it;
+  // a non-designer scratch dispatch (registry "_scratch" / recipe_path
+  // set) reads as bare "scratch"; everything else is the dev-registry
+  // convergence, labelled with its stage repo and linked to that repo.
+  function classifyBuildTarget(r, runMeta, closureMap) {
+    const run = runMeta.get(r.run_id);
+    const closure = closureMap.get(r.run_id);
+    if (closure) {
+      return {
+        kind: "closure",
+        label: closure.closure_name,
+        href: `#/designer/targets/${encodeURIComponent(closure.target_id)}`,
+        title: `closure ${closure.closure_name} -> ${closure.target_name}`,
+      };
     }
-    return "convergence";
+    if (run && (run.registry === "_scratch" || run.recipe_path)) {
+      return { kind: "scratch", label: "scratch", href: null };
+    }
+    if (run && run.stage_repo) {
+      return {
+        kind: "convergence",
+        label: run.stage_repo,
+        href: `#/repos/${encodeURIComponent(run.stage_repo)}`,
+        title: run.registry ? `registry ${run.registry}` : undefined,
+      };
+    }
+    // No run record (e.g. a job whose run was swept) -- show the
+    // kind without a link rather than guess a repo.
+    return { kind: "convergence", label: "convergence", href: null };
   }
 
-  function groupBuilds(jobs, recipeMap, scratchJobIds, designerRunIds) {
+  function groupBuilds(jobs, recipeMap, runMeta, closureMap) {
     const byRun = new Map();
     for (const j of jobs) {
       const r = byRun.get(j.run_id) || {
@@ -1093,7 +1104,7 @@
       // anchor (set when the dispatcher minted the run), used as
       // a stable fallback whenever no job has reported start yet.
       r.anchor_at = r.started_at || ulidTimestamp(r.run_id) || "";
-      r.target = classifyBuildTarget(r, scratchJobIds, designerRunIds);
+      r.target = classifyBuildTarget(r, runMeta, closureMap);
     }
     builds.sort((a, b) => b.anchor_at.localeCompare(a.anchor_at));
     return builds;
@@ -1147,16 +1158,20 @@
     );
   }
 
-  // Target chip. closure (designer iteration) and scratch (manual
-  // throwaway) share the scratch-amber convention used for ULIDs
-  // across the page; convergence (the dev-registry build set) reads
-  // in the default foreground.
-  function renderBuildTarget(target) {
-    return h(
-      "span",
-      { class: `build-target build-target-${target}` },
-      target,
-    );
+  // Target chip. closure links to the designer target it built;
+  // convergence links to the stage repo its artefacts land in. closure
+  // and scratch share the scratch-amber convention used for ULIDs
+  // across the page; a convergence link reads in the normal link
+  // colour, an unlinked fallback reads muted.
+  function renderBuildTarget(t) {
+    if (!t) return h("span", { class: "fg-mute" }, "--");
+    const attrs = { class: `build-target build-target-${t.kind}` };
+    if (t.title) attrs.title = t.title;
+    if (t.href) {
+      attrs.href = t.href;
+      return h("a", attrs, t.label);
+    }
+    return h("span", attrs, t.label);
   }
 
   function buildDurationSeconds(r) {

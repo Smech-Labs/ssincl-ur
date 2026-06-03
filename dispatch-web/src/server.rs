@@ -17,8 +17,8 @@ use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::designer::{
-    LocalDesigner, load_target_detail as load_designer_target_detail,
-    load_view as load_designer_view,
+    LocalDesigner, load_run_index as load_designer_run_index,
+    load_target_detail as load_designer_target_detail, load_view as load_designer_view,
 };
 use crate::error::Error;
 use crate::packages::{
@@ -319,6 +319,10 @@ fn router(
     let local_des = Router::new()
         .route("/local/designer", get(serve_local_designer))
         .route(
+            "/local/designer/run-index",
+            get(serve_local_designer_run_index),
+        )
+        .route(
             "/local/designer/targets/{id}",
             get(serve_local_designer_target),
         )
@@ -423,6 +427,20 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     match load_designer_view(journal) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
+    }
+}
+
+async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Response {
+    let Some(journal) = ld.journal_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local designer not configured",
+            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
+        );
+    };
+    match load_designer_run_index(journal) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-run-index", &reason),
     }
 }
 

@@ -240,6 +240,25 @@ pub struct AttemptView {
     pub target_release: Option<u32>,
 }
 
+/// One run-id -> closure/target back-link. Unlike `recent_attempts`
+/// (capped at `RECENT_LIMIT`), the run index is complete: it covers
+/// every attempt that dispatched a scratch run, so the builds list
+/// can name the closure behind any closure build, not just recent
+/// ones.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RunClosureView {
+    pub run_id: String,
+    pub closure_id: String,
+    pub closure_name: String,
+    pub target_id: String,
+    pub target_name: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RunIndexView {
+    pub runs: Vec<RunClosureView>,
+}
+
 const RECENT_LIMIT: usize = 50;
 
 /// Per-target rollup projection returned by `GET /local/designer/targets/{id}`.
@@ -362,6 +381,54 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         recent_attempts,
         totals,
     })
+}
+
+/// Build the complete run-id -> closure/target index. One row per
+/// scratch-dispatching attempt, newest first, deduplicated by run-id
+/// (an attempt mints a unique scratch run, but guard anyway).
+pub fn load_run_index(journal_path: &Path) -> Result<RunIndexView, String> {
+    if !journal_path.is_file() {
+        return Err(format!(
+            "journal {} does not exist (is designer initialised?)",
+            journal_path.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        journal_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let runs = load_run_closures(&conn).map_err(|e| format!("run index: {e}"))?;
+    Ok(RunIndexView { runs })
+}
+
+fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.run_id, c.id, c.name, t.id, t.name
+         FROM attempts a
+         JOIN targets t ON t.id = a.target_id
+         JOIN closures c ON c.id = t.closure_id
+         WHERE a.run_id IS NOT NULL
+         ORDER BY a.created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(RunClosureView {
+            run_id: row.get(0)?,
+            closure_id: row.get(1)?,
+            closure_name: row.get(2)?,
+            target_id: row.get(3)?,
+            target_name: row.get(4)?,
+        })
+    })?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for r in rows {
+        let r = r?;
+        if seen.insert(r.run_id.clone()) {
+            out.push(r);
+        }
+    }
+    Ok(out)
 }
 
 /// Load one target's full rollup: target row + parent closure + all
@@ -1528,6 +1595,63 @@ release = 1
         assert!(v.open_blocks.is_empty());
         assert!(v.pending_proposal.is_none());
         assert!(v.decided_proposals.is_empty());
+    }
+
+    #[test]
+    fn load_run_index_maps_every_dispatching_attempt_to_its_closure() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('t1', 'c1', 'glibc', 'building'),
+                            ('t2', 'c1', 'openssl', 'building');
+                 INSERT INTO attempts (id, target_id, run_id, created_at)
+                     VALUES
+                     ('a1', 't1', 'r-glibc',   '2026-06-03T00:00:00Z'),
+                     ('a2', 't2', 'r-openssl', '2026-06-03T01:00:00Z'),
+                     ('a3', 't1', NULL,        '2026-06-03T02:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_run_index(&p).unwrap();
+        // Newest-first; the NULL-run attempt is excluded.
+        let pairs: Vec<(&str, &str, &str)> = v
+            .runs
+            .iter()
+            .map(|r| (r.run_id.as_str(), r.closure_name.as_str(), r.target_name.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("r-openssl", "rebuild", "openssl"),
+                ("r-glibc", "rebuild", "glibc"),
+            ]
+        );
+        assert_eq!(v.runs[0].closure_id, "c1");
+        assert_eq!(v.runs[1].target_id, "t1");
+    }
+
+    #[test]
+    fn load_run_index_dedupes_by_run_id_keeping_newest() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0');
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('t1', 'c1', 'glibc', 'building');
+                 INSERT INTO attempts (id, target_id, run_id, created_at)
+                     VALUES
+                     ('a1', 't1', 'r-dup', '2026-06-03T00:00:00Z'),
+                     ('a2', 't1', 'r-dup', '2026-06-03T02:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_run_index(&p).unwrap();
+        assert_eq!(v.runs.len(), 1, "one row per run_id");
+        assert_eq!(v.runs[0].run_id, "r-dup");
     }
 
     #[test]
