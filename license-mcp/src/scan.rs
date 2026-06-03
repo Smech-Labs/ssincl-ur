@@ -164,7 +164,7 @@ pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
 /// Maximum snippet length surfaced to the agent when a file
 /// becomes an Unknown. Bytes past this are clipped; UTF-8 chars
 /// straddling the boundary are truncated cleanly.
-const UNKNOWN_SNIPPET_BYTES: usize = 500;
+const UNKNOWN_SNIPPET_BYTES: usize = 1000;
 
 /// Apply the full per-file detection ladder to every
 /// submission. Returns a [`ScanReport`].
