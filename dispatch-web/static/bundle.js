@@ -5983,7 +5983,12 @@
       .then((d) => {
         const snip = d.snippet_text || "(empty)";
         if (d.reference_text) {
-          const { segA, segB } = cmpHighlight(snip, d.reference_text);
+          // Reference bodies in the corpus are stored as unwrapped
+          // long-line paragraphs; hard-wrap for readability. The
+          // snippet is left as-is -- it's a tight captured header and
+          // its own line breaks are meaningful.
+          const ref = cmpWrap(d.reference_text, CMP_WRAP_COLS);
+          const { segA, segB } = cmpHighlight(snip, ref);
           renderCompareSegments(snippetPre, segA);
           renderCompareSegments(referencePre, segB);
         } else {
@@ -6009,6 +6014,34 @@
   // whole-LICENSE-file snippet against full GPL could blow up).
   const CMP_MIN_RUN = 3;
   const CMP_MAX_CELLS = 4000000;
+  const CMP_WRAP_COLS = 72;
+
+  // fmt -72-ish hard wrap for the reference pane: reflow each line's
+  // words to the column budget, preserve blank lines, never split a
+  // single over-long token (URLs stay intact and just overflow). Lines
+  // already within budget pass through verbatim so existing layout is
+  // kept. Wrapping only touches inter-word whitespace, so the word-LCS
+  // highlight aligns identically to the unwrapped text.
+  function cmpWrap(text, width) {
+    const out = [];
+    for (const line of text.split("\n")) {
+      if (line.length <= width) {
+        out.push(line);
+        continue;
+      }
+      let cur = "";
+      for (const word of line.split(/\s+/).filter((w) => w.length)) {
+        if (cur === "") cur = word;
+        else if (cur.length + 1 + word.length <= width) cur += " " + word;
+        else {
+          out.push(cur);
+          cur = word;
+        }
+      }
+      out.push(cur);
+    }
+    return out.join("\n");
+  }
 
   function cmpTokenize(text) {
     const toks = [];
