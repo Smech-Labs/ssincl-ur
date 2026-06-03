@@ -296,6 +296,8 @@ fn pattern_summary_json(p: &Pattern) -> Value {
         "created_by": p.created_by,
         "created_at": p.created_at,
         "decided_by": p.decided_by,
+        "decided_at": p.decided_at,
+        "retire_reason": p.retire_reason,
         "snippet_head": snippet_head(&p.snippet_text),
     })
 }
@@ -495,10 +497,12 @@ mod tests {
         assert!(reference_text_for("GPL-2.0-or-later").is_some());
         assert!(reference_text_for("GPL-3.0-or-later").is_some());
         assert!(reference_text_for("GPL-2.0+").is_some());
-        // Exact ids still work, and a genuinely-unbundled license (no
-        // BSD-4 text in the corpus) stays null rather than mis-resolving.
+        // Exact ids still work (incl. the now-bundled BSD-4-Clause-UC),
+        // and a genuinely-unbundled license stays null rather than
+        // mis-resolving to some other body.
         assert!(reference_text_for("Apache-2.0").is_some());
-        assert!(reference_text_for("BSD-4-Clause-UC").is_none());
+        assert!(reference_text_for("BSD-4-Clause-UC").is_some());
+        assert!(reference_text_for("EUPL-1.2").is_none());
     }
 
     #[test]
