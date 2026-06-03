@@ -268,10 +268,23 @@ fn snippet_head(s: &str) -> String {
 /// expression or a license the corpus does not carry a template for --
 /// the review modal then says so rather than showing a stale body.
 fn reference_text_for(spdx: &str) -> Option<&'static str> {
+    let want = license_base_id(spdx);
     autobuilder_license::CORPUS
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(spdx))
+        .find(|(name, _)| license_base_id(name).eq_ignore_ascii_case(want))
         .map(|(_, text)| *text)
+}
+
+/// Strip the SPDX `-only` / `-or-later` (or legacy `+`) usage modifier
+/// to the base license id. The modifier governs which license versions a
+/// licensee may apply, not the license body, so `GPL-2.0-or-later` and
+/// the bundled `GPL-2.0-only` share one reference text.
+fn license_base_id(spdx: &str) -> &str {
+    let base = spdx
+        .strip_suffix("-or-later")
+        .or_else(|| spdx.strip_suffix("-only"))
+        .unwrap_or(spdx);
+    base.strip_suffix('+').unwrap_or(base)
 }
 
 fn pattern_summary_json(p: &Pattern) -> Value {
@@ -472,6 +485,20 @@ mod tests {
             reference.to_lowercase().contains("permission to use"),
             "expected the ISC reference body, got {reference:?}"
         );
+    }
+
+    #[test]
+    fn reference_text_normalizes_only_or_later_suffix() {
+        // The bundled key is `LGPL-2.1-only`; an `-or-later` pattern id
+        // must still resolve to the same body. Same for GPL-2.0/3.0.
+        assert!(reference_text_for("LGPL-2.1-or-later").is_some());
+        assert!(reference_text_for("GPL-2.0-or-later").is_some());
+        assert!(reference_text_for("GPL-3.0-or-later").is_some());
+        assert!(reference_text_for("GPL-2.0+").is_some());
+        // Exact ids still work, and a genuinely-unbundled license (no
+        // BSD-4 text in the corpus) stays null rather than mis-resolving.
+        assert!(reference_text_for("Apache-2.0").is_some());
+        assert!(reference_text_for("BSD-4-Clause-UC").is_none());
     }
 
     #[test]
