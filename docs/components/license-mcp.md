@@ -271,7 +271,7 @@ input bytes
     in `[LOW_CONFIDENCE, HIGH_CONFIDENCE)` does NOT auto-accept.
     per_file[label] = {source: "low_confidence", low_confidence:
     {spdx, score}} -- and the file is ALSO emitted to `unknowns`
-    with a stable id, its head snippet, and `suggested_spdx` set
+    with a stable id, its captured snippet, and `suggested_spdx` set
     to the match. This is the curation path: the agent confirms
     the suggestion (or corrects it) via `resolve_unknown`, which
     seeds a tier-3 header-snippet pattern; once a human promotes
@@ -281,8 +281,9 @@ input bytes
     deliberate.
     |
     v
-4. residue: emit to `unknowns` with a label, a snippet (first
-   ~500 bytes of the file), a stable id, and no `suggested_spdx`
+4. residue: emit to `unknowns` with a label, a snippet (the
+   captured license header -- see "Snippet capture" below), a
+   stable id, and no `suggested_spdx`
    (the agent must determine the SPDX from the snippet). The agent
    calls `resolve_unknown` to classify; the next `scan` of the
    same bytes hits tier 3 once the pattern is promoted.
@@ -292,6 +293,21 @@ input bytes
 distinguished by `suggested_spdx`: true residue (absent) and
 low-confidence matches (present). Both ride the same
 `resolve_unknown` + pattern-lifecycle machinery.
+
+### Snippet capture
+
+The snippet on an `unknowns` entry (residue or low-confidence) is
+the file's leading **license comment header**, not a blind byte
+prefix. Capture is comment-aware: when a file opens with a comment
+(`/* */`, `//`, `;`, or a non-preprocessor `#` line), the snippet
+is the leading run of comment + blank lines up to the first line of
+real code -- so an OpenBSD-style header keeps its `$OpenBSD$` RCS
+tag line, the blank, and the full license block, then stops at the
+first `#include`. Files that do not open with a comment (plain
+`LICENSE` / `COPYING`, data files, code-first sources) keep the
+captured head as-is. A 4096-byte ceiling backstops both paths.
+This keeps the seeded tier-3 pattern free of trailing source, which
+both reads better in review and gives askalono a cleaner template.
 
 A file with no recognizable license content (random data, binary
 asset, build artifact, image) gets `{spdx: null, source: "none"}`
