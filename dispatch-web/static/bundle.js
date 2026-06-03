@@ -5991,6 +5991,11 @@
           const { segA, segB } = cmpHighlight(snip, ref);
           renderCompareSegments(snippetPre, segA);
           renderCompareSegments(referencePre, segB);
+          // The matching block can sit far down the reference (e.g. a
+          // license's trailing "How to Apply" appendix); bring the first
+          // hit in each pane into view rather than leaving both at the top.
+          scrollToFirstHit(snippetPre);
+          scrollToFirstHit(referencePre);
         } else {
           snippetPre.textContent = snip;
           referencePre.textContent =
@@ -6159,6 +6164,19 @@
       if (s.hit) pre.appendChild(h("mark", { class: "cmp-hit" }, s.text));
       else pre.appendChild(document.createTextNode(s.text));
     }
+  }
+
+  // Scroll a compare pane so its first highlighted block sits a little
+  // below the top edge (a fifth of the pane height of context above), so
+  // a match buried deep in the reference is visible on open. Uses
+  // viewport-rect deltas so it works regardless of the pane's CSS
+  // positioning; a no-hit pane is left at the top.
+  function scrollToFirstHit(pre) {
+    const mark = pre.querySelector("mark.cmp-hit");
+    if (!mark) return;
+    const preTop = pre.getBoundingClientRect().top;
+    const markTop = mark.getBoundingClientRect().top;
+    pre.scrollTop += markTop - preTop - pre.clientHeight * 0.2;
   }
 
   // position held. Navigation (hashchange passes its Event here, which
