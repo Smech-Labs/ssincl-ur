@@ -986,11 +986,22 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const [jobs, recipeMap] = await Promise.all([
+      const [jobs, recipeMap, scratch, designer] = await Promise.all([
         api("/api/v1/jobs"),
         fetchRecipeNvrMap(),
+        fetch("/local/scratch", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/local/designer", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
-      const builds = groupBuilds(jobs, recipeMap);
+      const builds = groupBuilds(
+        jobs,
+        recipeMap,
+        scratchJobIdSet(scratch),
+        designerRunIdSet(designer),
+      );
       clear(slot);
       slot.appendChild(renderBuildsTable(builds));
     } catch (e) {
@@ -1004,7 +1015,43 @@
   // wire shape). Builds compose jobs across layers. The internal
   // field names stay run_id / byRun to mirror /api/v1/jobs; only
   // the user-facing terminology and URLs use "build".
-  function groupBuilds(jobs, recipeMap) {
+  // Scratch attempts are keyed by job-id (one dir per worker job
+  // under <repo>/scratch/). Returns the set of job-ids so a build
+  // can be flagged scratch when any of its jobs published there.
+  function scratchJobIdSet(scratch) {
+    const s = new Set();
+    for (const a of (scratch && scratch.attempts) || []) {
+      if (a.job_id) s.add(a.job_id);
+    }
+    return s;
+  }
+
+  // Designer attempts carry the scratch build's run_id directly --
+  // those builds are closure iterations (designer-driven), distinct
+  // from a manually-dispatched scratch build.
+  function designerRunIdSet(designer) {
+    const s = new Set();
+    for (const a of (designer && designer.recent_attempts) || []) {
+      if (a.run_id) s.add(a.run_id);
+    }
+    return s;
+  }
+
+  // Target classification for the builds list. Jobs don't carry the
+  // registry (only the Run record does, fetched per-build on the
+  // detail page), so the list infers the target from the cheap
+  // local signals: a designer attempt's run_id -> closure, a scratch
+  // job-id -> scratch, everything else -> the dev-registry
+  // convergence.
+  function classifyBuildTarget(r, scratchJobIds, designerRunIds) {
+    if (designerRunIds.has(r.run_id)) return "closure";
+    for (const j of r.jobs) {
+      if (scratchJobIds.has(j.id)) return "scratch";
+    }
+    return "convergence";
+  }
+
+  function groupBuilds(jobs, recipeMap, scratchJobIds, designerRunIds) {
     const byRun = new Map();
     for (const j of jobs) {
       const r = byRun.get(j.run_id) || {
@@ -1046,6 +1093,7 @@
       // anchor (set when the dispatcher minted the run), used as
       // a stable fallback whenever no job has reported start yet.
       r.anchor_at = r.started_at || ulidTimestamp(r.run_id) || "";
+      r.target = classifyBuildTarget(r, scratchJobIds, designerRunIds);
     }
     builds.sort((a, b) => b.anchor_at.localeCompare(a.anchor_at));
     return builds;
@@ -1099,6 +1147,18 @@
     );
   }
 
+  // Target chip. closure (designer iteration) and scratch (manual
+  // throwaway) share the scratch-amber convention used for ULIDs
+  // across the page; convergence (the dev-registry build set) reads
+  // in the default foreground.
+  function renderBuildTarget(target) {
+    return h(
+      "span",
+      { class: `build-target build-target-${target}` },
+      target,
+    );
+  }
+
   function buildDurationSeconds(r) {
     if (!r.started_at) return null;
     const start = Date.parse(r.started_at);
@@ -1123,6 +1183,7 @@
           "tr",
           null,
           h("th", null, "build"),
+          h("th", null, "target"),
           h("th", null, "started"),
           h("th", null, "duration"),
           h("th", null, "jobs"),
@@ -1143,6 +1204,7 @@
               null,
               h("a", { class: "id-build", href: `#/builds/${r.run_id}` }, r.run_id),
             ),
+            h("td", null, renderBuildTarget(r.target)),
             h("td", null, fmtAgo(r.anchor_at)),
             h("td", null, dur != null ? fmtDuration(dur) : "--"),
             h("td", null, String(r.jobs.length)),
@@ -3307,6 +3369,52 @@
     );
   }
 
+  // Split a `name-version-release` string into {version, release} by
+  // stripping the known source name and breaking at the last dash.
+  function splitVr(nvr, name) {
+    if (!nvr) return null;
+    let vr = nvr;
+    const prefix = name ? name + "-" : null;
+    if (prefix && vr.startsWith(prefix)) vr = vr.slice(prefix.length);
+    const i = vr.lastIndexOf("-");
+    if (i < 0) return { version: vr, release: "" };
+    return { version: vr.slice(0, i), release: vr.slice(i + 1) };
+  }
+
+  // Pick a representative new / baseline V-R from the subpackages -- all
+  // share the source recipe's N-V-R, so the first non-empty wins.
+  function diffVrParts(diff) {
+    const name = diff.target_name;
+    let newNvr = null;
+    let baseNvr = null;
+    for (const s of diff.subpackages || []) {
+      if (s.new_nvr && !newNvr) newNvr = s.new_nvr;
+      if (s.baseline_nvr && !baseNvr) baseNvr = s.baseline_nvr;
+      if (newNvr && baseNvr) break;
+    }
+    return { from: splitVr(baseNvr, name), to: splitVr(newNvr, name) };
+  }
+
+  // Render `5.3-2 -> 5.3-3` for an update (or just `5.3-3` for a new
+  // package), highlighting the component that actually changed: the
+  // version if it moved, otherwise the release.
+  function renderVrDelta(diff) {
+    const { from, to } = diffVrParts(diff);
+    if (!to) return null;
+    // No baseline (NEW package): nothing to diff, so highlight nothing.
+    const hl = !from ? null : from.version !== to.version ? "v" : "r";
+    const fmt = (vr) =>
+      h(
+        "span",
+        { class: "vr" },
+        h("span", { class: hl === "v" ? "vr-hl" : null }, vr.version),
+        "-",
+        h("span", { class: hl === "r" ? "vr-hl" : null }, vr.release),
+      );
+    if (!from) return h("span", { class: "vr-delta" }, fmt(to));
+    return h("span", { class: "vr-delta" }, fmt(from), " -> ", fmt(to));
+  }
+
   function renderDiffFromTo(diff) {
     const prov = diff.provenance || {};
     const author = prov.author || {};
@@ -3503,6 +3611,7 @@
         diffKindBadge(diff.kind),
         " ",
         h("span", { class: "id-target" }, diff.target_name || diff.target_id),
+        renderVrDelta(diff),
       ),
     );
     wrap.appendChild(renderDiffFromTo(diff));

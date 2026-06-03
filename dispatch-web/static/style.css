@@ -148,6 +148,9 @@ table.builds td:first-child, table.builds th:first-child {
   font-variant-numeric: tabular-nums;
 }
 .build-status-cell { white-space: nowrap; font-weight: 600; }
+.build-target { font-size: 0.92em; }
+.build-target-closure, .build-target-scratch { color: #b8860b; }
+.build-target-convergence { color: var(--fg-mute); }
 table.builds td.build-packages {
   font-family: var(--mono);
   font-size: 0.92em;
@@ -817,6 +820,9 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
 }
 .diff-badge.new { background: #eef7ff; color: var(--link); border: 1px solid #cfe4ff; }
 .diff-badge.upd { background: #fff7e6; color: var(--running); border: 1px solid #f0e0b8; }
+
+.vr-delta { font-family: var(--mono); color: var(--fg-mute); }
+.vr-delta .vr-hl { color: var(--fg); font-weight: 700; background: #fff2c2; padding: 0 0.15em; border-radius: 2px; }
 
 .review-fromto { display: flex; gap: 1em; flex-wrap: wrap; margin: 0.6em 0; }
 .review-box {

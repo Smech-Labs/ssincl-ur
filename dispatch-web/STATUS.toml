@@ -3,8 +3,28 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-02"
+last_updated = "2026-06-03"
 notes = """
+2026-06-03: builds list gains a "target" column. Jobs carry no
+registry (only the Run record does, fetched per-build on the
+detail page), so the list infers the target from cheap local
+signals: viewBuildsList now also fetches /local/scratch and
+/local/designer, builds a scratch-job-id set and a
+designer-run-id set, and groupBuilds classifies each build as
+closure (designer run_id), scratch (any job-id in the scratch
+tree), or convergence (the dev-registry build set). New
+renderBuildTarget chip; closure/scratch reuse the scratch-amber
+convention, convergence reads muted. Column order: build /
+target / started / duration / jobs / status / packages.
+bundle.js + style.css only; node --check OK, crate tests green.
+
+Cross-component note for the dispatcher (separate slice): the
+#/runs view (/local/runs) is structurally always empty because
+dispatcher::publisher_fs::write_run_record (writes
+runs/<id>/manifest.toml) is never called outside tests -- no
+runs/ dirs exist under any stage repo. Being wired into the
+dispatcher's publish flow under maintainer authorisation.
+
 2026-06-02: convergence view splits "building now" out of
 "buildable now". The dispatcher planner partitions statically
 (built / buildable / blocked) and cannot see in-flight work, so a
