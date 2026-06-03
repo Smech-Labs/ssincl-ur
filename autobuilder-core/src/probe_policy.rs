@@ -611,7 +611,11 @@ struct Ctx {
 fn is_splat(token: &str) -> bool {
     matches!(
         token,
-        "$probe_args" | "$probe_args_vars" | "$jobs_flag" | "$jobs_serial"
+        "$probe_args"
+            | "$probe_args_vars"
+            | "$probe_args_files"
+            | "$jobs_flag"
+            | "$jobs_serial"
     )
 }
 
@@ -626,6 +630,33 @@ fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
             .filter(|a| !a.starts_with('-') && a.contains('='))
             .cloned()
             .collect(),
+        // Makefile-selection flags only (`-f <name>` / `--file=<name>`
+        // / `--makefile=<name>`). The build phase carries the whole
+        // `$probe_args`; the install phase carries just the makefile so
+        // `make install` runs the same custom makefile, not the in-tree
+        // default. A bare `-f`/`--file`/`--makefile` consumes the token
+        // that follows it; the joined and `=` forms stand alone.
+        "$probe_args_files" => {
+            let mut out = Vec::new();
+            let mut take_next = false;
+            for a in &ctx.probe_args {
+                if take_next {
+                    out.push(a.clone());
+                    take_next = false;
+                    continue;
+                }
+                if a == "-f" || a == "--file" || a == "--makefile" {
+                    out.push(a.clone());
+                    take_next = true;
+                } else if a.starts_with("-f")
+                    || a.starts_with("--file=")
+                    || a.starts_with("--makefile=")
+                {
+                    out.push(a.clone());
+                }
+            }
+            out
+        }
         "$jobs_flag" => {
             if ctx.serial {
                 Vec::new()
@@ -1164,6 +1195,109 @@ args = ["$jobs_flag"]
             vec!["PREFIX=/usr".to_string()]
         );
         assert_eq!(expand_arg("$probe_args", &ctx), ctx.probe_args);
+    }
+
+    #[test]
+    fn make_plan_threads_makefile_flag_into_both_phases() {
+        use crate::probe::BuildEnv;
+        use pkg_build::Phase;
+        use std::path::PathBuf;
+        let env = BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec!["-f".into(), "Makefile.custom".into()],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: true,
+        };
+        let plan = ProbePolicy::builtin().build_plan_for("make", &PathBuf::from("/src"), &env);
+        let args_of = |want: &str| -> Vec<String> {
+            plan.phases
+                .iter()
+                .find_map(|ph| match ph {
+                    Phase::Build(c) if want == "build" => Some(c.args.clone()),
+                    Phase::Install(c) if want == "install" => Some(c.args.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let has_makefile = |args: &[String]| {
+            args.windows(2)
+                .any(|w| w[0] == "-f" && w[1] == "Makefile.custom")
+        };
+        assert!(has_makefile(&args_of("build")), "build phase missing -f");
+        let install = args_of("install");
+        assert!(has_makefile(&install), "install phase missing -f");
+        // The install phase carries ONLY the makefile flag from
+        // probe_args -- no stray build-phase tokens.
+        assert_eq!(&install[0], "-f");
+        assert_eq!(&install[1], "Makefile.custom");
+        assert!(install.contains(&"install".to_string()));
+    }
+
+    #[test]
+    fn probe_args_files_splat_keeps_only_makefile_flags() {
+        let ctx = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: false,
+            hardening: false,
+            arch: "x86_64".into(),
+            probe_args: vec![
+                "-f".into(),
+                "Makefile.custom".into(),
+                "PREFIX=/usr".into(),
+                "all".into(),
+                "-j4".into(),
+            ],
+        };
+        assert_eq!(
+            expand_arg("$probe_args_files", &ctx),
+            vec!["-f".to_string(), "Makefile.custom".to_string()]
+        );
+    }
+
+    #[test]
+    fn probe_args_files_splat_handles_joined_and_eq_forms() {
+        let ctx = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: false,
+            hardening: false,
+            arch: "x86_64".into(),
+            probe_args: vec![
+                "-fMk".into(),
+                "--makefile=Other".into(),
+                "--file".into(),
+                "Third".into(),
+                "DESTDIR=/x".into(),
+            ],
+        };
+        assert_eq!(
+            expand_arg("$probe_args_files", &ctx),
+            vec![
+                "-fMk".to_string(),
+                "--makefile=Other".to_string(),
+                "--file".to_string(),
+                "Third".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn probe_args_files_splat_empty_when_no_makefile_flag() {
+        let ctx = Ctx {
+            vars: BTreeMap::new(),
+            jobs: 4,
+            serial: false,
+            hardening: false,
+            arch: "x86_64".into(),
+            probe_args: vec!["PREFIX=/usr".into(), "all".into()],
+        };
+        assert!(expand_arg("$probe_args_files", &ctx).is_empty());
     }
 
     fn serial_clone(jobs: u32) -> Ctx {

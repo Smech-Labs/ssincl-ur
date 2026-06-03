@@ -19,7 +19,7 @@ use std::path::Path;
 use crate::recipe::RecipeHeader;
 use crate::result::Warning;
 
-use crate::dispatch::{ProbePlan, detect_applying, filter_disabled, select_winner};
+use crate::dispatch::{ProbePlan, detect_applying, filter_disabled, force_applying, select_winner};
 use crate::probe_policy::ProbePolicy;
 use crate::error::Error;
 use crate::fetch::fetch;
@@ -218,6 +218,16 @@ pub fn run(
 
     let applying = detect_applying(probes, &config.work_root)?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
+    // `[build] makefile` forces the make probe to run with a custom
+    // makefile (`make -f <name>`), even when an in-tree build-system
+    // marker would otherwise make it back off. It also implies
+    // `preferred = "make"` so the forced probe wins selection.
+    let force_make = tree.overrides.build.makefile.is_some();
+    let applying = if force_make {
+        force_applying(applying, probes, "make")
+    } else {
+        applying
+    };
     let applying_names = applying.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
 
     // best-probe-wins: one probe runs, picked by ProbePolicy precedence
@@ -225,16 +235,17 @@ pub fn run(
     // running every applying probe -- the only mode where two probes can
     // collide on owned files, so the overlap check is scoped to it.
     let allow_multiple = tree.overrides.allow_multiple_probes;
+    let preferred = if force_make {
+        Some("make")
+    } else {
+        tree.overrides.preferred_probe.as_deref()
+    };
     let selected: Vec<&dyn Probe> = if allow_multiple {
         applying
     } else {
-        select_winner(
-            &applying,
-            ProbePolicy::active().probe_order(),
-            tree.overrides.preferred_probe.as_deref(),
-        )?
-        .into_iter()
-        .collect()
+        select_winner(&applying, ProbePolicy::active().probe_order(), preferred)?
+            .into_iter()
+            .collect()
     };
 
     if selected.is_empty() {
@@ -1112,6 +1123,27 @@ fn check_owned_files_overlap(applying: &[&dyn Probe], source_tree: &PathBuf) -> 
 /// (max source-tree mtime) and arch selection (RunConfig field or
 /// host detection) are both deliberately punted until the build
 /// execution stage forces the discussion.
+/// A probe's `[probe_args]`, with the `[build] makefile` selection flag
+/// (`-f <name>`) prepended for the make probe. Prepended (not appended)
+/// so it precedes any recipe-supplied make args; the install phase
+/// re-extracts it via `$probe_args_files`.
+fn make_probe_args(tree: &UpstreamTree, probe: &str) -> Vec<String> {
+    let mut args = tree
+        .overrides
+        .probe_args
+        .get(probe)
+        .cloned()
+        .unwrap_or_default();
+    if probe == "make" {
+        if let Some(mk) = &tree.overrides.build.makefile {
+            let mut prefixed = vec!["-f".to_string(), mk.clone()];
+            prefixed.append(&mut args);
+            args = prefixed;
+        }
+    }
+    args
+}
+
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
@@ -1139,12 +1171,7 @@ fn collect_build_plans(
                 arch: "x86_64".to_string(),
                 staging: staging_root_in_sandbox.join(p.name()),
                 sysroot: sysroot.map(Path::to_path_buf),
-                probe_args: tree
-                    .overrides
-                    .probe_args
-                    .get(p.name())
-                    .cloned()
-                    .unwrap_or_default(),
+                probe_args: make_probe_args(tree, p.name()),
                 libdir: libdir.clone(),
                 serial: tree.overrides.build.serial,
                 hardening: tree.overrides.build.hardening,

@@ -118,6 +118,14 @@ pub struct BuildSection {
     /// hardening = false` opts out -- the bootstrap toolchain escape
     /// hatch. See docs/design/toolchain-flags.md.
     pub hardening: bool,
+    /// Drive the build with a recipe-supplied makefile (`make -f
+    /// <name>`) instead of whatever the source tree ships. A patch
+    /// adds the file under this name; the make probe runs it for both
+    /// the build and install phase. Setting this also opts the source
+    /// tree into the make probe even when a more specific build-system
+    /// marker (`configure`, `CMakeLists.txt`, ...) is present, so a
+    /// custom makefile can sit beside an in-tree one without colliding.
+    pub makefile: Option<String>,
 }
 
 impl Default for BuildSection {
@@ -126,6 +134,7 @@ impl Default for BuildSection {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            makefile: None,
         }
     }
 }
@@ -261,6 +270,8 @@ struct RawBuild {
     timeout_secs: Option<u64>,
     #[serde(default = "default_true")]
     hardening: bool,
+    #[serde(default)]
+    makefile: Option<String>,
 }
 
 impl Default for RawBuild {
@@ -269,6 +280,7 @@ impl Default for RawBuild {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            makefile: None,
         }
     }
 }
@@ -380,6 +392,11 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::ProbesPreferredEmpty);
         }
     }
+    if let Some(m) = &raw.build.makefile {
+        if m.is_empty() {
+            return Err(Error::BuildMakefileEmpty);
+        }
+    }
 
     let mut prepend = Vec::with_capacity(raw.classify.prepend.len());
     for r in raw.classify.prepend {
@@ -441,6 +458,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             serial: raw.build.serial,
             timeout_secs: raw.build.timeout_secs,
             hardening: raw.build.hardening,
+            makefile: raw.build.makefile,
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,
@@ -1265,6 +1283,57 @@ timeout_secs = 0
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildTimeoutZero)));
+    }
+
+    #[test]
+    fn build_makefile_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+makefile = "Makefile.custom"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.build.makefile.as_deref(), Some("Makefile.custom"));
+    }
+
+    #[test]
+    fn build_makefile_empty_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+makefile = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
     }
 
     #[test]

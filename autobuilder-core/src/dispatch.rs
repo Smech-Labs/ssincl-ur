@@ -61,6 +61,30 @@ pub fn filter_disabled<'a>(
         .collect()
 }
 
+/// Force the named probe into `applying`, pulling it from the full
+/// probe set if `applies()` (or `filter_disabled`) left it out.
+///
+/// The `[build] makefile` opt-in: a recipe that supplies a custom
+/// makefile wants the make probe to run even on a tree whose in-tree
+/// build-system markers (`configure`, `CMakeLists.txt`, ...) make the
+/// make probe back off. The forced probe is appended last, so an
+/// already-applying entry keeps its position; selection downstream is
+/// driven by `preferred`, not input order, when this is in play.
+/// A name with no matching probe in the full set is a no-op.
+pub fn force_applying<'a>(
+    mut applying: Vec<&'a dyn Probe>,
+    probes: &'a [Box<dyn Probe>],
+    name: &str,
+) -> Vec<&'a dyn Probe> {
+    if applying.iter().any(|p| p.name() == name) {
+        return applying;
+    }
+    if let Some(p) = probes.iter().find(|p| p.name() == name) {
+        applying.push(p.as_ref());
+    }
+    applying
+}
+
 /// Pick the single winning probe under best-probe-wins.
 ///
 /// `order` is the global precedence (highest first), from
@@ -301,6 +325,36 @@ mod tests {
         let applying = detect_applying(&probes, Path::new("/src")).unwrap();
         let w = select_winner(&applying, &order(&["meson"]), None).unwrap();
         assert_eq!(w.unwrap().name(), "x");
+    }
+
+    #[test]
+    fn force_applying_pulls_in_a_backed_off_probe() {
+        // make backed off (`applies` false), but `[build] makefile`
+        // forces it in so it can win selection.
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true), boxed("make", false)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        assert!(!applying.iter().any(|p| p.name() == "make"));
+        let forced = force_applying(applying, &probes, "make");
+        assert!(forced.iter().any(|p| p.name() == "make"));
+        let w = select_winner(&forced, &order(&["autotools", "make"]), Some("make")).unwrap();
+        assert_eq!(w.unwrap().name(), "make");
+    }
+
+    #[test]
+    fn force_applying_is_noop_when_already_present() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("make", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let forced = force_applying(applying, &probes, "make");
+        assert_eq!(forced.iter().filter(|p| p.name() == "make").count(), 1);
+    }
+
+    #[test]
+    fn force_applying_unknown_probe_is_noop() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("autotools", true)];
+        let applying = detect_applying(&probes, Path::new("/src")).unwrap();
+        let forced = force_applying(applying, &probes, "make");
+        assert!(!forced.iter().any(|p| p.name() == "make"));
+        assert_eq!(forced.len(), 1);
     }
 
     #[test]

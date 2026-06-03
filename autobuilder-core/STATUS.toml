@@ -2,8 +2,29 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-02"
+last_updated = "2026-06-03"
 notes = """
+2026-06-03: [build] makefile knob -- custom-makefile escape hatch for
+trees that ship (or generate) an in-tree Makefile (glibc/kernel-headers;
+perl Configure). A patch adds the recipe's makefile under a non-colliding
+name and the recipe sets `[build] makefile = "Makefile.custom"`. Two
+effects: (1) `-f <name>` threads into BOTH make phases -- prepended to the
+make probe's $probe_args (build phase) and re-extracted for install via a
+new $probe_args_files splat (sibling of $probe_args_vars; keeps only
+-f/--file/--makefile selection flags), so `make install` runs the same
+custom makefile not the in-tree default. (2) Forces make into contention
+even past its FOREIGN_MARKERS back-off (or a `disabled` entry) and implies
+preferred="make" so it wins selection on a tree like glibc that ships
+`configure`. New: BuildSection/BuildOverrides.makefile, RawBuild.makefile,
+Error::BuildMakefileEmpty, dispatch::force_applying, pipeline::make_probe_args.
+Contained entirely in autobuilder-core -- BuildEnv was deliberately NOT
+extended (would have broken the full-field BuildEnv literals in ~11
+autobuilder-probe-* test crates); the flag rides the existing probe_args
+channel instead. default_probes.toml make.install args gained
+$probe_args_files; data/config/probes.toml synced (dispatcher restart
+needed to load). Spec: docs/components/autobuilder-probes.md "Custom
+makefile ([build] makefile)". cargo test --workspace green.
+
 2026-06-02: /usr-merge enforcement (two parts). (1) The autotools probe
 policy (src/default_probes.toml) now forces --bindir=$prefix/bin
 --sbindir=$prefix/sbin alongside --libdir; most packages already default

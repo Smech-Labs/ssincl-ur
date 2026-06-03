@@ -106,6 +106,22 @@ A recipe's `[probes]` table overrides the global default for that one source tre
 
 The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the urlinux dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last, any explicit back-off in its `applies()` is subsumed by precedence (harmless, but redundant once best-probe-wins lands).
 
+### Custom makefile (`[build] makefile`)
+
+Some packages need a recipe-supplied makefile but ship one of their own (or generate one -- glibc/kernel-headers carry an in-tree `Makefile`; perl's `Configure` writes one). Overwriting it via patch is fragile and collides. Instead, a patch adds the recipe's makefile under a non-colliding name (e.g. `Makefile.custom`) and the recipe points the make probe at it:
+
+```toml
+[build]
+makefile = "Makefile.custom"
+```
+
+This does two things:
+
+- **Threads `-f <name>` into both make phases.** The build phase runs `make ... -f Makefile.custom`; the install phase runs `make -f Makefile.custom ... install`. Internally the flag is prepended to the make probe's `$probe_args`; the install phase re-extracts just the makefile-selection flag via the `$probe_args_files` splat (the sibling of `$probe_args_vars`, which propagates only `VAR=value` assignments). So `make install` runs the same custom makefile rather than the in-tree default.
+- **Forces the make probe to run.** The make probe normally backs off when a more-specific marker (`configure`, `CMakeLists.txt`, ...) is present, so it would never be *selected* on a tree like glibc's. Setting `makefile` opts the make probe back into contention (even past a back-off or a `disabled` entry) and implies `preferred = "make"`, so it wins selection. The custom makefile can therefore sit beside an in-tree build system without conflict.
+
+The same install-phase propagation also applies to a hand-written `[probe_args] make = ["-f", "X"]` -- the `makefile` knob is the ergonomic, discoverable form and is additionally the signal that forces selection.
+
 ## No-probe handling
 
 The dispatcher hard-errors when no probe applies to a recipe's source tree (`"no probe applied to <name> source tree -- pipeline produced 0 artefacts"`). Prior to that change, the runner silently fell through to a "demo synthesis" path that emitted an empty placeholder pkg-meta -- a footgun that masked recipes producing zero files. With the make probe shipped, the no-probe case should be rare; recipes that legitimately need a build mechanism we don't have should add a new probe rather than rely on a fallback.

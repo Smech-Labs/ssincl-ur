@@ -541,6 +541,95 @@ fn run_preferred_probe_that_does_not_apply_errors() {
     }
 }
 
+// A make probe that backs off (`applies` false, like the real one on a
+// tree carrying a foreign build-system marker) yet records the
+// probe_args it is handed when forced to run.
+struct BackoffRecorder {
+    name: &'static str,
+    plans_seen: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Probe for BackoffRecorder {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        false
+    }
+    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+        Vec::new()
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        self.plans_seen.lock().unwrap().push(env.probe_args.clone());
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: vec![Phase::Install(
+                Command::new("/usr/bin/touch")
+                    .arg(format!("{}/installed-marker-make", env.staging.display())),
+            )],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+            sysroot: None,
+            work_dir: None,
+        }
+    }
+}
+
+#[test]
+fn run_build_makefile_forces_make_and_threads_flag() {
+    let tmp = tempdir().unwrap();
+    let work_root = tmp.path().join("work");
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[build]\nmakefile = \"Makefile.custom\"\n",
+    );
+
+    // autotools applies; make backs off. `[build] makefile` must force
+    // make in, win selection, and hand it `-f Makefile.custom`.
+    let autotools_plans = Arc::new(Mutex::new(Vec::new()));
+    let make_args = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![
+        Box::new(RecordingProbe {
+            name: "autotools",
+            plans_seen: autotools_plans.clone(),
+        }),
+        Box::new(BackoffRecorder {
+            name: "make",
+            plans_seen: make_args.clone(),
+        }),
+    ];
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    assert!(
+        autotools_plans.lock().unwrap().is_empty(),
+        "make forced as winner, autotools must not run"
+    );
+    let recorded = make_args.lock().unwrap();
+    assert_eq!(recorded.len(), 1, "make ran exactly once");
+    assert_eq!(
+        recorded[0],
+        vec!["-f".to_string(), "Makefile.custom".to_string()]
+    );
+}
+
 struct OwnsProbe {
     name: &'static str,
     owns: Vec<&'static str>,

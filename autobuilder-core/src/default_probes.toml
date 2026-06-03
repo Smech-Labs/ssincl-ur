@@ -129,7 +129,7 @@ args = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
 
 [probe.make.install]
 command = "/usr/bin/make"
-args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", "install"]
+args = ["$probe_args_files", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", "install"]
 
 # ---- cmake -----------------------------------------------------------
 [probe.cmake]

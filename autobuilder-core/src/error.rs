@@ -118,6 +118,9 @@ pub enum Error {
     #[error("recipe.toml: [build].timeout_secs must be greater than zero")]
     BuildTimeoutZero,
 
+    #[error("recipe.toml: [build].makefile must be a non-empty filename")]
+    BuildMakefileEmpty,
+
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 

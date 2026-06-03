@@ -28,6 +28,10 @@ pub struct BuildOverrides {
     /// Apply the hardening + ISA floor (default true); recipe opt-out
     /// via `[build] hardening = false`.
     pub hardening: bool,
+    /// `[build] makefile` -- drive the make probe with `make -f <name>`
+    /// for both phases, and force the make probe to apply even when a
+    /// more specific build-system marker is present.
+    pub makefile: Option<String>,
 }
 
 impl Default for BuildOverrides {
@@ -36,6 +40,7 @@ impl Default for BuildOverrides {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            makefile: None,
         }
     }
 }
@@ -106,6 +111,7 @@ impl OverridesToml {
                 serial: recipe.build.serial,
                 timeout_secs: recipe.build.timeout_secs,
                 hardening: recipe.build.hardening,
+                makefile: recipe.build.makefile.clone(),
             },
         }
     }
