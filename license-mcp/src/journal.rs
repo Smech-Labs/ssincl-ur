@@ -173,6 +173,25 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// The status a now-retired pattern held immediately before it was
+    /// retired, read from its retire event. Distinguishes a rejected
+    /// candidate (`Candidate`) from a retired once-active pattern
+    /// (`Proposed` / `Curated`). `None` when the pattern has no retire
+    /// event or the stored value does not parse.
+    pub fn retire_origin(&self, id: &PatternId) -> Result<Option<PatternStatus>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT from_status FROM pattern_events \
+                 WHERE pattern_id = ?1 AND event = 'retired' \
+                 ORDER BY decided_at DESC, id DESC LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| PatternStatus::from_str(&s)))
+    }
+
     /// List patterns in a given status, ordered by `created_at`
     /// (oldest first). Useful for the curation UI / agent tools.
     pub fn list_patterns_by_status(

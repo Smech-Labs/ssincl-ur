@@ -175,7 +175,21 @@ fn patterns_list(state: &ApiState) -> HttpResponse {
         Ok(v) => v,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
-    let items: Vec<Value> = patterns.iter().map(pattern_summary_json).collect();
+    let items: Vec<Value> = patterns
+        .iter()
+        .map(|p| {
+            let mut v = pattern_summary_json(p);
+            // For a retired pattern, expose the status it held before
+            // retirement so the UI can split a rejected candidate from a
+            // retired once-active pattern.
+            if p.status == PatternStatus::Retired {
+                if let Ok(Some(from)) = j.retire_origin(&p.id) {
+                    v["retired_from"] = json!(from.as_str());
+                }
+            }
+            v
+        })
+        .collect();
     HttpResponse::ok(json!({ "patterns": items }))
 }
 
@@ -520,6 +534,49 @@ mod tests {
         );
         assert_eq!(detail.status, 200);
         assert!(detail.body["reference_text"].is_null());
+    }
+
+    #[test]
+    fn list_marks_retired_from_candidate_vs_active() {
+        let st = state();
+        let tok = token(Role::Curator, "sofar");
+        // Reject a candidate -> retired straight from candidate.
+        let rejected = seed_candidate(&st, "ISC");
+        handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/patterns/{rejected}/retire"),
+            Some(&tok),
+            "{\"reason\": \"wrong label\"}",
+        );
+        // Promote then retire -> retired from an active (proposed) state.
+        let retired = seed_candidate(&st, "MIT");
+        handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/patterns/{retired}/promote"),
+            Some(&tok),
+            "{}",
+        );
+        handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/patterns/{retired}/retire"),
+            Some(&tok),
+            "{\"reason\": \"superseded\"}",
+        );
+
+        let list = handle_request(
+            &st,
+            "GET",
+            "/license/v1/patterns",
+            Some(&token(Role::Viewer, "alice")),
+            "",
+        );
+        let arr = list.body["patterns"].as_array().unwrap();
+        let find = |id: &str| arr.iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(find(&rejected)["retired_from"], "candidate");
+        assert_eq!(find(&retired)["retired_from"], "proposed");
     }
 
     #[test]
