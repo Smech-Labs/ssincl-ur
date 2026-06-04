@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use designer::{
     Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner, RebuildDispatcher,
     SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure, format_recipe,
-    init_data_dir, lint_recipe, parse_name_version_from_url,
+    init_data_dir, lint_recipe, lint_recipe_dir, parse_name_version_from_url,
 };
 use designer::rows::{NewClosure, NewTarget};
 
@@ -148,9 +148,16 @@ usage:
                                                       or a tree walked recursively for recipe.toml.
                                                       --check writes nothing and exits non-zero if
                                                       any recipe would change (prints a diff).
+                                                      Both modes also run the semantic + cross-file
+                                                      lint (missing/orphan patch blobs, unknown or
+                                                      mis-ordered [stage] pins, version/url drift,
+                                                      TODO placeholders, upstream-key.asc hygiene);
+                                                      a lint ERROR fails the run, a WARNING does not.
     designer lint         <path>...                   alias for `designer fmt --check`: report
-                                                      recipes that deviate from canonical form and
-                                                      exit non-zero, without modifying anything.
+                                                      recipes that deviate from canonical form or
+                                                      trip a semantic lint check, and exit non-zero
+                                                      (on drift or any lint error), without
+                                                      modifying anything.
     designer run          <data-dir> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -287,6 +294,7 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
     }
 
     let (mut changed, mut clean, mut errors) = (0usize, 0usize, 0usize);
+    let (mut diag_errors, mut diag_warns) = (0usize, 0usize);
     for f in &files {
         let src = match std::fs::read_to_string(f) {
             Ok(s) => s,
@@ -296,6 +304,32 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
                 continue;
             }
         };
+        // Semantic + cross-file diagnostics (recipe_lint), keyed off the
+        // recipe directory. Independent of the lexical format check
+        // above: a recipe can be byte-canonical yet still have a missing
+        // patch blob or a mis-typed stage pin. Errors gate; warns advise.
+        if let Some(dir) = f.parent() {
+            match lint_recipe_dir(dir) {
+                Ok(diags) => {
+                    for d in &diags {
+                        match d.severity {
+                            designer::Severity::Error => diag_errors += 1,
+                            designer::Severity::Warn => diag_warns += 1,
+                        }
+                    }
+                    if !diags.is_empty() {
+                        println!("{}", f.display());
+                        for d in &diags {
+                            println!("    {d}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("designer {cmd}: lint {}: {e}", dir.display());
+                    errors += 1;
+                }
+            }
+        }
         if check {
             match lint_recipe(&src) {
                 Ok(report) if report.clean => clean += 1,
@@ -334,11 +368,16 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
 
     let total = files.len();
     let verb = if check { "would reformat" } else { "formatted" };
-    eprintln!("designer {cmd}: {changed} {verb}, {clean} clean, {errors} error(s) ({total} recipe(s))");
+    eprintln!(
+        "designer {cmd}: {changed} {verb}, {clean} clean, {errors} error(s); \
+         lint: {diag_errors} error(s), {diag_warns} warning(s) ({total} recipe(s))"
+    );
     if errors > 0 {
         return ExitCode::FAILURE;
     }
-    if check && changed > 0 {
+    // Lint errors gate (errors block, warnings advise); so does any
+    // format drift in --check mode.
+    if diag_errors > 0 || (check && changed > 0) {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
