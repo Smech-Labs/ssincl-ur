@@ -342,9 +342,13 @@ impl Runner {
     /// flight at once. Each fill pulls fresh `pending` targets and
     /// submits them without waiting; the wait phase polls every
     /// in-flight build and finalizes the ones that reached a
-    /// terminal state, then loops back to refill. At
-    /// `max_parallel_targets == 1` this is exactly the old serial
-    /// shape (one submit, one wait, repeat).
+    /// terminal state, then loops back to refill. The wait phase
+    /// also loops back to refill whenever a slot is merely idle --
+    /// not only when a build finishes -- so a long build holding one
+    /// slot never strands the rest while fresh targets appear (an
+    /// operator resuming a closure or seeding via designer-mcp, a dep
+    /// that unblocked). At `max_parallel_targets == 1` this is exactly
+    /// the old serial shape (one submit, one wait, repeat).
     ///
     /// Inter-target ordering is preserved by the journal, not here:
     /// a target waiting on a dependency is `blocked`, not `pending`,
@@ -420,7 +424,19 @@ impl Runner {
                 if freed {
                     break;
                 }
+                // No slot freed this sweep. Sleep one interval, then if
+                // a slot is idle break back to the fill phase: a long
+                // build must not strand the idle slots while fresh
+                // targets appear (an operator resuming a closure or
+                // seeding via designer-mcp on the same journal, a dep
+                // that just unblocked). Without this the wait loop only
+                // refills when a build finishes, so a single long build
+                // pins throughput to one slot while work waits in
+                // another closure.
                 std::thread::sleep(self.params.poll_interval);
+                if inflight.len() < cap {
+                    break;
+                }
             }
         }
     }
@@ -5950,6 +5966,77 @@ ar cru libbz2.a blocksort.o huffman.o
         assert_eq!(summary.iterations, 2);
         // Only the recipe-bearing target was ever submitted.
         assert_eq!(state.lock().unwrap().submitted, 1);
+    }
+
+    #[test]
+    fn wait_phase_refills_idle_slot_while_a_long_build_runs() {
+        // Regression: a single long-running build must not strand the
+        // other slots. While it holds one slot, a target that becomes
+        // pending mid-wait -- inserted here via a second journal
+        // connection, standing in for designer-mcp seeding the live
+        // journal -- must be picked up before the long build finishes.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static EXIT: AtomicBool = AtomicBool::new(false);
+        EXIT.store(false, Ordering::SeqCst);
+
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", &multi_seed_spec(&[("a", true)]));
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // flip_after usize::MAX: "a" never reaches terminal, so the
+        // only way "b" gets submitted is the wait phase looping back to
+        // refill an idle slot rather than waiting on "a".
+        let state = routing_stub(socket.clone(), usize::MAX, "succeeded");
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.max_parallel_targets = 4;
+        runner.params.per_build_budget = None;
+        runner.params.exit_check = || EXIT.load(Ordering::SeqCst);
+
+        let side = Journal::open_or_init(&runner.dirs.journal_path).unwrap();
+        let cid: ClosureId = side
+            .conn()
+            .query_row("SELECT id FROM closures WHERE name = 'stage1-core'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+
+        let handle = std::thread::spawn(move || runner.run_until_idle().unwrap());
+
+        let wait_until = |target: usize| {
+            for _ in 0..300 {
+                if state.lock().unwrap().submitted >= target {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("submitted never reached {target}");
+        };
+
+        // The long build "a" takes its slot.
+        wait_until(1);
+
+        // A fresh, independent target appears while "a" is still in
+        // flight -- exactly what an operator `closure_resume` / add-seed
+        // does to the live journal from designer-mcp.
+        side.insert_target(&crate::rows::NewTarget {
+            closure_id: cid,
+            name: "b".into(),
+            upstream: "https://example.com/b.tar".into(),
+            topo_rank: 1,
+            recipe_path: Some("/abs/b".into()),
+        })
+        .unwrap();
+
+        // The wait phase must refill the idle slot and submit "b"
+        // without waiting on "a" (which never finishes here).
+        wait_until(2);
+        let st = state.lock().unwrap();
+        assert_eq!(st.submitted, 2, "fresh target picked up mid-build");
+        assert_eq!(st.max_inflight, 2, "both builds overlapped");
+        drop(st);
+
+        EXIT.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
     }
 
     // ---- stale-block sweep for satisfied deps ----

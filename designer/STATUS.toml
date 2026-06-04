@@ -4,6 +4,26 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: scheduler -- the wait phase refills idle slots while a long
+build runs, instead of only when a build finishes. run_until_idle_seeded's
+wait loop previously broke back to the fill phase ONLY on a freed slot
+(`if freed break`); a single long build (gcc) holding one of N slots
+therefore stranded the other N-1 -- fresh targets that became pending mid
+build (an operator `closure_resume`/add-seed on the live journal via
+designer-mcp, a dep that just unblocked) were not picked up until the long
+build finished. Reported live: one long designer build was the only job
+running while slots sat free and another closure had buildable work. Fix:
+after a no-freed poll sweep, sleep one interval then break to refill
+whenever `inflight.len() < cap`, so idle capacity is re-filled at
+poll_interval cadence regardless of the long build. At cap the branch
+never fires (no idle slot), so the existing concurrency-cap tests are
+unaffected. Same theme as the 2026-05-25 reconcile-blocks-scheduler fix,
+but for steady state rather than startup. Test:
+wait_phase_refills_idle_slot_while_a_long_build_runs (a second journal
+connection inserts a pending target mid-build -- the designer-mcp
+concurrent-writer path -- and asserts it is submitted before the long
+build, which never terminates, finishes). 110 runner tests green.
+
 2026-06-04: designer-mcp gains a `redo` tool -- the MCP-callable
 counterpart to `designer redo`. Inputs: name (package), registry (e.g.
 "dev"), closure (closure name); no_release_bump optional. Resolves the
