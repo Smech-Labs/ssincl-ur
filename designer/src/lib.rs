@@ -35,6 +35,7 @@ pub mod mcp;
 pub mod model;
 pub mod promote;
 pub mod proposal_diff;
+pub mod reap;
 pub mod recipe_fmt;
 pub mod recipe_gen;
 pub mod recipe_lint;

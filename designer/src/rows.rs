@@ -20,6 +20,12 @@ pub struct Closure {
     /// `reason` argument today; future closure_pause / resume may
     /// also write here. `None` for closures never decided on.
     pub note: Option<String>,
+    /// Retention marker, orthogonal to `state`. `Some(ts)` once
+    /// `closure_reap` has reclaimed the closure's on-disk iteration
+    /// artifacts; `None` while they are still present (or never
+    /// existed). Journal rows survive a reap, so this is a marker,
+    /// not a tombstone.
+    pub reaped_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

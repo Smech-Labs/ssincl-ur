@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         Some("load-closure") => load_closure(args),
         Some("add-seed") => add_seed(args),
         Some("redo") => redo(args),
+        Some("reap") => reap(args),
         Some("suggest") => suggest(args),
         Some("notify-version") => notify_version(args),
         Some("retire-rules") => retire_rules(args),
@@ -87,6 +88,16 @@ usage:
                                                       Output is reviewed via `designer
                                                       review` exactly like a from-scratch
                                                       designer attempt.
+    designer reap         <data-dir> <closure> [--dry-run]
+                                                      reclaim a terminal (abandoned/completed)
+                                                      closure's on-disk iteration artifacts
+                                                      (per-attempt candidate dirs + build logs)
+                                                      and stamp reaped_at. Journal rows are kept
+                                                      -- history and the failure corpus survive;
+                                                      this frees disk only. Refuses non-terminal
+                                                      closures and ones with a building target.
+                                                      Idempotent. --dry-run reports the
+                                                      reclaimable byte total without deleting.
     designer suggest      <data-dir> <name> --closure <closure> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       --closure binds it to an existing
@@ -246,6 +257,85 @@ fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn reap<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
+    let data_dir = match args.next() {
+        Some(d) => d,
+        None => {
+            eprintln!("designer reap: missing <data-dir> argument");
+            return ExitCode::from(2);
+        }
+    };
+    let closure = match args.next() {
+        Some(c) => c,
+        None => {
+            eprintln!("designer reap: missing <closure> argument");
+            return ExitCode::from(2);
+        }
+    };
+    let mut dry_run = false;
+    for a in args {
+        match a.as_str() {
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("designer reap: unexpected argument {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer reap: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if dry_run {
+        match designer::reap::plan(&dirs, &j, &closure) {
+            Ok(p) if p.eligible => {
+                println!(
+                    "{}: reclaimable {} bytes across {} target(s), {} attempt(s) (state {}); \
+                     run without --dry-run to reap",
+                    p.closure, p.bytes, p.targets, p.attempts, p.state
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(p) => {
+                eprintln!(
+                    "{}: nothing to reap (state {}, reaped={}); only terminal, un-reaped \
+                     closures are eligible",
+                    p.closure, p.state, p.reaped
+                );
+                ExitCode::FAILURE
+            }
+            Err(e) => {
+                eprintln!("designer reap: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        match designer::reap::reap_closure(&dirs, &j, &closure) {
+            Ok(o) if o.already_reaped => {
+                eprintln!("{}: already reaped; nothing to do", o.closure);
+                ExitCode::FAILURE
+            }
+            Ok(o) => {
+                println!(
+                    "{}: reaped {} bytes ({} candidate dir(s), {} log(s))",
+                    o.closure, o.bytes_freed, o.candidate_dirs_removed, o.logs_removed
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("designer reap: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
 }
 
 /// `designer fmt <path>... [--check]` and `designer lint <path>...`

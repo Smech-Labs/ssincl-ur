@@ -441,6 +441,17 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "closure_reap",
+                "description":
+                    "Reclaim a terminal closure's on-disk iteration artifacts (per-attempt candidate recipe dirs and build logs), then stamp `reaped_at`. Refuses non-terminal closures (abandon or complete first) and closures with a building target. Journal rows are kept, so history and the failure corpus survive; this frees disk only. Idempotent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "target_abandon",
                 "description":
                     "Mark one target abandoned. Resolves any open block on the target with the given `reason`; refuses to act on targets already in terminal state (abandoned / promoted).",
@@ -725,7 +736,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let journal = ctx.journal;
     let payload = match name {
-        "closure_list" => tool_closure_list(journal),
+        "closure_list" => tool_closure_list(ctx),
         "target_inspect" => tool_target_inspect(journal, &args),
         "block_inspect" => tool_block_inspect(journal, &args),
         "closure_status" => tool_closure_status(journal, &args),
@@ -740,6 +751,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "closure_pause" => tool_closure_pause(ctx, &args),
         "closure_resume" => tool_closure_resume(ctx, &args),
         "closure_abandon" => tool_closure_abandon(ctx, &args),
+        "closure_reap" => tool_closure_reap(ctx, &args),
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
         "redo" => tool_redo(ctx, &args),
@@ -783,11 +795,12 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     })
 }
 
-fn tool_closure_list(journal: &Journal) -> Result<Value, String> {
+fn tool_closure_list(ctx: &Context<'_>) -> Result<Value, String> {
+    let journal = ctx.journal;
     let conn = journal.conn();
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, spec_path, state, created_at, updated_at \
+            "SELECT id, name, spec_path, state, created_at, updated_at, reaped_at \
              FROM closures ORDER BY name ASC",
         )
         .map_err(|e| format!("sqlite: {e}"))?;
@@ -800,6 +813,7 @@ fn tool_closure_list(journal: &Journal) -> Result<Value, String> {
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|e| format!("sqlite: {e}"))?
@@ -807,8 +821,16 @@ fn tool_closure_list(journal: &Journal) -> Result<Value, String> {
         .map_err(|e| format!("sqlite: {e}"))?;
 
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
-    for (id, name, spec_path, state, created_at, updated_at) in rows {
+    for (id, name, spec_path, state, created_at, updated_at, reaped_at) in rows {
         let counts = target_counts_by_state(journal, &id).map_err(|e| e.to_string())?;
+        // Reclaimable disk: only meaningful (and only walked) when a
+        // reap could run -- terminal state and not yet reaped.
+        let reclaimable = match ctx.data_dirs.as_ref() {
+            Some(dirs) => crate::reap::plan(dirs, journal, &name)
+                .map(|p| json!(p.bytes))
+                .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
         out.push(json!({
             "id": id,
             "name": name,
@@ -816,7 +838,9 @@ fn tool_closure_list(journal: &Journal) -> Result<Value, String> {
             "state": state,
             "created_at": created_at,
             "updated_at": updated_at,
+            "reaped_at": reaped_at,
             "target_counts": counts,
+            "reclaimable_bytes": reclaimable,
         }));
     }
     Ok(json!({ "closures": out }))
@@ -1453,6 +1477,7 @@ fn closure_json(c: &crate::rows::Closure) -> Value {
         "created_at": c.created_at,
         "updated_at": c.updated_at,
         "note": c.note,
+        "reaped_at": c.reaped_at,
     })
 }
 
@@ -1521,6 +1546,27 @@ fn tool_closure_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     Ok(json!({
         "closure": closure_json(&after),
         "designer_woken": woken,
+    }))
+}
+
+fn tool_closure_reap(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let dirs = ctx
+        .data_dirs
+        .as_ref()
+        .ok_or_else(|| "closure_reap requires a data dir; none configured".to_string())?;
+    let out =
+        crate::reap::reap_closure(dirs, ctx.journal, &name).map_err(|e| format!("{e}"))?;
+    let after = ctx
+        .journal
+        .closure_by_name(&name)
+        .map_err(|e| format!("{e}"))?;
+    Ok(json!({
+        "closure": after.as_ref().map(closure_json),
+        "bytes_freed": out.bytes_freed,
+        "candidate_dirs_removed": out.candidate_dirs_removed,
+        "logs_removed": out.logs_removed,
+        "already_reaped": out.already_reaped,
     }))
 }
 
@@ -2543,6 +2589,7 @@ mod tests {
                 "closure_pause",
                 "closure_resume",
                 "closure_abandon",
+                "closure_reap",
                 "target_abandon",
                 "target_retry",
                 "redo",
@@ -3387,6 +3434,44 @@ mod tests {
         let _ = seed_closure(&j, "stage1");
         let _ = call(&j, "closure_abandon", json!({ "name": "stage1", "reason": "x" }));
         let v = call(&j, "closure_abandon", json!({ "name": "stage1", "reason": "again" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn closure_reap_refuses_non_terminal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let ctx = Context::read_only(&j).with_data_dirs_inline(dirs);
+        let v = call_with_ctx(&ctx, "closure_reap", json!({ "name": "stage1" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn closure_reap_terminal_stamps_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let _ = call(&j, "closure_abandon", json!({ "name": "stage1", "reason": "done" }));
+        let ctx = Context::read_only(&j).with_data_dirs_inline(dirs);
+
+        let first = payload(&call_with_ctx(&ctx, "closure_reap", json!({ "name": "stage1" })));
+        assert_eq!(first["already_reaped"], false);
+        assert!(first["closure"]["reaped_at"].is_string());
+
+        let again = payload(&call_with_ctx(&ctx, "closure_reap", json!({ "name": "stage1" })));
+        assert_eq!(again["already_reaped"], true);
+    }
+
+    #[test]
+    fn closure_reap_without_data_dirs_is_tool_error() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let v = call(&j, "closure_reap", json!({ "name": "stage1" }));
         assert_eq!(v["result"]["isError"], true);
     }
 

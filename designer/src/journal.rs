@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -46,6 +46,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, include_str!("../migrations/0008_curation_rules.sql")),
     (9, include_str!("../migrations/0009_classification_rules.sql")),
     (10, include_str!("../migrations/0010_attempt_job_id.sql")),
+    (11, include_str!("../migrations/0011_closure_reaped_at.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -114,7 +115,7 @@ impl Journal {
     pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at \
                  FROM closures WHERE id = ?1",
                 params![id],
                 row_to_closure,
@@ -126,7 +127,7 @@ impl Journal {
     pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at \
                  FROM closures WHERE name = ?1",
                 params![name],
                 row_to_closure,
@@ -178,6 +179,43 @@ impl Journal {
         self.closure_by_name(name)?.ok_or_else(|| {
             Error::NotImplemented("closure disappeared between update and read")
         })
+    }
+
+    /// Stamp `closures.reaped_at` (and bump `updated_at`) to the
+    /// current time. Idempotent at the SQL layer; reaping a closure
+    /// that already carries a stamp simply rewrites it. The caller
+    /// (`reap::reap_closure`) enforces the terminal-state and
+    /// already-reaped preconditions before reaching here.
+    pub fn mark_closure_reaped(&self, name: &str) -> Result<Closure, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE closures SET reaped_at = ?1, updated_at = ?1 WHERE name = ?2",
+            params![&now, name],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "closure",
+                reason: format!("closure {name:?} not found"),
+            });
+        }
+        self.closure_by_name(name)?
+            .ok_or(Error::NotImplemented("closure disappeared between update and read"))
+    }
+
+    /// Every target in a closure, regardless of state, in topo order.
+    /// `reap` walks this to find the per-attempt on-disk artifacts to
+    /// reclaim; unlike [`list_targets_by_state`] it does not filter.
+    pub fn all_targets_in_closure(&self, closure_id: &ClosureId) -> Result<Vec<Target>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
+                    blocked_on, recipe_path, created_at, updated_at \
+             FROM targets WHERE closure_id = ?1 \
+             ORDER BY topo_rank ASC, name ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![closure_id], row_to_target)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Operator-initiated target abandonment. If the target has an
@@ -1832,6 +1870,7 @@ fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
         note: row.get(6)?,
+        reaped_at: row.get(7)?,
     })
 }
 
@@ -2969,12 +3008,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_ten() {
+    fn schema_version_is_eleven() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(10));
+        assert_eq!(j.schema_version().unwrap(), Some(11));
     }
 
     #[test]
