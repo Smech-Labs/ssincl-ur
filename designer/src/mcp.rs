@@ -683,6 +683,19 @@ fn tools_list_result() -> Value {
                     "required": ["sql"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "recipe_lint",
+                "description":
+                    "Check a recipe.toml against the canonical F1-F6 format (docs/design/recipes.md): section + key order, single-space '=', one-per-line [*_deps], comments preserved. Provide exactly one of 'text' (inline recipe.toml) or 'path' (a recipe.toml file, or a recipe dir whose recipe.toml is read). Read-only: returns { source, clean, diff, canonical } and never writes. Mirrors `designer lint`.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -728,6 +741,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "seed_attach_upstream" => tool_seed_attach_upstream(ctx, &args),
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
+        "recipe_lint" => tool_recipe_lint(&args),
         other => {
             return Err((
                 JSONRPC_METHOD_NOT_FOUND,
@@ -916,6 +930,39 @@ fn arg_string(args: &Value, key: &str) -> Result<String, String> {
 
 fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// Read-only recipe linter. Accepts exactly one of `text` (inline
+/// recipe.toml) or `path` (a recipe.toml file, or a recipe dir whose
+/// recipe.toml is read). Returns the lint verdict plus the canonical
+/// rendering; never writes.
+fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
+    let (src, source) = match (opt_arg_string(args, "text"), opt_arg_string(args, "path")) {
+        (Some(t), None) => (t, "text".to_string()),
+        (None, Some(p)) => {
+            let pb = std::path::Path::new(&p);
+            let file = if pb.is_dir() {
+                pb.join("recipe.toml")
+            } else {
+                pb.to_path_buf()
+            };
+            let s = std::fs::read_to_string(&file)
+                .map_err(|e| format!("read {}: {e}", file.display()))?;
+            (s, file.display().to_string())
+        }
+        (Some(_), Some(_)) => {
+            return Err("provide exactly one of 'text' or 'path', not both".to_string());
+        }
+        (None, None) => return Err("provide one of 'text' or 'path'".to_string()),
+    };
+    let report = crate::recipe_fmt::lint_recipe(&src).map_err(|e| e.to_string())?;
+    let canonical = crate::recipe_fmt::format_recipe(&src).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "source": source,
+        "clean": report.clean,
+        "diff": report.diff,
+        "canonical": canonical,
+    }))
 }
 
 fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
@@ -2422,8 +2469,63 @@ mod tests {
                 "seed_attach_upstream",
                 "attempt_replay",
                 "journal_query",
+                "recipe_lint",
             ]
         );
+    }
+
+    #[test]
+    fn recipe_lint_text_reports_drift_and_canonical() {
+        let j = fresh();
+        let noncanonical = "[recipe]\ndescription = \"d\"\nname        = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[build_deps]\nneeded = [\"a\", \"b\"]\n";
+        let v = call(&j, "recipe_lint", json!({ "text": noncanonical }));
+        assert_eq!(v["result"]["isError"], json!(false));
+        let p = payload(&v);
+        assert_eq!(p["source"], json!("text"));
+        assert_eq!(p["clean"], json!(false));
+        assert!(p["diff"].as_str().unwrap().contains("+name = \"n\""), "{p}");
+        let canonical = p["canonical"].as_str().unwrap();
+        assert!(canonical.starts_with("[recipe]\nname = \"n\""), "{canonical}");
+        assert!(canonical.contains("needed = [\n    \"a\",\n    \"b\",\n]"), "{canonical}");
+    }
+
+    #[test]
+    fn recipe_lint_text_clean_on_canonical() {
+        let j = fresh();
+        let canonical = crate::recipe_fmt::format_recipe(
+            "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n",
+        )
+        .unwrap();
+        let v = call(&j, "recipe_lint", json!({ "text": canonical }));
+        let p = payload(&v);
+        assert_eq!(p["clean"], json!(true));
+        assert_eq!(p["diff"], json!(""));
+    }
+
+    #[test]
+    fn recipe_lint_requires_exactly_one_input() {
+        let j = fresh();
+        let neither = call(&j, "recipe_lint", json!({}));
+        assert_eq!(neither["result"]["isError"], json!(true));
+        let both = call(&j, "recipe_lint", json!({ "text": "x", "path": "y" }));
+        assert_eq!(both["result"]["isError"], json!(true));
+    }
+
+    #[test]
+    fn recipe_lint_path_reads_file() {
+        let j = fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("recipe.toml");
+        std::fs::write(
+            &p,
+            "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n",
+        )
+        .unwrap();
+        // Pass the directory; the tool resolves recipe.toml within.
+        let v = call(&j, "recipe_lint", json!({ "path": dir.path().to_str().unwrap() }));
+        let payload = payload(&v);
+        assert_eq!(payload["clean"], json!(true));
+        assert!(payload["source"].as_str().unwrap().ends_with("recipe.toml"));
     }
 
     #[test]
