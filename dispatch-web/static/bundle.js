@@ -4976,7 +4976,8 @@
     if (typeof n !== "number") return "--";
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
   }
 
   // -- View: trust (local TUF metadata read) -------------------------
@@ -5259,7 +5260,13 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const res = await fetchScratch();
+    // Jobs drive orphan detection: a scratch dir whose job-id has no
+    // matching job in the dispatcher DB is on-disk-only (the run was
+    // pruned but the bytes remain) -- something #/builds can't show.
+    const [res, jobs] = await Promise.all([
+      fetchScratch(),
+      api("/api/v1/jobs").catch(() => []),
+    ]);
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no local scratch root: ${res.reason}`));
@@ -5269,11 +5276,30 @@
       slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${res.reason}`));
       return root;
     }
-    slot.appendChild(renderScratchList(res.data));
+    const knownJobIds = new Set((jobs || []).map((j) => j.id));
+    slot.appendChild(renderScratchList(res.data, knownJobIds));
     return root;
   }
 
-  function renderScratchList(d) {
+  // Sum one attempt's per-package payload sizes.
+  function scratchAttemptSizes(a) {
+    let compressed = 0;
+    let uncompressed = 0;
+    for (const p of a.packages || []) {
+      compressed += p.compressed || 0;
+      uncompressed += p.uncompressed || 0;
+    }
+    return { compressed, uncompressed, pkgs: (a.packages || []).length };
+  }
+
+  // Scratch-repo disk inspector. Each attempt is a directory under
+  // <repo>/scratch/<job-id>/; the table sorts by on-disk (compressed)
+  // size so the biggest consumers surface first, totals the column in
+  // the foot (pairs with the header disk-free indicator), and flags
+  // orphans -- dirs with no matching job in the dispatcher DB, which
+  // #/builds (DB-driven) never lists. The endpoint, not #/builds, is
+  // the only view of what the scratch repo is physically holding.
+  function renderScratchList(d, knownJobIds) {
     const wrap = h("div", { class: "scratch-detail" });
     if (!d.attempts.length) {
       wrap.appendChild(
@@ -5281,6 +5307,17 @@
       );
       return wrap;
     }
+    const rows = d.attempts.map((a) => {
+      const sz = scratchAttemptSizes(a);
+      const orphan = !!a.job_id && knownJobIds && !knownJobIds.has(a.job_id);
+      return { a, ...sz, orphan };
+    });
+    rows.sort((x, y) => y.compressed - x.compressed);
+    const totalComp = rows.reduce((s, r) => s + r.compressed, 0);
+    const totalUncomp = rows.reduce((s, r) => s + r.uncompressed, 0);
+    const totalPkgs = rows.reduce((s, r) => s + r.pkgs, 0);
+    const orphanCount = rows.filter((r) => r.orphan).length;
+
     wrap.appendChild(
       h(
         "table",
@@ -5293,31 +5330,58 @@
             null,
             h("th", null, "job id"),
             h("th", null, "n-v-r"),
+            h("th", { class: "num" }, "pkgs"),
+            h("th", { class: "num" }, "compressed"),
+            h("th", { class: "num" }, "uncompressed"),
           ),
         ),
         h(
           "tbody",
           null,
-          d.attempts.map((a) =>
+          rows.map((r) =>
             h(
               "tr",
-              null,
+              r.orphan ? { class: "scratch-orphan" } : null,
               h(
                 "td",
                 null,
-                a.job_id
+                r.a.job_id
                   ? h(
                       "a",
                       {
                         class: "id-job",
-                        href: `#/jobs/${encodeURIComponent(a.job_id)}`,
+                        href: `#/jobs/${encodeURIComponent(r.a.job_id)}`,
                       },
-                      a.job_id,
+                      r.a.job_id,
                     )
                   : "(no job id)",
+                r.orphan
+                  ? h("span", { class: "scratch-orphan-tag", title: "no matching job in the dispatcher DB -- on-disk only" }, " orphan")
+                  : null,
               ),
-              h("td", null, scratchNvrLabel(a)),
+              h("td", null, scratchNvrLabel(r.a)),
+              h("td", { class: "num" }, String(r.pkgs)),
+              h("td", { class: "num" }, fmtBytes(r.compressed)),
+              h("td", { class: "num" }, fmtBytes(r.uncompressed)),
             ),
+          ),
+        ),
+        h(
+          "tfoot",
+          null,
+          h(
+            "tr",
+            null,
+            h(
+              "td",
+              null,
+              `${rows.length} attempts`,
+              orphanCount ? h("span", { class: "scratch-orphan-tag" }, ` -- ${orphanCount} orphaned`) : null,
+            ),
+            h("td", null, ""),
+            h("td", { class: "num" }, String(totalPkgs)),
+            h("td", { class: "num" }, fmtBytes(totalComp)),
+            h("td", { class: "num" }, fmtBytes(totalUncomp)),
           ),
         ),
       ),

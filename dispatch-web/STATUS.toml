@@ -3,8 +3,24 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-03"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: #/scratch repurposed from a redundant job-id/n-v-r list
+(now subsumed by the #/builds target column) into a scratch-repo
+disk inspector. The view's data (on-disk scratch/ tree) is uniquely
+positioned for two things #/builds can't show: per-attempt payload
+sizes and orphan detection. renderScratchList now sums each
+attempt's compressed/uncompressed payload, sorts by compressed
+(biggest disk consumer first), totals the columns in a tfoot
+(pairs with the header disk-free indicator), and flags orphans --
+scratch dirs whose job-id has no matching job in /api/v1/jobs (the
+run was pruned but the bytes remain). viewScratch now also fetches
+/api/v1/jobs for the known-job-id set. fmtBytes gained a GB tier
+(also improves the existing subpkg size tables). New table.scratch
+.num / tfoot / .scratch-orphan CSS. bundle.js + style.css only;
+node --check OK, 111 lib + 32 smoke + 8 proxy green. /local/scratch
+backend unchanged (job-detail + designer drill-downs still use it).
+
 2026-06-03 (later): builds "target" column now names the thing and
 links to it. The first cut showed bare "closure"/"convergence"
 strings inferred from /local/scratch + recent designer attempts
