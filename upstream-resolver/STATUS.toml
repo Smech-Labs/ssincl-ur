@@ -1,9 +1,15 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-resolver.md"
-progress_pct = 87
+progress_pct = 90
 last_updated = "2026-06-04"
 notes = """
+2026-06-04 (later): docs/components/upstream-resolver.md as-built spec
+landed (maintainer-approved the docs/ edit). Documents the four tools,
+the MCP + HTTP surfaces, the convention table, the per-recipe trust +
+packet-minimization model, statelessness, the designer/pkg-fetch/
+upstream-watcher boundaries, and the systemd/Makefile/.mcp.json wiring.
+
 2026-06-04 (later): key_lookup now does packet-level minimization
 (gpg export-minimal semantics), not just keyserver-policy. parse_and_match
 parses the fetched key with rpgp and drops third-party certifications,
@@ -12,9 +18,7 @@ key's own revocation + direct self-sigs; falls back to a full re-armor
 (minimized=false) only if the minimized form won't serialize. So
 keyserver.ubuntu.com's SKS-style dumps (hundreds of third-party certs) now
 come back as a clean primary + self-sigs too, and minimized=true for all
-sources. Validated live earlier: keys.openpgp.org fetch returned a minimal
-block; the cached bloated tar key is the pre-minimization SKS form. 79
-tests (added minimize_strips_third_party_certifications); coverage 91.8%.
+sources. 79 tests; coverage 91.8%.
 
 2026-06-04: initial implementation. Stateless tool-provider for resolving
 a package's missing upstream URL, exposed over an MCP endpoint
@@ -34,16 +38,12 @@ journal: the agent still uses designer-mcp block_list (queue) +
 seed_attach_upstream (write); this only provides the mechanical helpers
 the .claude/agents/upstream-resolver.md agent previously improvised with
 WebFetch/bash. Validated live end-to-end against real ftp.gnu.org +
-keys.openpgp.org (suggest/probe/sig_inspect/key_lookup). systemd unit
-(upstream-resolver-api.service) wired into the Makefile UNITS; MCP server
-registered in .mcp.json (per-clone). Coverage ~92% (the only 0% file is
-the api-bin glue, whose logic is factored into the 100%-covered
-keyfile.rs and exercised by the SIGKILL'd integration child); clippy clean.
+keys.openpgp.org. systemd unit (upstream-resolver-api.service) wired into
+the Makefile UNITS; MCP server registered in .mcp.json (per-clone).
 
-PENDING (maintainer-owned, flagged not done): docs/components/upstream-resolver.md
-component spec (shared docs/ tree -- needs approval); shares fetch/
-convention/key machinery with the not-started upstream-watcher component
-and should factor a common module rather than duplicate when that lands.
+PENDING (maintainer-owned): shares fetch/convention/key machinery with the
+not-started upstream-watcher component and should factor a common module
+rather than duplicate when that lands.
 """
 
 [blockers]
