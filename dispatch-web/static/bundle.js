@@ -1071,6 +1071,7 @@
         states: { pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0 },
         started_at: null,
         finished_at: null,
+        last_event_at: null,
         any_unfinished: false,
         recipes: [],
         recipe_seen: new Set(),
@@ -1083,6 +1084,13 @@
       }
       if (j.finished_at && (!r.finished_at || j.finished_at > r.finished_at)) {
         r.finished_at = j.finished_at;
+      }
+      // Most recent moment this build did anything -- the latest
+      // start or finish across its jobs. Drives the list ordering
+      // so a long-running job that started early still sorts by its
+      // freshest activity, not its (old) anchor.
+      for (const t of [j.started_at, j.finished_at]) {
+        if (t && (!r.last_event_at || t > r.last_event_at)) r.last_event_at = t;
       }
       if (j.state === "pending" || j.state === "running") {
         r.any_unfinished = true;
@@ -1104,9 +1112,17 @@
       // anchor (set when the dispatcher minted the run), used as
       // a stable fallback whenever no job has reported start yet.
       r.anchor_at = r.started_at || ulidTimestamp(r.run_id) || "";
+      // Latest-activity key: the freshest job event, falling back to
+      // the start anchor for a build no job has touched yet.
+      r.activity_at = r.last_event_at || r.anchor_at;
       r.target = classifyBuildTarget(r, runMeta, closureMap);
     }
-    builds.sort((a, b) => b.anchor_at.localeCompare(a.anchor_at));
+    // Ongoing builds float to the top (they are active right now);
+    // within each group, most-recent activity first.
+    builds.sort((a, b) => {
+      if (a.any_unfinished !== b.any_unfinished) return a.any_unfinished ? -1 : 1;
+      return b.activity_at.localeCompare(a.activity_at);
+    });
     return builds;
   }
 
