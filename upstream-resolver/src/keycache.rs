@@ -1,0 +1,393 @@
+//! Detached-signature issuer extraction + GPG public-key lookup/cache.
+//!
+//! `sig_inspect` reads the issuer key id from a detached `.sig` (the
+//! deterministic replacement for the agent's `gpg --list-packets`).
+//! `key_lookup` resolves a fingerprint to an armored public key:
+//! local cache first, then keys.openpgp.org (which serves minimized
+//! keys by policy), then keyserver.ubuntu.com, persisting the result
+//! into the per-clone cache + append-only bootstrap list on request.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::probe::Fetcher;
+
+const OPENPGP_BY_FPR: &str = "https://keys.openpgp.org/vks/v1/by-fingerprint/";
+const UBUNTU_LOOKUP: &str = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SigInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_keyid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_fingerprint: Option<String>,
+}
+
+/// Either fetch the `.sig` from `sig_url` or use inline bytes.
+pub enum SigInput {
+    Url(String),
+    Bytes(Vec<u8>),
+}
+
+/// Parse a detached signature and report its issuer key id /
+/// fingerprint (uppercase hex).
+pub fn sig_inspect(f: &dyn Fetcher, input: SigInput, cfg: &Config) -> Result<SigInfo, Error> {
+    use pgp::composed::{Deserializable, StandaloneSignature};
+
+    let bytes = match input {
+        SigInput::Bytes(b) => b,
+        SigInput::Url(url) => f
+            .get_bytes(&url, cfg.max_sidecar_bytes)?
+            .ok_or_else(|| Error::Http(format!("signature URL not found: {url}")))?,
+    };
+
+    let sig = match StandaloneSignature::from_armor_single(std::io::Cursor::new(&bytes)) {
+        Ok((s, _)) => s,
+        Err(_) => StandaloneSignature::from_bytes(std::io::Cursor::new(&bytes))
+            .map_err(|e| Error::Pgp(format!("could not parse signature ({e})")))?,
+    };
+
+    let issuer_keyid = sig
+        .signature
+        .issuer()
+        .first()
+        .map(|k| format!("{k:X}"));
+    let issuer_fingerprint = sig
+        .signature
+        .issuer_fingerprint()
+        .first()
+        .map(|fp| hex::encode(fp.as_bytes()).to_uppercase());
+
+    Ok(SigInfo {
+        issuer_keyid,
+        issuer_fingerprint,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyResult {
+    pub found: bool,
+    /// "cache" | "keys.openpgp.org" | "keyserver.ubuntu.com" | "none"
+    pub source: String,
+    pub fingerprint: String,
+    /// True when the source guarantees a minimized key (cache or
+    /// keys.openpgp.org); false for the ubuntu fallback (best-effort
+    /// re-armor only, third-party certs may remain).
+    pub minimized: bool,
+    pub persisted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub armored: Option<String>,
+}
+
+/// Where `key_lookup` reads/writes.
+pub struct KeyStore<'a> {
+    pub fetcher: &'a dyn Fetcher,
+    pub cache_dir: &'a Path,
+    pub bootstrap_list: &'a Path,
+    pub cfg: &'a Config,
+}
+
+/// Normalize a user-supplied fingerprint: drop whitespace + a leading
+/// `0x`, uppercase, require an even-length run of 16..=64 hex chars.
+/// `None` => the caller returns a bad-request error.
+pub fn normalize_fingerprint(raw: &str) -> Option<String> {
+    let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(&s);
+    let up = s.to_ascii_uppercase();
+    let ok = (16..=64).contains(&up.len())
+        && up.len() % 2 == 0
+        && up.chars().all(|c| c.is_ascii_hexdigit());
+    ok.then_some(up)
+}
+
+/// Resolve `fingerprint` (already normalized) to an armored public key.
+pub fn key_lookup(
+    store: &KeyStore<'_>,
+    fingerprint: &str,
+    package: Option<&str>,
+    maintainer: Option<&str>,
+    persist: bool,
+) -> Result<KeyResult, Error> {
+    let cache_path = store.cache_dir.join(format!("{fingerprint}.asc"));
+    if cache_path.is_file() {
+        let armored = std::fs::read_to_string(&cache_path)?;
+        return Ok(KeyResult {
+            found: true,
+            source: "cache".into(),
+            fingerprint: fingerprint.to_string(),
+            minimized: true,
+            persisted: false,
+            armored: Some(armored),
+        });
+    }
+
+    let sources: [(&str, String, bool); 2] = [
+        ("keys.openpgp.org", format!("{OPENPGP_BY_FPR}{fingerprint}"), true),
+        (
+            "keyserver.ubuntu.com",
+            format!("{UBUNTU_LOOKUP}{fingerprint}"),
+            false,
+        ),
+    ];
+
+    for (source, url, minimized) in sources {
+        let Some(body) = store.fetcher.get_text(&url, store.cfg.max_key_bytes)? else {
+            continue;
+        };
+        let Some(armored) = parse_and_match(&body, fingerprint) else {
+            continue;
+        };
+        let persisted = if persist {
+            persist_key(store, fingerprint, &armored, package, maintainer)?;
+            true
+        } else {
+            false
+        };
+        return Ok(KeyResult {
+            found: true,
+            source: source.into(),
+            fingerprint: fingerprint.to_string(),
+            minimized,
+            persisted,
+            armored: Some(armored),
+        });
+    }
+
+    Ok(KeyResult {
+        found: false,
+        source: "none".into(),
+        fingerprint: fingerprint.to_string(),
+        minimized: false,
+        persisted: false,
+        armored: None,
+    })
+}
+
+/// Parse an armored key block, return the matching key's re-armored
+/// (canonical) form. Matches when the requested fingerprint equals or
+/// is a suffix of a key's full fingerprint (so a 16-hex key id works).
+fn parse_and_match(body: &str, fingerprint: &str) -> Option<String> {
+    use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey};
+    use pgp::types::PublicKeyTrait;
+
+    let parsed = SignedPublicKey::from_armor_many(std::io::Cursor::new(body.as_bytes())).ok()?;
+    for key in parsed.0.flatten() {
+        let full = hex::encode(key.primary_key.fingerprint().as_bytes()).to_uppercase();
+        if full == fingerprint || full.ends_with(fingerprint) {
+            return key.to_armored_string(ArmorOptions::default()).ok();
+        }
+    }
+    None
+}
+
+fn persist_key(
+    store: &KeyStore<'_>,
+    fingerprint: &str,
+    armored: &str,
+    package: Option<&str>,
+    maintainer: Option<&str>,
+) -> Result<(), Error> {
+    if !store.cache_dir.exists() {
+        std::fs::create_dir_all(store.cache_dir)?;
+    }
+    let dest = store.cache_dir.join(format!("{fingerprint}.asc"));
+    let tmp = store.cache_dir.join(format!("{fingerprint}.asc.tmp"));
+    std::fs::write(&tmp, armored)?;
+    std::fs::rename(&tmp, &dest)?;
+
+    append_bootstrap(store.bootstrap_list, fingerprint, package, maintainer)?;
+    Ok(())
+}
+
+/// Append one `<FPR>  # <package>: <maintainer>` line if the
+/// fingerprint isn't already listed. Append-only; never rewrites.
+fn append_bootstrap(
+    list: &Path,
+    fingerprint: &str,
+    package: Option<&str>,
+    maintainer: Option<&str>,
+) -> Result<(), Error> {
+    if let Ok(existing) = std::fs::read_to_string(list) {
+        if existing.lines().any(|l| l.contains(fingerprint)) {
+            return Ok(());
+        }
+    }
+    use std::io::Write;
+    let line = format!(
+        "{fingerprint}  # {}: {}\n",
+        package.unwrap_or("unknown"),
+        maintainer.unwrap_or("unknown"),
+    );
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(list)?;
+    f.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{FakeFetcher, make_test_key, sign_detached};
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    #[test]
+    fn normalize_strips_prefix_spaces_and_uppercases() {
+        assert_eq!(
+            normalize_fingerprint("0x ab cd ef 01 23 45 67 89").as_deref(),
+            Some("ABCDEF0123456789")
+        );
+        assert_eq!(normalize_fingerprint("DEADBEEFCAFEBABE").as_deref(), Some("DEADBEEFCAFEBABE"));
+    }
+
+    #[test]
+    fn normalize_rejects_nonhex_and_short() {
+        assert!(normalize_fingerprint("xyz").is_none());
+        assert!(normalize_fingerprint("ABCD").is_none()); // too short
+        assert!(normalize_fingerprint("ABCDE").is_none()); // odd length
+    }
+
+    #[test]
+    fn sig_inspect_reports_issuer_keyid() {
+        let (sk, _pub, fpr) = make_test_key();
+        let sig = sign_detached(&sk, b"some tarball bytes");
+        let f = FakeFetcher::new();
+        let info = sig_inspect(&f, SigInput::Bytes(sig.into_bytes()), &cfg()).unwrap();
+        let keyid = info.issuer_keyid.expect("issuer keyid present");
+        // v4 key id is the low 8 bytes (16 hex) of the fingerprint.
+        assert!(fpr.ends_with(&keyid), "fpr {fpr} should end with keyid {keyid}");
+    }
+
+    #[test]
+    fn sig_inspect_fetches_url_when_given() {
+        let (sk, _pub, _fpr) = make_test_key();
+        let sig = sign_detached(&sk, b"data");
+        let f = FakeFetcher::new().with_text("https://h/f.tar.xz.sig", &sig);
+        let info = sig_inspect(
+            &f,
+            SigInput::Url("https://h/f.tar.xz.sig".into()),
+            &cfg(),
+        )
+        .unwrap();
+        assert!(info.issuer_keyid.is_some());
+    }
+
+    #[test]
+    fn sig_inspect_missing_url_errors() {
+        let f = FakeFetcher::new();
+        let err = sig_inspect(&f, SigInput::Url("https://h/none.sig".into()), &cfg()).unwrap_err();
+        assert!(matches!(err, Error::Http(_)));
+    }
+
+    #[test]
+    fn key_lookup_cache_hit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{fpr}.asc")), &pubkey).unwrap();
+        let store = KeyStore {
+            fetcher: &FakeFetcher::new(),
+            cache_dir: &cache,
+            bootstrap_list: &tmp.path().join("boot.list"),
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, &fpr, None, None, false).unwrap();
+        assert!(r.found);
+        assert_eq!(r.source, "cache");
+        assert!(r.armored.is_some());
+    }
+
+    #[test]
+    fn key_lookup_openpgp_then_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let url = format!("{OPENPGP_BY_FPR}{fpr}");
+        let cache = tmp.path().join("cache");
+        let boot = tmp.path().join("boot.list");
+        let f = FakeFetcher::new().with_text(&url, &pubkey);
+        let store = KeyStore {
+            fetcher: &f,
+            cache_dir: &cache,
+            bootstrap_list: &boot,
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, &fpr, Some("tar"), Some("Some Maintainer"), true).unwrap();
+        assert!(r.found);
+        assert_eq!(r.source, "keys.openpgp.org");
+        assert!(r.minimized);
+        assert!(r.persisted);
+        assert!(cache.join(format!("{fpr}.asc")).is_file());
+        let listed = std::fs::read_to_string(&boot).unwrap();
+        assert!(listed.contains(&fpr));
+        assert!(listed.contains("tar"));
+    }
+
+    #[test]
+    fn key_lookup_ubuntu_fallback_is_not_minimized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let url = format!("{UBUNTU_LOOKUP}{fpr}");
+        let f = FakeFetcher::new().with_text(&url, &pubkey);
+        let store = KeyStore {
+            fetcher: &f,
+            cache_dir: &tmp.path().join("cache"),
+            bootstrap_list: &tmp.path().join("boot.list"),
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, &fpr, None, None, false).unwrap();
+        assert_eq!(r.source, "keyserver.ubuntu.com");
+        assert!(!r.minimized);
+        assert!(!r.persisted);
+    }
+
+    #[test]
+    fn key_lookup_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = KeyStore {
+            fetcher: &FakeFetcher::new(),
+            cache_dir: &tmp.path().join("cache"),
+            bootstrap_list: &tmp.path().join("boot.list"),
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, &"A".repeat(40), None, None, false).unwrap();
+        assert!(!r.found);
+        assert_eq!(r.source, "none");
+        assert!(r.armored.is_none());
+    }
+
+    #[test]
+    fn append_bootstrap_is_idempotent_on_fingerprint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = tmp.path().join("boot.list");
+        append_bootstrap(&list, "FPR1", Some("a"), None).unwrap();
+        append_bootstrap(&list, "FPR1", Some("a"), None).unwrap();
+        let body = std::fs::read_to_string(&list).unwrap();
+        assert_eq!(body.matches("FPR1").count(), 1);
+    }
+
+    #[test]
+    fn key_lookup_wrong_fingerprint_in_body_is_a_miss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, _fpr) = make_test_key();
+        // Ask for a fingerprint the served key does not carry.
+        let asked = "F".repeat(40);
+        let url = format!("{OPENPGP_BY_FPR}{asked}");
+        let f = FakeFetcher::new().with_text(&url, &pubkey);
+        let store = KeyStore {
+            fetcher: &f,
+            cache_dir: &tmp.path().join("cache"),
+            bootstrap_list: &tmp.path().join("boot.list"),
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, &asked, None, None, false).unwrap();
+        assert!(!r.found);
+    }
+}

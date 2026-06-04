@@ -1,0 +1,43 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/upstream-resolver.md"
+progress_pct = 85
+last_updated = "2026-06-04"
+notes = """
+2026-06-04: initial implementation. Stateless tool-provider for resolving
+a package's missing upstream URL, exposed over an MCP endpoint
+(upstream-resolver-mcp) and a thin HTTP/UDS API (upstream-resolver-api).
+Four tools, all wire-agnostic via core::Engine: suggest_urls
+(deterministic mirror-convention templates -- gnu/kernel.org/gnome/kde/
+freedesktop/apache/pypi/github-release), probe_url (existence + sibling
+.sha256 / SHA256SUMS / .sig discovery, never downloads the body),
+sig_inspect (detached-signature issuer key id via rpgp, replaces
+gpg --list-packets), key_lookup (fingerprint -> armored key: cache ->
+keys.openpgp.org -> keyserver.ubuntu.com, optional persist to
+data/upstream-keys-cache/<FPR>.asc + append data/upstream-keys-bootstrap.list).
+HTTP read tools are Viewer-gated; key_lookup persist=true requires Curator
+(dispatch-token PASETO + autobuilder-api Role). Network behind a Fetcher
+trait (ureq impl + fake for tests). The crate NEVER touches designer's
+journal: the agent still uses designer-mcp block_list (queue) +
+seed_attach_upstream (write); this only provides the mechanical helpers
+the .claude/agents/upstream-resolver.md agent previously improvised with
+WebFetch/bash. 78 unit + 5 integration (subprocess mcp/api + loopback
+ureq) tests; coverage 91.8% regions / 92.3% lines (the only 0% file is the
+api-bin glue, whose logic is factored into the 100%-covered keyfile.rs and
+exercised by the SIGKILL'd integration child); clippy clean.
+
+SCOPING NOTE: key_lookup "minimization" is keyserver-policy-based, not
+packet-level. keys.openpgp.org serves minimized keys by policy (minimized=
+true); the ubuntu fallback is re-armored/validated only (minimized=false,
+third-party certs may remain). True export-minimal packet filtering is a
+deferred follow-up.
+
+PENDING (maintainer-owned, flagged not done): docs/components/upstream-resolver.md
+component spec (shared docs/ tree -- needs approval); shares fetch/
+convention/key machinery with the not-started upstream-watcher component
+and should factor a common module rather than duplicate when that lands.
+"""
+
+[blockers]
+internal = []
+external = []

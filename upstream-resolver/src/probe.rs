@@ -1,0 +1,392 @@
+//! Existence + checksum probing for a candidate upstream URL.
+//!
+//! All network access goes through the [`Fetcher`] trait so the logic
+//! (sibling discovery, SHA256SUMS parsing) is unit-tested against a
+//! fake. [`UreqFetcher`] is the real, blocking implementation.
+
+use serde::Serialize;
+
+use crate::config::Config;
+use crate::error::Error;
+
+/// Result of a HEAD (or ranged-GET fallback) request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub status: u16,
+    pub exists: bool,
+    pub content_length: Option<u64>,
+}
+
+/// Abstraction over the few HTTP shapes the resolver needs. `get_*`
+/// return `Ok(None)` for a 404 (a sibling that simply isn't there),
+/// `Err` for transport / oversize failures.
+pub trait Fetcher: Send + Sync {
+    fn head(&self, url: &str) -> Result<Head, Error>;
+    fn get_text(&self, url: &str, max_bytes: u64) -> Result<Option<String>, Error>;
+    fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct Siblings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256sums_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sig_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProbeResult {
+    pub url: String,
+    pub exists: bool,
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_length: Option<u64>,
+    pub siblings: Siblings,
+    /// sha256 for THIS file extracted from a sibling checksum, if one
+    /// published it (`.sha256` sidecar wins over `SHA256SUMS`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// Probe `url`: does it exist, and what integrity material sits beside
+/// it. Never downloads the tarball body -- only the small sidecars.
+pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult, Error> {
+    let head = f.head(url)?;
+
+    let mut siblings = Siblings::default();
+    let mut sha256: Option<String> = None;
+
+    // 1. `<url>.sha256` -- a per-file checksum sidecar.
+    let sha_sidecar = format!("{url}.sha256");
+    if let Some(body) = f.get_text(&sha_sidecar, cfg.max_sidecar_bytes)? {
+        siblings.sha256_url = Some(sha_sidecar);
+        sha256 = parse_first_sha256(&body);
+    }
+
+    // 2. Parent-directory `SHA256SUMS` listing.
+    if let Some((parent, filename)) = split_url_filename(url) {
+        let sums_url = format!("{parent}/SHA256SUMS");
+        if let Some(body) = f.get_text(&sums_url, cfg.max_sidecar_bytes)? {
+            siblings.sha256sums_url = Some(sums_url);
+            if sha256.is_none() {
+                sha256 = lookup_in_sha256sums(&body, &filename);
+            }
+        }
+    }
+
+    // 3. Detached signature: `.sig` (GNU/KDE) then `.asc` (Apache).
+    for ext in [".sig", ".asc"] {
+        let sig = format!("{url}{ext}");
+        if f.head(&sig)?.exists {
+            siblings.sig_url = Some(sig);
+            break;
+        }
+    }
+
+    Ok(ProbeResult {
+        exists: head.exists,
+        status: head.status,
+        content_length: head.content_length,
+        url: url.to_string(),
+        siblings,
+        sha256,
+    })
+}
+
+/// Split `https://host/a/b/file.tar.xz?q` into
+/// `("https://host/a/b", "file.tar.xz")`. `None` if there's no path
+/// segment after the last `/`.
+fn split_url_filename(url: &str) -> Option<(String, String)> {
+    let q = url.split_once('?').map(|(a, _)| a).unwrap_or(url);
+    let (parent, file) = q.rsplit_once('/')?;
+    if file.is_empty() {
+        return None;
+    }
+    Some((parent.to_string(), file.to_string()))
+}
+
+/// First 64-hex token in a `.sha256` sidecar body (which is either a
+/// bare hash or `<hash>  <filename>`).
+fn parse_first_sha256(body: &str) -> Option<String> {
+    for tok in body.split_whitespace() {
+        if tok.len() == 64 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(tok.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Parse a coreutils-style `SHA256SUMS` listing; return the hash for
+/// `filename`. Line shape: `<64-hex>  <filename>` (second separator may
+/// be `*` for binary mode). `#` and blank lines are skipped.
+fn lookup_in_sha256sums(body: &str, filename: &str) -> Option<String> {
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (hex, rest) = line.split_once(char::is_whitespace)?;
+        let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
+        if name == filename && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hex.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+const DEFAULT_READ_TIMEOUT_SECS: u64 = 20;
+
+/// The real, blocking HTTP fetcher built on ureq.
+pub struct UreqFetcher {
+    agent: ureq::Agent,
+}
+
+impl UreqFetcher {
+    pub fn new(cfg: &Config) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_read(std::time::Duration::from_secs(
+                cfg.http_timeout_secs.max(1),
+            ))
+            .build();
+        Self { agent }
+    }
+}
+
+impl Default for UreqFetcher {
+    fn default() -> Self {
+        UreqFetcher::new(&Config {
+            http_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
+            ..Config::default()
+        })
+    }
+}
+
+impl Fetcher for UreqFetcher {
+    fn head(&self, url: &str) -> Result<Head, Error> {
+        match self.agent.head(url).call() {
+            Ok(resp) => Ok(head_from_resp(&resp, true)),
+            // Many CDNs reject HEAD (405) while GET works. Fall back to
+            // a 1-byte ranged GET rather than report a false miss.
+            Err(ureq::Error::Status(405, _)) | Err(ureq::Error::Status(501, _)) => {
+                match self.agent.get(url).set("Range", "bytes=0-0").call() {
+                    Ok(resp) => Ok(head_from_resp(&resp, true)),
+                    Err(ureq::Error::Status(code, resp)) => {
+                        Ok(head_from_resp(&resp, false).with_status(code))
+                    }
+                    Err(e) => Err(Error::Http(e.to_string())),
+                }
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                Ok(head_from_resp(&resp, false).with_status(code))
+            }
+            Err(e) => Err(Error::Http(e.to_string())),
+        }
+    }
+
+    fn get_text(&self, url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
+        match self.agent.get(url).call() {
+            Ok(resp) => {
+                use std::io::Read;
+                let mut buf = String::new();
+                resp.into_reader()
+                    .take(max_bytes)
+                    .read_to_string(&mut buf)?;
+                Ok(Some(buf))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(Error::Http(e.to_string())),
+        }
+    }
+
+    fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
+        match self.agent.get(url).call() {
+            Ok(resp) => {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                resp.into_reader().take(max_bytes).read_to_end(&mut buf)?;
+                Ok(Some(buf))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(Error::Http(e.to_string())),
+        }
+    }
+}
+
+impl Head {
+    fn with_status(mut self, status: u16) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+fn head_from_resp(resp: &ureq::Response, exists: bool) -> Head {
+    let status = resp.status();
+    let content_length = resp
+        .header("Content-Length")
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    Head {
+        status,
+        exists: exists && (200..400).contains(&status),
+        content_length,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::FakeFetcher;
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    #[test]
+    fn split_filename_handles_query_and_trailing_slash() {
+        assert_eq!(
+            split_url_filename("https://h/a/b/f.tar.xz?x=1"),
+            Some(("https://h/a/b".into(), "f.tar.xz".into()))
+        );
+        assert!(split_url_filename("https://h/a/b/").is_none());
+    }
+
+    #[test]
+    fn parse_first_sha256_finds_bare_and_named() {
+        let hash = "a".repeat(64);
+        assert_eq!(parse_first_sha256(&hash), Some(hash.clone()));
+        assert_eq!(parse_first_sha256(&format!("{hash}  f.tar.xz")), Some(hash));
+        assert_eq!(parse_first_sha256("not a hash"), None);
+    }
+
+    #[test]
+    fn lookup_in_sha256sums_matches_filename_and_skips_comments() {
+        let h = "b".repeat(64);
+        let body = format!("# header\n{h}  f.tar.xz\n{}  other.tar\n", "c".repeat(64));
+        assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(h));
+        assert_eq!(lookup_in_sha256sums(&body, "missing.tar"), None);
+    }
+
+    #[test]
+    fn probe_reports_existence_and_no_siblings() {
+        let f = FakeFetcher::new().with_text("https://h/f.tar.xz", "tarball-bytes");
+        let r = probe_url(&f, "https://h/f.tar.xz", &cfg()).unwrap();
+        assert!(r.exists);
+        assert_eq!(r.status, 200);
+        assert!(r.sha256.is_none());
+        assert!(r.siblings.sha256_url.is_none());
+        assert!(r.siblings.sig_url.is_none());
+    }
+
+    #[test]
+    fn probe_finds_sha256_sidecar() {
+        let h = "d".repeat(64);
+        let f = FakeFetcher::new()
+            .with_text("https://h/f.tar.xz", "x")
+            .with_text("https://h/f.tar.xz.sha256", &format!("{h}  f.tar.xz"));
+        let r = probe_url(&f, "https://h/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(r.sha256.as_deref(), Some(h.as_str()));
+        assert_eq!(
+            r.siblings.sha256_url.as_deref(),
+            Some("https://h/f.tar.xz.sha256")
+        );
+    }
+
+    #[test]
+    fn probe_falls_back_to_sha256sums_listing() {
+        let h = "e".repeat(64);
+        let f = FakeFetcher::new()
+            .with_text("https://h/d/f.tar.xz", "x")
+            .with_text("https://h/d/SHA256SUMS", &format!("{h}  f.tar.xz"));
+        let r = probe_url(&f, "https://h/d/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(r.sha256.as_deref(), Some(h.as_str()));
+        assert_eq!(
+            r.siblings.sha256sums_url.as_deref(),
+            Some("https://h/d/SHA256SUMS")
+        );
+    }
+
+    #[test]
+    fn probe_detects_detached_sig() {
+        let f = FakeFetcher::new()
+            .with_text("https://h/f.tar.xz", "x")
+            .with_text("https://h/f.tar.xz.sig", "sig-bytes");
+        let r = probe_url(&f, "https://h/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(r.siblings.sig_url.as_deref(), Some("https://h/f.tar.xz.sig"));
+    }
+
+    #[test]
+    fn probe_detects_asc_when_no_sig() {
+        let f = FakeFetcher::new()
+            .with_text("https://h/f.tar.gz", "x")
+            .with_text("https://h/f.tar.gz.asc", "sig-bytes");
+        let r = probe_url(&f, "https://h/f.tar.gz", &cfg()).unwrap();
+        assert_eq!(r.siblings.sig_url.as_deref(), Some("https://h/f.tar.gz.asc"));
+    }
+
+    #[test]
+    fn probe_missing_url_reports_not_exists() {
+        let f = FakeFetcher::new();
+        let r = probe_url(&f, "https://h/gone.tar.xz", &cfg()).unwrap();
+        assert!(!r.exists);
+        assert_eq!(r.status, 404);
+    }
+
+    // ---- real UreqFetcher against an in-process loopback server ----
+
+    fn spawn_server() -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let is_head = matches!(req.method(), tiny_http::Method::Head);
+                let url = req.url().to_string();
+                let (status, body): (u16, &str) = if url.ends_with("/needs-get") {
+                    if is_head { (405, "") } else { (200, "data") }
+                } else if url.ends_with(".sha256") {
+                    (200, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  f.tar.xz")
+                } else if url.ends_with(".sig") {
+                    (200, "sig-bytes")
+                } else if url.ends_with("/f.tar.xz") {
+                    (200, "tarball-bytes")
+                } else {
+                    (404, "nope")
+                };
+                let data = if is_head { String::new() } else { body.to_string() };
+                let _ = req.respond(
+                    tiny_http::Response::from_string(data).with_status_code(status),
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn ureq_probe_real_server_finds_sidecar_and_sig() {
+        let base = spawn_server();
+        let f = UreqFetcher::default();
+        let r = probe_url(&f, &format!("{base}/f.tar.xz"), &cfg()).unwrap();
+        assert!(r.exists);
+        assert_eq!(r.status, 200);
+        assert_eq!(r.sha256.as_deref(), Some(&"a".repeat(64)[..]));
+        assert!(r.siblings.sig_url.is_some());
+    }
+
+    #[test]
+    fn ureq_head_falls_back_to_get_on_405() {
+        let base = spawn_server();
+        let f = UreqFetcher::default();
+        let h = f.head(&format!("{base}/needs-get")).unwrap();
+        assert!(h.exists);
+        assert_eq!(h.status, 200);
+    }
+
+    #[test]
+    fn ureq_missing_is_not_found() {
+        let base = spawn_server();
+        let f = UreqFetcher::default();
+        assert!(f.get_text(&format!("{base}/gone"), 4096).unwrap().is_none());
+        assert!(f.get_bytes(&format!("{base}/gone"), 4096).unwrap().is_none());
+        assert!(!f.head(&format!("{base}/gone")).unwrap().exists);
+    }
+}
