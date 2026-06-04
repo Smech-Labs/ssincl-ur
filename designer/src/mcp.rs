@@ -470,6 +470,22 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "redo",
+                "description":
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure (creating the closure if absent). If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":            { "type": "string" },
+                        "registry":        { "type": "string" },
+                        "closure":         { "type": "string" },
+                        "no_release_bump": { "type": "boolean" }
+                    },
+                    "required": ["name", "registry", "closure"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "suggestion_accept",
                 "description":
                     "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer. Set force=true to override an auto-curation rejection (state=rejected, decided_by='auto-curation:<rule>'); the rule itself stays active.",
@@ -726,6 +742,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "closure_abandon" => tool_closure_abandon(ctx, &args),
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
+        "redo" => tool_redo(ctx, &args),
         "suggestion_accept" => tool_suggestion_accept(ctx, &args),
         "suggestion_reject" => tool_suggestion_reject(ctx, &args),
         "rule_list" => tool_rule_list(journal, &args),
@@ -1534,6 +1551,56 @@ fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "target": target_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let registry = arg_string(args, "registry")?;
+    let closure = arg_string(args, "closure")?;
+    let bump_release = args.get("no_release_bump").and_then(Value::as_bool) != Some(true);
+
+    let dirs = ctx
+        .data_dirs
+        .as_ref()
+        .ok_or_else(|| "redo: designer-mcp was started without a data dir".to_string())?;
+    let recipes_root = ctx
+        .canonical_recipes_root
+        .as_deref()
+        .ok_or_else(|| "redo: canonical_recipes_root is unconfigured on the server".to_string())?;
+
+    // Registries are siblings under the recipes root's parent
+    // (canonical_recipes_root = <.../recipes>/<registry>); resolve the
+    // named registry's recipe dir for this package.
+    let registry_root = recipes_root
+        .parent()
+        .ok_or_else(|| format!("redo: {} has no parent dir", recipes_root.display()))?
+        .join(&registry);
+    let src = registry_root.join("recipes").join(&name);
+    if !src.join("recipe.toml").is_file() {
+        return Err(format!(
+            "redo: {}/recipe.toml not found (registry={registry:?}, name={name:?})",
+            src.display()
+        ));
+    }
+
+    let outcome =
+        crate::closure::redo_into_closure(dirs, ctx.journal, &closure, &name, &src, None, bump_release)
+            .map_err(|e| e.to_string())?;
+    let woken = wake_designer_if_configured(ctx);
+
+    Ok(json!({
+        "closure": closure,
+        "closure_id": outcome.closure_id,
+        "target_id": outcome.target_id,
+        "name": name,
+        "registry": registry,
+        "candidate_dir": outcome.candidate_dir.display().to_string(),
+        "release_bumped_to": outcome.bumped,
+        "reopened": outcome.reopened,
+        "prior_state": outcome.prior_state,
+        "build_deps_seeded": outcome.build_deps_seeded,
         "designer_woken": woken,
     }))
 }
@@ -2478,6 +2545,7 @@ mod tests {
                 "closure_abandon",
                 "target_abandon",
                 "target_retry",
+                "redo",
                 "suggestion_accept",
                 "suggestion_reject",
                 "rule_list",
@@ -4016,6 +4084,166 @@ host_only = []
         let body = payload(&v_force);
         assert_eq!(body["state"], "accepted");
         assert_eq!(body["decision_note"], "exception");
+    }
+
+    // ---- redo ----
+
+    /// Plant a canonical recipe at `<root>/<registry>/recipes/<name>/`
+    /// and return the recipes-root (`<root>/<registry>`) that the tool
+    /// is handed as `canonical_recipes_root`.
+    fn plant_registry_recipe(
+        root: &std::path::Path,
+        registry: &str,
+        name: &str,
+        release: u32,
+    ) -> std::path::PathBuf {
+        let recipes_root = root.join(registry);
+        let dir = recipes_root.join("recipes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = {name:?}\nversion = \"1.0.0\"\nrelease = {release}\nlicense_hint = \"MIT\"\n"
+            ),
+        )
+        .unwrap();
+        recipes_root
+    }
+
+    #[test]
+    fn redo_files_target_and_bumps_release() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let v = call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "rebuild",
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let p = payload(&v);
+        assert_eq!(p["reopened"], json!(false));
+        assert_eq!(p["release_bumped_to"], json!(3));
+        assert_eq!(p["registry"], json!("dev"));
+        assert_eq!(p["name"], json!("widget"));
+
+        // The closure was auto-created and now carries one pending target.
+        let closure = j.closure_by_name("rebuild").unwrap().unwrap();
+        let target = j
+            .target_by_name_in_closure(&closure.id, "widget")
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.state, TargetState::Pending);
+
+        // The candidate clone exists and carries the bumped release;
+        // the canonical recipe is untouched.
+        let cand = std::path::PathBuf::from(p["candidate_dir"].as_str().unwrap());
+        let cand_toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(cand_toml.contains("release = 3"), "{cand_toml}");
+        let canon = std::fs::read_to_string(
+            tmp.path().join("recipes/dev/recipes/widget/recipe.toml"),
+        )
+        .unwrap();
+        assert!(canon.contains("release = 2"), "{canon}");
+    }
+
+    #[test]
+    fn redo_reopens_existing_target() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 1);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let args = json!({ "name": "widget", "registry": "dev", "closure": "rebuild" });
+        let first = payload(&call_with_ctx(&ctx, "redo", args.clone()));
+        assert_eq!(first["reopened"], json!(false));
+
+        // Drive the freshly-filed target to a terminal promoted state,
+        // then redo again: it must reopen rather than collide on the
+        // (closure_id, name) unique key.
+        let closure = j.closure_by_name("rebuild").unwrap().unwrap();
+        let target = j
+            .target_by_name_in_closure(&closure.id, "widget")
+            .unwrap()
+            .unwrap();
+        j.advance_target_state(&target.id, TargetState::Promoted).unwrap();
+
+        let second = payload(&call_with_ctx(&ctx, "redo", args));
+        assert_eq!(second["reopened"], json!(true));
+        assert_eq!(second["prior_state"], json!("promoted"));
+        let reopened = j.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(reopened.state, TargetState::Pending);
+    }
+
+    #[test]
+    fn redo_no_release_bump_keeps_release() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 5);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let p = payload(&call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "rebuild",
+            "no_release_bump": true,
+        })));
+        assert_eq!(p["release_bumped_to"], json!(null));
+        let cand = std::path::PathBuf::from(p["candidate_dir"].as_str().unwrap());
+        let cand_toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(cand_toml.contains("release = 5"), "{cand_toml}");
+    }
+
+    #[test]
+    fn redo_refuses_when_recipe_missing() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        // Registry exists but has no `widget` recipe.
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "gadget", 1);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let v = call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "rebuild",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("recipe.toml not found"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn redo_refuses_when_canonical_root_unconfigured() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        // data_dirs present, canonical root absent.
+        let ctx = Context::read_only(&j).with_data_dirs_inline(dirs);
+        let v = call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "rebuild",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("canonical_recipes_root"), "{}", tool_text(&v));
     }
 
     // ---- seed_attach_upstream ----

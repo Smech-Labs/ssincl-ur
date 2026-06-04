@@ -137,7 +137,7 @@ Tools advertised today:
     decide  proposal_decide / block_resolve /
             suggestion_accept / suggestion_reject
     control closure_pause / closure_resume / closure_abandon /
-            target_abandon / target_retry /
+            target_abandon / target_retry / redo /
             rule_promote / rule_retire /
             attempt_replay  (requires a configured dispatcher)
     audit   journal_query

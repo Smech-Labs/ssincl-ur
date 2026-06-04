@@ -4,6 +4,22 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: designer-mcp gains a `redo` tool -- the MCP-callable
+counterpart to `designer redo`. Inputs: name (package), registry (e.g.
+"dev"), closure (closure name); no_release_bump optional. Resolves the
+recipe from <recipes-root-parent>/<registry>/recipes/<name>/ (recipes-root
+= Context.canonical_recipes_root), clones it into a fresh candidate, bumps
+[recipe].release +1 by default, and files/reopens the target in the named
+closure (auto-creating it). The closure-side ceremony (lookup-or-create,
+reopen-vs-insert on the unique (closure_id, name) key, build_deps auto-
+seed) was factored out of the CLI into closure::redo_into_closure so the
+CLI and MCP paths are byte-identical; redo() now calls it. Refuses when
+the server has no data dir or no canonical_recipes_root. Wakes designer
+via SIGUSR1; canonical recipe never modified (human-gated promotion
+unchanged). Tests: mcp +5 (bump, reopen-promoted, no-bump, recipe-missing,
+root-unconfigured) + advertise-list. Full lib suite 589 green; clippy
+clean on touched files.
+
 2026-06-04: runner -- guard finalize_attempt's PASS path against the
 duplicate-proposal loop. Two checks before propose_promotion: (A) re-read
 the target; if it reached a terminal state (Promoted/Abandoned) while the

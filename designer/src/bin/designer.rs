@@ -691,14 +691,6 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let (candidate_dir, bumped) = match designer::redo_from_recipe(&dirs, seed_name, &src, bump_release) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("designer redo: clone recipe: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
         Err(e) => {
@@ -706,85 +698,34 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let closure_id = match journal.closure_by_name(closure_name) {
-        Ok(Some(c)) => c.id,
-        Ok(None) => match journal.insert_closure(&NewClosure {
-            name: closure_name.clone(),
-            spec_path: String::new(),
-        }) {
-            Ok(id) => id,
-            Err(e) => {
-                eprintln!("designer redo: create closure: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
+
+    let outcome = match closure::redo_into_closure(
+        &dirs,
+        &journal,
+        closure_name,
+        seed_name,
+        &src,
+        upstream.as_deref(),
+        bump_release,
+    ) {
+        Ok(o) => o,
         Err(e) => {
-            eprintln!("designer redo: lookup closure: {e}");
+            eprintln!("designer redo: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    let upstream_for_row = upstream
-        .unwrap_or_else(|| format!("(redo of {})", src.display()));
-    let recipe_path_str = candidate_dir.display().to_string();
-    let release_line = match bumped {
+    let recipe_path_str = outcome.candidate_dir.display().to_string();
+    let release_line = match outcome.bumped {
         Some(r) => format!("release bumped to {r}"),
         None => "release unchanged (--no-release-bump)".to_string(),
     };
-
-    // If a target with this name already exists in the closure --
-    // including a terminal `promoted` one -- re-open it against the
-    // new candidate rather than inserting (which would collide on the
-    // (closure_id, name) unique key). This is how a promoted package
-    // advances to a bumped N-V-R: reopen -> build -> propose ->
-    // re-promote, superseding the old build in place.
-    let existing = match journal.target_by_name_in_closure(&closure_id, seed_name) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("designer redo: lookup target: {e}");
-            return ExitCode::FAILURE;
-        }
+    let how = match outcome.prior_state {
+        Some(prior) => format!("ok (reopened existing target; was {prior} -> pending)"),
+        None => "ok".to_string(),
     };
-
-    let (id, how) = match existing {
-        Some(t) => {
-            let prior = t.state.as_str().to_string();
-            match journal.reopen_target(&t.id, &recipe_path_str) {
-                Ok(rerow) => (
-                    rerow.id,
-                    format!("ok (reopened existing target; was {prior} -> pending)"),
-                ),
-                Err(e) => {
-                    eprintln!("designer redo: reopen target: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        None => {
-            let new_target = NewTarget {
-                closure_id: closure_id.clone(),
-                name: seed_name.clone(),
-                upstream: upstream_for_row,
-                topo_rank: 0,
-                recipe_path: Some(recipe_path_str.clone()),
-            };
-            match journal.insert_target(&new_target) {
-                Ok(id) => (id, "ok".to_string()),
-                Err(e) => {
-                    eprintln!("designer redo: insert target: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-    };
-
-    let auto_seeded = closure::seed_build_deps_from_recipe(
-        &journal,
-        &closure_id,
-        Path::new(&recipe_path_str),
-        seed_name,
-    )
-    .unwrap_or(0);
+    let id = outcome.target_id;
+    let auto_seeded = outcome.build_deps_seeded;
     println!(
         "designer redo: {how}\n  closure:      {closure_name}\n  target:       {seed_name} (id {id})\n  candidate:    {recipe_path_str}\n  {release_line}\n  build_deps:   {auto_seeded} suggestion(s)"
     );

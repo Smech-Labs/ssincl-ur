@@ -12,13 +12,14 @@
 //! supports it now (the planner only needs to fill `topo_rank`).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::id::ClosureId;
+use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
+use crate::layout::DataDirs;
 use crate::model::{SuggestionConfidence, SuggestionSource};
 use crate::rows::{NewClosure, NewSeedSuggestion, NewTarget};
 
@@ -264,6 +265,90 @@ pub fn seed_build_deps_from_recipe(
         emitted += 1;
     }
     Ok(emitted)
+}
+
+/// Outcome of [`redo_into_closure`]: the materialized candidate dir
+/// plus the journal row it was filed as.
+pub struct RedoOutcome {
+    pub closure_id: ClosureId,
+    pub target_id: TargetId,
+    pub candidate_dir: PathBuf,
+    /// `Some(release)` when the candidate's `[recipe].release` was
+    /// bumped, `None` when `bump_release` was false.
+    pub bumped: Option<u32>,
+    /// True when an existing same-name target was reopened rather than
+    /// a fresh row inserted.
+    pub reopened: bool,
+    /// The reopened target's state before reopening (`None` on insert).
+    pub prior_state: Option<String>,
+    pub build_deps_seeded: u32,
+}
+
+/// Clone a canonical recipe into a fresh candidate (release bumped by
+/// default) and file it as a target in `closure_name`, creating the
+/// closure if absent. If a same-name target already exists in the
+/// closure -- including a terminal `promoted` one -- it is reopened
+/// against the new candidate rather than inserted (which would collide
+/// on the `(closure_id, name)` unique key). This is the journal half
+/// of `designer redo`; both the CLI and the `redo` MCP tool call it so
+/// the two paths stay byte-for-byte identical.
+pub fn redo_into_closure(
+    dirs: &DataDirs,
+    journal: &Journal,
+    closure_name: &str,
+    name: &str,
+    src_recipe_dir: &Path,
+    upstream: Option<&str>,
+    bump_release: bool,
+) -> Result<RedoOutcome, Error> {
+    let (candidate_dir, bumped) =
+        crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
+
+    let closure_id = match journal.closure_by_name(closure_name)? {
+        Some(c) => c.id,
+        None => journal.insert_closure(&NewClosure {
+            name: closure_name.to_string(),
+            spec_path: String::new(),
+        })?,
+    };
+
+    let recipe_path_str = candidate_dir.display().to_string();
+    let upstream_for_row = upstream
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("(redo of {})", src_recipe_dir.display()));
+
+    let (target_id, reopened, prior_state) =
+        match journal.target_by_name_in_closure(&closure_id, name)? {
+            Some(t) => {
+                let prior = t.state.as_str().to_string();
+                let rerow = journal.reopen_target(&t.id, &recipe_path_str)?;
+                (rerow.id, true, Some(prior))
+            }
+            None => {
+                let id = journal.insert_target(&NewTarget {
+                    closure_id: closure_id.clone(),
+                    name: name.to_string(),
+                    upstream: upstream_for_row,
+                    topo_rank: 0,
+                    recipe_path: Some(recipe_path_str.clone()),
+                })?;
+                (id, false, None)
+            }
+        };
+
+    let build_deps_seeded =
+        seed_build_deps_from_recipe(journal, &closure_id, Path::new(&recipe_path_str), name)
+            .unwrap_or(0);
+
+    Ok(RedoOutcome {
+        closure_id,
+        target_id,
+        candidate_dir,
+        bumped,
+        reopened,
+        prior_state,
+        build_deps_seeded,
+    })
 }
 
 #[cfg(test)]
