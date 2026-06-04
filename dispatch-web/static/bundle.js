@@ -2656,42 +2656,41 @@
   // Shared GET of /local/designer (the read-only journal view feeding
   // both the designer and closures pages). Fills `slot` with `render(d)`
   // or the matching empty / error state.
-  async function loadDesignerInto(slot, render) {
+  async function fetchDesigner() {
     try {
       const r = await fetch("/local/designer", {
         headers: { Accept: "application/json" },
       });
       if (r.status === 404) {
         const detail = await r.json().catch(() => ({ reason: "not configured" }));
-        clear(slot);
-        slot.appendChild(
-          h(
-            "p",
-            { class: "empty" },
-            `no local designer: ${detail.reason || "not configured"}`,
-          ),
-        );
-        return;
+        return { ok: false, status: 404, reason: detail.reason || "not configured" };
       }
       if (!r.ok) {
         const body = await r.json().catch(() => null);
-        clear(slot);
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            `designer read failed: ${body && body.reason ? body.reason : r.statusText}`,
-          ),
-        );
-        return;
+        return {
+          ok: false,
+          status: r.status,
+          reason: (body && body.reason) || r.statusText,
+        };
       }
-      const d = await r.json();
-      clear(slot);
-      slot.appendChild(render(d));
+      return { ok: true, data: await r.json() };
     } catch (e) {
-      clear(slot);
-      slot.appendChild(renderError(e));
+      return { ok: false, status: 0, reason: String((e && e.message) || e) };
     }
+  }
+
+  async function loadDesignerInto(slot, render) {
+    const res = await fetchDesigner();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no local designer: ${res.reason}`));
+      return;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `designer read failed: ${res.reason}`));
+      return;
+    }
+    slot.appendChild(render(res.data));
   }
 
   async function viewDesigner() {
@@ -2710,35 +2709,63 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    await loadDesignerInto(slot, renderClosures);
+    // The page joins two local sources: the designer journal (closure
+    // state + targets, the lifecycle actions) and the on-disk scratch
+    // repo (per-closure disk footprint, plus orphan dirs the journal
+    // never knew about). Jobs + the designer run-index map each scratch
+    // dir back to its closure for the footprint join; both degrade to a
+    // plain footprint when absent.
+    const [designer, scratchRes, jobs, runIndex] = await Promise.all([
+      fetchDesigner(),
+      fetchScratch(),
+      api("/api/v1/jobs").catch(() => []),
+      fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]);
+    const scratch = buildScratchAgg(scratchRes, jobs, runIndex);
+    clear(slot);
+    slot.appendChild(renderClosures(designer, scratch));
     return root;
   }
 
   // The closures page: the token bar (closure actions need it), the
-  // per-state target-count matrix, and the collapsed per-closure target
-  // lists. Split out of the designer page to keep that one focused on
+  // per-state target-count matrix (now carrying each closure's scratch
+  // disk footprint), the collapsed per-closure target lists, and the
+  // scratch disk inspector (per-attempt sizes + on-disk-only orphans).
+  // Split out of the designer page to keep that one focused on
   // proposals / suggestions / rules.
-  function renderClosures(d) {
+  function renderClosures(designerRes, scratch) {
     const wrap = h("div", { class: "designer-detail" });
     wrap.appendChild(renderTokenBar());
-    if (!d.closures.length) {
+    if (!designerRes.ok) {
+      const cls = designerRes.status === 404 ? "empty" : "err";
+      const msg = designerRes.status === 404
+        ? `no local designer: ${designerRes.reason}`
+        : `designer read failed: ${designerRes.reason}`;
+      wrap.appendChild(h("p", { class: cls }, msg));
+    } else if (!designerRes.data.closures.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
-      return wrap;
-    }
-    wrap.appendChild(renderClosuresTable(d.closures));
-    // Per-closure target list: collapsed by default so the matrix
-    // above stays the at-a-glance summary; expand any single closure
-    // to see what's actually in it (e.g. find a freshly-seeded "tar"
-    // target after suggestion_accept).
-    const closuresWithTargets = d.closures.filter(
-      (c) => c.targets && c.targets.length > 0,
-    );
-    if (closuresWithTargets.length) {
-      wrap.appendChild(h("h2", null, "targets by closure"));
-      for (const c of closuresWithTargets) {
-        wrap.appendChild(renderClosureTargets(c));
+    } else {
+      const d = designerRes.data;
+      wrap.appendChild(
+        renderClosuresTable(d.closures, scratch.ok ? scratch.byClosureId : null),
+      );
+      // Per-closure target list: collapsed by default so the matrix
+      // above stays the at-a-glance summary; expand any single closure
+      // to see what's actually in it (e.g. find a freshly-seeded "tar"
+      // target after suggestion_accept).
+      const closuresWithTargets = d.closures.filter(
+        (c) => c.targets && c.targets.length > 0,
+      );
+      if (closuresWithTargets.length) {
+        wrap.appendChild(h("h2", null, "targets by closure"));
+        for (const c of closuresWithTargets) {
+          wrap.appendChild(renderClosureTargets(c));
+        }
       }
     }
+    wrap.appendChild(renderScratchSection(scratch));
     return wrap;
   }
 
@@ -2899,7 +2926,11 @@
     return [];
   }
 
-  function renderClosuresTable(closures) {
+  // The matrix carries the scratch disk footprint per closure (pkgs +
+  // compressed on-disk bytes, joined by closure id) so the reap button
+  // sits next to the number it frees. byClosureId is null when the
+  // scratch repo is unreadable -- those two columns then stay blank.
+  function renderClosuresTable(closures, byClosureId) {
     return h(
       "table",
       { class: "designer-closures" },
@@ -2912,13 +2943,15 @@
           h("th", null, "actions"),
           h("th", null, "name"),
           h("th", null, "state"),
-          h("th", null, "pend"),
-          h("th", null, "bld"),
-          h("th", null, "prop"),
-          h("th", null, "prom"),
-          h("th", null, "blk"),
-          h("th", null, "abnd"),
-          h("th", null, "total"),
+          h("th", { class: "num" }, "pend"),
+          h("th", { class: "num" }, "bld"),
+          h("th", { class: "num" }, "prop"),
+          h("th", { class: "num" }, "prom"),
+          h("th", { class: "num" }, "blk"),
+          h("th", { class: "num" }, "abnd"),
+          h("th", { class: "num" }, "total"),
+          h("th", { class: "num" }, "pkgs"),
+          h("th", { class: "num" }, "disk"),
         ),
       ),
       h(
@@ -2926,23 +2959,33 @@
         null,
         closures.map((c) => {
           const t = c.target_counts;
+          const sc = byClosureId ? byClosureId.get(c.id) : null;
           return h(
             "tr",
             null,
             h("td", { class: "actions" }, closureActions(c)),
             h("td", null, c.name),
             h("td", null, c.state),
-            h("td", null, String(t.pending)),
-            h("td", null, String(t.building)),
-            h("td", { class: stateClass("succeeded") }, String(t.proposed)),
-            h("td", { class: stateClass("succeeded") }, String(t.promoted)),
+            h("td", { class: "num" }, String(t.pending)),
+            h("td", { class: "num" }, String(t.building)),
+            h("td", { class: `num ${stateClass("succeeded")}` }, String(t.proposed)),
+            h("td", { class: `num ${stateClass("succeeded")}` }, String(t.promoted)),
             h(
               "td",
-              { class: t.blocked > 0 ? stateClass("failed") : null },
+              { class: t.blocked > 0 ? `num ${stateClass("failed")}` : "num" },
               String(t.blocked),
             ),
-            h("td", null, String(t.abandoned)),
-            h("td", null, String(t.total)),
+            h("td", { class: "num" }, String(t.abandoned)),
+            h("td", { class: "num" }, String(t.total)),
+            h("td", { class: "num" }, sc ? String(sc.pkgs) : ""),
+            h(
+              "td",
+              {
+                class: "num",
+                title: sc ? `${fmtBytes(sc.uncompressed)} uncompressed` : "",
+              },
+              sc ? fmtBytes(sc.compressed) : "",
+            ),
           );
         }),
       ),
@@ -5352,37 +5395,53 @@
     return { ok: true, data: await r.json() };
   }
 
-  async function viewScratch() {
-    const root = h("section");
-    root.appendChild(h("h1", null, "Scratch"));
-    const slot = h("div");
-    root.appendChild(slot);
-    slot.appendChild(renderLoading());
-    // Jobs drive orphan detection (a scratch dir whose job-id has no
-    // matching job in the dispatcher DB is on-disk-only) and link each
-    // scratch dir to its run, which the designer run-index then maps to
-    // a closure for the per-closure rollup.
-    const [res, jobs, runIndex] = await Promise.all([
-      fetchScratch(),
-      api("/api/v1/jobs").catch(() => []),
-      fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-    ]);
-    clear(slot);
-    if (!res.ok && res.status === 404) {
-      slot.appendChild(h("p", { class: "empty" }, `no local scratch root: ${res.reason}`));
-      return root;
-    }
-    if (!res.ok) {
-      slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${res.reason}`));
-      return root;
-    }
+  // Join the scratch repo (per-attempt directories) to the dispatcher
+  // jobs (orphan detection) and the designer run-index (closure
+  // attribution). Returns the per-attempt rows, column totals, and a
+  // closure-id -> footprint map the closures matrix joins against.
+  // Missing jobs/run-index degrade gracefully: no orphan flags, no
+  // closure attribution, but the on-disk sizes still total.
+  function buildScratchAgg(res, jobs, runIndex) {
+    if (!res.ok) return { ok: false, status: res.status, reason: res.reason };
     const knownJobIds = new Set((jobs || []).map((j) => j.id));
     const jobRunId = new Map((jobs || []).map((j) => [j.id, j.run_id]));
     const closureMap = runClosureMap(runIndex);
-    slot.appendChild(renderScratchList(res.data, knownJobIds, jobRunId, closureMap));
-    return root;
+    const rows = (res.data.attempts || []).map((a) => {
+      const sz = scratchAttemptSizes(a);
+      const orphan = !!a.job_id && knownJobIds.size > 0 && !knownJobIds.has(a.job_id);
+      const runId = a.job_id ? jobRunId.get(a.job_id) : undefined;
+      const closure = runId ? closureMap.get(runId) : undefined;
+      // The job-id is a ULID; its embedded mint time dates the attempt.
+      const ts = ulidTimestamp(a.job_id);
+      return { a, ...sz, orphan, closure, ts };
+    });
+    rows.sort((x, y) => y.compressed - x.compressed);
+    const totals = {
+      comp: rows.reduce((s, r) => s + r.compressed, 0),
+      uncomp: rows.reduce((s, r) => s + r.uncompressed, 0),
+      pkgs: rows.reduce((s, r) => s + r.pkgs, 0),
+      attempts: rows.length,
+      orphanCount: rows.filter((r) => r.orphan).length,
+    };
+    // Roll attempts up by closure id for the matrix join. Attempts with
+    // no closure (manual scratch dispatches, swept runs) are left out of
+    // the map -- their disk still totals in the by-attempt foot below.
+    const byClosureId = new Map();
+    for (const r of rows) {
+      if (!r.closure) continue;
+      const key = r.closure.closure_id;
+      let agg = byClosureId.get(key);
+      if (!agg) {
+        agg = { attempts: 0, pkgs: 0, compressed: 0, uncompressed: 0, newest: null };
+        byClosureId.set(key, agg);
+      }
+      agg.attempts += 1;
+      agg.pkgs += r.pkgs;
+      agg.compressed += r.compressed;
+      agg.uncompressed += r.uncompressed;
+      if (r.ts && (!agg.newest || r.ts > agg.newest)) agg.newest = r.ts;
+    }
+    return { ok: true, rows, totals, byClosureId };
   }
 
   // Sum one attempt's per-package payload sizes.
@@ -5396,115 +5455,102 @@
     return { compressed, uncompressed, pkgs: (a.packages || []).length };
   }
 
-  // Scratch-repo disk inspector. Each attempt is a directory under
-  // <repo>/scratch/<job-id>/; the table sorts by on-disk (compressed)
-  // size so the biggest consumers surface first, totals the column in
-  // the foot (pairs with the header disk-free indicator), and flags
-  // orphans -- dirs with no matching job in the dispatcher DB, which
-  // #/builds (DB-driven) never lists. The endpoint, not #/builds, is
-  // the only view of what the scratch repo is physically holding.
-  function renderScratchList(d, knownJobIds, jobRunId, closureMap) {
-    const wrap = h("div", { class: "scratch-detail" });
-    if (!d.attempts.length) {
-      wrap.appendChild(
-        h("p", { class: "empty" }, "(no scratch attempts published)"),
-      );
-      return wrap;
+  // Scratch disk footprint section on the closures page. The matrix
+  // above already carries per-closure disk totals (joined by closure
+  // id); this is the per-attempt detail -- biggest on-disk consumer
+  // first, totalled in the foot (pairs with the header disk-free
+  // indicator) -- and the only place that surfaces orphans: dirs with
+  // no matching job in the dispatcher DB, which #/builds (DB-driven)
+  // never lists, and attempts with no closure (manual dispatches).
+  function renderScratchSection(scratch) {
+    const sec = h("div", { class: "scratch-detail" });
+    sec.appendChild(h("h2", null, "scratch disk footprint"));
+    if (!scratch.ok) {
+      const cls = scratch.status === 404 ? "empty" : "err";
+      const msg = scratch.status === 404
+        ? `no local scratch root: ${scratch.reason}`
+        : `scratch read failed: ${scratch.reason}`;
+      sec.appendChild(h("p", { class: cls }, msg));
+      return sec;
     }
-    const rows = d.attempts.map((a) => {
-      const sz = scratchAttemptSizes(a);
-      const orphan = !!a.job_id && knownJobIds && !knownJobIds.has(a.job_id);
-      const runId = jobRunId && a.job_id ? jobRunId.get(a.job_id) : undefined;
-      const closure = runId && closureMap ? closureMap.get(runId) : undefined;
-      // The job-id is a ULID; its embedded mint time dates the attempt.
-      const ts = ulidTimestamp(a.job_id);
-      return { a, ...sz, orphan, closure, ts };
-    });
-    rows.sort((x, y) => y.compressed - x.compressed);
-    const totalComp = rows.reduce((s, r) => s + r.compressed, 0);
-    const totalUncomp = rows.reduce((s, r) => s + r.uncompressed, 0);
-    const totalPkgs = rows.reduce((s, r) => s + r.pkgs, 0);
-    const orphanCount = rows.filter((r) => r.orphan).length;
+    if (!scratch.rows.length) {
+      sec.appendChild(h("p", { class: "empty" }, "(no scratch attempts published)"));
+      return sec;
+    }
+    sec.appendChild(renderScratchAttempts(scratch.rows, scratch.totals));
+    return sec;
+  }
 
-    const closureRows = aggregateScratchClosures(rows);
-    wrap.appendChild(h("h2", null, `by closure (${closureRows.length})`));
-    wrap.appendChild(
-      renderScratchClosures(closureRows, totalComp, totalUncomp, totalPkgs),
-    );
-
-    wrap.appendChild(h("h2", null, `by attempt (${rows.length})`));
-    wrap.appendChild(
+  function renderScratchAttempts(rows, totals) {
+    return h(
+      "table",
+      { class: "scratch" },
       h(
-        "table",
-        { class: "scratch" },
+        "thead",
+        null,
         h(
-          "thead",
+          "tr",
           null,
+          h("th", null, "job id"),
+          h("th", { class: "num" }, "age"),
+          h("th", null, "n-v-r"),
+          h("th", { class: "num" }, "pkgs"),
+          h("th", { class: "num" }, "compressed"),
+          h("th", { class: "num" }, "uncompressed"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rows.map((r) =>
           h(
             "tr",
-            null,
-            h("th", null, "job id"),
-            h("th", { class: "num" }, "age"),
-            h("th", null, "n-v-r"),
-            h("th", { class: "num" }, "pkgs"),
-            h("th", { class: "num" }, "compressed"),
-            h("th", { class: "num" }, "uncompressed"),
-          ),
-        ),
-        h(
-          "tbody",
-          null,
-          rows.map((r) =>
-            h(
-              "tr",
-              r.orphan ? { class: "scratch-orphan" } : null,
-              h(
-                "td",
-                null,
-                r.a.job_id
-                  ? h(
-                      "a",
-                      {
-                        class: "id-job",
-                        href: `#/jobs/${encodeURIComponent(r.a.job_id)}`,
-                      },
-                      r.a.job_id,
-                    )
-                  : "(no job id)",
-                r.orphan
-                  ? h("span", { class: "scratch-orphan-tag", title: "no matching job in the dispatcher DB -- on-disk only" }, " orphan")
-                  : null,
-              ),
-              h("td", { class: "num", title: r.ts || "" }, fmtAgo(r.ts)),
-              h("td", null, scratchNvrLabel(r.a)),
-              h("td", { class: "num" }, String(r.pkgs)),
-              h("td", { class: "num" }, fmtBytes(r.compressed)),
-              h("td", { class: "num" }, fmtBytes(r.uncompressed)),
-            ),
-          ),
-        ),
-        h(
-          "tfoot",
-          null,
-          h(
-            "tr",
-            null,
+            r.orphan ? { class: "scratch-orphan" } : null,
             h(
               "td",
               null,
-              `${rows.length} attempts`,
-              orphanCount ? h("span", { class: "scratch-orphan-tag" }, ` -- ${orphanCount} orphaned`) : null,
+              r.a.job_id
+                ? h(
+                    "a",
+                    {
+                      class: "id-job",
+                      href: `#/jobs/${encodeURIComponent(r.a.job_id)}`,
+                    },
+                    r.a.job_id,
+                  )
+                : "(no job id)",
+              r.orphan
+                ? h("span", { class: "scratch-orphan-tag", title: "no matching job in the dispatcher DB -- on-disk only" }, " orphan")
+                : null,
             ),
-            h("td", null, ""),
-            h("td", null, ""),
-            h("td", { class: "num" }, String(totalPkgs)),
-            h("td", { class: "num" }, fmtBytes(totalComp)),
-            h("td", { class: "num" }, fmtBytes(totalUncomp)),
+            h("td", { class: "num", title: r.ts || "" }, fmtAgo(r.ts)),
+            h("td", null, scratchNvrLabel(r.a)),
+            h("td", { class: "num" }, String(r.pkgs)),
+            h("td", { class: "num" }, fmtBytes(r.compressed)),
+            h("td", { class: "num" }, fmtBytes(r.uncompressed)),
           ),
         ),
       ),
+      h(
+        "tfoot",
+        null,
+        h(
+          "tr",
+          null,
+          h(
+            "td",
+            null,
+            `${totals.attempts} attempts`,
+            totals.orphanCount ? h("span", { class: "scratch-orphan-tag" }, ` -- ${totals.orphanCount} orphaned`) : null,
+          ),
+          h("td", null, ""),
+          h("td", null, ""),
+          h("td", { class: "num" }, String(totals.pkgs)),
+          h("td", { class: "num" }, fmtBytes(totals.comp)),
+          h("td", { class: "num" }, fmtBytes(totals.uncomp)),
+        ),
+      ),
     );
-    return wrap;
   }
 
   // Collapse an attempt's packages into one n-v-r label. All
@@ -5522,95 +5568,6 @@
     const arr = [...seen].sort();
     if (arr.length === 1) return arr[0];
     return `${arr[0]} (+${arr.length - 1} more)`;
-  }
-
-  // Roll attempt rows up by closure. Attempts that don't map to a
-  // designer closure (manual scratch dispatches) collapse into one
-  // "(no closure)" bucket so the rollup totals reconcile with the
-  // per-attempt table. Sorted by compressed size, biggest first.
-  function aggregateScratchClosures(rows) {
-    const byClosure = new Map();
-    for (const r of rows) {
-      const key = r.closure ? r.closure.closure_id : "__none__";
-      let agg = byClosure.get(key);
-      if (!agg) {
-        agg = {
-          closure: r.closure || null,
-          attempts: 0,
-          pkgs: 0,
-          compressed: 0,
-          uncompressed: 0,
-          newest: null,
-        };
-        byClosure.set(key, agg);
-      }
-      agg.attempts += 1;
-      agg.pkgs += r.pkgs;
-      agg.compressed += r.compressed;
-      agg.uncompressed += r.uncompressed;
-      // ULID-derived ISO strings share one format, so a lexical max is
-      // the most recent attempt -- the closure's "last active" age.
-      if (r.ts && (!agg.newest || r.ts > agg.newest)) agg.newest = r.ts;
-    }
-    return [...byClosure.values()].sort((x, y) => y.compressed - x.compressed);
-  }
-
-  function renderScratchClosures(closureRows, totalComp, totalUncomp, totalPkgs) {
-    const totalAttempts = closureRows.reduce((s, r) => s + r.attempts, 0);
-    return h(
-      "table",
-      { class: "scratch" },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "closure"),
-          h("th", { class: "num" }, "age"),
-          h("th", { class: "num" }, "attempts"),
-          h("th", { class: "num" }, "pkgs"),
-          h("th", { class: "num" }, "compressed"),
-          h("th", { class: "num" }, "uncompressed"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        closureRows.map((r) =>
-          h(
-            "tr",
-            r.closure ? null : { class: "scratch-orphan" },
-            h(
-              "td",
-              null,
-              r.closure
-                ? h("a", { href: "#/designer" }, r.closure.closure_name)
-                : "(no closure)",
-            ),
-            h("td", { class: "num", title: r.newest || "" }, fmtAgo(r.newest)),
-            h("td", { class: "num" }, String(r.attempts)),
-            h("td", { class: "num" }, String(r.pkgs)),
-            h("td", { class: "num" }, fmtBytes(r.compressed)),
-            h("td", { class: "num" }, fmtBytes(r.uncompressed)),
-          ),
-        ),
-      ),
-      h(
-        "tfoot",
-        null,
-        h(
-          "tr",
-          null,
-          h("td", null, `${closureRows.length} closures`),
-          h("td", null, ""),
-          h("td", { class: "num" }, String(totalAttempts)),
-          h("td", { class: "num" }, String(totalPkgs)),
-          h("td", { class: "num" }, fmtBytes(totalComp)),
-          h("td", { class: "num" }, fmtBytes(totalUncomp)),
-        ),
-      ),
-    );
   }
 
   // -- View: repos (multi-stage-repo summary) ------------------------
@@ -6138,7 +6095,6 @@
     convergence: 120000,
     runs: 120000,
     audit: 120000,
-    scratch: 120000,
     closures: 180000,
     designer: 180000,
     stages: 180000,
@@ -6761,7 +6717,10 @@
       } else if (parts[0] === "runs") {
         view = await viewRuns();
       } else if (parts[0] === "scratch") {
-        view = await viewScratch();
+        // Folded into the closures page (scratch disk footprint section).
+        // Redirect so old bookmarks / links keep working.
+        window.location.hash = "#/closures";
+        return;
       } else if (parts[0] === "stages") {
         view = await viewStages();
       } else if (parts[0] === "trust") {
@@ -6798,8 +6757,6 @@
       h("a", { href: "#/repos" }, "repos"),
       " | ",
       h("a", { href: "#/runs" }, "runs"),
-      " | ",
-      h("a", { href: "#/scratch" }, "scratch"),
       " | ",
       h("a", { href: "#/trust" }, "trust"),
       " | ",

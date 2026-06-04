@@ -163,6 +163,12 @@ table.scratch tfoot td {
   border-top: 1px solid var(--border);
   font-weight: 600;
 }
+/* Closures matrix: right-align the per-state counts and the joined
+   scratch disk footprint (pkgs / disk) columns. */
+table.designer-closures td.num, table.designer-closures th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 tr.scratch-orphan td { color: var(--warn); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }
 table.builds td.build-packages {
