@@ -34,11 +34,7 @@ where
     if distinct.len() == 1 {
         return SpdxExpression::parse(distinct.iter().next().unwrap());
     }
-    let joined = distinct
-        .iter()
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let joined = distinct.iter().copied().collect::<Vec<_>>().join(" AND ");
     SpdxExpression::parse(&joined)
 }
 

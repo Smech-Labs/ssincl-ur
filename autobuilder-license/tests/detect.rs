@@ -197,7 +197,9 @@ fn low_confidence_text_surfaces() {
          No warranty. Copyright holder shall not be liable.",
     );
     let report = detect(tmp.path()).unwrap();
-    let landed = report.per_file.contains_key(std::path::Path::new("LICENSE"))
+    let landed = report
+        .per_file
+        .contains_key(std::path::Path::new("LICENSE"))
         || report
             .low_confidence
             .iter()
