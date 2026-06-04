@@ -60,8 +60,8 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service
-UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service upstream-resolver-api.service
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api upstream-resolver-api
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
@@ -107,7 +107,7 @@ help:
 	@echo "                         sysusers) and load the 'stage1' designer closure"
 	@echo "  4. make install-units install the systemd user units"
 	@echo "  5. make enable        enable + start all user units (dispatcher, designer-run,"
-	@echo "                        dispatch-web, designer-api, license-api)"
+	@echo "                        dispatch-web, designer-api, license-api, upstream-resolver-api)"
 	@echo "                        (designer-run then builds the closure from step 3)"
 	@echo
 	@echo "  make all              shortcut for steps 1 + 2 + 4 (seed, init, install-units)."
