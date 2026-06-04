@@ -2,7 +2,7 @@
 name = "license-mcp"
 version = "0.0.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 description = "MCP server for per-file license detection: SPDX-tag short-circuit, askalono builtin store, license-mcp curated header-pattern store, and an agent-driven curation loop for the residue. See docs/components/license-mcp.md."

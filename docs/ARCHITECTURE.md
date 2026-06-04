@@ -232,7 +232,7 @@ Toolchain lives in this monorepo (single Cargo workspace, all ~48 component crat
 
 ## Governance
 
-BDFL phase. Single committer, single signing key (offline root + day-job key), single TUF threshold. Day-one hooks make the transition cheap when the project is ready: Apache-2.0 license, recoverable-but-offline keys, reproducibility as a non-trust-rooted recovery path, written transition criteria.
+BDFL phase. Single committer, single signing key (offline root + day-job key), single TUF threshold. Day-one hooks make the transition cheap when the project is ready: GPL-3.0-or-later license, recoverable-but-offline keys, reproducibility as a non-trust-rooted recovery path, written transition criteria.
 
 ## Testing
 

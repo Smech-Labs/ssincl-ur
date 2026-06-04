@@ -40,7 +40,7 @@ friendly:
   ([`trust-cryptographic`](distribution-principles.md#trust-cryptographic)).
   A derivative's TUF root is just a different key. No central authority
   is implied anywhere in the pipeline.
-- **Apache-2.0 license + reproducibility-as-recovery**
+- **GPL-3.0-or-later license + reproducibility-as-recovery**
   ([`governance.md`](governance.md),
   [`reproducibility-as-recovery`](distribution-principles.md#reproducibility-as-recovery)).
   Forks are an explicit continuity path; derivatives can independently

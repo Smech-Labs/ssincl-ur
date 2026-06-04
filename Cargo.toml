@@ -5,7 +5,7 @@ members = ["autobuilder-api", "autobuilder-classify", "autobuilder-core", "autob
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 

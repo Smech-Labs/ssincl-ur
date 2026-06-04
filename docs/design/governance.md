@@ -12,7 +12,7 @@ BDFL phase. Single committer until that's no longer true.
 
 Choices made now to keep the BDFL -> broader-governance transition cheap when the time comes:
 
-- **Permissive license: Apache-2.0.** Forks remain a credible continuity path. Apache-2.0 also includes an explicit patent grant, which matters for distro-scale projects.
+- **Copyleft license: GPL-3.0-or-later.** Derivatives and downstream redistributions stay open under the same terms, so a fork can never be taken proprietary and improvements flow back -- forks remain a credible continuity path that cannot diverge into a closed competitor. GPL-3.0 also carries an explicit patent grant and anti-tivoization terms, which matter for distro-scale projects; the "or-later" suffix lets the project adopt future GPL revisions without re-licensing every file.
 - **TUF format from day one, threshold = 1 initially.** Future migration to multi-key signing is "add a key, rotate," not "redesign the trust root."
 - **Root signing keys offline** (hardware token + paper backup). Day-job key for routine signing. Recoverable if the BDFL is incapacitated; nobody can use them without physical access.
 - **Reproducible builds enforced.** Anyone can rebuild from source and verify the published bytes. This weakens "trust the build farm" and gives a recovery story if infra is compromised.
@@ -43,6 +43,6 @@ Standard contributor covenant equivalent, scoped to project communications and c
 
 ## Trademarks
 
-Apache-2.0 doesn't grant trademark rights. The "Ur Linux" name is held by the BDFL until the project incorporates an entity to hold it. Forks must rename.
+GPL-3.0 doesn't grant trademark rights. The "Ur Linux" name is held by the BDFL until the project incorporates an entity to hold it. Forks must rename.
 
 For the **"Linux"** part of the name: register with the Linux Mark Institute (LMI) for sublicense before any public launch. Standard process; free for OSS use.

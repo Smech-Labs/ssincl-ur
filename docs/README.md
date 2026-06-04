@@ -20,4 +20,4 @@ Design phase. No code yet. The Cargo workspace exists; component crates will be 
 
 ## License
 
-Apache-2.0 -- see [`../LICENSE`](../LICENSE).
+GPL-3.0-or-later -- see [`../LICENSE`](../LICENSE).

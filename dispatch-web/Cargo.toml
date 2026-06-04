@@ -2,7 +2,7 @@
 name = "dispatch-web"
 version = "0.0.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 description = "Browser-facing surface for the dispatch daemon: loopback HTTP server that reverse-proxies /api/v1/* and SSE endpoints to the daemon's Unix domain socket and serves a static read-only dashboard SPA."
