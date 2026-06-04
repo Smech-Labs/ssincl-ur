@@ -109,8 +109,11 @@ fn rules() -> Vec<Rule> {
 }
 
 /// Drop every entry matching a built-in prune glob or a recipe
-/// `exclude` glob from all subpackages. Returns the dropped paths,
-/// sorted and deduped, for logging. Mutates `subpackages` in place.
+/// `exclude` glob from all subpackages, then collapse any directory
+/// entry the prune left empty (bounded to ancestors of pruned paths,
+/// so a deliberately-empty owned directory elsewhere is never
+/// touched). Returns the dropped paths -- files and collapsed dirs
+/// alike -- sorted and deduped, for logging. Mutates in place.
 pub fn prune(subpackages: &mut BTreeMap<String, Vec<FileEntry>>, excludes: &[String]) -> Vec<String> {
     let patterns: Vec<Pattern> = DEFAULT_PRUNE
         .iter()
@@ -130,9 +133,64 @@ pub fn prune(subpackages: &mut BTreeMap<String, Vec<FileEntry>>, excludes: &[Str
             !hit
         });
     }
+    if !dropped.is_empty() {
+        dropped.extend(collapse_emptied_dirs(subpackages, &dropped));
+    }
     dropped.sort();
     dropped.dedup();
     dropped
+}
+
+/// Remove directory entries emptied by the prune. A directory is
+/// collapsed only if it is an ancestor of some pruned path AND no
+/// surviving entry remains under it -- so intentionally-empty owned
+/// directories (those nothing was pruned from) survive. Processes
+/// deepest-first so a freshly-emptied child lets its parent collapse
+/// too. Returns the collapsed directory paths.
+fn collapse_emptied_dirs(
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    pruned: &[String],
+) -> Vec<String> {
+    let mut remaining: std::collections::BTreeSet<String> = subpackages
+        .values()
+        .flatten()
+        .map(|fe| fe.path().to_string())
+        .collect();
+
+    let mut candidates: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for p in pruned {
+        let mut cur = p.as_str();
+        while let Some(idx) = cur.rfind('/') {
+            cur = &cur[..idx];
+            if cur.is_empty() {
+                break;
+            }
+            candidates.insert(cur.to_string());
+        }
+    }
+
+    let mut cand: Vec<String> = candidates.into_iter().collect();
+    cand.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
+
+    let mut collapsed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for d in cand {
+        if !remaining.contains(&d) {
+            continue;
+        }
+        let prefix = format!("{d}/");
+        if !remaining.iter().any(|p| p.starts_with(&prefix)) {
+            collapsed.insert(d.clone());
+            remaining.remove(&d);
+        }
+    }
+
+    if collapsed.is_empty() {
+        return Vec::new();
+    }
+    for files in subpackages.values_mut() {
+        files.retain(|fe| !(matches!(fe, FileEntry::Directory(_)) && collapsed.contains(fe.path())));
+    }
+    collapsed.into_iter().collect()
 }
 
 /// Match every shipped path across all subpackages against the policy
@@ -284,5 +342,81 @@ mod tests {
         let mut m = pkg(vec![reg("/usr/bin/foo")]);
         assert!(prune(&mut m, &[]).is_empty());
         assert_eq!(paths(&m), vec!["/usr/bin/foo"]);
+    }
+
+    #[test]
+    fn collapses_directory_emptied_by_prune() {
+        // /usr/lib64/perl5/auto/Foo holds only a .packlist; once it's
+        // pruned the dir is empty and gets collapsed too.
+        let mut m = pkg(vec![
+            reg("/usr/bin/perl"),
+            dir("/usr/lib64/perl5/auto/Foo"),
+            reg("/usr/lib64/perl5/auto/Foo/.packlist"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(
+            dropped,
+            vec![
+                "/usr/lib64/perl5/auto/Foo".to_string(),
+                "/usr/lib64/perl5/auto/Foo/.packlist".to_string(),
+            ]
+        );
+        assert_eq!(paths(&m), vec!["/usr/bin/perl"]);
+    }
+
+    #[test]
+    fn keeps_directory_that_still_has_content() {
+        // The dir holds a real .so alongside the pruned .packlist, so it
+        // stays.
+        let mut m = pkg(vec![
+            dir("/usr/lib64/perl5/auto/Foo"),
+            reg("/usr/lib64/perl5/auto/Foo/Foo.so"),
+            reg("/usr/lib64/perl5/auto/Foo/.packlist"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(dropped, vec!["/usr/lib64/perl5/auto/Foo/.packlist".to_string()]);
+        assert_eq!(
+            paths(&m),
+            vec![
+                "/usr/lib64/perl5/auto/Foo",
+                "/usr/lib64/perl5/auto/Foo/Foo.so"
+            ]
+        );
+    }
+
+    #[test]
+    fn preserves_intentionally_empty_dir_nothing_pruned_from_it() {
+        // /var/log/foo is empty and owned on purpose; the prune touches a
+        // turd elsewhere and must not collapse the unrelated empty dir.
+        let mut m = pkg(vec![
+            dir("/var/log/foo"),
+            reg("/usr/lib64/perl5/perllocal.pod"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(dropped, vec!["/usr/lib64/perl5/perllocal.pod".to_string()]);
+        assert_eq!(paths(&m), vec!["/var/log/foo"]);
+    }
+
+    #[test]
+    fn cascades_collapse_up_empty_parents() {
+        // a/b/c holds only the turd; a/b and a/b/c both become empty and
+        // collapse, but a/x keeps /a alive.
+        let mut m = pkg(vec![
+            dir("/opt/p/a"),
+            dir("/opt/p/a/b"),
+            dir("/opt/p/a/b/c"),
+            reg("/opt/p/a/b/c/.packlist"),
+            reg("/opt/p/a/x"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(
+            dropped,
+            vec![
+                "/opt/p/a/b".to_string(),
+                "/opt/p/a/b/c".to_string(),
+                "/opt/p/a/b/c/.packlist".to_string(),
+            ]
+        );
+        assert_eq!(paths(&m), vec!["/opt/p/a", "/opt/p/a/x"]);
     }
 }
