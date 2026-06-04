@@ -14,16 +14,15 @@
 //! probe-specific args or patches fail their first attempt and the
 //! operator iterates from a real candidate dir.
 //!
-//! Per recipes.md (R1), every writer emits sections in this strict
-//! canonical order: `[recipe]` -> `[[source]]` -> `[[patch]]` ->
-//! `[build_deps]` -> `[stage]` -> `[abi]` -> `[deps]` ->
-//! `[probes]` -> `[probe_args]` -> `[build]` -> `[classify]` ->
-//! `[env]`. Recipe mutation helpers (`add_build_dep`,
-//! `stamp_probe_args`, `set_overrides_build_serial`) preserve this
-//! order through [`write_recipe_doc`] -- they re-emit the canonical
-//! section order rather than just dumping the mutated `toml::Value`,
-//! and (via the `toml` crate's `preserve_order` feature) keep each
-//! section's keys in their on-disk order.
+//! Every writer routes through [`write_recipe_doc`], which serializes
+//! the mutated `toml::Value` and hands it to the single canonicalizer
+//! ([`crate::recipe_fmt`]). That guarantees the recipes.md F1-F6 form
+//! (R1 section order, N-V-R / source / patch key order, single-space
+//! `=`, one-per-line `[*_deps]`) on every stub and mutation, identical
+//! to what `designer lint` enforces. Recipe mutation helpers
+//! (`add_build_dep`, `stamp_probe_args`, `set_overrides_build_serial`)
+//! need not preserve order themselves -- the canonicalizer re-derives
+//! it.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -427,111 +426,27 @@ fn recipe_root_table<'a>(
     })
 }
 
-/// Section order from docs/design/recipes.md (R1). The writer
-/// emits these in this exact order; unknown tables go last and
-/// are sorted alphabetically so an unexpected key does not produce
-/// a non-deterministic diff.
-const CANONICAL_SECTION_ORDER: &[&str] = &[
-    "recipe",
-    "source",
-    "patch",
-    "build_deps",
-    "stage",
-    "abi",
-    "deps",
-    "probes",
-    "probe_args",
-    "build",
-    "classify",
-    "env",
-];
-
-/// Hard key order for the `[recipe]` section. Unlike every other
-/// section (whose keys keep their insertion / on-disk order via the
-/// `toml` crate's `preserve_order` feature), `[recipe]` is forced to
-/// `name -> version -> release -> ...` in all cases, so a recipe that
-/// arrives with scrambled keys (e.g. an older alphabetized one) is
-/// rewritten into the canonical N-V-R shape. Keys not listed here keep
-/// their existing order and follow these.
-const CANONICAL_RECIPE_KEY_ORDER: &[&str] =
-    &["name", "version", "release", "description", "license_hint"];
-
-/// Return `tbl` with the keys in `order` emitted first (in that
-/// order), followed by any remaining keys in their existing order.
-fn pin_key_order(tbl: &toml::value::Table, order: &[&str]) -> toml::value::Table {
-    let mut out = toml::value::Table::new();
-    for key in order {
-        if let Some(v) = tbl.get(*key) {
-            out.insert((*key).to_string(), v.clone());
-        }
-    }
-    for (key, value) in tbl {
-        if !order.contains(&key.as_str()) {
-            out.insert(key.clone(), value.clone());
-        }
-    }
-    out
-}
-
-/// Write `recipe.toml` with sections in canonical R1 order so a
-/// version bump produces a small contiguous diff and the
-/// reproducibility gate's serialization check stays stable.
+/// Write `recipe.toml` in canonical F1-F6 form via the single
+/// canonicalizer ([`crate::recipe_fmt`]), so designer-written stubs and
+/// the `designer lint` gate agree byte-for-byte.
 fn write_recipe_doc(candidate_dir: &Path, doc: &toml::Value) -> Result<(), Error> {
-    let text = render_canonical_recipe(doc).map_err(|reason| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason,
-    })?;
+    let text = render_recipe_doc(doc)?;
     write_atomic(&candidate_dir.join("recipe.toml"), text.as_bytes())
 }
 
-/// Render `doc` as a TOML string with sections in canonical R1
-/// order. `doc` must be a `Value::Table`. Each section is serialized
-/// independently (as a single-key wrapper) so the order is dictated
-/// by [`CANONICAL_SECTION_ORDER`]. Keys within a section keep their
-/// insertion order (the `toml` crate's `preserve_order` feature backs
-/// tables with an `IndexMap`), so a freshly built stub follows the
-/// authored field order and a re-written recipe preserves the order
-/// already on disk -- with one exception: the `[recipe]` section's
-/// keys are hard-pinned to [`CANONICAL_RECIPE_KEY_ORDER`] in all
-/// cases. Sections not in the canonical list sort alphabetically and
-/// follow the canonical ones.
-fn render_canonical_recipe(doc: &toml::Value) -> Result<String, String> {
-    let root = doc
-        .as_table()
-        .ok_or_else(|| "recipe.toml root is not a table".to_string())?;
-
-    let mut sections: Vec<(String, &toml::Value)> = Vec::new();
-    for key in CANONICAL_SECTION_ORDER {
-        if let Some(v) = root.get(*key) {
-            sections.push(((*key).to_string(), v));
-        }
-    }
-    let mut extras: Vec<(String, &toml::Value)> = root
-        .iter()
-        .filter(|(k, _)| !CANONICAL_SECTION_ORDER.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v))
-        .collect();
-    extras.sort_by(|a, b| a.0.cmp(&b.0));
-    sections.extend(extras);
-
-    let mut out = String::new();
-    for (key, value) in sections {
-        let normalized = match (key.as_str(), value.as_table()) {
-            ("recipe", Some(tbl)) => {
-                toml::Value::Table(pin_key_order(tbl, CANONICAL_RECIPE_KEY_ORDER))
-            }
-            _ => value.clone(),
-        };
-        let mut wrapper = toml::value::Table::new();
-        wrapper.insert(key, normalized);
-        let chunk = toml::to_string(&toml::Value::Table(wrapper))
-            .map_err(|e| format!("serialize: {e}"))?;
-        if !out.is_empty() && !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        out.push_str(&chunk);
-    }
-    Ok(out)
+/// Serialize `doc` to TOML and run it through
+/// [`crate::recipe_fmt::format_recipe`], yielding canonical recipe.toml
+/// text: R1 section order, F1 key order (N-V-R for `[recipe]`,
+/// name/url/sha256 for `[[source]]`, file/strip/stage for `[[patch]]`),
+/// single-space `=`, and one-per-line `[*_deps]` arrays. Replaces the
+/// crate's former hand-rolled section serializer; the format contract
+/// now lives in one place.
+fn render_recipe_doc(doc: &toml::Value) -> Result<String, Error> {
+    let serialized = toml::to_string(doc).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("serialize: {e}"),
+    })?;
+    crate::recipe_fmt::format_recipe(&serialized)
 }
 
 pub fn add_build_dep(
@@ -768,7 +683,7 @@ mod tests {
         assert!(body.contains("release = 1"));
         assert!(body.contains("license_hint = \"GPL-3.0-or-later\""));
         assert!(body.contains("[[source]]"));
-        assert!(body.contains("needed = [\"filesystem\"]"));
+        assert!(body.contains("needed = [\n    \"filesystem\",\n]"));
 
         // The dispatcher's real loader must accept it -- this is
         // the contract that gates designer-generated stubs.
@@ -939,10 +854,10 @@ mod tests {
             name_pos < version_pos && version_pos < release_pos,
             "recipe keys must stay name -> version -> release: {body}"
         );
-        // Arrays stay inline (to_string, not to_string_pretty).
+        // [*_deps] arrays render one-per-line (F4) via recipe_fmt.
         assert!(
-            body.contains("needed = [\"filesystem\"]"),
-            "build_deps.needed must be an inline array: {body}"
+            body.contains("needed = [\n    \"filesystem\",\n]"),
+            "build_deps.needed must be a one-per-line array: {body}"
         );
     }
 
@@ -960,7 +875,7 @@ release = 2
 version = \"1.0\"
 ";
         let doc: toml::Value = toml::from_str(scrambled).unwrap();
-        let out = render_canonical_recipe(&doc).unwrap();
+        let out = render_recipe_doc(&doc).unwrap();
         let name_pos = out.find("name =").unwrap();
         let version_pos = out.find("version =").unwrap();
         let release_pos = out.find("release =").unwrap();
