@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use designer::{
     Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner, RebuildDispatcher,
-    SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure, init_data_dir,
-    parse_name_version_from_url,
+    SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure, format_recipe,
+    init_data_dir, lint_recipe, parse_name_version_from_url,
 };
 use designer::rows::{NewClosure, NewTarget};
 
@@ -34,6 +34,8 @@ fn main() -> ExitCode {
         Some("rule-import") => rule_import(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
+        Some("fmt") => fmt(args, false),
+        Some("lint") => fmt(args, true),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
             println!("designer {}", env!("CARGO_PKG_VERSION"));
@@ -137,6 +139,18 @@ usage:
                                                       the current row, q quit. ratatui +
                                                       crossterm; writes seed_suggestions +
                                                       curation_rules only.
+    designer fmt          <path>... [--check]
+                                                      canonicalize recipe.toml files in place per
+                                                      the F1-F6 rules in docs/design/recipes.md
+                                                      (section + key order, single-space '=',
+                                                      one-per-line [*_deps], comments preserved).
+                                                      Each <path> is a recipe.toml, a recipe dir,
+                                                      or a tree walked recursively for recipe.toml.
+                                                      --check writes nothing and exits non-zero if
+                                                      any recipe would change (prints a diff).
+    designer lint         <path>...                   alias for `designer fmt --check`: report
+                                                      recipes that deviate from canonical form and
+                                                      exit non-zero, without modifying anything.
     designer run          <data-dir> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
@@ -225,6 +239,137 @@ fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// `designer fmt <path>... [--check]` and `designer lint <path>...`
+/// (the latter forces `--check`). Canonicalizes recipe.toml files per
+/// recipe_fmt's F1-F6 rules. Reports acted-on counts and fails loud on
+/// an empty match or a parse error; `--check` exits 1 on any drift.
+fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
+    let cmd = if force_check { "lint" } else { "fmt" };
+    let mut check = force_check;
+    let mut paths: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--check" => check = true,
+            s if s.starts_with('-') => {
+                eprintln!("designer {cmd}: unknown flag {s:?}");
+                return ExitCode::from(2);
+            }
+            s => paths.push(s.to_string()),
+        }
+    }
+    if paths.is_empty() {
+        eprintln!("designer {cmd}: missing <path> (a recipe.toml, a recipe dir, or a tree to walk)");
+        return ExitCode::from(2);
+    }
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    for p in &paths {
+        let path = Path::new(p);
+        if path.is_file() {
+            files.push(path.to_path_buf());
+        } else if path.is_dir() {
+            if let Err(e) = collect_recipes(path, &mut files) {
+                eprintln!("designer {cmd}: walk {p}: {e}");
+                return ExitCode::FAILURE;
+            }
+        } else {
+            eprintln!("designer {cmd}: {p}: no such file or directory");
+            return ExitCode::FAILURE;
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        eprintln!("designer {cmd}: no recipe.toml found under the given path(s)");
+        return ExitCode::from(2);
+    }
+
+    let (mut changed, mut clean, mut errors) = (0usize, 0usize, 0usize);
+    for f in &files {
+        let src = match std::fs::read_to_string(f) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("designer {cmd}: read {}: {e}", f.display());
+                errors += 1;
+                continue;
+            }
+        };
+        if check {
+            match lint_recipe(&src) {
+                Ok(report) if report.clean => clean += 1,
+                Ok(report) => {
+                    changed += 1;
+                    println!("would reformat {}", f.display());
+                    for line in report.diff.lines() {
+                        println!("    {line}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("designer {cmd}: {}: {e}", f.display());
+                    errors += 1;
+                }
+            }
+        } else {
+            match format_recipe(&src) {
+                Ok(canonical) if canonical == src => clean += 1,
+                Ok(canonical) => match atomic_write(f, &canonical) {
+                    Ok(()) => {
+                        changed += 1;
+                        println!("formatted {}", f.display());
+                    }
+                    Err(e) => {
+                        eprintln!("designer {cmd}: write {}: {e}", f.display());
+                        errors += 1;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("designer {cmd}: {}: {e}", f.display());
+                    errors += 1;
+                }
+            }
+        }
+    }
+
+    let total = files.len();
+    let verb = if check { "would reformat" } else { "formatted" };
+    eprintln!("designer {cmd}: {changed} {verb}, {clean} clean, {errors} error(s) ({total} recipe(s))");
+    if errors > 0 {
+        return ExitCode::FAILURE;
+    }
+    if check && changed > 0 {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+/// Recursively collect every `recipe.toml` under `dir`. Symlinks are
+/// not followed (avoids cycles and escaping the tree).
+fn collect_recipes(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_recipes(&path, out)?;
+        } else if ft.is_file()
+            && path.file_name().and_then(|n| n.to_str()) == Some("recipe.toml")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Write `content` to `path` via a sibling temp file + rename, so a
+/// crash mid-write never leaves a truncated recipe.
+fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".fmt-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path)
 }
 
 fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
