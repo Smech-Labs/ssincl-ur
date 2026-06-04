@@ -168,6 +168,58 @@ needed = [
 host_only = []
 ```
 
+### Lint checks
+
+F1-F6 fix how a recipe is *written*; a recipe can be byte-canonical
+and still be *wrong* -- name a patch file that isn't there, pin a
+mis-spelled stage, carry a `TODO` the generator left behind. The lint
+layer catches those. It is a separate pass from the formatter: its
+findings are diagnostics, not rewrites (nothing here is auto-fixable),
+and several checks read the recipe *directory* (the `patches/` blobs,
+`upstream-key.asc`), not just `recipe.toml`. `designer fmt` and
+`designer lint` run it alongside the format pass; `designer-mcp`'s
+`recipe_lint` tool surfaces it for a `path` argument.
+
+Two severities, and the rule is **errors gate, warnings advise**:
+
+- an **error** fails `designer lint` (exit non-zero) in either mode,
+  and the promote step refuses a candidate that trips one -- a recipe
+  with a lint error never lands in the canonical tree;
+- a **warning** prints but does not gate. It flags a likely mistake
+  that is occasionally intentional.
+
+The checks scope deliberately to what the loader does *not* already
+reject. The `autobuilder-core` loader hard-rejects an empty `name`, a
+mis-shaped `sha256`, a source carrying both `url` and `path`, a
+reserved `[env]` key, and the rest of the schema's invariants; those
+fail the build outright, so the lint layer does not re-check them. It
+covers the gaps -- cross-file consistency the loader can't see (it
+only ever reads `recipe.toml`), and fields the loader accepts as
+free-form.
+
+- **L1 -- patch-missing (error).** Every `[[patch]].file` must resolve
+  to a blob under `patches/`. A typo'd filename otherwise fails only
+  deep in a sandbox build.
+- **L2 -- patch-orphan (warning).** A `patches/*.patch` blob that no
+  `[[patch]]` references -- a patch removed from the series but left
+  on disk, or one added but never wired in.
+- **L3 -- stage-unknown (error).** `[stage].min` / `max` must be one
+  of `stage0`, `stage1`, `stage2`, `native`. The loader takes these as
+  free-form strings, so `satge1` would silently mis-pin.
+- **L4 -- stage-order (error).** `min` must not rank above `max`.
+- **L5 -- version-drift (warning).** `[recipe].version` should appear
+  in at least one remote source `url`. The classic half-done bump:
+  the version field changed, the tarball url did not (or vice versa).
+  Silent when every source is in-tree.
+- **L6 -- placeholder (warning).** A source still carrying a `TODO`
+  `url` or `sha256` -- the skeleton's placeholders, committed by
+  accident.
+- **L7 -- key-armor (warning).** A present `upstream-key.asc` must be
+  an armored PGP public-key block.
+- **L8 -- key-orphan (warning).** An `upstream-key.asc` alongside a
+  recipe whose every source is in-tree: nothing is fetched, so the key
+  verifies nothing.
+
 ### `[recipe]` -- identity
 
 ```toml
