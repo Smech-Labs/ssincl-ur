@@ -164,7 +164,7 @@ fn hex_diff(a: &[u8], b: &[u8]) -> Vec<String> {
         let rb = hex_row(b, off);
         let mark = if ra == rb { " " } else { "*" };
         out.push(format!("{mark} {off:08x}  A {ra}"));
-        out.push(format!("           B {rb}"));
+        out.push(format!("            B {rb}"));
         off += 16;
     }
     out
