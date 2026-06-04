@@ -1153,6 +1153,10 @@ fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
         // Bucket as Compile so designer files it as a novel_failure
         // and treats it the same as a nonzero-exit install phase.
         Error::Core(autobuilder_core::Error::EmptyInstall { .. }) => JobFailureKind::Compile,
+        // ManifestPolicy: a deny-rule FHS/turd violation in the staged
+        // output -- recipe-fixable (wrong prefix, unstripped turd), so
+        // bucket as Compile like EmptyInstall, not infra Other.
+        Error::Core(autobuilder_core::Error::ManifestPolicy { .. }) => JobFailureKind::Compile,
         _ => JobFailureKind::Other,
     }
 }
