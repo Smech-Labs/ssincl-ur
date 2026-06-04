@@ -47,6 +47,9 @@ pub enum Error {
     #[error("trust root at {0} failed to parse as TUF root metadata")]
     TrustRootInvalid(PathBuf),
 
+    #[error("trust root path {0} escapes the catalog trust/ directory")]
+    TrustRootOutsideTrustDir(PathBuf),
+
     // Same tuf_root_path declared by two stage/release repos with
     // different sha256 values. Pre-fix this silently kept whichever
     // pair landed last in BTreeMap::collect order; one of the

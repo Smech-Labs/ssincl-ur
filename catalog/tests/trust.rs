@@ -65,6 +65,45 @@ unsafe extern "C" {
 }
 
 #[test]
+fn trust_root_path_with_parent_component_rejected() {
+    // `trust/../sneaky.root.json` resolves inside `root` but escapes the
+    // documented `trust/` confinement via a `..` component. Plant the
+    // real trust-root bytes at the escaped location and keep the pinned
+    // sha so the only thing standing between the catalog and an
+    // out-of-trust read is the path check -- not the hash.
+    let mut fx = Fixture::build();
+    fx.write_trust_root("sneaky.root.json", &fx.trust_root_bytes);
+    let bad = fx
+        .catalog_toml
+        .replacen("trust/stage-bootstrap.root.json", "trust/../sneaky.root.json", 1);
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("parent component");
+    assert!(matches!(err, Error::TrustRootOutsideTrustDir(_)), "{err:?}");
+}
+
+#[test]
+fn trust_root_path_outside_trust_dir_rejected() {
+    let mut fx = Fixture::build();
+    let bad = fx
+        .catalog_toml
+        .replacen("trust/stage-bootstrap.root.json", "sneaky.root.json", 1);
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("not under trust/");
+    assert!(matches!(err, Error::TrustRootOutsideTrustDir(_)), "{err:?}");
+}
+
+#[test]
+fn absolute_trust_root_path_rejected() {
+    let mut fx = Fixture::build();
+    let bad = fx
+        .catalog_toml
+        .replacen("trust/stage-bootstrap.root.json", "/etc/passwd", 1);
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("absolute path");
+    assert!(matches!(err, Error::TrustRootOutsideTrustDir(_)), "{err:?}");
+}
+
+#[test]
 fn invalid_trust_root_json_rejected() {
     let mut fx = Fixture::build();
     let garbage = b"\xff\xfe\x00not json at all";

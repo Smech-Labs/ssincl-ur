@@ -2,9 +2,42 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/catalog.md"
 progress_pct = 95
-last_updated = "2026-05-21"
+last_updated = "2026-06-04"
 notes = """
-2026-05-21 (latest): duplicate tuf_root_path with conflicting
+2026-06-04 (latest): tuf_root_path is now confined to the
+trust/ directory fail-closed before any filesystem join.
+
+Pre-fix, load_trust_root did root.join(declared_path) with no
+validation. A catalog declaring tuf_root_path = "../../etc/x"
+or "/etc/x" would read that file and, if its sha matched the
+pinned tuf_root_sha256, accept it as a trust anchor -- escaping
+the documented "under trust/" rule (docs/design/catalog.md:119,
+docs/components/catalog.md:191). Owner-signed + sha-pinned
+bounds the severity, but the invariant was simply unenforced.
+
+Fix: new validate_trust_root_path component-walks the declared
+path before root.join -- the first component must be the literal
+Normal("trust") and every remaining component must be Normal(_),
+so an absolute path, a ".." component anywhere, or any path not
+rooted at trust/ is rejected as the new
+Error::TrustRootOutsideTrustDir. Gated at the top of
+load_trust_root, the single enforcement point: load() returns on
+the first error before raw::convert runs, and convert only does a
+trust_roots map lookup (no independent disk re-read).
+
+Regression tests (tests/trust.rs):
+  trust_root_path_with_parent_component_rejected
+    "trust/../sneaky.root.json" with the real trust-root bytes
+    planted at the escaped location and the pinned sha kept, so
+    signature + hash both pass and only the path check stands.
+  trust_root_path_outside_trust_dir_rejected
+    A non-trust/ path.
+  absolute_trust_root_path_rejected
+    An absolute /etc/passwd path.
+
+Test totals: 58 across 6 files (was 55, three new in trust.rs).
+
+2026-05-21: duplicate tuf_root_path with conflicting
 sha256 declarations is now rejected via the new
 Error::DuplicateTrustRootPath variant.
 
@@ -33,8 +66,6 @@ Regression tests (tests/trust.rs):
   duplicate_tuf_root_path_with_identical_sha_is_accepted
     Same path + same sha is the legitimate "shared anchor"
     case; assert load() still succeeds.
-
-Test totals: 55 across 6 files (was 53, two new in trust.rs).
 
 2026-05-21: removed stranded Error::MixedRegistryShape variant.
 

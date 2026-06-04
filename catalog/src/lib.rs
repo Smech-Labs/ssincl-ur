@@ -123,11 +123,31 @@ fn verify_signature(
     Ok(())
 }
 
+// docs/design/catalog.md: tuf_root_path is "a path inside the catalog
+// repo (under trust/)". Enforce that fail-closed before any join so a
+// declared `../../etc/x` or `/etc/x` cannot escape `root` even when its
+// sha happens to match.
+fn validate_trust_root_path(declared: &str) -> Result<(), Error> {
+    use std::path::Component;
+    let mut comps = Path::new(declared).components();
+    match comps.next() {
+        Some(Component::Normal(c)) if c == "trust" => {}
+        _ => return Err(Error::TrustRootOutsideTrustDir(declared.into())),
+    }
+    for c in comps {
+        if !matches!(c, Component::Normal(_)) {
+            return Err(Error::TrustRootOutsideTrustDir(declared.into()));
+        }
+    }
+    Ok(())
+}
+
 fn load_trust_root(
     root: &Path,
     declared_path: &str,
     expected_sha: &str,
 ) -> Result<TrustRoot, Error> {
+    validate_trust_root_path(declared_path)?;
     let path = root.join(declared_path);
     let bytes = match fs::read(&path) {
         Ok(b) => b,
