@@ -191,4 +191,13 @@ pub enum Error {
         path: String,
         symlink: String,
     },
+
+    #[error(
+        "manifest policy: package {package:?} ships {count} path(s) that violate a deny rule: {paths}. Install under the FHS layout (/usr, not /usr/local or /opt) and strip install turds (.la, perllocal.pod, .packlist, the generated info `dir` index)."
+    )]
+    ManifestPolicy {
+        package: String,
+        count: usize,
+        paths: String,
+    },
 }

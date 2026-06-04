@@ -17,6 +17,7 @@ mod elf;
 mod error;
 mod fetch;
 mod license_install;
+mod manifest_lint;
 mod overrides;
 mod pipeline;
 mod probe;

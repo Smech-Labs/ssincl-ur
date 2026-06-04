@@ -364,6 +364,9 @@ pub fn run(
         &subpackages,
         &skeleton_symlinks(&config.closure_manifests),
     )?;
+    // Post-build manifest policy: deny-rule hits hard-fail here (before
+    // emit), warn-rule hits are collected and folded into `warnings`.
+    let policy_warnings = check_manifest_policy(&identity.name, &subpackages)?;
     let license_hint = tree.recipe.recipe.license_hint.trim();
     let (mut manifests, payloads) = emit_manifests(
         &identity,
@@ -384,7 +387,7 @@ pub fn run(
         );
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings = policy_warnings;
     if let Some(key) = signing_key {
         let pubkey_hex = pkg_sign::encode_pubkey(&key.public_key());
         for manifest in manifests.iter_mut() {
@@ -728,6 +731,100 @@ fn check_usrmerge(
         }
     }
     Ok(())
+}
+
+/// Run the post-build manifest policy ([`crate::manifest_lint`]) over
+/// every shipped path. Deny-rule hits become a hard `ManifestPolicy`
+/// error; warn-rule hits are returned as `Warning`s for the caller to
+/// fold into the build result.
+fn check_manifest_policy(
+    package: &str,
+    subpackages: &BTreeMap<String, Vec<FileEntry>>,
+) -> Result<Vec<Warning>, Error> {
+    use crate::manifest_lint::Severity;
+    // The skeleton package legitimately owns the FHS frame, including
+    // the empty /usr/local and /opt directories FHS mandates exist.
+    if package == SKELETON_PACKAGE {
+        return Ok(Vec::new());
+    }
+    let mut warns = Vec::new();
+    let mut denied = Vec::new();
+    for v in crate::manifest_lint::lint(subpackages) {
+        match v.severity {
+            Severity::Deny => denied.push(format!("[{}] {}", v.code, v.path)),
+            Severity::Warn => warns.push(Warning::new(
+                "manifest-policy",
+                format!("[{}] {} -- {}", v.code, v.path, v.hint),
+            )),
+        }
+    }
+    if !denied.is_empty() {
+        return Err(Error::ManifestPolicy {
+            package: package.to_string(),
+            count: denied.len(),
+            paths: denied.join("; "),
+        });
+    }
+    Ok(warns)
+}
+
+#[cfg(test)]
+mod check_manifest_policy_tests {
+    use super::*;
+    use pkg_format::{DirectoryEntry, RegularFile};
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.into(),
+            ..Default::default()
+        })
+    }
+
+    fn subs(files: Vec<FileEntry>) -> BTreeMap<String, Vec<FileEntry>> {
+        BTreeMap::from([("main".to_string(), files)])
+    }
+
+    #[test]
+    fn deny_rule_hard_fails_with_count_and_paths() {
+        let err = check_manifest_policy("foo", &subs(vec![reg("/usr/local/bin/foo")]))
+            .unwrap_err();
+        match err {
+            Error::ManifestPolicy { package, count, paths } => {
+                assert_eq!(package, "foo");
+                assert_eq!(count, 1);
+                assert!(paths.contains("usr-local"));
+                assert!(paths.contains("/usr/local/bin/foo"));
+            }
+            other => panic!("expected ManifestPolicy, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn warn_rule_passes_with_warning() {
+        let warns =
+            check_manifest_policy("foo", &subs(vec![reg("/usr/lib64/libfoo.la")])).unwrap();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(warns[0].kind, "manifest-policy");
+        assert!(warns[0].message.contains("libtool-archive"));
+    }
+
+    #[test]
+    fn skeleton_package_is_exempt() {
+        // filesystem legitimately ships the empty /usr/local + /opt frame.
+        let files = vec![
+            FileEntry::Directory(DirectoryEntry { path: "/usr/local".into(), ..Default::default() }),
+            FileEntry::Directory(DirectoryEntry { path: "/opt".into(), ..Default::default() }),
+        ];
+        let warns = check_manifest_policy(SKELETON_PACKAGE, &subs(files)).unwrap();
+        assert!(warns.is_empty(), "{warns:?}");
+    }
+
+    #[test]
+    fn clean_package_has_no_findings() {
+        let warns =
+            check_manifest_policy("foo", &subs(vec![reg("/usr/bin/foo")])).unwrap();
+        assert!(warns.is_empty(), "{warns:?}");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
