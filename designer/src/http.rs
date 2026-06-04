@@ -137,6 +137,11 @@ pub fn handle_request(
                 proposal_diff(st, id)
             });
         }
+        if let ["designer", "v1", "closures", name, "reclaimable"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                closure_reclaimable(st, name)
+            });
+        }
     }
 
     if segs.len() < 2 || segs[0] != "designer" || segs[1] != "v1" {
@@ -351,6 +356,29 @@ fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
             HttpResponse::ok(json!({ "closure": closure_json(&c), "designer_woken": woken }))
         }
         Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+fn closure_reclaimable(state: &ApiState, name: &str) -> HttpResponse {
+    let Some(dirs) = state.data_dirs.clone() else {
+        return HttpResponse::err(503, "reclaim estimate unavailable: no data dir configured");
+    };
+    let journal = state.journal();
+    match crate::reap::plan(&dirs, &journal, name) {
+        Ok(p) => HttpResponse::ok(json!({
+            "closure": p.closure,
+            "state": p.state,
+            "reaped": p.reaped,
+            "eligible": p.eligible,
+            "targets": p.targets,
+            "attempts": p.attempts,
+            "reclaimable_bytes": p.bytes,
+        })),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("not found") { 404 } else { 409 };
+            HttpResponse::err(status, msg)
+        }
     }
 }
 
@@ -1184,6 +1212,34 @@ mod tests {
         let st = state_with_dirs(Some("dev"));
         let r = post(&st, "/designer/v1/closures/stage1/reap", Role::Viewer, "{}");
         assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn viewer_reads_reclaimable_estimate() {
+        let st = state_with_dirs(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/closures/stage1/reclaimable",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        // active closure: not eligible, no estimate
+        assert_eq!(r.body["eligible"], false);
+        assert_eq!(r.body["reclaimable_bytes"], 0);
+        // becomes eligible once terminal
+        post(&st, "/designer/v1/closures/stage1/abandon", Role::Curator, r#"{"reason":"x"}"#);
+        let r2 = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/closures/stage1/reclaimable",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r2.body["eligible"], true);
     }
 
     #[test]
