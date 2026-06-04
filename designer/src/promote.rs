@@ -7,7 +7,10 @@
 //! 1. Copy the winning attempt's candidate directory into
 //!    `<canonical_root>/recipes/<target.name>/` -- replacing the
 //!    destination wholesale if it already exists, so stale files
-//!    from a prior promotion don't linger.
+//!    from a prior promotion don't linger. Then canonicalize the
+//!    promoted `recipe.toml` into F1-F6 form (`recipe_fmt`), so the
+//!    canonical tree stays linted-by-construction no matter how the
+//!    candidate was authored.
 //! 2. Append a `[[recipe]] path = "recipes/<target.name>"` entry
 //!    to `<canonical_root>/registry.toml` if the recipe isn't
 //!    already listed.
@@ -140,6 +143,7 @@ pub fn promote_proposal(
 
     let dest_dir = canonical_root.join("recipes").join(&target.name);
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
+    canonicalize_recipe_in_place(&dest_dir)?;
     let registry_updated =
         ensure_registry_entry(&canonical_root.join("registry.toml"), &target.name)?;
 
@@ -250,6 +254,29 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     let mut count = 0;
     copy_dir_recursive(src, dest, &mut count)?;
     Ok(count)
+}
+
+/// Rewrite the promoted `recipe.toml` into canonical F1-F6 form
+/// (`recipe_fmt`) via an atomic temp + rename. A no-op when the recipe
+/// is already canonical (including a designer-written candidate, which
+/// is canonical by construction). Runs before the journal state
+/// transitions, so a parse failure aborts the promote with the
+/// proposal left pending -- same semantics as a copy or registry
+/// failure. A recipe that built successfully always parses, so this
+/// error path is effectively unreachable for real promotions.
+fn canonicalize_recipe_in_place(dir: &Path) -> Result<(), Error> {
+    let recipe = dir.join("recipe.toml");
+    let src = fs::read_to_string(&recipe).map_err(io_err("read recipe.toml", &recipe))?;
+    let canonical = crate::recipe_fmt::format_recipe(&src)?;
+    if canonical == src {
+        return Ok(());
+    }
+    let mut tmp = recipe.clone().into_os_string();
+    tmp.push(".fmt-tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, &canonical).map_err(io_err("write recipe.toml.fmt-tmp", &tmp))?;
+    fs::rename(&tmp, &recipe).map_err(io_err("rename recipe.toml", &recipe))?;
+    Ok(())
 }
 
 /// Count regular files under `dir`, recursively. Used for the
@@ -586,6 +613,40 @@ mod tests {
             j.get_target(&tid).unwrap().unwrap().state,
             TargetState::Promoted
         );
+    }
+
+    #[test]
+    fn promote_canonicalizes_noncanonical_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+
+        // A candidate authored out of canonical form: description ahead
+        // of name, aligned '=', inline deps array.
+        let cand = tmp.path().join("cand/zlib");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\ndescription = \"z\"\nname        = \"zlib\"\nversion     = \"1.3\"\nrelease     = 1\nlicense_hint = \"Zlib\"\n\n[build_deps]\nneeded = [\"filesystem\", \"gcc\"]\n",
+        )
+        .unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+
+        promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+
+        let out = fs::read_to_string(canon.join("recipes/zlib/recipe.toml")).unwrap();
+        assert!(
+            out.starts_with("[recipe]\nname = \"zlib\"\nversion = \"1.3\""),
+            "{out}"
+        );
+        assert!(!out.contains("name        ="), "{out}");
+        assert!(
+            out.contains("needed = [\n    \"filesystem\",\n    \"gcc\",\n]"),
+            "{out}"
+        );
+        // Landed canonical: a re-format is a no-op.
+        assert_eq!(crate::recipe_fmt::format_recipe(&out).unwrap(), out);
     }
 
     #[test]
