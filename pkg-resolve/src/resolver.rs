@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use pkg_format::{Capability, Manifest};
+use pkg_format::{Capability, FileEntry, Manifest};
 
 use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
@@ -681,10 +681,50 @@ fn parse_pkg_id(cap: &Capability) -> Option<(&str, &str)> {
 }
 
 fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> bool {
+    // The `interp` namespace (shebang autodep) is requires-only: a manifest
+    // satisfies an interpreter capability by *shipping* the interpreter, not
+    // via a provides table. Resolution matches the key against the file
+    // list. Interpreter paths are unversioned, so the constraint is ignored.
+    if cap.namespace.as_str() == "interp" {
+        return provides_interp(m, &cap.name);
+    }
     if !m.deps.provides.contains_key(cap) {
         return false;
     }
     constraint.matches(&m.package.version)
+}
+
+/// A manifest provides an interpreter capability when it ships the file the
+/// shebang names. An absolute key (`/usr/bin/perl`) matches a shipped path
+/// exactly; a bare key (`python3`, from `#!/usr/bin/env`) matches a file by
+/// basename but only under the canonical PATH dirs, mirroring how env
+/// resolves through PATH. Directory entries never count.
+fn provides_interp(m: &Manifest, key: &str) -> bool {
+    let files = m
+        .files
+        .iter()
+        .filter(|f| !matches!(f, FileEntry::Directory(_)));
+    if key.starts_with('/') {
+        files.map(FileEntry::path).any(|p| p == key)
+    } else {
+        files
+            .map(FileEntry::path)
+            .any(|p| interp_bindir(p) && interp_basename(p) == key)
+    }
+}
+
+fn interp_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// True for files directly under a canonical PATH dir. The emit side
+/// canonicalizes `/bin` -> `/usr/bin` etc., so resolution only ever sees
+/// the `/usr` forms.
+fn interp_bindir(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('/').map(|(dir, _)| dir),
+        Some("/usr/bin") | Some("/usr/sbin")
+    )
 }
 
 fn requirement_satisfied(
