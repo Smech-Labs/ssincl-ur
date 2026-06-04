@@ -33,16 +33,48 @@ header {
   border-bottom: 1px solid var(--border);
   padding: 0.6em 1em;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
 }
 header .brand { margin: 0; font-size: 1.1em; font-family: var(--mono); }
+header .topright {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+}
 header .diskfree {
   font-family: var(--mono);
   font-size: 0.85em;
   color: var(--fg-mute);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.2em 0.5em;
 }
 header .diskfree.low { color: var(--fail); font-weight: 600; }
+header .tokenbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.2em 0.5em;
+}
+header .tokenbox .token-set { color: var(--ok); }
+header .tokenbox .token-unset { color: var(--fail); }
+header .tokenbox button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  font-family: var(--mono);
+  font-size: 1em;
+  cursor: pointer;
+}
+header .tokenbox button:hover { text-decoration: underline; }
+header .tokenbox button::before { content: "["; }
+header .tokenbox button::after { content: "]"; }
 
 nav {
   padding: 0.5em 1em;
@@ -752,21 +784,6 @@ button.act.no { border-color: var(--fail); color: var(--fail); }
   border-radius: 3px;
 }
 table.designer-curation td.pattern { font-family: var(--mono); }
-
-/* Designer approval token bar. */
-.token-bar {
-  display: flex;
-  gap: 0.5em;
-  align-items: center;
-  margin-bottom: 1em;
-  padding: 0.4em 0.6em;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg-panel);
-  font-size: 0.9em;
-}
-.token-bar .token-set { color: var(--ok); }
-.token-bar .token-unset { color: var(--fail); }
 
 /* Convergence view */
 .health {

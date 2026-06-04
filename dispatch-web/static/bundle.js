@@ -2737,7 +2737,6 @@
   // proposals / suggestions / rules.
   function renderClosures(designerRes, scratch) {
     const wrap = h("div", { class: "designer-detail" });
-    wrap.appendChild(renderTokenBar());
     if (!designerRes.ok) {
       const cls = designerRes.status === 404 ? "empty" : "err";
       const msg = designerRes.status === 404
@@ -2769,54 +2768,80 @@
     return wrap;
   }
 
-  // Token bar: paste / change / clear the per-user approval token.
-  // Without a token, every decision button reads back 401 -- so make
-  // its presence obvious at the top of the approval surface.
-  function renderTokenBar() {
+  // Decode the `sub` (operator identity) out of a PASETO v4.public
+  // token without verifying it -- the payload is signed, not encrypted,
+  // so the JSON claims are plainly readable. Used only to label the
+  // header token box; the signature still gates every decision
+  // server-side. Returns "" on any malformed input.
+  function tokenSubject(tok) {
+    try {
+      const parts = tok.split(".");
+      if (parts.length < 3 || parts[0] !== "v4" || parts[1] !== "public") return "";
+      let b64 = parts[2].replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      // Drop the trailing 64-byte Ed25519 signature; the rest is the
+      // UTF-8 claims JSON.
+      const json = new TextDecoder().decode(bytes.slice(0, Math.max(0, bytes.length - 64)));
+      const claims = JSON.parse(json);
+      return claims.sub || "";
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  // Header token box: paste / clear the per-user approval token. Lives
+  // in the top bar so its presence is obvious from any page -- without
+  // a token, every decision button reads back 401. Unauthenticated it
+  // shows "unauthenticated [set token]"; authenticated it shows the
+  // token's subject and a [clear token] action.
+  function tokenBoxChildren() {
     const tok = getDesignerToken();
-    const status = tok
-      ? h("span", { class: "token-set" }, "approval token: set")
-      : h(
-          "span",
-          { class: "token-unset" },
-          "approval token: not set -- decisions will be rejected (401)",
-        );
-    const setBtn = h(
+    if (!tok) {
+      const label = h("span", { class: "token-unset" }, "unauthenticated");
+      const setBtn = h(
+        "button",
+        {
+          onclick: () => {
+            const v = window.prompt(
+              "Paste your designer approval token (PASETO, v4.public...):",
+              "",
+            );
+            if (v === null) return;
+            setDesignerToken(v.trim());
+            refreshTokenBox();
+            route({ keepScroll: true });
+          },
+        },
+        "set token",
+      );
+      return [label, setBtn];
+    }
+    const label = h("span", { class: "token-set" }, tokenSubject(tok) || "authenticated");
+    const clearBtn = h(
       "button",
       {
-        class: "act",
         onclick: () => {
-          const v = window.prompt(
-            "Paste your designer approval token (PASETO, v4.public...):",
-            "",
-          );
-          if (v === null) return;
-          setDesignerToken(v.trim());
+          setDesignerToken("");
+          refreshTokenBox();
           route({ keepScroll: true });
         },
       },
-      tok ? "change" : "set token",
+      "clear token",
     );
-    const clearBtn = tok
-      ? h(
-          "button",
-          {
-            class: "act",
-            onclick: () => {
-              setDesignerToken("");
-              route({ keepScroll: true });
-            },
-          },
-          "clear",
-        )
-      : null;
-    return h("div", { class: "token-bar" }, status, setBtn, clearBtn);
+    return [label, clearBtn];
+  }
+
+  function refreshTokenBox() {
+    const el = document.getElementById("tokenbox");
+    if (!el) return;
+    el.textContent = "";
+    for (const node of tokenBoxChildren()) el.appendChild(node);
   }
 
   function renderDesigner(d) {
     const wrap = h("div", { class: "designer-detail" });
-
-    wrap.appendChild(renderTokenBar());
 
     wrap.appendChild(h("h2", null, `pending proposals (${d.pending_proposals.length})`));
     if (!d.pending_proposals.length) {
@@ -6133,7 +6158,6 @@
   async function viewLicenseCorpus() {
     const root = h("section");
     root.appendChild(h("h1", null, "License corpus"));
-    root.appendChild(renderTokenBar());
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -6803,6 +6827,7 @@
     if (main && main.parentNode) {
       main.parentNode.insertBefore(buildNav(), main);
     }
+    refreshTokenBox();
     updateDiskFree();
     setInterval(updateDiskFree, 30000);
     window.addEventListener("hashchange", route);
