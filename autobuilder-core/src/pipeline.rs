@@ -573,6 +573,93 @@ fn scan_sonames(
     (provided, needed)
 }
 
+/// Largest shebang line the kernel honors: Linux reads the first
+/// `BINPRM_BUF_SIZE` bytes of an executable, and an interpreter past it
+/// is never execed -- so a dep derived from it would be a lie. 256 on
+/// current kernels.
+const BINPRM_BUF_SIZE: usize = 256;
+
+/// Collapse a path through the `filesystem`-owned merge-dir symlinks
+/// (`/bin`, `/sbin`, `/lib`, `/lib64` -> `/usr/...`). A shebang's
+/// `/bin/sh` and a manifest's `/usr/bin/sh` must canonicalize to one
+/// capability or provide and require never meet.
+fn canonicalize_usrmerge(path: &str) -> String {
+    for prefix in ["/bin/", "/sbin/", "/lib64/", "/lib/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            return format!("/usr{prefix}{rest}");
+        }
+    }
+    path.to_string()
+}
+
+/// Read the first `BINPRM_BUF_SIZE` bytes of a file and return its
+/// shebang line body (everything after `#!`, up to the first newline) if
+/// it has one. Non-files, unreadable paths, non-shebang and non-UTF-8
+/// content all yield `None`.
+fn read_shebang_line(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(BINPRM_BUF_SIZE);
+    std::fs::File::open(path)
+        .ok()?
+        .take(BINPRM_BUF_SIZE as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let rest = buf.strip_prefix(b"#!")?;
+    let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+    std::str::from_utf8(&rest[..end]).ok().map(str::to_string)
+}
+
+/// Parse a shebang line body into the interpreter capability keys it
+/// requires, mirroring kernel `binfmt_script`: leading blanks stripped,
+/// a single optional argument. An absolute interpreter path becomes a
+/// path key; `#!/usr/bin/env perl` becomes two -- `/usr/bin/env` (a real
+/// dep) plus the bare `perl`, which resolves by basename because env
+/// searches `PATH` and no absolute path exists at emit time.
+fn shebang_requires(line: &str) -> Vec<String> {
+    let line = line.trim_start_matches([' ', '\t']);
+    let mut parts = line.splitn(2, [' ', '\t']);
+    let interp = match parts.next() {
+        Some(s) if !s.is_empty() && s.starts_with('/') => canonicalize_usrmerge(s),
+        // The kernel only execs an absolute interpreter path; anything
+        // else is not a dep it would honor.
+        _ => return Vec::new(),
+    };
+    let arg = parts.next().unwrap_or("").trim();
+    if Path::new(&interp).file_name().and_then(|n| n.to_str()) == Some("env") {
+        let mut out = vec![interp];
+        // Skip env flags (`-S`, `-i`, ...) to the real interpreter name.
+        if let Some(name) = arg.split_whitespace().find(|t| !t.starts_with('-')) {
+            out.push(name.to_string());
+        }
+        return out;
+    }
+    vec![interp]
+}
+
+/// Scan a subpackage's shipped files for script-interpreter deps,
+/// returning the interpreter capability keys its scripts shebang. This is
+/// the script-world DT_NEEDED and is requires-only: resolution matches
+/// each key against shipped file manifests at closure time, so there is
+/// no provide half (see docs/design/autobuilder.md). A regular file
+/// contributes only when it carries an exec bit and its first
+/// `BINPRM_BUF_SIZE` bytes begin with `#!`.
+fn scan_shebangs(files: &[FileEntry], merged_root: &Path) -> BTreeSet<String> {
+    let mut needed = BTreeSet::new();
+    for entry in files {
+        let FileEntry::Regular(r) = entry else {
+            continue;
+        };
+        if r.mode & 0o111 == 0 {
+            continue;
+        }
+        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+        if let Some(line) = read_shebang_line(&on_disk) {
+            needed.extend(shebang_requires(&line));
+        }
+    }
+    needed
+}
+
 /// The recipe that hard-owns the FHS skeleton. Its declared directories
 /// (`/usr`, `/usr/lib64`, `/usr/share`, ...) are an exclusive claim, not
 /// co-owned: every other package's file list is pruned of those paths at
@@ -664,6 +751,10 @@ fn emit_manifests(
         // `soname` require, minus the sonames this subpackage provides
         // itself. Non-ELF files contribute nothing.
         let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
+        // Shebang autodep: each shipped executable script requires its
+        // interpreter (`interp` namespace, requires-only). Scanned off the
+        // original list, before the skeleton prune touches `files`.
+        let needed_interps = scan_shebangs(files, merged_root);
         // Prune the FHS skeleton the `filesystem` recipe hard-owns: a
         // package shipping into `/usr/lib64` does not re-claim `/usr`,
         // `/usr/lib`, `/usr/lib64`. Co-owned dirs below the skeleton (those
@@ -748,6 +839,15 @@ fn emit_manifests(
                         }
                         requires
                             .entry(Capability::soname(soname.clone()))
+                            .or_default();
+                    }
+                    // Shebang interpreter requires. No self-provide
+                    // elision: a package shebanging an interpreter it ships
+                    // is satisfied by its own manifest entry at closure
+                    // time, like any other path.
+                    for interp in &needed_interps {
+                        requires
+                            .entry(Capability::interp(interp.clone()))
                             .or_default();
                     }
                     requires
@@ -1546,6 +1646,121 @@ mod soname_autodep_tests {
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
         assert!(provided.contains("libfoo.so.1"));
         assert_eq!(requires, vec![&"libc.so.6".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod shebang_autodep_tests {
+    use super::*;
+    use pkg_format::RegularFile;
+
+    fn exec(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            mode: 0o755,
+            ..Default::default()
+        })
+    }
+
+    fn nonexec(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            mode: 0o644,
+            ..Default::default()
+        })
+    }
+
+    fn place(root: &Path, rel: &str, bytes: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn v(set: BTreeSet<String>) -> Vec<String> {
+        set.into_iter().collect()
+    }
+
+    #[test]
+    fn absolute_interpreter_becomes_a_path_require() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/aclocal", b"#!/usr/bin/perl\nuse strict;\n");
+        let needed = scan_shebangs(&[exec("/usr/bin/aclocal")], root);
+        assert_eq!(v(needed), vec!["/usr/bin/perl"]);
+    }
+
+    #[test]
+    fn env_indirection_emits_env_path_plus_bare_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/tool", b"#!/usr/bin/env python3\n");
+        let needed = scan_shebangs(&[exec("/usr/bin/tool")], root);
+        assert_eq!(v(needed), vec!["/usr/bin/env", "python3"]);
+    }
+
+    #[test]
+    fn env_dash_s_skips_flags_to_the_interpreter() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/tool", b"#!/usr/bin/env -S perl -w\n");
+        let needed = scan_shebangs(&[exec("/usr/bin/tool")], root);
+        assert_eq!(v(needed), vec!["/usr/bin/env", "perl"]);
+    }
+
+    #[test]
+    fn usrmerge_paths_canonicalize_into_usr() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/wrapper", b"#!/bin/sh\necho hi\n");
+        let needed = scan_shebangs(&[exec("/usr/bin/wrapper")], root);
+        // /bin/sh and /usr/bin/sh must collapse to one capability.
+        assert_eq!(v(needed), vec!["/usr/bin/sh"]);
+    }
+
+    #[test]
+    fn non_executable_script_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/share/foo/snippet", b"#!/usr/bin/perl\n");
+        let needed = scan_shebangs(&[nonexec("/usr/share/foo/snippet")], root);
+        assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn executable_without_shebang_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/data", b"not a script\n");
+        let needed = scan_shebangs(&[exec("/usr/bin/data")], root);
+        assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn leading_blanks_and_argument_handled_like_the_kernel() {
+        // `#!` may be followed by spaces; a single argument follows the
+        // interpreter. A plain (non-env) interpreter ignores the arg.
+        assert_eq!(shebang_requires("  /usr/bin/awk -f"), vec!["/usr/bin/awk"]);
+    }
+
+    #[test]
+    fn relative_interpreter_is_not_a_dep() {
+        // The kernel only execs an absolute interpreter path.
+        assert!(shebang_requires("perl").is_empty());
+        assert!(shebang_requires("").is_empty());
+    }
+
+    #[test]
+    fn shebang_past_binprm_buf_size_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut body = vec![b' '; BINPRM_BUF_SIZE];
+        body[0] = b'#';
+        body[1] = b'!';
+        // The `#!` is real but the file's first BINPRM_BUF_SIZE bytes are
+        // all blanks -- no interpreter token the kernel would see.
+        place(root, "usr/bin/padded", &body);
+        let needed = scan_shebangs(&[exec("/usr/bin/padded")], root);
+        assert!(needed.is_empty());
     }
 }
 

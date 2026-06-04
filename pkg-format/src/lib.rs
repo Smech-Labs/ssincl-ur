@@ -75,6 +75,13 @@ impl Namespace {
         Namespace("package".to_string())
     }
 
+    /// The script-interpreter namespace (shebang autodep). Requires-only:
+    /// resolution matches the interpreter against shipped file manifests,
+    /// so there is no `provides` side. See docs/design/autobuilder.md.
+    pub fn interp() -> Self {
+        Namespace("interp".to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -107,6 +114,13 @@ impl Capability {
     /// A capability in the package-coordinate namespace.
     pub fn package(name: impl Into<String>) -> Self {
         Capability::new(Namespace::package(), name)
+    }
+
+    /// A capability in the script-interpreter namespace. `name` is either
+    /// an absolute path (`/usr/bin/perl`) or a bare basename (`perl`, the
+    /// `#!/usr/bin/env` indirection).
+    pub fn interp(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::interp(), name)
     }
 }
 
