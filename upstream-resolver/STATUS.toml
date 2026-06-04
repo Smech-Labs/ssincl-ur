@@ -1,9 +1,21 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-resolver.md"
-progress_pct = 85
+progress_pct = 87
 last_updated = "2026-06-04"
 notes = """
+2026-06-04 (later): key_lookup now does packet-level minimization
+(gpg export-minimal semantics), not just keyserver-policy. parse_and_match
+parses the fetched key with rpgp and drops third-party certifications,
+keeping only self-signatures on each user id / attribute / subkey plus the
+key's own revocation + direct self-sigs; falls back to a full re-armor
+(minimized=false) only if the minimized form won't serialize. So
+keyserver.ubuntu.com's SKS-style dumps (hundreds of third-party certs) now
+come back as a clean primary + self-sigs too, and minimized=true for all
+sources. Validated live earlier: keys.openpgp.org fetch returned a minimal
+block; the cached bloated tar key is the pre-minimization SKS form. 79
+tests (added minimize_strips_third_party_certifications); coverage 91.8%.
+
 2026-06-04: initial implementation. Stateless tool-provider for resolving
 a package's missing upstream URL, exposed over an MCP endpoint
 (upstream-resolver-mcp) and a thin HTTP/UDS API (upstream-resolver-api).
@@ -21,16 +33,12 @@ trait (ureq impl + fake for tests). The crate NEVER touches designer's
 journal: the agent still uses designer-mcp block_list (queue) +
 seed_attach_upstream (write); this only provides the mechanical helpers
 the .claude/agents/upstream-resolver.md agent previously improvised with
-WebFetch/bash. 78 unit + 5 integration (subprocess mcp/api + loopback
-ureq) tests; coverage 91.8% regions / 92.3% lines (the only 0% file is the
-api-bin glue, whose logic is factored into the 100%-covered keyfile.rs and
-exercised by the SIGKILL'd integration child); clippy clean.
-
-SCOPING NOTE: key_lookup "minimization" is keyserver-policy-based, not
-packet-level. keys.openpgp.org serves minimized keys by policy (minimized=
-true); the ubuntu fallback is re-armored/validated only (minimized=false,
-third-party certs may remain). True export-minimal packet filtering is a
-deferred follow-up.
+WebFetch/bash. Validated live end-to-end against real ftp.gnu.org +
+keys.openpgp.org (suggest/probe/sig_inspect/key_lookup). systemd unit
+(upstream-resolver-api.service) wired into the Makefile UNITS; MCP server
+registered in .mcp.json (per-clone). Coverage ~92% (the only 0% file is
+the api-bin glue, whose logic is factored into the 100%-covered
+keyfile.rs and exercised by the SIGKILL'd integration child); clippy clean.
 
 PENDING (maintainer-owned, flagged not done): docs/components/upstream-resolver.md
 component spec (shared docs/ tree -- needs approval); shares fetch/

@@ -124,20 +124,19 @@ pub fn key_lookup(
         });
     }
 
-    let sources: [(&str, String, bool); 2] = [
-        ("keys.openpgp.org", format!("{OPENPGP_BY_FPR}{fingerprint}"), true),
-        (
-            "keyserver.ubuntu.com",
-            format!("{UBUNTU_LOOKUP}{fingerprint}"),
-            false,
-        ),
+    let sources: [(&str, String); 2] = [
+        ("keys.openpgp.org", format!("{OPENPGP_BY_FPR}{fingerprint}")),
+        ("keyserver.ubuntu.com", format!("{UBUNTU_LOOKUP}{fingerprint}")),
     ];
 
-    for (source, url, minimized) in sources {
+    for (source, url) in sources {
         let Some(body) = store.fetcher.get_text(&url, store.cfg.max_key_bytes)? else {
             continue;
         };
-        let Some(armored) = parse_and_match(&body, fingerprint) else {
+        // parse_and_match packet-minimizes (export-minimal) regardless of
+        // source, so even keyserver.ubuntu.com's SKS-style dumps (hundreds
+        // of third-party certs) come back as a clean primary + self-sigs.
+        let Some((armored, minimized)) = parse_and_match(&body, fingerprint) else {
             continue;
         };
         let persisted = if persist {
@@ -166,10 +165,13 @@ pub fn key_lookup(
     })
 }
 
-/// Parse an armored key block, return the matching key's re-armored
-/// (canonical) form. Matches when the requested fingerprint equals or
-/// is a suffix of a key's full fingerprint (so a 16-hex key id works).
-fn parse_and_match(body: &str, fingerprint: &str) -> Option<String> {
+/// Parse an armored key block, return the matching key's minimized,
+/// re-armored form plus whether minimization succeeded. Matches when
+/// the requested fingerprint equals or is a suffix of a key's full
+/// fingerprint (so a 16-hex key id works). Falls back to a full
+/// re-armor (`minimized=false`) only if the minimized form fails to
+/// serialize.
+fn parse_and_match(body: &str, fingerprint: &str) -> Option<(String, bool)> {
     use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey};
     use pgp::types::PublicKeyTrait;
 
@@ -177,10 +179,57 @@ fn parse_and_match(body: &str, fingerprint: &str) -> Option<String> {
     for key in parsed.0.flatten() {
         let full = hex::encode(key.primary_key.fingerprint().as_bytes()).to_uppercase();
         if full == fingerprint || full.ends_with(fingerprint) {
-            return key.to_armored_string(ArmorOptions::default()).ok();
+            if let Ok(s) = minimize_key(key.clone()).to_armored_string(ArmorOptions::default()) {
+                return Some((s, true));
+            }
+            return key
+                .to_armored_string(ArmorOptions::default())
+                .ok()
+                .map(|s| (s, false));
         }
     }
     None
+}
+
+/// Drop third-party certifications (gpg `export-minimal` semantics):
+/// keep only self-signatures on each user id / attribute / subkey. The
+/// key's own revocation + direct self-signatures are kept untouched
+/// (self-issued by construction). If filtering a component would leave
+/// it with zero signatures (a malformed or issuer-subpacket-less key),
+/// its originals are kept rather than emit an uncertified component.
+fn minimize_key(mut key: pgp::composed::SignedPublicKey) -> pgp::composed::SignedPublicKey {
+    use pgp::types::PublicKeyTrait;
+
+    let kid = hex::encode(key.primary_key.key_id().as_ref()).to_uppercase();
+    let fpr = hex::encode(key.primary_key.fingerprint().as_bytes()).to_uppercase();
+    let retain_self = |sigs: &mut Vec<pgp::packet::Signature>| {
+        let kept: Vec<pgp::packet::Signature> =
+            sigs.iter().filter(|s| sig_is_from(s, &kid, &fpr)).cloned().collect();
+        if !kept.is_empty() {
+            *sigs = kept;
+        }
+    };
+    for user in &mut key.details.users {
+        retain_self(&mut user.signatures);
+    }
+    for ua in &mut key.details.user_attributes {
+        retain_self(&mut ua.signatures);
+    }
+    for sub in &mut key.public_subkeys {
+        retain_self(&mut sub.signatures);
+    }
+    key
+}
+
+/// True if `s` was issued by the key id / fingerprint `kid_up` /
+/// `fpr_up` (both uppercase hex) -- i.e. it is a self-signature.
+fn sig_is_from(s: &pgp::packet::Signature, kid_up: &str, fpr_up: &str) -> bool {
+    s.issuer()
+        .iter()
+        .any(|k| hex::encode(k.as_ref()).to_uppercase() == kid_up)
+        || s.issuer_fingerprint()
+            .iter()
+            .any(|f| hex::encode(f.as_bytes()).to_uppercase() == fpr_up)
 }
 
 fn persist_key(
@@ -331,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn key_lookup_ubuntu_fallback_is_not_minimized() {
+    fn key_lookup_ubuntu_fallback_is_minimized() {
         let tmp = tempfile::tempdir().unwrap();
         let (_sk, pubkey, fpr) = make_test_key();
         let url = format!("{UBUNTU_LOOKUP}{fpr}");
@@ -344,8 +393,49 @@ mod tests {
         };
         let r = key_lookup(&store, &fpr, None, None, false).unwrap();
         assert_eq!(r.source, "keyserver.ubuntu.com");
-        assert!(!r.minimized);
+        // Packet-minimized now regardless of source.
+        assert!(r.minimized);
         assert!(!r.persisted);
+    }
+
+    #[test]
+    fn minimize_strips_third_party_certifications() {
+        use pgp::composed::{Deserializable, SignedPublicKey};
+
+        let parse = |s: &str| {
+            SignedPublicKey::from_armor_many(std::io::Cursor::new(s.as_bytes()))
+                .unwrap()
+                .0
+                .flatten()
+                .next()
+                .unwrap()
+        };
+        let (_ska, pub_a, fpr_a) = make_test_key();
+        let (_skb, pub_b, fpr_b) = make_test_key();
+        let mut key_a = parse(&pub_a);
+        let key_b = parse(&pub_b);
+
+        // Graft one of B's self-signatures onto A's user id as a
+        // stand-in third-party certification (issuer = B, not A).
+        let foreign = key_b.details.users[0].signatures[0].clone();
+        key_a.details.users[0].signatures.push(foreign);
+        let before = key_a.details.users[0].signatures.len();
+
+        let min = minimize_key(key_a);
+        let kept = &min.details.users[0].signatures;
+        assert!(kept.len() < before, "foreign cert should be dropped");
+
+        let kid_a = &fpr_a[fpr_a.len() - 16..];
+        let kid_b = &fpr_b[fpr_b.len() - 16..];
+        let has_issuer = |kid: &str| {
+            kept.iter().any(|s| {
+                s.issuer()
+                    .iter()
+                    .any(|k| hex::encode(k.as_ref()).to_uppercase().ends_with(kid))
+            })
+        };
+        assert!(has_issuer(kid_a), "A's own self-sig must be retained");
+        assert!(!has_issuer(kid_b), "B's third-party cert must be gone");
     }
 
     #[test]
