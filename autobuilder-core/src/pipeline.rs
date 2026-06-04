@@ -374,7 +374,7 @@ pub fn run(
         &mut subpackages,
     )?;
 
-    let skeleton = skeleton_dirs(&config.closure_manifests);
+    let skeleton = effective_skeleton(&identity.name, &config.closure_manifests);
     check_usrmerge(
         &identity.name,
         &subpackages,
@@ -691,6 +691,21 @@ const SKELETON_PACKAGE: &str = "filesystem";
 /// `filesystem` manifest(s) in the build closure. Empty when the closure
 /// carries no `filesystem` (the skeleton's own build, or a closure-less
 /// test run) -- in which case nothing is pruned.
+/// The skeleton-dir set to prune from this package's output. Empty for
+/// the skeleton package itself: once `filesystem` exists in stage-dev it
+/// is laid into every build sysroot -- including its own rebuild -- so
+/// `closure_manifests` carries a prior `filesystem`, and a plain
+/// `skeleton_dirs` would strip the very dirs this build is meant to ship
+/// (the first build survived only because stage-dev had no filesystem
+/// yet). Mirrors the check_usrmerge / prune self-exemptions.
+fn effective_skeleton(package: &str, closure: &[Manifest]) -> BTreeSet<String> {
+    if package == SKELETON_PACKAGE {
+        BTreeSet::new()
+    } else {
+        skeleton_dirs(closure)
+    }
+}
+
 fn skeleton_dirs(closure: &[Manifest]) -> BTreeSet<String> {
     closure
         .iter()
@@ -1960,6 +1975,21 @@ mod skeleton_prune_tests {
         let closure = vec![closure_manifest("libmd", &["/usr/lib64/x"])];
         assert!(skeleton_dirs(&closure).is_empty());
         assert!(skeleton_dirs(&[]).is_empty());
+    }
+
+    #[test]
+    fn effective_skeleton_exempts_skeleton_package_from_self_prune() {
+        // filesystem rebuilds find a prior filesystem in their own
+        // closure; effective_skeleton must return empty so the build
+        // keeps its own FHS dirs instead of stripping 42 down to a stub.
+        let closure = vec![fs_manifest(vec![dir("/usr/local"), dir("/opt"), dir("/etc")])];
+        assert!(
+            effective_skeleton(SKELETON_PACKAGE, &closure).is_empty(),
+            "filesystem must not prune its own skeleton dirs"
+        );
+        // A normal package still gets the closure's filesystem dirs pruned.
+        let other = effective_skeleton("libmd", &closure);
+        assert!(other.contains("/usr/local") && other.contains("/opt") && other.contains("/etc"));
     }
 
     #[test]
