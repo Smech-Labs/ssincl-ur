@@ -4,6 +4,18 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: runner -- guard finalize_attempt's PASS path against the
+duplicate-proposal loop. Two checks before propose_promotion: (A) re-read
+the target; if it reached a terminal state (Promoted/Abandoned) while the
+build was in flight, file nothing and do NOT clobber it back to Proposed
+(this is what re-armed the same-N-V-R loop after an operator approved);
+(B) dedup -- a pending proposal already filed for the target from the same
+recipe_path is returned as-is instead of stacking a second same-N-V-R
+proposal. New journal helper pending_proposal_for_target_recipe. Underlying
+trigger is decide_proposal(Rejected)->Building re-queuing identical
+rebuilds; left as-is (intended for the mutation-retry flow). Tests:
+runner +2 (clobber, dedup).
+
 2026-06-04: recipe_lint -- semantic + cross-file diagnostics beside the
 F1-F6 formatter. New recipe_lint module: lint_recipe_dir(dir) ->
 Vec<Diagnostic> with Severity{Error,Warn}. Checks the autobuilder-core

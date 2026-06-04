@@ -914,6 +914,42 @@ impl Runner {
                 error_excerpt.as_deref(),
                 log_path.as_deref(),
             );
+            // A decision may have landed on this target while the build
+            // was in flight: an approve promotes it (promote.rs), an
+            // abandon kills it. Re-read state before filing -- a build
+            // that finishes just after an operator approves must NOT
+            // clobber the now-terminal target back to Proposed, which
+            // is what made the converger re-file the same N-V-R forever.
+            if let Some(t) = self.journal.get_target(&target.id)? {
+                if matches!(t.state, TargetState::Promoted | TargetState::Abandoned) {
+                    eprintln!(
+                        "designer: build of {} finished after the target reached {}; \
+                         leaving it terminal (no proposal filed)",
+                        target.name,
+                        t.state.as_str(),
+                    );
+                    return Ok(Step::Idle);
+                }
+            }
+            // Dedup: an identical rebuild (same recipe path -> same
+            // N-V-R) must not stack a second pending proposal on the
+            // first. The target is already Proposed; hand the caller the
+            // existing proposal rather than piling on a duplicate.
+            let recipe_path_str = recipe_path.to_string_lossy();
+            if let Some(existing) = self
+                .journal
+                .pending_proposal_for_target_recipe(&target.id, &recipe_path_str)?
+            {
+                eprintln!(
+                    "designer: {} already has a pending proposal for this recipe; \
+                     not filing a duplicate",
+                    target.name,
+                );
+                return Ok(Step::Proposed {
+                    target_id: target.id.clone(),
+                    proposal_id: existing,
+                });
+            }
             let proposal_id = self.journal.propose_promotion(&NewProposal {
                 target_id: target.id.clone(),
                 winning_attempt_id: attempt_id.clone(),
@@ -2868,6 +2904,117 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             }
             other => panic!("expected Proposed, got {other:?}"),
         }
+    }
+
+    /// Build an `InFlight` + passing `DispatchOutcome` for `target`
+    /// against `recipe_path`, inserting the backing attempt row. The
+    /// clobber/dedup guard tests drive `finalize_attempt` directly
+    /// rather than through a stub dispatcher.
+    fn passing_inflight(
+        runner: &Runner,
+        target: &Target,
+        recipe_path: &str,
+        run_id: &str,
+    ) -> (InFlight, DispatchOutcome) {
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: recipe_path.to_string(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let inflight = InFlight {
+            target: target.clone(),
+            attempt_id,
+            budget_class: "default".into(),
+            recipe_path: PathBuf::from(recipe_path),
+            run_id: run_id.to_string(),
+            job_id: autobuilder_api::JobId::from(run_id),
+        };
+        let outcome = DispatchOutcome {
+            verdict: AttemptVerdict::Pass,
+            run_id: run_id.to_string(),
+            error_excerpt: None,
+            artifacts: Vec::new(),
+            log_path: None,
+        };
+        (inflight, outcome)
+    }
+
+    #[test]
+    fn finalize_pass_does_not_clobber_a_promoted_target() {
+        // The post-approve race: a scratch build that finishes just
+        // after an operator approves must not knock the now-Promoted
+        // target back to Proposed or file a moot proposal. Without the
+        // guard this is what re-armed the same-N-V-R proposal loop.
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        // Operator approved while a rebuild was still in flight.
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Promoted)
+            .unwrap();
+        let (inflight, outcome) =
+            passing_inflight(&runner, &target, "/abs/path/to/m4-recipe", "01RUN0000000000000000000A");
+        let step = runner.finalize_attempt(inflight, outcome).unwrap();
+        assert_eq!(step, Step::Idle, "moot build files nothing");
+        let after = runner.journal.get_target(&target.id).unwrap().unwrap();
+        assert_eq!(
+            after.state,
+            TargetState::Promoted,
+            "terminal target is not clobbered back to Proposed"
+        );
+        assert!(
+            runner
+                .journal
+                .list_proposals_by_state(crate::model::ProposalState::Pending)
+                .unwrap()
+                .is_empty(),
+            "no moot proposal filed for a promoted target"
+        );
+    }
+
+    #[test]
+    fn finalize_pass_dedups_identical_pending_proposal() {
+        // An identical rebuild (same recipe path) must not stack a
+        // second pending proposal: the operator should never face
+        // multiple same-N-V-R proposals for one target.
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        let recipe = "/abs/path/to/m4-recipe";
+        // First build -> a fresh proposal, target Proposed.
+        let (f1, o1) = passing_inflight(&runner, &target, recipe, "01RUN0000000000000000000A");
+        let p1 = match runner.finalize_attempt(f1, o1).unwrap() {
+            Step::Proposed { proposal_id, .. } => proposal_id,
+            other => panic!("expected Proposed, got {other:?}"),
+        };
+        // Identical rebuild of the same recipe -> no second proposal.
+        let (f2, o2) = passing_inflight(&runner, &target, recipe, "01RUN0000000000000000000B");
+        match runner.finalize_attempt(f2, o2).unwrap() {
+            Step::Proposed { proposal_id, .. } => {
+                assert_eq!(proposal_id, p1, "dedup returns the existing proposal");
+            }
+            other => panic!("expected the existing Proposed, got {other:?}"),
+        }
+        let pending = runner
+            .journal
+            .list_proposals_by_state(crate::model::ProposalState::Pending)
+            .unwrap();
+        assert_eq!(pending.len(), 1, "exactly one pending proposal, not a duplicate");
     }
 
     #[test]

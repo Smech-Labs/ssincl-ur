@@ -1375,6 +1375,31 @@ impl Journal {
         Ok(rows)
     }
 
+    /// The most recent pending proposal for `target_id` whose winning
+    /// attempt was built from `recipe_path`, if any. An identical
+    /// rebuild (same recipe -> same N-V-R) must not stack a second
+    /// pending proposal on the first; the runner consults this before
+    /// filing a promotion proposal so duplicate same-N-V-R proposals
+    /// never accumulate.
+    pub fn pending_proposal_for_target_recipe(
+        &self,
+        target_id: &TargetId,
+        recipe_path: &str,
+    ) -> Result<Option<ProposalId>, Error> {
+        self.conn
+            .query_row(
+                "SELECT p.id FROM proposals p \
+                      JOIN attempts a ON a.id = p.winning_attempt_id \
+                 WHERE p.target_id = ?1 AND p.state = 'pending' \
+                       AND a.recipe_path = ?2 \
+                 ORDER BY p.created_at DESC LIMIT 1",
+                params![target_id, recipe_path],
+                |row| row.get::<_, ProposalId>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Approve / reject / withdraw a proposal. Records who decided
     /// and when. Designer never calls this; designer-mcp does.
     ///
