@@ -322,6 +322,18 @@ pub fn run(
         subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
     );
 
+    // Drop install turds (built-in) and recipe `[package] exclude` globs
+    // before classify-derived data feeds emit -- removes them from both
+    // the manifest file table and the payload.
+    let pruned = crate::manifest_lint::prune(&mut subpackages, &tree.overrides.exclude);
+    if !pruned.is_empty() {
+        eprintln!(
+            "autobuilder-core: pruned {} path(s): {}",
+            pruned.len(),
+            pruned.join(", ")
+        );
+    }
+
     let licenses = discover_licenses(&config.work_root)?;
     eprintln!(
         "autobuilder-core: license aggregate {} ({} file(s))",

@@ -94,6 +94,9 @@ pub enum Error {
     #[error("recipe.toml: [classify] rule target is empty")]
     ClassifyTargetEmpty,
 
+    #[error("recipe.toml: [package].exclude entry must be a non-empty glob")]
+    PackageExcludeEmpty,
+
     #[error("recipe.toml: [probe_args] key (probe name) must be non-empty")]
     ProbeArgsProbeEmpty,
 
@@ -193,7 +196,7 @@ pub enum Error {
     },
 
     #[error(
-        "manifest policy: package {package:?} ships {count} path(s) that violate a deny rule: {paths}. Install under the FHS layout (/usr, not /usr/local or /opt) and strip install turds (.la, perllocal.pod, .packlist, the generated info `dir` index)."
+        "manifest policy: package {package:?} ships {count} path(s) that violate a deny rule: {paths}. Install under the FHS layout (/usr, not /usr/local or /opt) by fixing the build prefix. (Install turds like .la / perllocal.pod / .packlist are dropped automatically or via [package] exclude, not denied.)"
     )]
     ManifestPolicy {
         package: String,

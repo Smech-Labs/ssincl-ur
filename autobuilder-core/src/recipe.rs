@@ -39,6 +39,9 @@ pub struct RecipeToml {
     pub build: BuildSection,
     pub classify: ClassifyOverrides,
     pub env: BTreeMap<String, String>,
+    /// `[package].exclude` -- glob list of staged paths to drop from
+    /// the package before classify/emit (the `%exclude` analogue).
+    pub exclude: Vec<String>,
 }
 
 /// `[recipe]` -- identity. Required.
@@ -165,6 +168,15 @@ struct RawRecipeToml {
     classify: RawClassify,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    package: RawPackage,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPackage {
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -421,6 +433,12 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         validate_env_key(key)?;
     }
 
+    for g in &raw.package.exclude {
+        if g.trim().is_empty() {
+            return Err(Error::PackageExcludeEmpty);
+        }
+    }
+
     Ok(RecipeToml {
         recipe: RecipeHeader {
             name: raw.recipe.name,
@@ -462,6 +480,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,
+        exclude: raw.package.exclude,
     })
 }
 
@@ -648,6 +667,82 @@ sha256 = "{SHA}"
         assert_eq!(r.sources.sources.len(), 1);
         assert!(r.patches.patches.is_empty());
         assert!(r.env.is_empty());
+    }
+
+    #[test]
+    fn package_exclude_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = ""
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.org/hello-1.0.0.tar.gz"
+sha256 = "{SHA}"
+
+[package]
+exclude = ["**/*.la", "/usr/share/foo/test.bin"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.exclude, vec!["**/*.la", "/usr/share/foo/test.bin"]);
+    }
+
+    #[test]
+    fn package_exclude_defaults_empty() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = ""
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.org/hello-1.0.0.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(parse_recipe(&root).unwrap().exclude.is_empty());
+    }
+
+    #[test]
+    fn package_exclude_empty_glob_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = ""
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://example.org/hello-1.0.0.tar.gz"
+sha256 = "{SHA}"
+
+[package]
+exclude = ["  "]
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::PackageExcludeEmpty)));
     }
 
     #[test]

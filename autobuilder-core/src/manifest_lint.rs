@@ -1,24 +1,31 @@
-//! Post-build manifest policy gate.
+//! Post-build manifest hygiene: prune + policy gate.
 //!
-//! Runs after classify/merge, before manifests emit. Walks every
-//! shipped path across all subpackages and matches it against a
-//! built-in table of glob rules. A `Deny` match hard-fails the build
-//! (`Error::ManifestPolicy`); a `Warn` match surfaces as a `Warning`.
+//! Runs after classify/merge, before manifests emit. Two passes over
+//! the shipped file set, in order:
 //!
-//! This is the FHS / install-turd gate the loader and probe layers
-//! cannot do. Probes set `--prefix=/usr`, but a recipe `[env]` /
-//! `[probe_args]` override or a prefix-ignoring upstream Makefile can
-//! still land files in `/usr/local` or `/opt`, or leave registration
-//! turds (`.la`, `perllocal.pod`, `.packlist`) and the generated info
-//! `dir` index in the staging tree. The classifier sorts those into a
-//! subpackage rather than rejecting them, so without this pass they
-//! ship silently.
+//!   1. [`prune`] drops entries that should simply not ship -- the
+//!      built-in [`DEFAULT_PRUNE`] turds (`.packlist`, `perllocal.pod`,
+//!      the generated info `dir` index) plus the recipe's own
+//!      `[package] exclude` globs. A dropped entry leaves both the
+//!      manifest file table and the payload (the payload is built from
+//!      the entry list). This is the `%exclude` analogue: "don't ship
+//!      it", no source patch.
 //!
-//! The [`SPECS`] table is the one place to extend: add a row with a
-//! stable `code` (for grep / future suppression), a glob, a severity,
-//! and an operator-facing hint. The glob alphabet is `autobuilder-
-//! classify`'s `Pattern` (`*`, `**`, leading `/` normalized away);
-//! `/usr/local/**` also matches the bare `/usr/local` directory entry.
+//!   2. [`lint`] matches what remains against the [`SPECS`] policy
+//!      table. A `Deny` hit hard-fails the build (`Error::Manifest-
+//!      Policy`); a `Warn` hit surfaces as a `Warning`.
+//!
+//! The split is deliberate. Prune is for *noise* -- files that are
+//! never wanted and whose correct fix is deletion. The gate is for
+//! *bugs* -- misplacement (`/usr/local`, `/opt`) where dropping the
+//! files would silently ship a package missing its real content; the
+//! correct fix there is the build prefix, so the gate refuses rather
+//! than papering over it.
+//!
+//! The glob alphabet is `autobuilder-classify`'s `Pattern` (`*`, `**`,
+//! leading `/` normalized away); `/usr/local/**` also matches the bare
+//! `/usr/local` directory entry. Both [`SPECS`] and [`DEFAULT_PRUNE`]
+//! are the extension points.
 
 use std::collections::BTreeMap;
 
@@ -33,10 +40,18 @@ pub enum Severity {
     Warn,
 }
 
-/// One row of the policy: a glob with a severity, a stable code, and a
-/// hint. Severities are deliberately split so the truly-never-correct
-/// patterns gate while the "usually wrong, sometimes legitimate" ones
-/// advise until a recipe-level opt-in lands.
+/// Built-in always-prune globs: universal install turds that are never
+/// wanted in any package, dropped before the gate runs. No recipe
+/// action required. Mirrors what every distro strips.
+pub const DEFAULT_PRUNE: &[&str] = &[
+    "**/.packlist",        // ExtUtils per-install file registry
+    "**/perllocal.pod",    // ExtUtils per-install registration pod
+    "/usr/share/info/dir", // generated info index; conflicts across texinfo packages
+];
+
+/// One row of the policy gate: a glob with a severity, a stable code,
+/// and an operator hint. Reserved for genuine bugs -- patterns whose
+/// correct fix is the recipe/build, not silent deletion.
 struct Spec {
     code: &'static str,
     glob: &'static str,
@@ -52,34 +67,16 @@ const SPECS: &[Spec] = &[
         hint: "urlinux is /usr-native; install under /usr (force --prefix=/usr), never /usr/local",
     },
     Spec {
-        code: "info-dir",
-        glob: "/usr/share/info/dir",
-        severity: Severity::Deny,
-        hint: "the info `dir` index is generated per-system and conflicts across every texinfo package; do not ship it",
-    },
-    Spec {
-        code: "perllocal",
-        glob: "**/perllocal.pod",
-        severity: Severity::Deny,
-        hint: "perllocal.pod is a per-install registration turd; strip it from the install tree",
-    },
-    Spec {
-        code: "packlist",
-        glob: "**/.packlist",
-        severity: Severity::Deny,
-        hint: ".packlist is a per-install registration turd; strip it from the install tree",
-    },
-    Spec {
         code: "opt-dir",
         glob: "/opt/**",
-        severity: Severity::Warn,
-        hint: "/opt is outside the managed FHS tree; confirm this is an intentional bundled layout",
+        severity: Severity::Deny,
+        hint: "/opt is outside the managed FHS tree; fix the install prefix to land under /usr",
     },
     Spec {
         code: "libtool-archive",
         glob: "**/*.la",
         severity: Severity::Warn,
-        hint: ".la libtool archives leak build paths and RPATHs; strip them (modern linking uses .pc/.so)",
+        hint: ".la libtool archives leak build paths and RPATHs; strip them (modern linking uses .pc/.so) or add them to [package] exclude",
     },
 ];
 
@@ -111,10 +108,37 @@ fn rules() -> Vec<Rule> {
         .collect()
 }
 
-/// Match every shipped path across all subpackages against the policy.
-/// First matching rule wins per path (so a path never produces two
-/// violations). Output is sorted by `(path, code)` for deterministic
-/// reporting.
+/// Drop every entry matching a built-in prune glob or a recipe
+/// `exclude` glob from all subpackages. Returns the dropped paths,
+/// sorted and deduped, for logging. Mutates `subpackages` in place.
+pub fn prune(subpackages: &mut BTreeMap<String, Vec<FileEntry>>, excludes: &[String]) -> Vec<String> {
+    let patterns: Vec<Pattern> = DEFAULT_PRUNE
+        .iter()
+        .map(|g| Pattern::compile(g))
+        .chain(excludes.iter().map(|g| Pattern::compile(g)))
+        .collect();
+    if patterns.is_empty() {
+        return Vec::new();
+    }
+    let mut dropped = Vec::new();
+    for files in subpackages.values_mut() {
+        files.retain(|fe| {
+            let hit = patterns.iter().any(|p| p.matches(fe.path()).is_some());
+            if hit {
+                dropped.push(fe.path().to_string());
+            }
+            !hit
+        });
+    }
+    dropped.sort();
+    dropped.dedup();
+    dropped
+}
+
+/// Match every shipped path across all subpackages against the policy
+/// gate. First matching rule wins per path (so a path never produces
+/// two violations). Output is sorted by `(path, code)` for
+/// deterministic reporting.
 pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
     let rules = rules();
     let mut out = Vec::new();
@@ -162,6 +186,12 @@ mod tests {
         v.iter().map(|x| x.code).collect()
     }
 
+    fn paths(m: &BTreeMap<String, Vec<FileEntry>>) -> Vec<String> {
+        m.values().flatten().map(|f| f.path().to_string()).collect()
+    }
+
+    // --- gate (lint) ---
+
     #[test]
     fn clean_tree_has_no_violations() {
         let v = lint(&pkg(vec![reg("/usr/bin/foo"), reg("/usr/lib64/libfoo.so.1")]));
@@ -169,10 +199,10 @@ mod tests {
     }
 
     #[test]
-    fn usr_local_file_is_denied() {
-        let v = lint(&pkg(vec![reg("/usr/local/bin/foo")]));
-        assert_eq!(codes(&v), vec!["usr-local"]);
-        assert_eq!(v[0].severity, Severity::Deny);
+    fn usr_local_and_opt_are_denied() {
+        let v = lint(&pkg(vec![reg("/usr/local/bin/foo"), reg("/opt/bar/x")]));
+        assert_eq!(codes(&v), vec!["opt-dir", "usr-local"]);
+        assert!(v.iter().all(|x| x.severity == Severity::Deny));
     }
 
     #[test]
@@ -182,28 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn info_dir_index_is_denied_but_other_info_is_clean() {
-        let v = lint(&pkg(vec![reg("/usr/share/info/dir")]));
-        assert_eq!(codes(&v), vec!["info-dir"]);
-        let ok = lint(&pkg(vec![reg("/usr/share/info/gawk.info")]));
-        assert!(ok.is_empty(), "{ok:?}");
-    }
-
-    #[test]
-    fn perllocal_and_packlist_denied_at_any_depth() {
-        let v = lint(&pkg(vec![
-            reg("/usr/lib64/perl5/perllocal.pod"),
-            reg("/usr/lib64/perl5/auto/Foo/.packlist"),
-        ]));
-        assert_eq!(codes(&v), vec!["packlist", "perllocal"]);
-        assert!(v.iter().all(|x| x.severity == Severity::Deny));
-    }
-
-    #[test]
-    fn opt_and_la_are_warnings() {
-        let v = lint(&pkg(vec![reg("/opt/foo/bin/x"), reg("/usr/lib64/libfoo.la")]));
-        assert_eq!(codes(&v), vec!["opt-dir", "libtool-archive"]);
-        assert!(v.iter().all(|x| x.severity == Severity::Warn));
+    fn la_is_a_warning() {
+        let v = lint(&pkg(vec![reg("/usr/lib64/libfoo.la")]));
+        assert_eq!(codes(&v), vec!["libtool-archive"]);
+        assert_eq!(v[0].severity, Severity::Warn);
     }
 
     #[test]
@@ -224,14 +236,53 @@ mod tests {
         assert_eq!(codes(&v), vec!["usr-local"]);
     }
 
+    // --- prune ---
+
     #[test]
-    fn output_is_sorted_by_path() {
-        let v = lint(&pkg(vec![
-            reg("/usr/local/z"),
-            reg("/usr/local/a"),
-            reg("/opt/m"),
-        ]));
-        let paths: Vec<&str> = v.iter().map(|x| x.path.as_str()).collect();
-        assert_eq!(paths, vec!["/opt/m", "/usr/local/a", "/usr/local/z"]);
+    fn default_prune_drops_turds_keeps_real_files() {
+        let mut m = pkg(vec![
+            reg("/usr/bin/perl"),
+            reg("/usr/lib64/perl5/auto/Foo/.packlist"),
+            reg("/usr/lib64/perl5/perllocal.pod"),
+            reg("/usr/share/info/dir"),
+            reg("/usr/share/info/gawk.info"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(
+            dropped,
+            vec![
+                "/usr/lib64/perl5/auto/Foo/.packlist".to_string(),
+                "/usr/lib64/perl5/perllocal.pod".to_string(),
+                "/usr/share/info/dir".to_string(),
+            ]
+        );
+        assert_eq!(paths(&m), vec!["/usr/bin/perl", "/usr/share/info/gawk.info"]);
+    }
+
+    #[test]
+    fn recipe_exclude_drops_extra_globs() {
+        let mut m = pkg(vec![reg("/usr/bin/foo"), reg("/usr/share/foo/test.bin")]);
+        let dropped = prune(&mut m, &["/usr/share/foo/*.bin".to_string()]);
+        assert_eq!(dropped, vec!["/usr/share/foo/test.bin".to_string()]);
+        assert_eq!(paths(&m), vec!["/usr/bin/foo"]);
+    }
+
+    #[test]
+    fn prune_then_gate_is_clean_for_perl() {
+        // perl ships a .packlist; prune removes it, so the gate (which
+        // no longer denies .packlist) sees a clean tree.
+        let mut m = pkg(vec![
+            reg("/usr/bin/perl"),
+            reg("/usr/lib64/perl5/auto/Foo/.packlist"),
+        ]);
+        prune(&mut m, &[]);
+        assert!(lint(&m).is_empty());
+    }
+
+    #[test]
+    fn prune_reports_nothing_when_nothing_matches() {
+        let mut m = pkg(vec![reg("/usr/bin/foo")]);
+        assert!(prune(&mut m, &[]).is_empty());
+        assert_eq!(paths(&m), vec!["/usr/bin/foo"]);
     }
 }

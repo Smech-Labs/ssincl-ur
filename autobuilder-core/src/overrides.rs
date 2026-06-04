@@ -80,6 +80,9 @@ pub struct OverridesToml {
     pub build_deps: BuildDepsOverrides,
     pub stage: StageOverrides,
     pub build: BuildOverrides,
+    /// `[package].exclude` -- glob list of staged paths to prune from
+    /// the package before classify/emit.
+    pub exclude: Vec<String>,
 }
 
 impl OverridesToml {
@@ -113,6 +116,7 @@ impl OverridesToml {
                 hardening: recipe.build.hardening,
                 makefile: recipe.build.makefile.clone(),
             },
+            exclude: recipe.exclude.clone(),
         }
     }
 }
