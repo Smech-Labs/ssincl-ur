@@ -1027,7 +1027,8 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
                 t.name, t.recipe_path
          FROM blocks b
          LEFT JOIN targets t ON t.id = b.target_id
-         WHERE b.state = 'open'
+         LEFT JOIN closures c ON c.id = COALESCE(b.closure_id, t.closure_id)
+         WHERE b.state = 'open' AND c.state = 'active'
          ORDER BY b.kind ASC, b.created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1556,6 +1557,51 @@ release = 1
         // b3: no target_id at all -> name itself is None.
         assert_eq!(by_id["b3"].target_name, None);
         assert_eq!(by_id["b3"].target_version, None);
+    }
+
+    #[test]
+    fn open_blocks_only_from_active_closures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (9, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
+                 INSERT INTO closures VALUES ('ca', 'live',    'active',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cp', 'disabled','paused',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cx', 'dropped', 'abandoned', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('ta', 'ca', 'a1', 'building');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('tp', 'cp', 'p1', 'building');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('tx', 'cx', 'x1', 'building');
+                 -- active closure: shows.
+                 INSERT INTO blocks VALUES ('b_active', 'ta', 'ca', 'novel_failure', 'live block', 'open', '2026-05-19T10:00:00Z');
+                 -- paused (disabled) closure via direct closure_id: hidden.
+                 INSERT INTO blocks VALUES ('b_paused', 'tp', 'cp', 'novel_failure', 'paused block', 'open', '2026-05-19T11:00:00Z');
+                 -- abandoned closure: hidden.
+                 INSERT INTO blocks VALUES ('b_aband',  'tx', 'cx', 'novel_failure', 'aband block', 'open', '2026-05-19T12:00:00Z');
+                 -- paused closure reached only via target (null closure_id): hidden.
+                 INSERT INTO blocks VALUES ('b_coalesce', 'tp', NULL, 'closure_stuck', 'via target', 'open', '2026-05-19T13:00:00Z');
+                 -- active closure but resolved: hidden by block state.
+                 INSERT INTO blocks VALUES ('b_resolved', 'ta', 'ca', 'novel_failure', 'done', 'resolved', '2026-05-19T14:00:00Z');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let ids: Vec<&str> = v.open_blocks.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["b_active"]);
     }
 
     /// Build a journal with the schema columns load_target_detail
