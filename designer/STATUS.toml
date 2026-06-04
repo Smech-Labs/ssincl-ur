@@ -4,6 +4,38 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: recipe_lint -- semantic + cross-file diagnostics beside the
+F1-F6 formatter. New recipe_lint module: lint_recipe_dir(dir) ->
+Vec<Diagnostic> with Severity{Error,Warn}. Checks the autobuilder-core
+loader does NOT make (it only ever sees recipe.toml) or treats as
+free-form: patch-missing (ERR, [[patch]].file with no blob under
+patches/), patch-orphan (WARN, a patches/*.patch no [[patch]] names),
+stage-unknown (ERR, [stage].min/max not stage0..native), stage-order
+(ERR, min ranks above max), version-drift (WARN, [recipe].version absent
+from every remote source url), placeholder (WARN, a source still carries
+a TODO url/sha256), key-armor/key-orphan (WARN, upstream-key.asc
+malformed or present with no remote source). Loader hard-rejections
+(empty name, sha256 shape, url+path ambiguity, reserved env keys) are
+deliberately NOT duplicated -- they already fail the build. Wiring:
+`designer fmt`/`lint` run the diagnostics per recipe dir alongside the
+lexical format pass (an error gates exit 1 in BOTH modes, a warning
+advises; summary line gains a lint tally); promote_proposal refuses a
+candidate with any error-severity diagnostic BEFORE copying, so a broken
+recipe never lands (a missing recipe.toml stays copy_recipe_tree's
+error); the read-only recipe_lint MCP tool adds {diagnostics, lint_clean}
+for `path` input (inline `text` has no directory for the cross-file
+checks, so it returns the format fields only). format_recipe stays pure
+(repro/promote path). Live data/recipes/dev/recipes: 0 semantic findings
+(the tree is semantically clean, 58 non-canonical in format only).
+Tests: recipe_lint +12 unit, cli_fmt +3 integration, promote +1, mcp +3;
+full suite 582 unit + 9 integration green, clippy clean on touched files.
+Commits 1d96ca8 (recipe_lint module), eb81b55 (fmt/lint CLI), 8a62767
+(promote gate), e17096b (MCP tool).
+NOTE (maintainer): the L1-L8 lint rules are NOT yet written into
+docs/design/recipes.md (shared-lane, your edit). They want an "L-rules"
+subsection beside the F1-F6 canonical-formatting rules; flagging rather
+than editing docs/ myself.
+
 2026-06-04: recipe linter/formatter -- recipe_fmt module + `designer
 fmt`/`lint` + recipe_lint MCP tool + promote canonicalization. recipe_fmt
 canonicalizes recipe.toml to the docs/design/recipes.md F1-F6 rules
