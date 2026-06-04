@@ -5260,12 +5260,16 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    // Jobs drive orphan detection: a scratch dir whose job-id has no
-    // matching job in the dispatcher DB is on-disk-only (the run was
-    // pruned but the bytes remain) -- something #/builds can't show.
-    const [res, jobs] = await Promise.all([
+    // Jobs drive orphan detection (a scratch dir whose job-id has no
+    // matching job in the dispatcher DB is on-disk-only) and link each
+    // scratch dir to its run, which the designer run-index then maps to
+    // a closure for the per-closure rollup.
+    const [res, jobs, runIndex] = await Promise.all([
       fetchScratch(),
       api("/api/v1/jobs").catch(() => []),
+      fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ]);
     clear(slot);
     if (!res.ok && res.status === 404) {
@@ -5277,7 +5281,9 @@
       return root;
     }
     const knownJobIds = new Set((jobs || []).map((j) => j.id));
-    slot.appendChild(renderScratchList(res.data, knownJobIds));
+    const jobRunId = new Map((jobs || []).map((j) => [j.id, j.run_id]));
+    const closureMap = runClosureMap(runIndex);
+    slot.appendChild(renderScratchList(res.data, knownJobIds, jobRunId, closureMap));
     return root;
   }
 
@@ -5299,7 +5305,7 @@
   // orphans -- dirs with no matching job in the dispatcher DB, which
   // #/builds (DB-driven) never lists. The endpoint, not #/builds, is
   // the only view of what the scratch repo is physically holding.
-  function renderScratchList(d, knownJobIds) {
+  function renderScratchList(d, knownJobIds, jobRunId, closureMap) {
     const wrap = h("div", { class: "scratch-detail" });
     if (!d.attempts.length) {
       wrap.appendChild(
@@ -5310,7 +5316,9 @@
     const rows = d.attempts.map((a) => {
       const sz = scratchAttemptSizes(a);
       const orphan = !!a.job_id && knownJobIds && !knownJobIds.has(a.job_id);
-      return { a, ...sz, orphan };
+      const runId = jobRunId && a.job_id ? jobRunId.get(a.job_id) : undefined;
+      const closure = runId && closureMap ? closureMap.get(runId) : undefined;
+      return { a, ...sz, orphan, closure };
     });
     rows.sort((x, y) => y.compressed - x.compressed);
     const totalComp = rows.reduce((s, r) => s + r.compressed, 0);
@@ -5318,6 +5326,13 @@
     const totalPkgs = rows.reduce((s, r) => s + r.pkgs, 0);
     const orphanCount = rows.filter((r) => r.orphan).length;
 
+    const closureRows = aggregateScratchClosures(rows);
+    wrap.appendChild(h("h2", null, `by closure (${closureRows.length})`));
+    wrap.appendChild(
+      renderScratchClosures(closureRows, totalComp, totalUncomp, totalPkgs),
+    );
+
+    wrap.appendChild(h("h2", null, `by attempt (${rows.length})`));
     wrap.appendChild(
       h(
         "table",
@@ -5404,6 +5419,88 @@
     const arr = [...seen].sort();
     if (arr.length === 1) return arr[0];
     return `${arr[0]} (+${arr.length - 1} more)`;
+  }
+
+  // Roll attempt rows up by closure. Attempts that don't map to a
+  // designer closure (manual scratch dispatches) collapse into one
+  // "(no closure)" bucket so the rollup totals reconcile with the
+  // per-attempt table. Sorted by compressed size, biggest first.
+  function aggregateScratchClosures(rows) {
+    const byClosure = new Map();
+    for (const r of rows) {
+      const key = r.closure ? r.closure.closure_id : "__none__";
+      let agg = byClosure.get(key);
+      if (!agg) {
+        agg = {
+          closure: r.closure || null,
+          attempts: 0,
+          pkgs: 0,
+          compressed: 0,
+          uncompressed: 0,
+        };
+        byClosure.set(key, agg);
+      }
+      agg.attempts += 1;
+      agg.pkgs += r.pkgs;
+      agg.compressed += r.compressed;
+      agg.uncompressed += r.uncompressed;
+    }
+    return [...byClosure.values()].sort((x, y) => y.compressed - x.compressed);
+  }
+
+  function renderScratchClosures(closureRows, totalComp, totalUncomp, totalPkgs) {
+    const totalAttempts = closureRows.reduce((s, r) => s + r.attempts, 0);
+    return h(
+      "table",
+      { class: "scratch" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "closure"),
+          h("th", { class: "num" }, "attempts"),
+          h("th", { class: "num" }, "pkgs"),
+          h("th", { class: "num" }, "compressed"),
+          h("th", { class: "num" }, "uncompressed"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        closureRows.map((r) =>
+          h(
+            "tr",
+            r.closure ? null : { class: "scratch-orphan" },
+            h(
+              "td",
+              null,
+              r.closure
+                ? h("a", { href: "#/designer" }, r.closure.closure_name)
+                : "(no closure)",
+            ),
+            h("td", { class: "num" }, String(r.attempts)),
+            h("td", { class: "num" }, String(r.pkgs)),
+            h("td", { class: "num" }, fmtBytes(r.compressed)),
+            h("td", { class: "num" }, fmtBytes(r.uncompressed)),
+          ),
+        ),
+      ),
+      h(
+        "tfoot",
+        null,
+        h(
+          "tr",
+          null,
+          h("td", null, `${closureRows.length} closures`),
+          h("td", { class: "num" }, String(totalAttempts)),
+          h("td", { class: "num" }, String(totalPkgs)),
+          h("td", { class: "num" }, fmtBytes(totalComp)),
+          h("td", { class: "num" }, fmtBytes(totalUncomp)),
+        ),
+      ),
+    );
   }
 
   // -- View: repos (multi-stage-repo summary) ------------------------
