@@ -164,6 +164,26 @@ pub fn handle_request(
                 block_resolve(st, claims, id, &body_json)
             })
         }
+        ("POST", ["closures", name, "pause"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_pause(st, name, &body_json)
+            })
+        }
+        ("POST", ["closures", name, "resume"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_resume(st, name)
+            })
+        }
+        ("POST", ["closures", name, "abandon"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_abandon(st, name, &body_json)
+            })
+        }
+        ("POST", ["closures", name, "reap"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_reap(st, name)
+            })
+        }
         ("POST", ["suggestions", id, "accept"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 suggestion_accept(st, claims, id, &body_json)
@@ -236,6 +256,126 @@ fn req_str(body: &Value, key: &str) -> Result<String, HttpResponse> {
 
 fn opt_str(body: &Value, key: &str) -> Option<String> {
     body.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+// ---- closure lifecycle + retention handlers -----------------------
+
+fn closure_json(c: &crate::rows::Closure) -> Value {
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "state": c.state.as_str(),
+        "note": c.note,
+        "reaped_at": c.reaped_at,
+        "updated_at": c.updated_at,
+    })
+}
+
+fn wake_after(state: &ApiState) -> bool {
+    match &state.pid_path {
+        Some(p) => crate::wake::wake_designer(p.as_path()),
+        None => false,
+    }
+}
+
+/// 404 when the named closure does not exist, else `None`. Lets the
+/// lifecycle handlers return a clean not-found before a state
+/// transition collapses "absent" and "wrong state" into one error.
+fn require_closure(journal: &Journal, name: &str) -> Option<HttpResponse> {
+    match journal.closure_by_name(name) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(HttpResponse::err(404, format!("closure {name:?} not found"))),
+        Err(e) => Some(HttpResponse::err(500, e.to_string())),
+    }
+}
+
+fn closure_pause(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let note = opt_str(body, "note");
+    let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
+    match journal.set_closure_state(
+        name,
+        crate::model::ClosureState::Paused,
+        &[crate::model::ClosureState::Active],
+        note.as_deref(),
+    ) {
+        Ok(c) => {
+            drop(journal);
+            let woken = wake_after(state);
+            HttpResponse::ok(json!({ "closure": closure_json(&c), "designer_woken": woken }))
+        }
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+fn closure_resume(state: &ApiState, name: &str) -> HttpResponse {
+    let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
+    match journal.set_closure_state(
+        name,
+        crate::model::ClosureState::Active,
+        &[crate::model::ClosureState::Paused],
+        None,
+    ) {
+        Ok(c) => {
+            drop(journal);
+            let woken = wake_after(state);
+            HttpResponse::ok(json!({ "closure": closure_json(&c), "designer_woken": woken }))
+        }
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let reason = match req_str(body, "reason") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
+    match journal.set_closure_state(
+        name,
+        crate::model::ClosureState::Abandoned,
+        &[crate::model::ClosureState::Active, crate::model::ClosureState::Paused],
+        Some(&reason),
+    ) {
+        Ok(c) => {
+            drop(journal);
+            let woken = wake_after(state);
+            HttpResponse::ok(json!({ "closure": closure_json(&c), "designer_woken": woken }))
+        }
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
+    let Some(dirs) = state.data_dirs.clone() else {
+        return HttpResponse::err(503, "closure reap unavailable: no data dir configured");
+    };
+    let journal = state.journal();
+    match crate::reap::reap_closure(&dirs, &journal, name) {
+        Ok(o) => {
+            let after = journal.closure_by_name(name).ok().flatten();
+            HttpResponse::ok(json!({
+                "closure": after.as_ref().map(closure_json),
+                "bytes_freed": o.bytes_freed,
+                "candidate_dirs_removed": o.candidate_dirs_removed,
+                "logs_removed": o.logs_removed,
+                "already_reaped": o.already_reaped,
+            }))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("not found") { 404 } else { 409 };
+            HttpResponse::err(status, msg)
+        }
+    }
 }
 
 // ---- read-only review-diff handlers -------------------------------
@@ -918,6 +1058,132 @@ mod tests {
             r.status,
             r.body
         );
+    }
+
+    // ---- closure lifecycle + reap routes ----
+
+    fn state_with_dirs(registry: Option<&str>) -> ApiState {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(dir.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        std::mem::forget(dir);
+        ApiState {
+            journal: Mutex::new(journal),
+            verifier: verifier(),
+            registry: registry.map(|s| s.to_string()),
+            pid_path: None,
+            canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
+            scratch_root: None,
+            stage_repo: None,
+            data_dirs: Some(dirs),
+        }
+    }
+
+    fn seed_closure_row(st: &ApiState, name: &str) {
+        use crate::rows::NewClosure;
+        let j = st.journal();
+        j.insert_closure(&NewClosure { name: name.into(), spec_path: "/x".into() })
+            .unwrap();
+    }
+
+    fn post(st: &ApiState, path: &str, role: Role, body: &str) -> HttpResponse {
+        let tok = token(role, "c", Scope::unrestricted());
+        handle_request(st, "POST", path, Some(&format!("Bearer {tok}")), body)
+    }
+
+    #[test]
+    fn viewer_cannot_pause_closure() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/stage1/pause", Role::Viewer, "{}");
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_pauses_then_resumes_closure() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let p = post(&st, "/designer/v1/closures/stage1/pause", Role::Curator, r#"{"note":"lunch"}"#);
+        assert_eq!(p.status, 200, "body: {}", p.body);
+        assert_eq!(p.body["closure"]["state"], "paused");
+        assert_eq!(p.body["closure"]["note"], "lunch");
+        let r = post(&st, "/designer/v1/closures/stage1/resume", Role::Curator, "{}");
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body["closure"]["state"], "active");
+    }
+
+    #[test]
+    fn pause_unknown_closure_is_404() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/ghost/pause", Role::Curator, "{}");
+        assert_eq!(r.status, 404);
+    }
+
+    #[test]
+    fn resume_active_closure_is_409() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let r = post(&st, "/designer/v1/closures/stage1/resume", Role::Curator, "{}");
+        assert_eq!(r.status, 409);
+    }
+
+    #[test]
+    fn abandon_requires_reason_then_records_it() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let missing = post(&st, "/designer/v1/closures/stage1/abandon", Role::Curator, "{}");
+        assert_eq!(missing.status, 400);
+        let ok = post(
+            &st,
+            "/designer/v1/closures/stage1/abandon",
+            Role::Curator,
+            r#"{"reason":"deprecated"}"#,
+        );
+        assert_eq!(ok.status, 200, "body: {}", ok.body);
+        assert_eq!(ok.body["closure"]["state"], "abandoned");
+        assert_eq!(ok.body["closure"]["note"], "deprecated");
+    }
+
+    #[test]
+    fn curator_reaps_terminal_closure_and_stamps() {
+        let st = state_with_dirs(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        post(&st, "/designer/v1/closures/stage1/abandon", Role::Curator, r#"{"reason":"x"}"#);
+        let r = post(&st, "/designer/v1/closures/stage1/reap", Role::Curator, "{}");
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert_eq!(r.body["already_reaped"], false);
+        assert!(r.body["closure"]["reaped_at"].is_string());
+    }
+
+    #[test]
+    fn reap_non_terminal_is_409() {
+        let st = state_with_dirs(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let r = post(&st, "/designer/v1/closures/stage1/reap", Role::Curator, "{}");
+        assert_eq!(r.status, 409);
+    }
+
+    #[test]
+    fn reap_unknown_closure_is_404() {
+        let st = state_with_dirs(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/ghost/reap", Role::Curator, "{}");
+        assert_eq!(r.status, 404);
+    }
+
+    #[test]
+    fn reap_without_data_dirs_is_503() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let r = post(&st, "/designer/v1/closures/stage1/reap", Role::Curator, "{}");
+        assert_eq!(r.status, 503);
+    }
+
+    #[test]
+    fn viewer_cannot_reap_closure() {
+        let st = state_with_dirs(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/stage1/reap", Role::Viewer, "{}");
+        assert_eq!(r.status, 403);
     }
 
     #[test]
