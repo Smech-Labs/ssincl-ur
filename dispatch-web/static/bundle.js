@@ -5318,7 +5318,9 @@
       const orphan = !!a.job_id && knownJobIds && !knownJobIds.has(a.job_id);
       const runId = jobRunId && a.job_id ? jobRunId.get(a.job_id) : undefined;
       const closure = runId && closureMap ? closureMap.get(runId) : undefined;
-      return { a, ...sz, orphan, closure };
+      // The job-id is a ULID; its embedded mint time dates the attempt.
+      const ts = ulidTimestamp(a.job_id);
+      return { a, ...sz, orphan, closure, ts };
     });
     rows.sort((x, y) => y.compressed - x.compressed);
     const totalComp = rows.reduce((s, r) => s + r.compressed, 0);
@@ -5344,6 +5346,7 @@
             "tr",
             null,
             h("th", null, "job id"),
+            h("th", { class: "num" }, "age"),
             h("th", null, "n-v-r"),
             h("th", { class: "num" }, "pkgs"),
             h("th", { class: "num" }, "compressed"),
@@ -5374,6 +5377,7 @@
                   ? h("span", { class: "scratch-orphan-tag", title: "no matching job in the dispatcher DB -- on-disk only" }, " orphan")
                   : null,
               ),
+              h("td", { class: "num", title: r.ts || "" }, fmtAgo(r.ts)),
               h("td", null, scratchNvrLabel(r.a)),
               h("td", { class: "num" }, String(r.pkgs)),
               h("td", { class: "num" }, fmtBytes(r.compressed)),
@@ -5393,6 +5397,7 @@
               `${rows.length} attempts`,
               orphanCount ? h("span", { class: "scratch-orphan-tag" }, ` -- ${orphanCount} orphaned`) : null,
             ),
+            h("td", null, ""),
             h("td", null, ""),
             h("td", { class: "num" }, String(totalPkgs)),
             h("td", { class: "num" }, fmtBytes(totalComp)),
@@ -5437,6 +5442,7 @@
           pkgs: 0,
           compressed: 0,
           uncompressed: 0,
+          newest: null,
         };
         byClosure.set(key, agg);
       }
@@ -5444,6 +5450,9 @@
       agg.pkgs += r.pkgs;
       agg.compressed += r.compressed;
       agg.uncompressed += r.uncompressed;
+      // ULID-derived ISO strings share one format, so a lexical max is
+      // the most recent attempt -- the closure's "last active" age.
+      if (r.ts && (!agg.newest || r.ts > agg.newest)) agg.newest = r.ts;
     }
     return [...byClosure.values()].sort((x, y) => y.compressed - x.compressed);
   }
@@ -5460,6 +5469,7 @@
           "tr",
           null,
           h("th", null, "closure"),
+          h("th", { class: "num" }, "age"),
           h("th", { class: "num" }, "attempts"),
           h("th", { class: "num" }, "pkgs"),
           h("th", { class: "num" }, "compressed"),
@@ -5480,6 +5490,7 @@
                 ? h("a", { href: "#/designer" }, r.closure.closure_name)
                 : "(no closure)",
             ),
+            h("td", { class: "num", title: r.newest || "" }, fmtAgo(r.newest)),
             h("td", { class: "num" }, String(r.attempts)),
             h("td", { class: "num" }, String(r.pkgs)),
             h("td", { class: "num" }, fmtBytes(r.compressed)),
@@ -5494,6 +5505,7 @@
           "tr",
           null,
           h("td", null, `${closureRows.length} closures`),
+          h("td", null, ""),
           h("td", { class: "num" }, String(totalAttempts)),
           h("td", { class: "num" }, String(totalPkgs)),
           h("td", { class: "num" }, fmtBytes(totalComp)),
