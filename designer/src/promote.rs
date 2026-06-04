@@ -4,7 +4,12 @@
 //! The TUI `a` (approve) keybinding for a proposal calls this
 //! helper. Steps, in order:
 //!
-//! 1. Copy the winning attempt's candidate directory into
+//! 1. Refuse the candidate up front if it trips an error-severity
+//!    `recipe_lint` diagnostic (missing patch blob, unknown/mis-ordered
+//!    stage pin, ...). The check runs on the candidate -- with its own
+//!    patches/ + upstream-key.asc sidecars -- so a broken recipe never
+//!    lands. Warnings advise; they do not block. Then copy the winning
+//!    attempt's candidate directory into
 //!    `<canonical_root>/recipes/<target.name>/` -- replacing the
 //!    destination wholesale if it already exists, so stale files
 //!    from a prior promotion don't linger. Then canonicalize the
@@ -140,6 +145,12 @@ pub fn promote_proposal(
     // refuse it at promotion so the stub never lands. See
     // docs/design/rebuilds.md "Convergence".
     check_required_closure_guard(&candidate_dir, canonical_root)?;
+    // Lint gate: refuse a candidate that trips an error-severity
+    // recipe_lint check (missing patch blob, unknown/mis-ordered stage
+    // pin, ...). Runs on the candidate -- which carries its own
+    // patches/ + upstream-key.asc sidecars -- so a bad recipe never
+    // lands in the canonical tree. Warnings advise, they don't block.
+    refuse_on_lint_errors(&candidate_dir)?;
 
     let dest_dir = canonical_root.join("recipes").join(&target.name);
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
@@ -277,6 +288,34 @@ fn canonicalize_recipe_in_place(dir: &Path) -> Result<(), Error> {
     fs::write(&tmp, &canonical).map_err(io_err("write recipe.toml.fmt-tmp", &tmp))?;
     fs::rename(&tmp, &recipe).map_err(io_err("rename recipe.toml", &recipe))?;
     Ok(())
+}
+
+/// Promotion gate: refuse a candidate that trips an error-severity
+/// `recipe_lint` diagnostic. Warnings do not block. The error message
+/// lists every blocking finding so the operator sees them all at once.
+fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
+    // A missing recipe.toml is copy_recipe_tree's error to report (with
+    // its canonical "no recipe.toml" message); don't pre-empt it here.
+    if !candidate_dir.join("recipe.toml").is_file() {
+        return Ok(());
+    }
+    let diags = crate::recipe_lint::lint_recipe_dir(candidate_dir)?;
+    let errors: Vec<String> = diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.to_string())
+        .collect();
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!(
+            "promote: candidate trips {} lint error(s); not promoted:\n  {}",
+            errors.len(),
+            errors.join("\n  ")
+        ),
+    })
 }
 
 /// Count regular files under `dir`, recursively. Used for the
@@ -647,6 +686,42 @@ mod tests {
         );
         // Landed canonical: a re-format is a no-op.
         assert_eq!(crate::recipe_fmt::format_recipe(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn promote_refuses_candidate_with_lint_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+
+        // Candidate names a patch blob that does not exist -> a
+        // patch-missing ERROR. Promote must refuse and leave both the
+        // canonical tree and the journal untouched.
+        let cand = tmp.path().join("cand/broken");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname = \"broken\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[[patch]]\nfile = \"0001-absent.patch\"\nstrip = 1\nstage = \"build\"\n",
+        )
+        .unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal(&j, "broken", &cand);
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "recipe.toml");
+                assert!(reason.contains("patch-missing"), "{reason}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        // Nothing landed; proposal still pending for a retry.
+        assert!(!canon.join("recipes/broken").exists());
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
     }
 
     #[test]
