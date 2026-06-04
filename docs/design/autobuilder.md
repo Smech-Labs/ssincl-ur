@@ -144,16 +144,31 @@ a seed/from-source swap never dangles.
    provides it, emit the requires. A binary linking `libncursesw.so.6`
    requires ncurses' library subpackage. For the ELF-native base system
    this is the first and dominant generator.
-2. **Declared functional imports (future).** Dependencies that are not
-   ELF linkage but are declared in source the package ships: a Python
-   `import foo`, a Lua `require "bar"`, a Perl `use Baz`. Each maps the
-   imported unit to the capability its provider declares -- conceptually
-   `python(foo)`, `lua(bar)`, `perl(Baz)` -- in that ecosystem's
-   capability namespace. The generator set is open: a new ecosystem adds
-   a generator, never a special case in the core. No generator beyond
-   DT_NEEDED is implemented at MVP; this fixes the shape so the others
-   slot in without reworking the model.
-3. **Operator-declared.** The recipe's `[deps].extra_requires` carries
+2. **Script interpreter (shebang).** Read the first line of every shipped
+   regular file carrying the executable bit; if it begins with `#!`,
+   parse the interpreter per kernel `BINPRM_BUF_SIZE` semantics (first
+   line only, single optional argument, one leading space stripped) and
+   emit a requires on the interpreter. `aclocal` (a Perl script, no ELF
+   linkage) requires `/usr/bin/perl`; a shell wrapper requires `/bin/sh`.
+   The path is canonicalized through the UsrMerge symlinks before emit,
+   so `/bin/sh` and `/usr/bin/sh` collapse to one capability. The
+   `#!/usr/bin/env perl` indirection emits two edges: `/usr/bin/env` (a
+   path) and the bare interpreter name `perl` (resolved by basename --
+   env searches `PATH`, so no absolute path exists at emit time). This is
+   the script-world DT_NEEDED: cheap, language-agnostic, one scan covers
+   perl/python/sh/awk/lua. Like generator 1 it is MVP-implementable, and
+   like every generator it emits a capability and stops -- it never names
+   a package.
+3. **Declared functional imports (future).** Dependencies that are not
+   ELF linkage or a shebang but are declared in source the package ships:
+   a Python `import foo`, a Lua `require "bar"`, a Perl `use Baz`. Each
+   maps the imported unit to the capability its provider declares --
+   conceptually `python(foo)`, `lua(bar)`, `perl(Baz)` -- in that
+   ecosystem's capability namespace. The generator set is open: a new
+   ecosystem adds a generator, never a special case in the core. This
+   import-graph generator is not implemented at MVP; the shape is fixed
+   so it slots in without reworking the model.
+4. **Operator-declared.** The recipe's `[deps].extra_requires` carries
    edges no generator can see -- a runtime dlopen, a hard data
    dependency.
 
@@ -184,11 +199,37 @@ time by indexing every soname provide in the target repo. Wire shape
     [deps.requires.soname]
     "libncursesw.so.6" = ""
 
-Each capability namespace (`soname`, future `python`/`lua`/`perl`/
-`pkgconfig`, and `package` for explicit coordinate edges) is its own
-sub-table; an unknown namespace is a loud parse error. A package's own
-coordinate is implicit (the header establishes it); only sonames,
-virtual names, and module exports are listed in `provides`.
+The `interp` namespace is requires-only, and the asymmetry is principled.
+A soname is internal ELF metadata that need not match any shipped path
+(`DT_SONAME` can diverge from the filename), so the soname case has to
+emit an explicit `provides` table. An interpreter capability, by
+contrast, *is* a shipped file path -- and every package's pkg-meta
+already lists every path it installs (see below). The file manifest is
+therefore the provide index: emitting a parallel `deps.provides.interp`
+table would only duplicate it. The shebang generator emits requires and
+stops; closure-time resolution matches the required interpreter against
+the existing file manifests, exactly as the soname case matches against
+provides. A key starting with `/` matches a path exactly; a bare key
+matches by basename (the `env` indirection). This is also why no
+auto-provide of bin/sbin executables exists or is wanted: a path
+participates only when some shebang requires it, so `interp:/usr/bin/rm`
+never exists unless something actually shebangs `rm`.
+
+    # automake -- aclocal is a Perl script, no ELF
+    [deps.requires.interp]
+    "/usr/bin/perl" = ""
+
+    # a tool with `#!/usr/bin/env python3` -- two edges
+    [deps.requires.interp]
+    "/usr/bin/env" = ""
+    "python3" = ""          # bare: resolved by basename against the manifest
+
+Each capability namespace (`soname`, `interp`, future `python`/`lua`/
+`perl`/`pkgconfig`, and `package` for explicit coordinate edges) is its
+own sub-table; an unknown namespace is a loud parse error. A package's
+own coordinate is implicit (the header establishes it); only sonames,
+virtual names, and module exports are listed in `provides` -- the
+`interp` namespace has no `provides` side at all.
 
 Contents are not pruned, with the single skeleton exception above. A
 package's pkg-meta lists every path it installs, including directories
