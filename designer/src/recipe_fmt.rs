@@ -1,0 +1,459 @@
+//! Comment-preserving canonical formatter for `recipe.toml`.
+//!
+//! Implements the F1-F6 lexical rules in docs/design/recipes.md on top
+//! of the R1-R4 section-order rules:
+//!   F1  per-section key order (recipe/source/patch prefixes)
+//!   F2  one space around `=`
+//!   F3  flush keys, 4-space-indented nesting
+//!   F4  `[*_deps]` string arrays one-per-line (empty stays inline)
+//!   F5  exactly one blank line between sections
+//!   F6  comments preserved
+//!
+//! [`format_recipe`] rewrites a recipe into canonical form;
+//! [`lint_recipe`] reports whether it already is and, if not, a unified
+//! diff against the canonical form. The linter is "format and compare,"
+//! so lint and fmt cannot drift.
+
+use std::cmp::Ordering;
+
+use toml_edit::{Array, Decor, DocumentMut, Item, Key, Table, Value};
+
+use crate::error::Error;
+
+/// Section order (R1). Unknown tables sort alphabetically after these.
+const SECTION_ORDER: &[&str] = &[
+    "recipe",
+    "source",
+    "patch",
+    "build_deps",
+    "stage",
+    "abi",
+    "deps",
+    "probes",
+    "probe_args",
+    "build",
+    "classify",
+    "env",
+];
+
+/// Per-section key-order prefixes (F1). Remaining keys keep their
+/// authored relative order after the prefix.
+const RECIPE_KEYS: &[&str] = &["name", "version", "release", "description", "license_hint"];
+const SOURCE_KEYS: &[&str] = &["name", "url", "sha256"];
+const PATCH_KEYS: &[&str] = &["file", "strip", "stage"];
+
+const INDENT: &str = "    ";
+
+/// Rewrite `input` (a `recipe.toml`) into canonical F1-F6 form.
+pub fn format_recipe(input: &str) -> Result<String, Error> {
+    let mut doc = input.parse::<DocumentMut>().map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse: {e}"),
+    })?;
+
+    let root = doc.as_table_mut();
+    root.sort_values_by(|k1, _, k2, _| cmp_sections(k1, k2));
+
+    // toml_edit renders top-level tables by their stored document
+    // position, not by map order, so the sort above must be made
+    // load-bearing by reassigning positions in the new order.
+    let mut pos = 0usize;
+    let mut first = true;
+    for (key, item) in root.iter_mut() {
+        let section = key.get().to_string();
+        match item {
+            Item::Table(t) => {
+                t.set_position(pos);
+                pos += 1;
+                normalize_header(t.decor_mut(), first);
+                first = false;
+                normalize_table(t, &section);
+            }
+            Item::ArrayOfTables(aot) => {
+                for t in aot.iter_mut() {
+                    t.set_position(pos);
+                    pos += 1;
+                    normalize_header(t.decor_mut(), first);
+                    first = false;
+                    normalize_table(t, &section);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let rendered = doc.to_string();
+    Ok(format!("{}\n", rendered.trim_matches('\n')))
+}
+
+/// Result of a lint pass.
+#[derive(Debug, Clone)]
+pub struct LintReport {
+    /// True when the input already equals its canonical form.
+    pub clean: bool,
+    /// Unified diff (input -> canonical) when not clean; empty when clean.
+    pub diff: String,
+}
+
+/// Check whether `input` is already canonical. When it is not, the
+/// report carries a unified diff from the input to the canonical form.
+pub fn lint_recipe(input: &str) -> Result<LintReport, Error> {
+    let canonical = format_recipe(input)?;
+    if canonical == input {
+        return Ok(LintReport {
+            clean: true,
+            diff: String::new(),
+        });
+    }
+    Ok(LintReport {
+        clean: false,
+        diff: unified_diff(input, &canonical),
+    })
+}
+
+fn unified_diff(before: &str, after: &str) -> String {
+    use std::fmt::Write as _;
+    let diff = similar::TextDiff::from_lines(before, after);
+    let mut out = String::new();
+    for change in diff.iter_all_changes() {
+        let sign = match change.tag() {
+            similar::ChangeTag::Delete => '-',
+            similar::ChangeTag::Insert => '+',
+            similar::ChangeTag::Equal => ' ',
+        };
+        let _ = write!(out, "{sign}{}", change);
+    }
+    out
+}
+
+fn cmp_sections(k1: &Key, k2: &Key) -> Ordering {
+    let (n1, n2) = (k1.get(), k2.get());
+    let (r1, r2) = (rank(n1, SECTION_ORDER), rank(n2, SECTION_ORDER));
+    r1.cmp(&r2).then_with(|| {
+        if r1 == SECTION_ORDER.len() {
+            n1.cmp(n2)
+        } else {
+            Ordering::Equal
+        }
+    })
+}
+
+fn rank(key: &str, order: &[&str]) -> usize {
+    order.iter().position(|k| *k == key).unwrap_or(order.len())
+}
+
+fn normalize_table(t: &mut Table, section: &str) {
+    match section {
+        "recipe" => t.sort_values_by(|k1, _, k2, _| cmp_keys(RECIPE_KEYS, k1, k2)),
+        "source" => t.sort_values_by(|k1, _, k2, _| cmp_keys(SOURCE_KEYS, k1, k2)),
+        "patch" => t.sort_values_by(|k1, _, k2, _| cmp_keys(PATCH_KEYS, k1, k2)),
+        _ => {}
+    }
+
+    let is_deps = section == "deps" || section.ends_with("_deps");
+
+    for (mut key, item) in t.iter_mut() {
+        let existing = decor_prefix(key.leaf_decor_mut());
+        let comments = extract_comments(&existing, "");
+        key.leaf_decor_mut().set_prefix(comments);
+        key.leaf_decor_mut().set_suffix(" ");
+
+        if let Item::Value(v) = item {
+            if is_deps {
+                if let Some(arr) = v.as_array_mut() {
+                    reformat_deps_array(arr);
+                }
+            }
+            let trailing = trailing_comment(&decor_suffix(v.decor_mut()));
+            let d = v.decor_mut();
+            d.set_prefix(" ");
+            d.set_suffix(trailing);
+        }
+    }
+}
+
+fn cmp_keys(order: &[&str], k1: &Key, k2: &Key) -> Ordering {
+    rank(k1.get(), order).cmp(&rank(k2.get(), order))
+}
+
+/// Canonicalize the prefix decor of a section header: one blank line
+/// before it (none for the first section), preceded comments kept flush.
+fn normalize_header(decor: &mut Decor, first: bool) {
+    let existing = decor_prefix(decor);
+    let lead = if first { "" } else { "\n" };
+    let comments = extract_comments(&existing, "");
+    decor.set_prefix(format!("{lead}{comments}"));
+}
+
+fn decor_prefix(decor: &mut Decor) -> String {
+    decor
+        .prefix()
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn decor_suffix(decor: &mut Decor) -> String {
+    decor
+        .suffix()
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Pull comment lines out of a decor prefix, re-emitting each at the
+/// given indent with a trailing newline. Blank lines are dropped.
+fn extract_comments(raw: &str, indent: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            out.push_str(indent);
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Extract a same-line trailing comment from a value's suffix decor,
+/// re-emitted as " # ...". Returns "" when there is none.
+fn trailing_comment(raw: &str) -> String {
+    match raw.find('#') {
+        Some(pos) => format!(" {}", raw[pos..].trim_end()),
+        None => String::new(),
+    }
+}
+
+/// Rewrite a `[*_deps]` string array per F4: one entry per line,
+/// 4-space indented, trailing comma; empty stays inline `[]`. Non-string
+/// arrays are left untouched.
+fn reformat_deps_array(arr: &mut Array) {
+    let strings: Vec<String> = arr
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if strings.len() != arr.len() {
+        return;
+    }
+    arr.clear();
+    if strings.is_empty() {
+        arr.set_trailing("");
+        arr.set_trailing_comma(false);
+        return;
+    }
+    for s in strings {
+        let mut val = Value::from(s);
+        val.decor_mut().set_prefix(format!("\n{INDENT}"));
+        val.decor_mut().set_suffix("");
+        arr.push_formatted(val);
+    }
+    arr.set_trailing_comma(true);
+    arr.set_trailing("\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fmt(s: &str) -> String {
+        format_recipe(s).unwrap()
+    }
+
+    /// Header lines (`[recipe]`, `[[source]]`, ...) in document order.
+    fn headers(s: &str) -> Vec<String> {
+        s.lines()
+            .filter(|l| l.starts_with('['))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Key lines (`key = ...`) under the first occurrence of a section,
+    /// in order. Stops at the next header.
+    fn keys_after(s: &str, header: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut in_sec = false;
+        for line in s.lines() {
+            if line == header {
+                in_sec = true;
+                continue;
+            }
+            if in_sec {
+                if line.starts_with('[') {
+                    break;
+                }
+                if let Some((k, _)) = line.split_once('=') {
+                    if !k.trim_start().starts_with('#') && !k.trim().is_empty() {
+                        out.push(k.trim().to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    const REAL: &str = r#"[recipe]
+name        = "m4"
+version     = "1.4.19"
+release     = 5
+description = "GNU m4 macro processor"
+license_hint = "GPL-3.0-or-later"
+
+# Patch series for m4.
+[[patch]]
+file  = "0001-config.patch"
+stage = "build"
+strip = 1
+
+[[source]]
+name      = "main"
+url       = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.gz"
+sha256    = "abc"
+unpack_to = "."
+
+[build_deps]
+# only filesystem needs declaring
+needed = ["filesystem", "gcc"]
+host_only = []
+"#;
+
+    #[test]
+    fn idempotent() {
+        for src in [REAL, "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n"] {
+            let once = fmt(src);
+            assert_eq!(fmt(&once), once, "not idempotent for:\n{src}");
+        }
+    }
+
+    #[test]
+    fn strips_alignment_no_padding() {
+        let out = fmt(REAL);
+        assert!(out.contains("name = \"m4\""), "{out}");
+        assert!(!out.contains("name        = "), "{out}");
+        assert!(!out.contains("name      = "), "{out}");
+    }
+
+    #[test]
+    fn recipe_key_order_is_pinned() {
+        let src = "[recipe]\nlicense_hint = \"X\"\narch = \"x86_64\"\ndescription = \"d\"\nrelease = 1\nversion = \"1\"\nname = \"n\"\n";
+        let out = fmt(src);
+        assert_eq!(
+            keys_after(&out, "[recipe]"),
+            vec!["name", "version", "release", "description", "license_hint", "arch"],
+        );
+    }
+
+    #[test]
+    fn source_key_order_is_pinned() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \".\"\nsha256 = \"a\"\nname = \"main\"\nurl = \"u\"\n";
+        let out = fmt(src);
+        assert_eq!(
+            keys_after(&out, "[[source]]"),
+            vec!["name", "url", "sha256", "unpack_to"],
+        );
+    }
+
+    #[test]
+    fn patch_key_order_is_file_strip_stage() {
+        let out = fmt(REAL);
+        assert_eq!(keys_after(&out, "[[patch]]"), vec!["file", "strip", "stage"]);
+    }
+
+    #[test]
+    fn sections_reordered_to_canonical() {
+        let src = "[env]\nX = \"1\"\n\n[build_deps]\nneeded = [\"a\"]\n\n[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        let out = fmt(src);
+        assert_eq!(
+            headers(&out),
+            vec!["[recipe]", "[build_deps]", "[env]"],
+        );
+    }
+
+    #[test]
+    fn unknown_sections_sort_alphabetically_after_known() {
+        let src = "[zzz]\na = 1\n\n[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[aaa]\nb = 2\n";
+        let out = fmt(src);
+        assert_eq!(headers(&out), vec!["[recipe]", "[aaa]", "[zzz]"]);
+    }
+
+    #[test]
+    fn deps_arrays_one_per_line_empty_inline() {
+        let out = fmt(REAL);
+        assert!(out.contains("needed = [\n    \"filesystem\",\n    \"gcc\",\n]"), "{out}");
+        assert!(out.contains("host_only = []"), "{out}");
+    }
+
+    #[test]
+    fn deps_table_also_expands() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[deps]\nextra_requires = [\"libfoo\"]\nextra_conflicts = []\n";
+        let out = fmt(src);
+        assert!(out.contains("extra_requires = [\n    \"libfoo\",\n]"), "{out}");
+        assert!(out.contains("extra_conflicts = []"), "{out}");
+    }
+
+    #[test]
+    fn non_deps_arrays_left_inline() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[probe_args]\nautotools = [\"--a\", \"--b\"]\n";
+        let out = fmt(src);
+        assert!(out.contains("autotools = [\"--a\", \"--b\"]"), "{out}");
+    }
+
+    #[test]
+    fn comments_preserved_header_key_and_trailing() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1  # bumped\nlicense_hint = \"L\"\n\n# section note\n[build_deps]\n# key note\nneeded = [\"a\"]\n";
+        let out = fmt(src);
+        assert!(out.contains("release = 1 # bumped"), "{out}");
+        assert!(out.contains("# section note\n[build_deps]"), "{out}");
+        assert!(out.contains("# key note\nneeded = ["), "{out}");
+    }
+
+    #[test]
+    fn one_blank_line_between_sections() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n\n\n[build_deps]\nneeded = [\"a\"]\n";
+        let out = fmt(src);
+        assert!(out.contains("license_hint = \"L\"\n\n[build_deps]"), "{out}");
+        assert!(!out.contains("\n\n\n"), "{out}");
+    }
+
+    #[test]
+    fn in_tree_source_path_keeps_position_after_prefix() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \".\"\npath = \"source\"\nname = \"main\"\n";
+        // Only name/url/sha256 are pinned; path and unpack_to keep their
+        // authored relative order (here: unpack_to before path).
+        let out = fmt(src);
+        assert_eq!(keys_after(&out, "[[source]]"), vec!["name", "unpack_to", "path"]);
+    }
+
+    #[test]
+    fn trailing_newline_normalized() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"";
+        let out = fmt(src);
+        assert!(out.ends_with("license_hint = \"L\"\n"));
+        assert!(!out.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn lint_clean_on_canonical_input() {
+        let canonical = fmt(REAL);
+        let report = lint_recipe(&canonical).unwrap();
+        assert!(report.clean, "diff:\n{}", report.diff);
+        assert!(report.diff.is_empty());
+    }
+
+    #[test]
+    fn lint_reports_diff_on_drift() {
+        let report = lint_recipe(REAL).unwrap();
+        assert!(!report.clean);
+        assert!(report.diff.contains("-name        = \"m4\""), "{}", report.diff);
+        assert!(report.diff.contains("+name = \"m4\""), "{}", report.diff);
+    }
+
+    #[test]
+    fn parse_error_is_config_invalid() {
+        let err = format_recipe("[recipe\nname = ").unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, .. } => assert_eq!(field, "recipe.toml"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}

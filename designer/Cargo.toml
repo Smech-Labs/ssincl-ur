@@ -34,6 +34,10 @@ pkg-format = { path = "../pkg-format" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true, features = ["preserve_order"] }
+# Comment-preserving recipe.toml canonicalizer (recipe_fmt). Already in
+# the lock as `toml` 0.8's own dependency, so this adds no new
+# supply-chain surface; we just need the editing API directly.
+toml_edit = "0.22"
 thiserror = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ulid = "1"
