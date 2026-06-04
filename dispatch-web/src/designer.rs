@@ -77,6 +77,12 @@ pub struct ClosureView {
     pub state: String,
     pub created_at: String,
     pub updated_at: String,
+    /// Retention marker. `Some(ts)` once the closure has been reaped
+    /// (its on-disk iteration artifacts reclaimed). Reaped closures
+    /// are filtered out of this view, so in practice this is `None`
+    /// here; carried for completeness and for the SPA to render the
+    /// reap affordance only on terminal, un-reaped rows.
+    pub reaped_at: Option<String>,
     pub target_counts: TargetCounts,
     /// Per-target rows belonging to this closure. Ordered by
     /// state-priority (pending / building first, terminal last)
@@ -706,7 +712,7 @@ fn load_decided_proposals_for_target(
 
 fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
     let mut stmt = conn.prepare(
-        "SELECT c.id, c.name, c.state, c.created_at, c.updated_at,
+        "SELECT c.id, c.name, c.state, c.created_at, c.updated_at, c.reaped_at,
                 SUM(CASE WHEN t.state = 'pending'   THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'building'  THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'proposed'  THEN 1 ELSE 0 END),
@@ -716,7 +722,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 COUNT(t.id)
          FROM closures c
          LEFT JOIN targets t ON t.closure_id = c.id
-         WHERE c.state != 'abandoned'
+         WHERE c.reaped_at IS NULL
          GROUP BY c.id ORDER BY c.name ASC",
     )?;
     let mut closures: Vec<ClosureView> = stmt
@@ -727,14 +733,15 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 state: row.get(2)?,
                 created_at: row.get(3)?,
                 updated_at: row.get(4)?,
+                reaped_at: row.get(5)?,
                 target_counts: TargetCounts {
-                    pending: row.get(5)?,
-                    building: row.get(6)?,
-                    proposed: row.get(7)?,
-                    promoted: row.get(8)?,
-                    blocked: row.get(9)?,
-                    abandoned: row.get(10)?,
-                    total: row.get(11)?,
+                    pending: row.get(6)?,
+                    building: row.get(7)?,
+                    proposed: row.get(8)?,
+                    promoted: row.get(9)?,
+                    blocked: row.get(10)?,
+                    abandoned: row.get(11)?,
+                    total: row.get(12)?,
                 },
                 targets: Vec::new(),
             })
@@ -1109,7 +1116,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, '2026-05-18T00:00:00Z');
-                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1145,7 +1152,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1157,7 +1164,7 @@ mod tests {
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'm4', 'proposed');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t2', 'c1', 'readline', 'proposed');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('t3', 'c1', 'tar', 'pending');
@@ -1184,6 +1191,39 @@ mod tests {
     }
 
     #[test]
+    fn load_view_shows_abandoned_unreaped_but_hides_reaped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (11, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
+                 INSERT INTO closures VALUES ('c1', 'active1',   'active',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('c2', 'dropped',   'abandoned', 't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('c3', 'gone',      'abandoned', 't0', 't0', 't9');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let names: Vec<&str> = v.closures.iter().map(|c| c.name.as_str()).collect();
+        // The reap candidate (abandoned, un-reaped) is visible so an
+        // operator can reap it; the already-reaped one is gone.
+        assert_eq!(names, vec!["active1", "dropped"]);
+        assert!(v.closures.iter().all(|c| c.reaped_at.is_none()));
+    }
+
+    #[test]
     fn target_view_carries_recipe_path_flag_and_state() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("journal.sqlite");
@@ -1192,7 +1232,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (8, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1204,7 +1244,7 @@ mod tests {
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path, attempts_used, topo_rank)
                      VALUES ('m4',  'c1', 'm4',  'building', '/abs/recipes/m4', 3, 0);
                  INSERT INTO targets (id, closure_id, name, state)
@@ -1237,7 +1277,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (8, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1249,8 +1289,8 @@ mod tests {
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0');
-                 INSERT INTO closures VALUES ('cB', 'beta',  'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cB', 'beta',  'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('1', 'cA', 'a1', 'pending');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('2', 'cB', 'b1', 'pending');
                  INSERT INTO targets (id, closure_id, name, state) VALUES ('3', 'cB', 'b2', 'pending');",
@@ -1277,7 +1317,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, 'x');
-                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1319,7 +1359,7 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
                  INSERT INTO schema_version VALUES (1);
-                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets   (id TEXT, closure_id TEXT, name TEXT, state TEXT,
                                          topo_rank INTEGER NOT NULL DEFAULT 0,
                                          recipe_path TEXT,
@@ -1376,7 +1416,7 @@ release = 3
             conn.execute_batch(&format!(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (9, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1388,7 +1428,7 @@ release = 3
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'proposed', '{}');
                  INSERT INTO targets (id, closure_id, name, state)
@@ -1424,7 +1464,7 @@ release = 3
             conn.execute_batch(&format!(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (9, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1436,7 +1476,7 @@ release = 3
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('x', 'c1', 'x', 'pending', '{}');",
                 missing_dir.display(),
@@ -1475,7 +1515,7 @@ release = 1
             conn.execute_batch(&format!(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (9, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        recipe_path TEXT,
@@ -1487,7 +1527,7 @@ release = 1
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
-                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, recipe_path)
                      VALUES ('patch', 'c1', 'patch', 'building', '{}');
                  INSERT INTO targets (id, closure_id, name, state)
@@ -1531,7 +1571,7 @@ release = 1
             conn.execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
                  INSERT INTO schema_version VALUES (7, 'x');
-                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
                  CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
                                        topo_rank INTEGER NOT NULL DEFAULT 0,
                                        upstream TEXT NOT NULL DEFAULT '',
@@ -1575,7 +1615,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, topo_rank, upstream, created_at, updated_at)
                      VALUES ('t1', 'c1', 'patch', 'pending', 7, 'https://ftp.gnu.org/gnu/patch/', 't0', 't0');",
             )
@@ -1603,7 +1643,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state)
                      VALUES ('t1', 'c1', 'glibc', 'building'),
                             ('t2', 'c1', 'openssl', 'building');
@@ -1639,7 +1679,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'rebuild', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state)
                      VALUES ('t1', 'c1', 'glibc', 'building');
                  INSERT INTO attempts (id, target_id, run_id, created_at)
@@ -1665,7 +1705,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, upstream)
                      VALUES ('t1', 'c1', 'patch', 'building', 'https://example');
                  INSERT INTO attempts (id, target_id, parent_id, run_id, verdict, budget_class,
@@ -1703,7 +1743,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, upstream)
                      VALUES ('t1', 'c1', 'patch', 'proposed', 'https://example');
                  INSERT INTO proposals VALUES
@@ -1729,7 +1769,7 @@ release = 1
         {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch(
-                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0');
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
                  INSERT INTO targets (id, closure_id, name, state, upstream)
                      VALUES ('t1', 'c1', 'patch', 'blocked', 'https://example');
                  INSERT INTO blocks VALUES

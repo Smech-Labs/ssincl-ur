@@ -2803,6 +2803,61 @@
     return wrap;
   }
 
+  // Lifecycle + retention buttons for one closure row. Pause/resume is
+  // the enable/disable toggle; abandon drives it terminal; reap GCs a
+  // terminal closure's on-disk artifacts. All POST to designer-api over
+  // the operator token (a missing/insufficient token reads back as
+  // 401/403 in the alert). Reap first fetches the reclaim estimate so
+  // the confirm can quote the byte total before deleting.
+  function closureActions(c) {
+    const enc = encodeURIComponent(c.name);
+    const post = (action) => apiPost(`/designer/v1/closures/${enc}/${action}`, {});
+    const abandon = decideBtn("abandon", "no", () => {
+      const reason = window.prompt(`abandon ${c.name} -- reason:`);
+      if (reason === null || !reason.trim()) return false;
+      return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: reason.trim() });
+    });
+    if (c.state === "active") {
+      return [decideBtn("pause", null, () => post("pause")), abandon];
+    }
+    if (c.state === "paused") {
+      return [decideBtn("resume", "ok", () => post("resume")), abandon];
+    }
+    if (c.state === "abandoned" || c.state === "completed") {
+      return [
+        decideBtn("reap", "no", async () => {
+          let bytes = null;
+          try {
+            const est = await apiGet(`/designer/v1/closures/${enc}/reclaimable`);
+            if (est && est.eligible === false) {
+              window.alert(`${c.name} is not reap-eligible (state ${est.state}).`);
+              return false;
+            }
+            if (est && typeof est.reclaimable_bytes === "number") bytes = est.reclaimable_bytes;
+          } catch (_e) {
+            /* estimate is best-effort; fall through to a generic confirm */
+          }
+          const sz = bytes != null ? fmtBytes(bytes) : "an unknown amount";
+          if (
+            !window.confirm(
+              `Reap ${c.name}? Frees ~${sz} of candidate dirs + build logs. ` +
+                `Journal history is kept, but the on-disk artifacts cannot be restored.`,
+            )
+          ) {
+            return false;
+          }
+          const r = await post("reap");
+          window.alert(
+            `Reaped ${c.name}: freed ${fmtBytes((r && r.bytes_freed) || 0)} ` +
+              `(${(r && r.candidate_dirs_removed) || 0} dirs, ${(r && r.logs_removed) || 0} logs).`,
+          );
+          return r;
+        }),
+      ];
+    }
+    return [];
+  }
+
   function renderClosuresTable(closures) {
     return h(
       "table",
@@ -2813,6 +2868,7 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "name"),
           h("th", null, "state"),
           h("th", null, "pend"),
@@ -2832,6 +2888,7 @@
           return h(
             "tr",
             null,
+            h("td", { class: "actions" }, closureActions(c)),
             h("td", null, c.name),
             h("td", null, c.state),
             h("td", null, String(t.pending)),
