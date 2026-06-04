@@ -2637,12 +2637,10 @@
 
   // -- View: designer (local journal read) ---------------------------
 
-  async function viewDesigner() {
-    const root = h("section");
-    root.appendChild(h("h1", null, "Designer"));
-    const slot = h("div");
-    root.appendChild(slot);
-    slot.appendChild(renderLoading());
+  // Shared GET of /local/designer (the read-only journal view feeding
+  // both the designer and closures pages). Fills `slot` with `render(d)`
+  // or the matching empty / error state.
+  async function loadDesignerInto(slot, render) {
     try {
       const r = await fetch("/local/designer", {
         headers: { Accept: "application/json" },
@@ -2657,7 +2655,7 @@
             `no local designer: ${detail.reason || "not configured"}`,
           ),
         );
-        return root;
+        return;
       }
       if (!r.ok) {
         const body = await r.json().catch(() => null);
@@ -2669,16 +2667,63 @@
             `designer read failed: ${body && body.reason ? body.reason : r.statusText}`,
           ),
         );
-        return root;
+        return;
       }
       const d = await r.json();
       clear(slot);
-      slot.appendChild(renderDesigner(d));
+      slot.appendChild(render(d));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
     }
+  }
+
+  async function viewDesigner() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Designer"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    await loadDesignerInto(slot, renderDesigner);
     return root;
+  }
+
+  async function viewClosures() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Closures"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    await loadDesignerInto(slot, renderClosures);
+    return root;
+  }
+
+  // The closures page: the token bar (closure actions need it), the
+  // per-state target-count matrix, and the collapsed per-closure target
+  // lists. Split out of the designer page to keep that one focused on
+  // proposals / suggestions / rules.
+  function renderClosures(d) {
+    const wrap = h("div", { class: "designer-detail" });
+    wrap.appendChild(renderTokenBar());
+    if (!d.closures.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
+      return wrap;
+    }
+    wrap.appendChild(renderClosuresTable(d.closures));
+    // Per-closure target list: collapsed by default so the matrix
+    // above stays the at-a-glance summary; expand any single closure
+    // to see what's actually in it (e.g. find a freshly-seeded "tar"
+    // target after suggestion_accept).
+    const closuresWithTargets = d.closures.filter(
+      (c) => c.targets && c.targets.length > 0,
+    );
+    if (closuresWithTargets.length) {
+      wrap.appendChild(h("h2", null, "targets by closure"));
+      for (const c of closuresWithTargets) {
+        wrap.appendChild(renderClosureTargets(c));
+      }
+    }
+    return wrap;
   }
 
   // Token bar: paste / change / clear the per-user approval token.
@@ -2729,26 +2774,6 @@
     const wrap = h("div", { class: "designer-detail" });
 
     wrap.appendChild(renderTokenBar());
-
-    wrap.appendChild(h("h2", null, "closures"));
-    if (!d.closures.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
-    } else {
-      wrap.appendChild(renderClosuresTable(d.closures));
-      // Per-closure target list: collapsed by default so the
-      // matrix above remains the at-a-glance summary; expand any
-      // single closure to see what's actually in it (e.g. find a
-      // freshly-seeded "tar" target after suggestion_accept).
-      const closuresWithTargets = d.closures.filter(
-        (c) => c.targets && c.targets.length > 0,
-      );
-      if (closuresWithTargets.length) {
-        wrap.appendChild(h("h2", null, "targets by closure"));
-        for (const c of closuresWithTargets) {
-          wrap.appendChild(renderClosureTargets(c));
-        }
-      }
-    }
 
     wrap.appendChild(h("h2", null, `pending proposals (${d.pending_proposals.length})`));
     if (!d.pending_proposals.length) {
@@ -6098,6 +6123,7 @@
     runs: 120000,
     audit: 120000,
     scratch: 120000,
+    closures: 180000,
     designer: 180000,
     stages: 180000,
     packages: 180000,
@@ -6662,6 +6688,8 @@
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
+      } else if (parts[0] === "closures") {
+        view = await viewClosures();
       } else if (parts[0] === "convergence") {
         view = await viewConvergence();
       } else if (parts[0] === "designer") {
@@ -6762,6 +6790,8 @@
       h("a", { href: "#/catalog" }, "catalog"),
       " | ",
       h("a", { href: "#/designer" }, "designer"),
+      " | ",
+      h("a", { href: "#/closures" }, "closures"),
       " | ",
       h("a", { href: "#/license" }, "license"),
       " | ",
