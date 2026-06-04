@@ -2,8 +2,33 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-03"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: recipe linter/formatter -- recipe_fmt module + `designer
+fmt`/`lint` + recipe_lint MCP tool + promote canonicalization. recipe_fmt
+canonicalizes recipe.toml to the docs/design/recipes.md F1-F6 rules
+(R1 section order; [recipe] name/version/release, [[source]]
+name/url/sha256, [[patch]] file/strip/stage key order; single-space `=`;
+one-per-line [*_deps]; one blank line between sections) on toml_edit so
+COMMENTS SURVIVE the rewrite. format_recipe + lint_recipe share one
+engine (lint = format-and-compare). `designer fmt <path> [--check]` and
+`designer lint <path>` walk a recipe.toml / recipe dir / tree (atomic
+write, exit 1 on drift, exit 2 + hint on empty match). promote_proposal
+now canonicalizes the promoted recipe.toml in place, so the canonical
+tree is linted-by-construction. designer-mcp gains a read-only
+recipe_lint tool (text|path -> clean/diff/canonical). write_recipe_doc
+now routes through recipe_fmt: render_canonical_recipe,
+CANONICAL_SECTION_ORDER, CANONICAL_RECIPE_KEY_ORDER, pin_key_order
+RETIRED -- the format contract lives in exactly one place, and designer
+stubs gained the [[source]]/[[patch]] key order + one-per-line deps they
+previously lacked. toml_edit 0.22 added as a direct designer dep (already
+in the lock via toml 0.8, no new supply-chain surface). Tests: recipe_fmt
++17 unit, cli_fmt +6 integration, promote +1, mcp +4; verified by hand
+against the real m4/gcc/e2fsprogs/gettext/filesystem recipes (valid TOML
+out, idempotent). Full suite 566 unit + 6 integration green; clippy
+clean. Commits 1c25746 (recipes.md F1-F6), e67b11d, b18076d, 9aac7bb,
+d9f0f98, 55331eb.
+
 2026-06-03: promote no longer wipes a recipe whose candidate IS the
 canonical dir. A baseline like `filesystem` has no upstream tarball, so
 begin_target resolves its bare seed (no recipe_path) via
