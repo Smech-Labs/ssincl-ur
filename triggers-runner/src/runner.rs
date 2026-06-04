@@ -10,7 +10,9 @@
 //! `sandbox.write_paths` entry, plus any `ExtraArg::Path` from the
 //! parameter resolver) is joined beneath `root`. In Online mode
 //! `root = "/"` and the join is a no-op; in Prebake mode it re-roots
-//! the rule onto a staging tree.
+//! the rule onto a staging tree. The re-root is a confinement boundary:
+//! a path that would escape `root` (absolute escape or `..` component)
+//! is rejected as `ExecError::PathEscape` (see `translate`).
 //!
 //! Sandbox FS rules: `read_paths` map to `FsAccess::RO`, `write_paths` to
 //! `FsAccess::RW`. A baseline of `/usr` RX and `/etc/ld.so.cache` RO
@@ -31,7 +33,7 @@
 //! shorthand for `run_with_changes(_, &[])`: parameterized rules
 //! receive no matched paths and therefore fire zero times.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pkg_sandbox::{
@@ -82,6 +84,13 @@ impl ExecStatus {
 pub enum ExecError {
     Spawn(String),
     NoExitInfo,
+    /// A rule or derived `ExtraArg::Path` contained a path that does not
+    /// confine under `root` after re-rooting (an absolute escape or a
+    /// `..` component). The re-root onto `root` is the Prebake security
+    /// boundary, so such a rule fires zero times rather than reaching
+    /// above the staging tree. The wrapped string is the offending raw
+    /// path, for diagnostic logging only.
+    PathEscape(String),
 }
 
 impl std::fmt::Display for ExecError {
@@ -89,6 +98,9 @@ impl std::fmt::Display for ExecError {
         match self {
             ExecError::Spawn(s) => write!(f, "sandbox spawn failed: {s}"),
             ExecError::NoExitInfo => f.write_str("process exited with no code or signal"),
+            ExecError::PathEscape(p) => {
+                write!(f, "path escapes the re-root boundary: {p}")
+            }
         }
     }
 }
@@ -152,8 +164,15 @@ impl Runner {
 
     fn dispatch(&self, rule: &TriggerRule, inv: &ParamInvocation) -> TriggerResult {
         let start = Instant::now();
-        let spec = self.build_spec(rule);
-        let cmd = self.build_command(rule, inv);
+        let name = result_name(&rule.name, inv);
+        let spec = match self.build_spec(rule) {
+            Ok(spec) => spec,
+            Err(e) => return escape_result(name, e, start),
+        };
+        let cmd = match self.build_command(rule, inv) {
+            Ok(cmd) => cmd,
+            Err(e) => return escape_result(name, e, start),
+        };
         let (status, stdout, stderr) = match spawn_command(spec, cmd) {
             Ok(o) => {
                 let SbOutput { status, stdout, stderr } = o;
@@ -166,7 +185,7 @@ impl Runner {
             ),
         };
         TriggerResult {
-            rule_name: result_name(&rule.name, inv),
+            rule_name: name,
             status,
             stdout,
             stderr,
@@ -174,22 +193,18 @@ impl Runner {
         }
     }
 
-    fn build_spec(&self, rule: &TriggerRule) -> SbSpec {
+    fn build_spec(&self, rule: &TriggerRule) -> Result<SbSpec, ExecError> {
         let mut fs: Vec<FsRule> = Vec::new();
-        push_or_upgrade(&mut fs, self.translate("/usr"), FsAccess::RX);
-        push_or_upgrade(
-            &mut fs,
-            self.translate("/etc/ld.so.cache"),
-            FsAccess::RO,
-        );
+        push_or_upgrade(&mut fs, self.translate("/usr")?, FsAccess::RX);
+        push_or_upgrade(&mut fs, self.translate("/etc/ld.so.cache")?, FsAccess::RO);
         for p in &rule.sandbox.read_paths {
-            push_or_upgrade(&mut fs, self.translate(p), FsAccess::RO);
+            push_or_upgrade(&mut fs, self.translate(p)?, FsAccess::RO);
         }
         for p in &rule.sandbox.write_paths {
-            push_or_upgrade(&mut fs, self.translate(p), FsAccess::RW);
+            push_or_upgrade(&mut fs, self.translate(p)?, FsAccess::RW);
         }
 
-        SbSpec {
+        Ok(SbSpec {
             fs_allow: fs,
             syscall_allow: SyscallProfile::Minimal,
             net: NetMode::None,
@@ -200,35 +215,61 @@ impl Runner {
             hostname: None,
             sysroot: None,
             work_dir: None,
-        }
+        })
     }
 
-    fn build_command(&self, rule: &TriggerRule, inv: &ParamInvocation) -> SbCommand {
+    fn build_command(
+        &self,
+        rule: &TriggerRule,
+        inv: &ParamInvocation,
+    ) -> Result<SbCommand, ExecError> {
         let mut args = rule.command.args.clone();
         for extra in &inv.extra_args {
             match extra {
-                ExtraArg::Path(p) => args.push(self.translate_path(p).to_string_lossy().into_owned()),
+                ExtraArg::Path(p) => {
+                    args.push(self.translate_path(p)?.to_string_lossy().into_owned())
+                }
                 ExtraArg::Literal(s) => args.push(s.clone()),
             }
         }
-        SbCommand {
-            program: self.translate(&rule.command.program),
+        Ok(SbCommand {
+            program: self.translate(&rule.command.program)?,
             args,
             cwd: None,
-        }
+        })
     }
 
-    pub(crate) fn translate(&self, p: &str) -> PathBuf {
+    /// Re-root an absolute rule path beneath `self.root`. The re-root is
+    /// the Prebake security boundary, so a path that would not stay
+    /// confined under `root` -- an absolute escape (`//x`) or any `..`
+    /// component -- is rejected as `ExecError::PathEscape` rather than
+    /// silently resolving above the staging tree. In Online mode
+    /// (`root = "/"`) the join is a no-op for confined paths.
+    pub(crate) fn translate(&self, p: &str) -> Result<PathBuf, ExecError> {
         let stripped = p.strip_prefix('/').unwrap_or(p);
         if stripped.is_empty() {
-            return self.root.clone();
+            return Ok(self.root.clone());
         }
-        self.root.join(stripped)
+        for c in Path::new(stripped).components() {
+            if !matches!(c, Component::Normal(_) | Component::CurDir) {
+                return Err(ExecError::PathEscape(p.to_string()));
+            }
+        }
+        Ok(self.root.join(stripped))
     }
 
-    fn translate_path(&self, p: &Path) -> PathBuf {
-        let s = p.to_string_lossy();
-        self.translate(&s)
+    fn translate_path(&self, p: &Path) -> Result<PathBuf, ExecError> {
+        self.translate(&p.to_string_lossy())
+    }
+}
+
+fn escape_result(name: String, e: ExecError, start: Instant) -> TriggerResult {
+    TriggerResult {
+        rule_name: name,
+        status: ExecStatus::Error(e),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        duration: start.elapsed(),
     }
 }
 
@@ -280,18 +321,66 @@ mod tests {
     #[test]
     fn translate_online_is_identity() {
         let r = open(RunMode::Online, Path::new("/"));
-        assert_eq!(r.translate("/usr/bin/ldconfig"), PathBuf::from("/usr/bin/ldconfig"));
-        assert_eq!(r.translate("/"), PathBuf::from("/"));
+        assert_eq!(
+            r.translate("/usr/bin/ldconfig").unwrap(),
+            PathBuf::from("/usr/bin/ldconfig")
+        );
+        assert_eq!(r.translate("/").unwrap(), PathBuf::from("/"));
     }
 
     #[test]
     fn translate_prebake_reroots_under_staging() {
         let r = open(RunMode::Prebake, Path::new("/staging/x"));
         assert_eq!(
-            r.translate("/usr/bin/ldconfig"),
+            r.translate("/usr/bin/ldconfig").unwrap(),
             PathBuf::from("/staging/x/usr/bin/ldconfig")
         );
-        assert_eq!(r.translate("/"), PathBuf::from("/staging/x"));
+        assert_eq!(r.translate("/").unwrap(), PathBuf::from("/staging/x"));
+    }
+
+    #[test]
+    fn translate_rejects_parent_components() {
+        // Even in Online mode (root = "/") a `..` escapes the re-root, so
+        // it is rejected rather than resolved.
+        let r = open(RunMode::Prebake, Path::new("/staging/x"));
+        for bad in [
+            "/usr/share/icons/../../etc",
+            "/../etc/passwd",
+            "/usr/../../etc",
+            "//etc/passwd",
+        ] {
+            assert!(
+                matches!(r.translate(bad), Err(ExecError::PathEscape(_))),
+                "expected PathEscape for {bad}"
+            );
+        }
+        // A bare `.` segment is harmless and stays confined.
+        assert_eq!(
+            r.translate("/usr/./bin").unwrap(),
+            PathBuf::from("/staging/x/usr/bin")
+        );
+    }
+
+    #[test]
+    fn build_command_rejects_parent_in_derived_path() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "install-info".to_string(),
+            watch: vec![PathPattern::new("/usr/share/info/**")],
+            command: Command::new("/usr/bin/install-info", vec![]),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let inv = ParamInvocation {
+            extra_args: vec![ExtraArg::Path(PathBuf::from("/usr/share/info/../../etc/shadow"))],
+        };
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        assert!(matches!(
+            runner.build_command(&rule, &inv),
+            Err(ExecError::PathEscape(_))
+        ));
     }
 
     #[test]
@@ -355,6 +444,10 @@ mod tests {
             ExecError::NoExitInfo.to_string(),
             "process exited with no code or signal"
         );
+        assert_eq!(
+            ExecError::PathEscape("/usr/../etc".to_string()).to_string(),
+            "path escapes the re-root boundary: /usr/../etc"
+        );
     }
 
     #[test]
@@ -381,12 +474,12 @@ mod tests {
         };
 
         let runner = open(RunMode::Prebake, Path::new("/stage"));
-        let spec = runner.build_spec(&rule);
+        let spec = runner.build_spec(&rule).unwrap();
 
         let by_path = |p: &str| {
             spec.fs_allow
                 .iter()
-                .find(|r| r.path == PathBuf::from(p))
+                .find(|r| r.path == Path::new(p))
                 .unwrap_or_else(|| panic!("missing fs rule for {p}"))
                 .access
         };
@@ -430,7 +523,7 @@ mod tests {
         };
 
         let runner = open(RunMode::Prebake, Path::new("/stage"));
-        let cmd = runner.build_command(&rule, &inv);
+        let cmd = runner.build_command(&rule, &inv).unwrap();
         assert_eq!(cmd.program, PathBuf::from("/stage/usr/bin/install-info"));
         assert_eq!(
             cmd.args,
@@ -460,7 +553,7 @@ mod tests {
             ],
         };
         let runner = open(RunMode::Online, Path::new("/"));
-        let cmd = runner.build_command(&rule, &inv);
+        let cmd = runner.build_command(&rule, &inv).unwrap();
         assert_eq!(
             cmd.args,
             vec![

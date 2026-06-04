@@ -17,7 +17,11 @@
 //!
 //! The runner itself is mode-agnostic for the spawn path -- both modes
 //! use the same path-translation rule (`root.join(p.strip_prefix('/'))`).
-//! In Online mode, callers pass `root = "/"`; the join is a no-op.
+//! In Online mode, callers pass `root = "/"`; the join is a no-op. The
+//! re-root is the Prebake security boundary, so a path that would not
+//! stay confined under `root` (an absolute escape or a `..` component)
+//! is rejected as `ExecError::PathEscape` and the rule fires zero times
+//! rather than reaching above the staging tree.
 //!
 //! Output capture: `pkg_sandbox::spawn_command` returns an `Output` with
 //! `stdout` and `stderr` as `Vec<u8>`. The runner forwards those bytes
