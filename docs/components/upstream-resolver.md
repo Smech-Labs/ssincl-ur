@@ -241,12 +241,12 @@ No journal. The only durable state is the per-clone GPG key cache:
 
 - `data/upstream-keys-cache/<FPR>.asc` -- a minimized armored public
   key per uppercase fingerprint. Written via tmp + atomic rename.
-  Primed across clones by `make gpg-cache-bootstrap` from the bootstrap
+  Primed per-clone by `make gpg-cache-bootstrap` from the bootstrap
   list (a network shortcut, not a trust store).
-- `data/upstream-keys-bootstrap.list` -- append-only
-  `<FPR>  # <package>: <maintainer>` lines. `key_lookup persist=true`
-  appends one if the fingerprint isn't already listed; never rewrites or
-  reorders.
+- `data/upstream-keys-bootstrap.list` -- append-only, per-developer (not
+  tracked) `<FPR>  # <package>: <maintainer>` lines. `key_lookup
+  persist=true` appends one if the fingerprint isn't already listed;
+  never rewrites or reorders.
 
 Both live at the workspace `data/` root (the resolver's `<data-dir>`
 argument), NOT under `data/designer/`.

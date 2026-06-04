@@ -776,10 +776,10 @@ shutdown:
 # the same fingerprint signs many packages, so we keep a per-developer
 # fetch cache at data/upstream-keys-cache/<FPR>.asc.
 #
-# `upstream-keys-bootstrap.list` (TRACKED -- shared seed across clones)
-# enumerates fingerprints worth pre-fetching. The agent appends a line
-# to it whenever it resolves a new (fingerprint, package) pair, so the
-# list grows monotonically.
+# `upstream-keys-bootstrap.list` (per-developer, not tracked) enumerates
+# fingerprints worth pre-fetching. The agent appends a line to it whenever
+# it resolves a new (fingerprint, package) pair, so the list grows
+# monotonically per clone.
 #
 # This is NOT a trust store. Trust still lives inside each candidate
 # recipe's own upstream-key.asc. Deleting the cache only makes the next
