@@ -2,8 +2,30 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-03"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: shebang interpreter autodep -- the script-world sibling of the
+DT_NEEDED->soname pass. scan_shebangs (pipeline.rs) reads the first
+BINPRM_BUF_SIZE (256) bytes of every shipped executable (mode & 0o111),
+parses the shebang per kernel binfmt_script semantics (leading blanks
+stripped, single optional argument, absolute interpreter only), canonicalizes
+through the UsrMerge symlinks (/bin/sh -> /usr/bin/sh), and emits
+[deps.requires.interp] keys. `#!/usr/bin/env perl` yields two edges:
+/usr/bin/env (path) + bare `perl` (basename). Requires-only: no provides
+table -- the file manifest is the provide index, so resolution (pkg-resolve
+provides() interp branch) matches an absolute key by exact path and a bare
+key by basename under /usr/bin|/usr/sbin. No self-provide elision (a package
+shebanging an interpreter it ships is satisfied by its own manifest entry).
+Wired into emit alongside scan_sonames; new Namespace::interp/Capability::interp
+in pkg-format. Doc: docs/design/autobuilder.md autodep generator #2.
+Validated live: `designer redo` of automake emitted interp:/usr/bin/perl
+(aclocal/automake) + interp:/usr/bin/sh (the /usr/share/automake-1.17 shell
+scripts, UsrMerge-canonicalized + deduped); doc subpkg (no executables)
+emitted empty requires; repro pass. Tests: pipeline shebang_autodep_tests (9)
++ pkg-resolve tests/interp_shebang.rs (5). cargo test green. Deferred: the
+`env` two-edge path is unit-tested only, not yet exercised by a live
+#!/usr/bin/env package.
+
 2026-06-03: [build] makefile knob -- custom-makefile escape hatch for
 trees that ship (or generate) an in-tree Makefile (glibc/kernel-headers;
 perl Configure). A patch adds the recipe's makefile under a non-colliding
