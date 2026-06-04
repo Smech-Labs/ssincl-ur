@@ -30,6 +30,7 @@ repo/stage-dev/data/
 repo/stage-dev/pkgs/
 repo/stage-dev/*.json
 repo/stage-dev/metadata/
+repo/stage-dev/runs/
 repo/stage0/
 # Scratch publishes from designer/scratch dispatches; one
 # directory per attempt (<job-id>/pkgs/<...>/pkg-meta), unsigned.
@@ -61,9 +62,15 @@ config/probes.toml
 # to point dispatch-web's /local/designer view at this clone.
 designer/
 
-# Per-developer fetch cache of upstream release-signing pubkeys.
-# Primed by `make gpg-cache-bootstrap` from upstream-keys-bootstrap.list
-# (which IS tracked). The cache is a network shortcut for the
-# upstream-resolver agent; trust still lives in each recipe's own
-# upstream-key.asc, not here.
+# Designer scratch closures (one .toml + recipes/ per closure) and the
+# license-mcp journal db: per-developer working state, not source.
+closures/
+license/
+
+# Per-developer fetch cache of upstream release-signing pubkeys, plus the
+# fingerprint seed list that primes it. The upstream-resolver MCP appends
+# to the list at runtime, so it is per-developer churn, not a stable seed
+# -- keep it local. `make gpg-cache-bootstrap` still reads whatever is on
+# disk. Trust lives in each recipe's own upstream-key.asc, not here.
 upstream-keys-cache/
+upstream-keys-bootstrap.list
