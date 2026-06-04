@@ -237,13 +237,13 @@ fn check_version_drift(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
 fn check_placeholders(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     for src in sources(doc) {
         for key in ["url", "sha256"] {
-            if let Some(v) = str_field(&src, key) {
+            if let Some(v) = str_field(src, key) {
                 if v.trim().eq_ignore_ascii_case("todo") {
                     out.push(Diagnostic::warn(
                         "placeholder",
                         format!(
                             "[[source]] {:?} still has a placeholder {key} = {v:?}",
-                            source_label(&src)
+                            source_label(src)
                         ),
                     ));
                 }

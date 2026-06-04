@@ -687,7 +687,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "recipe_lint",
                 "description":
-                    "Check a recipe.toml against the canonical F1-F6 format (docs/design/recipes.md): section + key order, single-space '=', one-per-line [*_deps], comments preserved. Provide exactly one of 'text' (inline recipe.toml) or 'path' (a recipe.toml file, or a recipe dir whose recipe.toml is read). Read-only: returns { source, clean, diff, canonical } and never writes. Mirrors `designer lint`.",
+                    "Check a recipe.toml against the canonical F1-F6 format (docs/design/recipes.md): section + key order, single-space '=', one-per-line [*_deps], comments preserved. Provide exactly one of 'text' (inline recipe.toml) or 'path' (a recipe.toml file, or a recipe dir whose recipe.toml is read). Read-only: returns { source, clean, diff, canonical } and never writes. When 'path' is given, also runs the semantic + cross-file lint and adds { diagnostics: [{severity, code, message}], lint_clean } -- missing/orphan patch blobs, unknown or mis-ordered [stage] pins, version/url drift, TODO placeholders, upstream-key.asc hygiene (errors gate, warnings advise). Cross-file checks need a directory, so 'text' input returns format fields only. Mirrors `designer lint`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -937,18 +937,25 @@ fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
 /// recipe.toml is read). Returns the lint verdict plus the canonical
 /// rendering; never writes.
 fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
-    let (src, source) = match (opt_arg_string(args, "text"), opt_arg_string(args, "path")) {
-        (Some(t), None) => (t, "text".to_string()),
+    // dir is Some only for `path` input -- the semantic + cross-file
+    // checks read the recipe directory's sidecars (patches/,
+    // upstream-key.asc), which inline `text` has no directory for.
+    let (src, source, dir) = match (opt_arg_string(args, "text"), opt_arg_string(args, "path")) {
+        (Some(t), None) => (t, "text".to_string(), None),
         (None, Some(p)) => {
             let pb = std::path::Path::new(&p);
-            let file = if pb.is_dir() {
-                pb.join("recipe.toml")
+            let (file, dir) = if pb.is_dir() {
+                (pb.join("recipe.toml"), pb.to_path_buf())
             } else {
-                pb.to_path_buf()
+                let dir = pb
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                (pb.to_path_buf(), dir)
             };
             let s = std::fs::read_to_string(&file)
                 .map_err(|e| format!("read {}: {e}", file.display()))?;
-            (s, file.display().to_string())
+            (s, file.display().to_string(), Some(dir))
         }
         (Some(_), Some(_)) => {
             return Err("provide exactly one of 'text' or 'path', not both".to_string());
@@ -957,12 +964,29 @@ fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
     };
     let report = crate::recipe_fmt::lint_recipe(&src).map_err(|e| e.to_string())?;
     let canonical = crate::recipe_fmt::format_recipe(&src).map_err(|e| e.to_string())?;
-    Ok(json!({
+    let mut result = json!({
         "source": source,
         "clean": report.clean,
         "diff": report.diff,
         "canonical": canonical,
-    }))
+    });
+    if let Some(dir) = dir {
+        let diags = crate::recipe_lint::lint_recipe_dir(&dir).map_err(|e| e.to_string())?;
+        let lint_clean = !diags.iter().any(|d| d.is_error());
+        let arr: Vec<Value> = diags
+            .iter()
+            .map(|d| {
+                json!({
+                    "severity": d.severity.as_str(),
+                    "code": d.code,
+                    "message": d.message,
+                })
+            })
+            .collect();
+        result["diagnostics"] = json!(arr);
+        result["lint_clean"] = json!(lint_clean);
+    }
+    Ok(result)
 }
 
 fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
@@ -2526,6 +2550,44 @@ mod tests {
         let payload = payload(&v);
         assert_eq!(payload["clean"], json!(true));
         assert!(payload["source"].as_str().unwrap().ends_with("recipe.toml"));
+        // path input also carries the semantic lint; this recipe is clean.
+        assert_eq!(payload["lint_clean"], json!(true));
+        assert_eq!(payload["diagnostics"], json!([]));
+    }
+
+    #[test]
+    fn recipe_lint_path_surfaces_diagnostics() {
+        let j = fresh();
+        let dir = tempfile::tempdir().unwrap();
+        // Canonical format, but names a patch blob that is absent ->
+        // a patch-missing ERROR diagnostic, lint_clean = false.
+        std::fs::write(
+            dir.path().join("recipe.toml"),
+            "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = \"0001-x.patch\"\nstrip = 1\nstage = \"build\"\n",
+        )
+        .unwrap();
+        let v = call(&j, "recipe_lint", json!({ "path": dir.path().to_str().unwrap() }));
+        let p = payload(&v);
+        assert_eq!(p["clean"], json!(true)); // format is canonical
+        assert_eq!(p["lint_clean"], json!(false)); // but a lint error
+        let diags = p["diagnostics"].as_array().unwrap();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0]["code"], json!("patch-missing"));
+        assert_eq!(diags[0]["severity"], json!("error"));
+    }
+
+    #[test]
+    fn recipe_lint_text_has_no_diagnostics_field() {
+        let j = fresh();
+        let v = call(
+            &j,
+            "recipe_lint",
+            json!({ "text": "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n" }),
+        );
+        let p = payload(&v);
+        // text input has no directory, so cross-file lint is not run.
+        assert!(p.get("diagnostics").is_none(), "{p}");
+        assert!(p.get("lint_clean").is_none(), "{p}");
     }
 
     #[test]
