@@ -492,7 +492,10 @@ fn run_real_pipeline(
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
-    let run_strip = effective_strip(WORKER_STRIP_POLICY, sysroot.is_some());
+    let eu_strip_present = sysroot
+        .as_deref()
+        .is_some_and(|s| s.join("usr/bin/eu-strip").exists());
+    let run_strip = effective_strip(WORKER_STRIP_POLICY, eu_strip_present);
 
     // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
     // keep the host bind-source path string stable across the
@@ -705,19 +708,25 @@ fn with_strip_toolchain(
     deps
 }
 
-/// Per-build strip policy. A sysroot-assembled build (stage1+) provisions
-/// elfutils into its closure via `with_strip_toolchain`, so a missing
-/// eu-strip there is a regression -- hard-fail with `SeparateRequired`. A
-/// host-toolchain build (no assembled sysroot: stage0 seed builds,
-/// `host_only` recipes) relies on the host's eu-strip, which may be
-/// absent, so it stays best-effort `Separate`. `Off` stays off.
+/// Per-build strip policy, conditioned on the strip toolchain actually
+/// having been provisioned. `with_strip_toolchain` layers elfutils from
+/// stage-dev into every sysroot once it exists there; when the assembled
+/// sysroot carries `/usr/bin/eu-strip`, its absence mid-build would be a
+/// regression -- hard-fail with `SeparateRequired`. When the sysroot
+/// lacks eu-strip (bring-up before elfutils reaches stage-dev, and
+/// elfutils' own self-bootstrap build) or there is no sysroot at all
+/// (stage0 seed builds, `host_only` recipes), stay best-effort
+/// `Separate`: the build ships unstripped rather than deadlocking the
+/// bootstrap on the toolchain that does the stripping. The gate re-arms
+/// by itself on the first sysroot assembled after elfutils lands.
+/// `Off` stays off.
 fn effective_strip(
     base: autobuilder_core::StripPolicy,
-    has_sysroot: bool,
+    eu_strip_in_sysroot: bool,
 ) -> autobuilder_core::StripPolicy {
     if !base.is_on() {
         autobuilder_core::StripPolicy::Off
-    } else if has_sysroot {
+    } else if eu_strip_in_sysroot {
         autobuilder_core::StripPolicy::SeparateRequired
     } else {
         autobuilder_core::StripPolicy::Separate
@@ -1406,19 +1415,22 @@ mod tests {
     }
 
     #[test]
-    fn effective_strip_hardfails_only_with_a_sysroot() {
+    fn effective_strip_hardfails_only_when_eu_strip_was_provisioned() {
         use autobuilder_core::StripPolicy;
-        // sysroot-assembled (stage1+): missing eu-strip must hard-fail.
+        // eu-strip present in the assembled sysroot: missing it
+        // mid-build must hard-fail.
         assert_eq!(
             effective_strip(StripPolicy::Separate, true),
             StripPolicy::SeparateRequired
         );
-        // host-toolchain (no sysroot): stay best-effort.
+        // No eu-strip provisioned (bring-up before elfutils reaches
+        // stage-dev, elfutils' own build, host-toolchain builds):
+        // stay best-effort.
         assert_eq!(
             effective_strip(StripPolicy::Separate, false),
             StripPolicy::Separate
         );
-        // fleet switch off: stays off regardless of sysroot.
+        // fleet switch off: stays off regardless.
         assert_eq!(effective_strip(StripPolicy::Off, true), StripPolicy::Off);
         assert_eq!(effective_strip(StripPolicy::Off, false), StripPolicy::Off);
     }
