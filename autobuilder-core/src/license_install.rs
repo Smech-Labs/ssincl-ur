@@ -1,7 +1,15 @@
 //! Materialize discovered license files into the merged staging
 //! tree at `/usr/share/pkg-licenses/<pkgname>/<rel-path>`, so
-//! they ship in the package's main subpackage rather than only
-//! existing as bare path references in `[license].files`.
+//! they ship in the package's license-anchor subpackage rather
+//! than only existing as bare path references in `[license].files`.
+//!
+//! The anchor is `main` when it carries real (non-skeleton)
+//! content, else `[libs]`, else a deterministic fallback (see
+//! [`select_license_anchor`]). A pure library's `main` holds only
+//! FHS skeleton dirs, so the license lands in `[libs]` and `main`
+//! is left to be dropped as empty -- no hollow license-only
+//! package. A `devel`-only install reaches that license through
+//! the `devel -> libs` soname edge.
 //!
 //! Future work, explicitly out of scope today: dedup via
 //! hardlinks to a canonical
@@ -12,7 +20,7 @@
 //!
 //! The output of [`inject_license_install`] is both side effects
 //! (files written under `merged_root` + `FileEntry` rows
-//! appended to `subpackages["main"]`) and a remap the manifest
+//! appended to the anchor subpackage) and a remap the manifest
 //! emitter consults to rewrite `[license].files[].path` from
 //! the source-relative form (`COPYING`, `gnulib/COPYING`) into
 //! the new absolute install form (`/usr/share/pkg-licenses/
@@ -29,16 +37,20 @@ use sha2::{Digest, Sha256};
 use crate::error::Error;
 
 /// Synthesize license-install files in `merged_root` for the
-/// package, append entries to the `main` subpackage, and return
-/// a `source-relative -> absolute install path` remap the
-/// manifest emitter uses to rewrite `[license].files`. Empty
-/// `licenses.per_file` is a no-op (returns an empty remap).
+/// package, append entries to the license-anchor subpackage
+/// (see [`select_license_anchor`]), and return a `source-relative
+/// -> absolute install path` remap the manifest emitter uses to
+/// rewrite `[license].files`. Empty `licenses.per_file` is a no-op
+/// (returns an empty remap). `skeleton` is the FHS frame the
+/// `filesystem` package owns, used identically to the emit-time
+/// prune to decide which subpackages carry real content.
 pub fn inject_license_install(
     merged_root: &Path,
     source_tree: &Path,
     pkg_name: &str,
     licenses: &LicenseReport,
     subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    skeleton: &BTreeSet<String>,
 ) -> Result<HashMap<PathBuf, String>, Error> {
     if licenses.per_file.is_empty() {
         return Ok(HashMap::new());
@@ -131,19 +143,64 @@ pub fn inject_license_install(
         remap.insert(rel_path.clone(), install_path);
     }
 
-    // Append to main, deduping against entries that already exist
-    // (the classify pass may have produced /usr or /usr/share
-    // already from natural install output).
-    let main = subpackages.entry("main".to_string()).or_default();
-    let existing: BTreeSet<String> = main.iter().map(|e| e.path().to_string()).collect();
+    // Route to the anchor subpackage, deduping against entries that
+    // already exist (the classify pass may have produced /usr or
+    // /usr/share already from natural install output). Selecting the
+    // anchor before the append means the license entries themselves
+    // never tip the decision; selecting after the turd prune, with the
+    // same skeleton set the emit-time prune uses, means a pure library's
+    // skeleton-only `main` is judged empty and the license lands in
+    // `[libs]` instead -- so the emit-time drop reaps `main` and no
+    // hollow license-only package ships.
+    let anchor =
+        select_license_anchor(subpackages, skeleton).unwrap_or_else(|| "main".to_string());
+    let bucket = subpackages.entry(anchor).or_default();
+    let existing: BTreeSet<String> = bucket.iter().map(|e| e.path().to_string()).collect();
     for entry in new_entries {
         if !existing.contains(entry.path()) {
-            main.push(entry);
+            bucket.push(entry);
         }
     }
-    main.sort_by(|a, b| a.path().cmp(b.path()));
+    bucket.sort_by(|a, b| a.path().cmp(b.path()));
 
     Ok(remap)
+}
+
+/// Pick the subpackage the license should ship in. A subpackage carries
+/// real content if it has any entry that is not an FHS-skeleton directory
+/// -- the same test the emit-time prune applies, so "survives the prune"
+/// and "is a valid anchor" agree. Precedence: `main`, then `libs`, `devel`,
+/// `doc`, `static`, then any `lang/*`, then any other surviving subpackage
+/// except the derived `debuginfo`, and only `debuginfo` as a last resort.
+/// `None` only when nothing survives (a degenerate build the earlier
+/// `check_install_nonempty` already rejects).
+pub(crate) fn select_license_anchor(
+    subpackages: &BTreeMap<String, Vec<FileEntry>>,
+    skeleton: &BTreeSet<String>,
+) -> Option<String> {
+    let survives = |files: &[FileEntry]| {
+        files
+            .iter()
+            .any(|fe| !matches!(fe, FileEntry::Directory(d) if skeleton.contains(&d.path)))
+    };
+    let surviving = |name: &str| subpackages.get(name).is_some_and(|f| survives(f));
+
+    for c in ["main", "libs", "devel", "doc", "static"] {
+        if surviving(c) {
+            return Some(c.to_string());
+        }
+    }
+    if let Some((name, _)) =
+        subpackages.iter().find(|(n, f)| n.starts_with("lang/") && survives(f))
+    {
+        return Some(name.clone());
+    }
+    if let Some((name, _)) =
+        subpackages.iter().find(|(n, f)| n.as_str() != "debuginfo" && survives(f))
+    {
+        return Some(name.clone());
+    }
+    subpackages.iter().find(|(_, f)| survives(f)).map(|(n, _)| n.clone())
 }
 
 #[cfg(test)]
@@ -183,6 +240,7 @@ mod tests {
             "hello",
             &report,
             &mut subs,
+            &BTreeSet::new(),
         )
         .unwrap();
         assert!(remap.is_empty());
@@ -207,6 +265,7 @@ mod tests {
             "hello",
             &report,
             &mut subs,
+            &BTreeSet::new(),
         )
         .unwrap();
 
@@ -261,6 +320,7 @@ mod tests {
             "patch",
             &report,
             &mut subs,
+            &BTreeSet::new(),
         )
         .unwrap();
 
@@ -304,7 +364,7 @@ mod tests {
         );
 
         let report = make_report(&[("COPYING", "MIT")]);
-        let _ = inject_license_install(&merged, &source, "hello", &report, &mut subs)
+        let _ = inject_license_install(&merged, &source, "hello", &report, &mut subs, &BTreeSet::new())
             .unwrap();
 
         let main = subs.get("main").unwrap();
@@ -327,7 +387,7 @@ mod tests {
 
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         let report = make_report(&[("COPYING", "MIT")]);
-        let err = inject_license_install(&merged, &source, "hello", &report, &mut subs)
+        let err = inject_license_install(&merged, &source, "hello", &report, &mut subs, &BTreeSet::new())
             .unwrap_err();
         match err {
             Error::Read { path, .. } => {
@@ -335,5 +395,112 @@ mod tests {
             }
             other => panic!("expected Error::Read, got {other:?}"),
         }
+    }
+
+    fn reg(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            ..Default::default()
+        })
+    }
+
+    fn dir(path: &str) -> FileEntry {
+        FileEntry::Directory(DirectoryEntry {
+            path: path.to_string(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    /// Build a (subpackages, skeleton) fixture, copy a COPYING into the
+    /// merged tree, run the inject, and return which subpackage(s) ended
+    /// up owning the license file.
+    fn route(
+        subs: &mut BTreeMap<String, Vec<FileEntry>>,
+        skeleton: &[&str],
+    ) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src");
+        let merged = tmp.path().join("merged");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&merged).unwrap();
+        fs::write(source.join("COPYING"), "license text").unwrap();
+        let skel: BTreeSet<String> = skeleton.iter().map(|s| s.to_string()).collect();
+        let report = make_report(&[("COPYING", "MIT")]);
+        inject_license_install(&merged, &source, "pkg", &report, subs, &skel).unwrap();
+        let license = "/usr/share/pkg-licenses/pkg/COPYING";
+        subs.iter()
+            .filter(|(_, files)| files.iter().any(|e| e.path() == license))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn pure_library_routes_license_to_libs_not_main() {
+        // main holds only skeleton dirs; libs holds the real object.
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("main".into(), vec![dir("/usr"), dir("/usr/lib64")]);
+        subs.insert("libs".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
+
+        let owners = route(&mut subs, &["/usr", "/usr/lib64"]);
+        assert_eq!(owners, vec!["libs".to_string()]);
+        // main must not be resurrected: still only its skeleton dirs.
+        let main: Vec<&str> = subs["main"].iter().map(|e| e.path()).collect();
+        assert_eq!(main, vec!["/usr", "/usr/lib64"]);
+    }
+
+    #[test]
+    fn non_empty_main_keeps_the_license() {
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("main".into(), vec![dir("/usr"), reg("/usr/bin/foo")]);
+        subs.insert("libs".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
+
+        let owners = route(&mut subs, &["/usr", "/usr/lib64"]);
+        assert_eq!(owners, vec!["main".to_string()]);
+    }
+
+    #[test]
+    fn pure_doc_package_falls_through_to_doc() {
+        // No main, no libs/devel; everything is manpages.
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("doc".into(), vec![reg("/usr/share/man/man1/foo.1")]);
+
+        let owners = route(&mut subs, &["/usr", "/usr/share"]);
+        assert_eq!(owners, vec!["doc".to_string()]);
+    }
+
+    #[test]
+    fn skeleton_only_main_is_not_an_anchor() {
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("main".into(), vec![dir("/usr")]);
+        subs.insert("doc".into(), vec![reg("/usr/share/doc/foo/README")]);
+        let skel: BTreeSet<String> = ["/usr".to_string()].into_iter().collect();
+        assert_eq!(select_license_anchor(&subs, &skel).as_deref(), Some("doc"));
+    }
+
+    #[test]
+    fn debuginfo_is_chosen_only_as_last_resort() {
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("debuginfo".into(), vec![reg("/usr/lib/debug/foo.debug")]);
+        subs.insert("lang/de".into(), vec![reg("/usr/share/locale/de/LC_MESSAGES/foo.mo")]);
+        let skel = BTreeSet::new();
+        // lang/* outranks debuginfo.
+        assert_eq!(select_license_anchor(&subs, &skel).as_deref(), Some("lang/de"));
+
+        let mut only_debug: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        only_debug.insert("debuginfo".into(), vec![reg("/usr/lib/debug/foo.debug")]);
+        assert_eq!(
+            select_license_anchor(&only_debug, &skel).as_deref(),
+            Some("debuginfo")
+        );
+    }
+
+    #[test]
+    fn no_survivors_yields_none() {
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("main".into(), vec![dir("/usr")]);
+        let skel: BTreeSet<String> = ["/usr".to_string()].into_iter().collect();
+        assert_eq!(select_license_anchor(&subs, &skel), None);
     }
 }

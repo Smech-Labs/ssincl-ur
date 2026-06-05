@@ -360,21 +360,25 @@ pub fn run(
         }
     }
 
-    // Materialize discovered license files into the main
+    let skeleton = effective_skeleton(&identity.name, &config.closure_manifests);
+
+    // Materialize discovered license files into the license-anchor
     // subpackage as actual installable artifacts under
     // /usr/share/pkg-licenses/<pkgname>/. Without this step the
     // manifest's [license].files carries bare source-tree paths
     // (e.g. "COPYING") and pkg-format::parse later rejects them
-    // as non-absolute.
+    // as non-absolute. `skeleton` lets the anchor selection match the
+    // emit-time prune: a skeleton-only `main` is judged empty and the
+    // license routes to `[libs]` instead.
     let license_remap = crate::license_install::inject_license_install(
         &merged_root,
         &config.work_root,
         &identity.name,
         &licenses,
         &mut subpackages,
+        &skeleton,
     )?;
 
-    let skeleton = effective_skeleton(&identity.name, &config.closure_manifests);
     check_usrmerge(
         &identity.name,
         &subpackages,
