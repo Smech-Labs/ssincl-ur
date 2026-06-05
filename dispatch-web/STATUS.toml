@@ -3,8 +3,20 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-04"
+last_updated = "2026-06-05"
 notes = """
+2026-06-05: header worker-slot gauge (#slotbox), placed left of the
+token box. Polls GET /api/v1/slots (new dispatcher endpoint:
+{capacity, running, pending}, capacity = max_parallel_builds) every
+5s and draws one circle per slot -- filled (green) per running build,
+half (amber) per pending job waiting on a free slot, hollow (#bbb)
+per free slot. cap > 24 collapses to a numeric running/capacity
+badge; hidden when the dispatcher is unreachable. index.html +
+bundle.js + style.css; node --check OK, 32 smoke green. Dispatcher
+side (separate commit, maintainer-approved cross-lane): LayerExecutor
+capacity() getter + GET /api/v1/slots Viewer handler, +2 api tests.
+Verified live on pc-dad:8081 -> {"capacity":3,"running":0,"pending":0}.
+
 2026-06-04: #/scratch repurposed from a redundant job-id/n-v-r list
 (now subsumed by the #/builds target column) into a scratch-repo
 disk inspector. The view's data (on-disk scratch/ tree) is uniquely
