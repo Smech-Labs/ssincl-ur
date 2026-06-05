@@ -28,6 +28,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 ### [HIGH] Blocking std::fs / full-file-into-memory reads where streaming or async is required.
 - **Units:** dispatcher:api+daemon, autobuilder-core:rest, pkg-gc, cluster:pkg-small, pkg-strip
 - **Fix:** In dispatcher async handlers (api.rs:714 job_log_stream, api.rs:946 registry handlers) move blocking std::fs and autobuilder_deps::load onto spawn_blocking. For ELF magic checks (pkg-gc/src/elf.rs:33, pkg-strip/src/lib.rs:101) and archive extraction (autobuilder-core/src/unpack.rs:102) read only the bytes needed / stream rather than slurping whole files.
+- **Status (2026-06-04):** All member findings closed: dispatcher async handlers -> spawn_blocking (2026-06-01); pkg-gc + pkg-strip ELF checks read only the 4-byte magic before slurping; pkg-gc binary_blocker builds its DT_NEEDED index once per check_removable_set; autobuilder-core download_to is body-capped and the decompressed tar is ratio-capped against bombs (all 2026-06-04). The whole [HIGH] blocking/full-file theme is resolved.
 
 ### [MEDIUM] Stale module/doc comments claiming NotImplemented/scaffold behavior for code that is fully implemented, plus dead NotImplemented error variants.
 - **Units:** pkg-build, pkg-fetch, pkg-install, autobuilder-deps, cluster:pkg-small, pkg-strip, test-vm, dispatcher:api+daemon, dispatcher:pipeline, repo-server, license-mcp:scan+aggregate, pkg-sysroot
