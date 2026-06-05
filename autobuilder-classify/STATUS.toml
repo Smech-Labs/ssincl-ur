@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-05-29"
+last_updated = "2026-06-05"
 notes = """
+2026-06-05: aclocal m4 macros route to devel.
+
+`/usr/share/aclocal/** -> devel` added to the default ruleset, after
+the pkgconfig rule. These macro fragments are build-time-only --
+other packages' autoreconf reads them; nothing at runtime does --
+so they belong with the link-time surface in devel, exactly like
+headers, pkgconfig, and the .so/.la entries. Surfaced live by npth
+shipping /usr/share/aclocal/npth.m4 into -main. Spec doc updated in
+lockstep. New default test aclocal_macros_land_in_devel; gettext
+real_world fixture now carries gettext.m4/iconv.m4 in devel.
+
+Still in override/spec-evolution territory (unchanged): cmake export
+configs under /usr/lib*/cmake/ fall to main (cmake-foo fixture
+documents this; clean follow-up when a real cmake consumer lands).
+
 2026-05-29: debuginfo rule added to the default ruleset.
 
 `/usr/lib/debug/** -> debuginfo` is now the first default rule, so a

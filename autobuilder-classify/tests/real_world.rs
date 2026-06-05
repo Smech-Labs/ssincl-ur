@@ -132,6 +132,8 @@ fn fixture_gettext_locale_heavy() {
             "/usr/bin/msgfmt",
             "/usr/lib64/libintl.so.8",
             "/usr/include/libintl.h",
+            "/usr/share/aclocal/gettext.m4",
+            "/usr/share/aclocal/iconv.m4",
             "/usr/share/man/man1/gettext.1",
             "/usr/share/locale/en_US/LC_MESSAGES/gettext.mo",
             "/usr/share/locale/de/LC_MESSAGES/gettext.mo",
@@ -142,7 +144,14 @@ fn fixture_gettext_locale_heavy() {
         &[
             ("main", &["/usr/bin/gettext", "/usr/bin/msgfmt"]),
             ("libs", &["/usr/lib64/libintl.so.8"]),
-            ("devel", &["/usr/include/libintl.h"]),
+            (
+                "devel",
+                &[
+                    "/usr/include/libintl.h",
+                    "/usr/share/aclocal/gettext.m4",
+                    "/usr/share/aclocal/iconv.m4",
+                ],
+            ),
             ("doc", &["/usr/share/man/man1/gettext.1"]),
             (
                 "lang/en_US",

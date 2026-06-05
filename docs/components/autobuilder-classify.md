@@ -36,6 +36,7 @@ Default ruleset (initial):
 /usr/lib*/lib*.so                 -> devel
 /usr/lib*/lib*.la                 -> devel
 /usr/lib*/pkgconfig/**            -> devel
+/usr/share/aclocal/**             -> devel
 /usr/share/man/**                 -> doc
 /usr/share/doc/**                 -> doc
 /usr/share/info/**                -> doc

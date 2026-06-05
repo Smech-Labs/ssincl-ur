@@ -76,6 +76,9 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*.so", "devel"),
             Rule::fixed("/usr/lib*/lib*.la", "devel"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
+            // aclocal m4 macros are consumed by *other* packages'
+            // autoreconf at build time; devel, not main.
+            Rule::fixed("/usr/share/aclocal/**", "devel"),
             Rule::fixed("/usr/share/man/**", "doc"),
             Rule::fixed("/usr/share/doc/**", "doc"),
             Rule::fixed("/usr/share/info/**", "doc"),

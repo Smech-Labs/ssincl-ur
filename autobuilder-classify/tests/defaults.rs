@@ -91,6 +91,23 @@ fn devel_headers_and_pkgconfig() {
 }
 
 #[test]
+fn aclocal_macros_land_in_devel() {
+    // aclocal `.m4` macros are build-time-only: other packages'
+    // autoreconf reads them. They ship in devel, not main.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/share/aclocal/npth.m4"),
+        reg("/usr/share/aclocal/gettext.m4"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "devel"),
+        vec!["/usr/share/aclocal/npth.m4", "/usr/share/aclocal/gettext.m4"],
+    );
+    assert!(out.get("main").is_none());
+}
+
+#[test]
 fn static_archives() {
     let c = default_classifier();
     let files = vec![
