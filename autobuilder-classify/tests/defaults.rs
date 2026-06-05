@@ -120,14 +120,14 @@ fn static_archives_land_in_staticdev() {
 
 #[test]
 fn unversioned_so_symlink_lands_in_dev() {
-    // The unversioned `libfoo.so` is what the linker resolves at
-    // build time; ships with the development headers, not the
+    // The unversioned `libfoo.so` SYMLINK is what the linker resolves
+    // at build time; ships with the development headers, not the
     // runtime lib subpackage (which carries the versioned soname
     // `libfoo.so.N`).
     let c = default_classifier();
     let files = vec![
-        reg("/usr/lib64/libcrypt.so"),
-        reg("/usr/lib/libfoo.so"),
+        sym("/usr/lib64/libcrypt.so", "libcrypt.so.2"),
+        sym("/usr/lib/libfoo.so", "libfoo.so.1"),
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
@@ -136,6 +136,22 @@ fn unversioned_so_symlink_lands_in_dev() {
     );
     assert!(out.get("data").is_none());
     assert!(out.get("lib").is_none());
+}
+
+#[test]
+fn regular_unversioned_so_is_a_runtime_object_in_lib() {
+    // libtool -release naming (gettext's libgettextlib-0.26.so) and
+    // dlopen plugins produce REGULAR files named lib*.so: real runtime
+    // objects carrying a DT_SONAME, not linker symlinks. They route to
+    // lib; only symlinks take the dev rule.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/libgettextlib-0.26.so"),
+        sym("/usr/lib64/libgettextlib.so", "libgettextlib-0.26.so"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/libgettextlib-0.26.so"]);
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libgettextlib.so"]);
 }
 
 #[test]
@@ -158,14 +174,14 @@ fn libtool_archive_la_lands_in_dev() {
 
 #[test]
 fn versioned_so_still_lands_in_lib_after_unversioned_dev_rule() {
-    // Regression: the `lib*.so` -> dev rule must not eat
+    // Regression: the symlink `lib*.so` -> dev rule must not eat
     // versioned sonames -- `libfoo.so.1.2.3` is a runtime library
     // and belongs in lib, not dev.
     let c = default_classifier();
     let files = vec![
         reg("/usr/lib64/libfoo.so.1"),
         reg("/usr/lib64/libfoo.so.1.2.3"),
-        reg("/usr/lib64/libfoo.so"),
+        sym("/usr/lib64/libfoo.so", "libfoo.so.1"),
     ];
     let out = classify_all(&c, &files);
     assert_eq!(

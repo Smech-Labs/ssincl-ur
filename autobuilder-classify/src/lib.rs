@@ -22,11 +22,33 @@ pub enum Target {
     Locale(String),
 }
 
-/// One classification rule: a compiled path pattern plus its target.
+/// Entry kinds a rule can be restricted to. Some path shapes are
+/// ambiguous by name alone: an unversioned `lib*.so` is a linker
+/// symlink when it IS a symlink, but a libtool `-release` runtime
+/// object (`libgettextlib-0.26.so`) or dlopen plugin when it is a
+/// regular file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Regular,
+    Symlink,
+    Directory,
+}
+
+fn kind_of(entry: &FileEntry) -> EntryKind {
+    match entry {
+        FileEntry::Regular(_) => EntryKind::Regular,
+        FileEntry::Symlink(_) => EntryKind::Symlink,
+        FileEntry::Directory(_) => EntryKind::Directory,
+    }
+}
+
+/// One classification rule: a compiled path pattern plus its target,
+/// optionally restricted to one entry kind (`None` = any).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub pattern: Pattern,
     pub target: Target,
+    pub entry: Option<EntryKind>,
 }
 
 impl Rule {
@@ -35,6 +57,16 @@ impl Rule {
         Self {
             pattern: Pattern::compile(pattern),
             target: Target::Fixed(name.to_string()),
+            entry: None,
+        }
+    }
+
+    /// Like [`Rule::fixed`], but matching symlink entries only.
+    pub fn fixed_symlink(pattern: &str, name: &str) -> Self {
+        Self {
+            pattern: Pattern::compile(pattern),
+            target: Target::Fixed(name.to_string()),
+            entry: Some(EntryKind::Symlink),
         }
     }
 
@@ -43,6 +75,7 @@ impl Rule {
         Self {
             pattern: Pattern::compile(pattern),
             target: Target::Locale(prefix.to_string()),
+            entry: None,
         }
     }
 }
@@ -75,10 +108,14 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
             Rule::fixed("/usr/lib*/lib*.a", "staticdev"),
-            // Unversioned `.so` symlink (linker-consumed dev target) and
+            // Unversioned `.so` SYMLINK (linker-consumed dev target) and
             // libtool `.la` archives are build-time artefacts; ship in
-            // dev, not bin/data.
-            Rule::fixed("/usr/lib*/lib*.so", "dev"),
+            // dev, not bin/data. Symlink-only: a REGULAR file named
+            // `lib*.so` is a runtime object -- a libtool `-release`
+            // library (libgettextlib-0.26.so) or dlopen plugin -- and
+            // routes to lib via the rule below.
+            Rule::fixed_symlink("/usr/lib*/lib*.so", "dev"),
+            Rule::fixed("/usr/lib*/lib*.so", "lib"),
             Rule::fixed("/usr/lib*/lib*.la", "dev"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "dev"),
             // CMake package-config exports are build-time consumers
@@ -122,16 +159,21 @@ impl Classifier {
     pub fn classify(&self, files: &[FileEntry]) -> BTreeMap<String, Vec<FileEntry>> {
         let mut out: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         for f in files {
-            let path = f.path();
-            if let Some(name) = self.assign(path) {
+            if let Some(name) = self.assign(f) {
                 out.entry(name).or_default().push(f.clone());
             }
         }
         out
     }
 
-    fn assign(&self, path: &str) -> Option<String> {
+    fn assign(&self, entry: &FileEntry) -> Option<String> {
+        let path = entry.path();
         for r in &self.rules {
+            if let Some(kind) = r.entry {
+                if kind != kind_of(entry) {
+                    continue;
+                }
+            }
             if let Some(capture) = r.pattern.matches(path) {
                 return Some(match &r.target {
                     Target::Fixed(name) => name.clone(),

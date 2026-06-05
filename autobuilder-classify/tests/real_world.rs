@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::default_classifier;
-use pkg_format::{FileEntry, RegularFile};
+use pkg_format::{FileEntry, RegularFile, SymlinkEntry};
 
 fn reg(path: &str) -> FileEntry {
     FileEntry::Regular(RegularFile {
@@ -26,8 +26,26 @@ fn reg(path: &str) -> FileEntry {
     })
 }
 
+fn sym(path: &str) -> FileEntry {
+    FileEntry::Symlink(SymlinkEntry {
+        path: path.to_string(),
+        target: "x".to_string(),
+        uid: 0,
+        gid: 0,
+    })
+}
+
+/// Fixture paths prefixed `@` are symlink entries (the unversioned
+/// `.so` linker aliases real install trees ship as symlinks); the
+/// expected lists use the bare path.
 fn run(name: &str, files: &[&str], expected: &[(&str, &[&str])]) {
-    let entries: Vec<FileEntry> = files.iter().map(|p| reg(p)).collect();
+    let entries: Vec<FileEntry> = files
+        .iter()
+        .map(|p| match p.strip_prefix('@') {
+            Some(rest) => sym(rest),
+            None => reg(p),
+        })
+        .collect();
     let out = default_classifier().classify(&entries);
 
     let got: BTreeMap<String, BTreeSet<String>> = out
@@ -56,7 +74,7 @@ fn fixture_zlib_autotools() {
         &[
             "/usr/lib64/libz.so.1.3.1",
             "/usr/lib64/libz.so.1",
-            "/usr/lib64/libz.so",
+            "@/usr/lib64/libz.so",
             "/usr/lib64/libz.a",
             "/usr/lib64/pkgconfig/zlib.pc",
             "/usr/include/zlib.h",
@@ -300,7 +318,7 @@ fn fixture_cmake_built_library() {
         &[
             "/usr/lib64/libfoo.so.1.0",
             "/usr/lib64/libfoo.so.1",
-            "/usr/lib64/libfoo.so",
+            "@/usr/lib64/libfoo.so",
             "/usr/lib64/cmake/foo/fooConfig.cmake",
             "/usr/lib64/cmake/foo/fooConfigVersion.cmake",
             "/usr/lib64/pkgconfig/foo.pc",
@@ -329,7 +347,7 @@ fn fixture_meson_built_library() {
         &[
             "/usr/lib64/libbar.so.0.1.0",
             "/usr/lib64/libbar.so.0",
-            "/usr/lib64/libbar.so",
+            "@/usr/lib64/libbar.so",
             "/usr/lib64/pkgconfig/bar.pc",
             "/usr/include/bar.h",
             "/usr/share/man/man3/bar.3",

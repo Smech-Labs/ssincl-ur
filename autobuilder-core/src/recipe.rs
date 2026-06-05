@@ -423,9 +423,13 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         } else {
             Target::Fixed(r.target)
         };
+        // Recipe overrides are kind-agnostic: `entry` restrictions are a
+        // default-ruleset disambiguation tool (symlink-vs-regular lib*.so),
+        // not part of the override surface.
         prepend.push(Rule {
             pattern: Pattern::compile(&r.pattern),
             target,
+            entry: None,
         });
     }
 
