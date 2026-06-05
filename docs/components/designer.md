@@ -715,11 +715,17 @@ curation_rule_inspect(id: &CurationRuleId)  -> CurationRuleDetail
 
 // ---- decide (writes to journal + signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
-//   Decision::Approve marks the candidate ready for dispatch-UI
-//   promotion. Designer is not in the git workflow; the dispatch UI
-//   does the mechanical copy + `git add`. The human does the commit.
-//   Decision::Reject moves target back to building; designer tries
-//   another mutation.
+//   Over MCP, `decision` is Reject or Withdraw only. Reject moves
+//   the target back to building so designer tries another mutation;
+//   Withdraw retires the proposal without a rebuild. Neither writes
+//   outside `data/designer/`.
+//   Decision::Approve (promotion into the canonical recipe tree) is
+//   a HUMAN-ONLY action and is NOT callable over MCP -- the agent
+//   surface carries no caller identity. Approve lives solely on the
+//   RBAC-gated dispatch-web -> designer-api path (Role::Curator,
+//   actor stamped from the verified token sub), which runs the
+//   mechanical copy + registry append. Designer is not in the git
+//   workflow; the human does the commit.
 
 block_resolve(id: &BlockId, instruction: BlockInstruction) -> ()
 //   BlockInstruction variants:
@@ -1012,10 +1018,12 @@ to be production:
       + audit can come later).
 - [ ] Designer hits the autonomy invariants: no writes outside
       `data/designer/`, no git calls.
-- [ ] Tier 2 promotion: dispatch-UI's `proposal_decide(Approve)`
-      surface lands as a separate dispatch-CLI subcommand
-      (`dispatch promote <proposal-id>`), and produces the
-      mechanical copy + `git add`. Commit is operator-driven.
+- [ ] Tier 2 promotion: approve is a human-only action reachable
+      solely through the RBAC-gated dispatch-web -> designer-api
+      surface (Role::Curator); it is NOT exposed over MCP. The
+      promote ceremony produces the mechanical copy + registry
+      append. Commit is operator-driven; designer makes no `git`
+      calls.
 - [ ] Coverage >=90%.
 
 Post-MVP slices:
