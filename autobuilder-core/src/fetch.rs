@@ -127,20 +127,57 @@ pub fn fetch_all(
     Ok(out)
 }
 
+/// Default cap on a single fetched body: 256 MiB. The body is
+/// hash-pinned, so this is an availability guard, not an integrity one:
+/// a recipe URL that redirects to an attacker-influenced host or returns
+/// an enormous body must not fill the cache disk before the post-
+/// download hash check runs (see the work-dir disk-full hazard).
+const DEFAULT_FETCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The fetch body cap, overridable via `URLINUX_FETCH_MAX_BYTES` for the
+/// rare upstream that ships a larger source drop. 99% of packages never
+/// need it; a malformed or zero value falls back to the default. Reading
+/// env here is safe for reproducibility -- the cap only gates failure,
+/// it never changes the output bytes.
+fn fetch_max_bytes() -> u64 {
+    std::env::var("URLINUX_FETCH_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_FETCH_MAX_BYTES)
+}
+
+/// Copy `reader` into `writer`, reading at most `max + 1` bytes so an
+/// over-limit body is detectable. Returns the number of bytes copied;
+/// the caller treats `> max` as an overflow.
+fn copy_capped(mut reader: impl Read, mut writer: impl Write, max: u64) -> io::Result<u64> {
+    io::copy(&mut reader.by_ref().take(max.saturating_add(1)), &mut writer)
+}
+
 fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
+    let max = fetch_max_bytes();
     let resp = ureq::get(url).call().map_err(|e| Error::FetchHttp {
         url: url.to_string(),
         message: e.to_string(),
     })?;
-    let mut reader = resp.into_reader();
+    let reader = resp.into_reader();
     let mut file = fs::File::create(dest).map_err(|source| Error::Read {
         path: dest.to_path_buf(),
         source,
     })?;
-    io::copy(&mut reader, &mut file).map_err(|source| Error::Read {
+    let copied = copy_capped(reader, &mut file, max).map_err(|source| Error::Read {
         path: dest.to_path_buf(),
         source,
     })?;
+    if copied > max {
+        // Drop the over-cap partial so it can't linger in the shard.
+        drop(file);
+        let _ = fs::remove_file(dest);
+        return Err(Error::FetchTooLarge {
+            url: url.to_string(),
+            limit: max,
+        });
+    }
     file.flush().map_err(|source| Error::Read {
         path: dest.to_path_buf(),
         source,
@@ -165,6 +202,36 @@ mod tests {
         let mut h = Sha256::new();
         h.update(data);
         hex::encode(h.finalize())
+    }
+
+    #[test]
+    fn copy_capped_stops_one_past_the_limit() {
+        // A body larger than the cap copies exactly max+1 bytes (the
+        // detectable overflow); download_to treats copied > max as
+        // FetchTooLarge.
+        let body = vec![0xABu8; 1000];
+        let mut out = Vec::new();
+        let copied = copy_capped(&body[..], &mut out, 100).unwrap();
+        assert_eq!(copied, 101);
+        assert_eq!(out.len(), 101);
+    }
+
+    #[test]
+    fn copy_capped_passes_bodies_within_the_limit() {
+        let body = vec![0xABu8; 100];
+        let mut out = Vec::new();
+        let copied = copy_capped(&body[..], &mut out, 256).unwrap();
+        assert_eq!(copied, 100);
+        assert!(copied <= 256);
+    }
+
+    #[test]
+    fn fetch_max_bytes_defaults_when_unset() {
+        // Env is process-global; only assert the default when the knob
+        // is absent so the test does not race a value another test set.
+        if std::env::var_os("URLINUX_FETCH_MAX_BYTES").is_none() {
+            assert_eq!(super::fetch_max_bytes(), super::DEFAULT_FETCH_MAX_BYTES);
+        }
     }
 
     #[test]

@@ -140,6 +140,9 @@ pub enum Error {
     #[error("fetch {url}: {message}")]
     FetchHttp { url: String, message: String },
 
+    #[error("fetch {url}: response body exceeds the {limit}-byte cap")]
+    FetchTooLarge { url: String, limit: u64 },
+
     #[error("unpack {path}: unknown archive format (no recognized magic bytes)")]
     UnpackUnknownFormat { path: PathBuf },
 
