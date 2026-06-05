@@ -108,22 +108,27 @@ debuglink (the path-mirrored file); both point at the same data.
 
 Debug files are mode `0644`, owned `0:0`.
 
-## Classification: one rule, single debug subpackage
+## Classification: single debug subpackage
 
 Because the debug data lands in the staging tree under a fixed
 prefix, it flows through the existing path-glob classifier (see
 [`classification-rules.md`](classification-rules.md) for the rule
-machinery and `autobuilder-classify`) with a single rule, placed
-ahead of the catch-all:
+machinery and `autobuilder-classify`) with two rules, placed
+ahead of the lib rule:
 
 ```rust
 Rule::fixed("/usr/lib/debug/**", "debug"),
+Rule::fixed("/usr/lib*/lib*-gdb.py", "debug"),
 ```
 
 No new "split" concept in the classifier. Everything under
 `/usr/lib/debug` -- both the real `.debug` files and the
-`.build-id` symlinks -- routes to the `debug` subpackage; the
-stripped runtime binaries route to `bin`/`lib` as before.
+`.build-id` symlinks -- routes to the `debug` subpackage, as do
+the gdb auto-load pretty-printer scripts some upstreams (isl,
+libstdc++) install next to the shared object: they are debugger
+support, only useful when the debug payload is present, and the
+lib glob would otherwise misfile them as sonames. The stripped
+runtime binaries route to `bin`/`lib` as before.
 
 **One `debug` subpackage per package**, covering the debug
 data for binaries from *all* of that package's runtime subpackages

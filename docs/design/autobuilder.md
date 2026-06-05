@@ -46,6 +46,7 @@ The flags, FHS paths, and environment a probe's `build_plan` emits are not hardc
 Default classify rules turn the staging tree into subpackages:
 
 ```
+/usr/lib*/lib*-gdb.py             -> <name>/debug
 /usr/lib*/lib*.so.*               -> <name>/lib
 /usr/include/**                   -> <name>/dev
 /usr/lib*/lib*.a                  -> <name>/staticdev

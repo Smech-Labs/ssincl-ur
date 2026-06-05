@@ -30,6 +30,7 @@ Default ruleset (initial):
 
 ```
 /usr/lib/debug/**                 -> debug
+/usr/lib*/lib*-gdb.py             -> debug
 /usr/lib*/lib*.so.*               -> lib
 /usr/include/**                   -> dev
 /usr/lib*/lib*.a                  -> staticdev
