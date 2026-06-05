@@ -19,7 +19,7 @@ Treating them as one materialization primitive with different target paths is de
 |---|---|
 | Compute the build-dep closure | `pkg-resolve` |
 | Materialize a closure into a directory | `compose-fhs` (with `target_root` parameter) |
-| Pivot the sandbox into that directory | `pkg-sandbox` (with `root_dir` option on `SandboxSpec`) |
+| Overlay that closure and pivot to a canonical build path | `pkg-sandbox` (`sysroot` + `work_dir` options on `SandboxSpec`) |
 | Orchestrate the full lifecycle for one build | `pkg-build` |
 | Provide the first buildroot before urlinux-native packages exist | `bootstrap-assets` (a build-asset component) |
 
@@ -35,8 +35,9 @@ Recipe declares build-deps
                    .install_closure(closure)
         -> for each phase in [configure, build, check, install]:
              pkg-sandbox.spawn_command(SandboxSpec {
-               root_dir: Some($BUILDROOT),
-               fs_allow: [/build, /staging, ...],   // post-pivot paths
+               sysroot: Some($BUILDROOT),       // bind the closure's /usr,/etc over the child's
+               work_dir: Some($BUILD_SCRATCH),  // source/build tree, surfaced at the fixed /build
+               fs_allow: [/build, /usr, ...],   // landlock rules in the post-setup view
                syscall_allow: SyscallProfile::Build,
                net: NetMode::None,
                ...
@@ -46,22 +47,18 @@ Recipe declares build-deps
 
 The buildroot tmpdir lives on the host filesystem in a location chosen by `pkg-build`. It is owned by the unprivileged builder user; the sandbox userns maps that uid to fake-root inside.
 
-## Pivot order inside the sandbox
+## Filesystem setup inside the sandbox
 
-When `SandboxSpec.root_dir = Some(path)`, `pkg-sandbox` performs pivot_root inside the unprivileged userns **before** landlock applies. The required order is:
+`pkg-sandbox` does not pivot into the buildroot directory itself. Instead two independent knobs shape the child's filesystem (full mechanics in [`../components/pkg-sandbox.md`](../components/pkg-sandbox.md)), and the build always runs at a fixed, host-invariant `/build` path:
 
-1. Fork into the userns; set up uid/gid maps; mark mounts private (`mount(NULL, "/", NULL, MS_REC|MS_PRIVATE, NULL)`).
-2. Bind-mount `root_dir` to itself with `MS_BIND | MS_REC` (pivot_root requires the new root to be a mount point distinct from its parent).
-3. `pivot_root(root_dir, root_dir/.oldroot)`; `chdir("/")`.
-4. `umount2("/.oldroot", MNT_DETACH)`; `rmdir("/.oldroot")`.
-5. Apply landlock ruleset (paths are now relative to the pivoted view).
-6. `PR_SET_NO_NEW_PRIVS`.
-7. Apply seccomp BPF filter.
-8. `execve` the build command.
+- **`sysroot: Some($BUILDROOT)`** -- in a fresh, private mount namespace, bind-mount the closure's `<buildroot>/usr` -> `/usr` and `<buildroot>/etc` -> `/etc` over the child's view, so the build sees the materialized toolchain rather than the host's. On usrmerged hosts the `/bin`, `/sbin`, `/lib`, `/lib64` symlinks follow into the bound `/usr`.
+- **`work_dir: Some($BUILD_SCRATCH)`** -- `pivot_root` into a fresh tmpfs root that exposes the source/build tree at `/build`, so embedded build paths are byte-identical across hosts and across the repro gate's two attempts.
 
-Landlock paths must be expressed in the post-pivot view, not the host view -- attempting to allow a host path post-pivot would either resolve into the buildroot (silently mis-granting) or fail to resolve at all. The `pkg-sandbox` API treats `FsRule` paths as relative to `root_dir` when `root_dir` is set, and validates resolution at spec-build time.
+The pivot happens inside the unprivileged userns **before** landlock and seccomp. The required order in `pre_exec` is: set up uid/gid maps, mark mounts private, build the new tmpfs root (mkdir `/usr` `/etc` `/proc` `/dev` `/tmp` `/build` `/oldroot`; bind `/usr` `/etc` `/dev` -- from `sysroot` when set; fresh `proc` and `tmpfs`; bind `$BUILD_SCRATCH` -> `/build`), `pivot_root` and detach `/oldroot`, then apply landlock, `PR_SET_NO_NEW_PRIVS`, seccomp, and `execve`.
 
-Network namespace and seccomp are independent of the pivot; they apply equally whether or not `root_dir` is set.
+Landlock `fs_allow` rules take effect in this post-setup view (e.g. `/build`, `/usr`). `pkg-sandbox` does not rebase or reject host-form paths -- the caller supplies paths valid in the pivoted view; `validate()` checks only that each is absolute, NUL-free, and unique.
+
+Network namespace and seccomp are independent of the filesystem setup; they apply equally whether or not `sysroot`/`work_dir` are set.
 
 The `pivot_root`, `mount`, and `umount2` syscalls are required for the setup itself, before seccomp engages. They are not part of `SyscallProfile::Build`; they happen between the userns clone and the seccomp install. The Build profile remains unchanged.
 
@@ -103,7 +100,7 @@ This split keeps `pkg-build` shippable as a unit and prevents the build path fro
 ## API contract summary
 
 - `compose-fhs::FhsComposer::open_at(state_root: &Path, target_root: &Path) -> Result<FhsComposer, Error>` -- materialize at `target_root` instead of `/`. The current `open(state_root)` becomes equivalent to `open_at(state_root, Path::new("/"))`.
-- `pkg-sandbox::SandboxSpec.root_dir: Option<PathBuf>` -- if `Some`, pivot_root into that directory before landlock applies. Note: `pkg-sandbox` is currently `api_stable = true`; this addition is additive at the type level (new field, defaults to `None`), but breaks any existing struct-literal construction. Use `#[non_exhaustive]` or a builder pattern; mark the change in the component's CHANGELOG.
+- `pkg-sandbox::SandboxSpec.sysroot: Option<PathBuf>` and `SandboxSpec.work_dir: Option<PathBuf>` -- `sysroot` binds the buildroot's `/usr`,`/etc` over the child; `work_dir` pivot_roots into a fresh tmpfs surfacing the build tree at `/build`. Both default to `None` (host root visible, landlock-restricted). These shipped as additive fields on the `api_stable = true` struct.
 - `pkg-build::BuildPlan.buildroot: Option<PathBuf>` -- if `Some`, `pkg-build` pivots the sandbox into that path; if `None`, the build runs against the host (landlock-restricted) sysroot. Hermetic-mode wiring -- closure resolution and materialization -- happens above the `BuildPlan` level (a higher-level `pkg-build::build_hermetic(recipe, repo_snapshot)` helper), so `BuildPlan` itself sees only a directory.
 
 ## What this is NOT
@@ -119,7 +116,7 @@ This split keeps `pkg-build` shippable as a unit and prevents the build path fro
 - [`build-assets.md`](build-assets.md) -- generic build-asset component lifecycle.
 - [`testing.md`](testing.md) -- reproducibility-as-CI-gate, real-kernel escape tests.
 - [`../components/pkg-build.md`](../components/pkg-build.md) -- buildroot orchestration role.
-- [`../components/pkg-sandbox.md`](../components/pkg-sandbox.md) -- `root_dir` field and pivot order.
+- [`../components/pkg-sandbox.md`](../components/pkg-sandbox.md) -- `sysroot`/`work_dir` fields and filesystem setup order.
 - [`../components/compose-fhs.md`](../components/compose-fhs.md) -- `target_root` parameter.
 - [`../components/pkg-resolve.md`](../components/pkg-resolve.md) -- closure computation for build-deps.
 - `../bootstrap-assets/README.md` -- stage0 RPM-conversion pipeline.
