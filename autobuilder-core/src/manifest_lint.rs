@@ -74,6 +74,11 @@ const SPECS: &[Spec] = &[
         hint: "info pages belong under /usr/share/info, not /usr/info; fix the install prefix/infodir",
     },
     Spec {
+        code: "usr-doc",
+        glob: "/usr/doc/**",
+        hint: "docs belong under /usr/share/doc, not /usr/doc; fix the install prefix/docdir",
+    },
+    Spec {
         code: "root-man",
         glob: "/man/**",
         hint: "man pages belong under /usr/share/man, not the root /man; fix the install prefix/mandir",
@@ -82,6 +87,11 @@ const SPECS: &[Spec] = &[
         code: "root-info",
         glob: "/info/**",
         hint: "info pages belong under /usr/share/info, not the root /info; fix the install prefix/infodir",
+    },
+    Spec {
+        code: "root-doc",
+        glob: "/doc/**",
+        hint: "docs belong under /usr/share/doc, not the root /doc; fix the install prefix/docdir",
     },
     Spec {
         code: "root-share",
@@ -279,20 +289,25 @@ mod tests {
         let v = lint(&pkg(vec![
             reg("/usr/man/man1/foo.1"),
             reg("/usr/info/foo.info"),
+            reg("/usr/doc/foo/README"),
             reg("/man/man1/foo.1"),
             reg("/info/foo.info"),
+            reg("/doc/foo/README"),
             reg("/share/foo/data"),
         ]));
         assert_eq!(
             codes(&v),
-            vec!["root-info", "root-man", "root-share", "usr-info", "usr-man"]
+            vec![
+                "root-doc", "root-info", "root-man", "root-share", "usr-doc", "usr-info",
+                "usr-man"
+            ]
         );
     }
 
     #[test]
     fn bare_misplaced_dirs_are_denied() {
-        let v = lint(&pkg(vec![dir("/usr/man"), dir("/info"), dir("/share")]));
-        assert_eq!(codes(&v), vec!["root-info", "root-share", "usr-man"]);
+        let v = lint(&pkg(vec![dir("/usr/man"), dir("/usr/doc"), dir("/info"), dir("/share")]));
+        assert_eq!(codes(&v), vec!["root-info", "root-share", "usr-doc", "usr-man"]);
     }
 
     #[test]
@@ -302,6 +317,7 @@ mod tests {
         let v = lint(&pkg(vec![
             reg("/usr/share/man/man1/foo.1"),
             reg("/usr/share/info/foo.info"),
+            reg("/usr/share/doc/foo/README"),
             reg("/usr/share/foo/data"),
         ]));
         assert!(v.is_empty(), "{v:?}");
