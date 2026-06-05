@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use pkg_format::{FileEntry, Manifest};
 use pkg_resolve::{Closure, Goal, RepoIndex, Resolver, Selected, StateView};
@@ -363,7 +363,15 @@ impl<'r, 's> Engine<'r, 's> {
             if self.state.owner_of(manifest_path).is_some() {
                 continue;
             }
-            let abs = self.rootfs.join(fe.path().trim_start_matches('/'));
+            // pkg-payload's extract path rejects `..`/RootDir/CurDir
+            // before a manifest entry ever lands in state, but the
+            // unlink walk must not trust that: validate independently so
+            // a path that escaped rootfs can never reach remove_file /
+            // remove_dir. Skip (do not unlink) on rejection.
+            let abs = match safe_rootfs_join(&self.rootfs, fe.path()) {
+                Some(abs) => abs,
+                None => continue,
+            };
             match fe {
                 FileEntry::Regular(_) | FileEntry::Symlink(_) => {
                     let _ = std::fs::remove_file(&abs);
@@ -551,6 +559,25 @@ impl Drop for StagingGuard {
 /// crash partway through the walk leaves rootfs with the prefix of
 /// files already renamed; the remaining staging is cleaned up by the
 /// next apply_with (which wipes the staging dir up front).
+/// Join a manifest entry path onto `rootfs`, rejecting any path that
+/// would not stay confined under it. Manifest paths are absolute; after
+/// stripping leading slashes every component must be `Normal` -- a `..`
+/// (`ParentDir`), a `.` (`CurDir`), a residual `RootDir`, or an empty
+/// path returns `None`. This mirrors pkg-payload's `manifest_to_relative`
+/// traversal rejection so the unlink walk cannot dereference an
+/// out-of-rootfs path independently of the extract path that produced it.
+fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
+    let rel = Path::new(manifest_path.trim_start_matches('/'));
+    let mut any = false;
+    for c in rel.components() {
+        match c {
+            Component::Normal(_) => any = true,
+            _ => return None,
+        }
+    }
+    any.then(|| rootfs.join(rel))
+}
+
 fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error> {
     promote_dir(staging, rootfs, staging).map_err(|source| Error::Store {
         sha256: String::new(),
@@ -645,5 +672,44 @@ mod tests {
         // (see tests/crash_recovery.rs); coverage of those lines is
         // measured by-design only out-of-process.
         super::maybe_crash_at("any-arbitrary-point");
+    }
+
+    #[test]
+    fn safe_rootfs_join_confines_and_rejects_traversal() {
+        use std::path::{Path, PathBuf};
+        let root = Path::new("/var/lib/pkg/rootfs");
+
+        // Normal absolute manifest paths re-root under rootfs.
+        assert_eq!(
+            super::safe_rootfs_join(root, "/usr/bin/foo"),
+            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/bin/foo"))
+        );
+        assert_eq!(
+            super::safe_rootfs_join(root, "/usr/lib64"),
+            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/lib64"))
+        );
+        // An interior `.` is normalized away by Path::components, so the
+        // path is still confined and joins cleanly.
+        assert_eq!(
+            super::safe_rootfs_join(root, "/usr/./bin"),
+            Some(PathBuf::from("/var/lib/pkg/rootfs/usr/bin"))
+        );
+
+        // Anything that would escape rootfs is rejected (-> no unlink).
+        for bad in [
+            "/../../etc/cron.d/x",
+            "/usr/../../etc/passwd",
+            "/./etc/passwd", // a leading CurDir survives and is rejected
+            "/.",
+            "/",
+            "",
+            "//", // strips to empty
+        ] {
+            assert_eq!(
+                super::safe_rootfs_join(root, bad),
+                None,
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

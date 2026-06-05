@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-05-21"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: unlink_files_for now validates each manifest path
+before joining onto rootfs, instead of trusting
+trim_start_matches('/'). New safe_rootfs_join component-walks the
+(slash-stripped) manifest path and returns the rootfs-confined
+PathBuf only when every component is Normal; a `..` (ParentDir), a
+leading `.` (CurDir), a residual RootDir, or an empty path returns
+None and the entry is skipped (not unlinked). Pre-fix, a manifest
+entry like /../../etc/cron.d/x would resolve outside rootfs and the
+post-commit remove walk would remove_file/remove_dir on it. The
+normal install path can't seed such an entry (pkg-payload's extract
+rejects traversal first), so this was a defense-in-depth gap, but
+the unlink walk now rejects independently of the extract path that
+produced the entry. Unit test safe_rootfs_join_confines_and_rejects_traversal
+pins confined joins, interior-dot normalization, and the escape
+rejections. Closes the [Security] pkg-install finding in
+antipattern-scan-2026-05-29.md. Full suite green, clippy clean on
+the touched code (the pre-existing large-Err-variant lint is
+unrelated).
+
 2026-05-21: derive_fetches now surfaces ManifestMissing at plan
 time instead of silently dropping the fetch entry.
 
