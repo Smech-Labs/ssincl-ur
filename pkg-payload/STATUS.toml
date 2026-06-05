@@ -2,8 +2,31 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-05-22"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: shared-dest extraction no longer follows a sibling
+package's committed symlink. New create_dir_all_beneath (path.rs)
+replaces std::fs::create_dir_all in all three extract paths
+(regular/hardlink/symlink parent) and extract_directory: it
+strip_prefixes the target under dest and walks one component at a
+time with symlink_metadata (no traversal), creating each missing
+level with create_dir and refusing -- new Error::UnsafePathComponent
+-- the moment an existing component is a symlink or non-directory.
+Pre-fix, once package #1 committed dest/escape -> /outside, package
+#2's /escape/loot had its create_dir_all/open follow the symlink and
+stage files outside dest. The earlier package's symlink is static on
+disk during the later sequential extract, so there is no
+concurrent-rename TOCTOU (kept the crate's #![forbid(unsafe_code)];
+no raw openat2 / cap-std, so no unsafe and no workspace-Cargo.toml
+dep). No API break: pkg-sysroot::assemble now surfaces the refusal
+instead of escaping, and well-formed layering (real shared dir) is
+unaffected. Tests: path.rs unit (nested-create, symlink/non-dir
+refusal + no write-through, outside-dest rejection) and
+path_safety.rs end-to-end (committed sibling symlink refuses both a
+regular and a directory entry, victim tree untouched). Closes the
+[Security] pkg-payload finding in antipattern-scan-2026-05-29.md.
+Full suite green, clippy clean.
+
 2026-05-22: expose deferred-dir-chmod path for multi-package
 extractions.
 

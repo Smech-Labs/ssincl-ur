@@ -86,4 +86,13 @@ pub enum Error {
     /// names, decide whether to keep or unlink them, and retry.
     #[error("stale payload tmp file at {path:?} from a crashed prior extract; unlink and retry")]
     StalePayloadTmp { path: PathBuf },
+
+    /// A path component beneath `dest` already exists as a symlink (or a
+    /// non-directory) when extraction needs it to be a real directory.
+    /// In shared-dest extraction a symlink committed by an earlier
+    /// package must never be traversed while a later package creates
+    /// directories, or the staged tree escapes `dest`. Refuse rather
+    /// than follow it.
+    #[error("refusing to extract through non-directory/symlink path component {path:?}")]
+    UnsafePathComponent { path: PathBuf },
 }

@@ -9,7 +9,9 @@ use tar::EntryType;
 
 use crate::Error;
 use crate::outer::OuterHasher;
-use crate::path::{build_dest_path, manifest_to_relative, normalize_tar_path, tmp_sibling};
+use crate::path::{
+    build_dest_path, create_dir_all_beneath, manifest_to_relative, normalize_tar_path, tmp_sibling,
+};
 
 pub struct PayloadReader<'m, R: Read> {
     reader: Option<R>,
@@ -364,7 +366,7 @@ fn extract_regular<R: Read>(
     if let Some(dest) = dest {
         let final_path = build_dest_path(dest, &r.path)?;
         if let Some(parent) = final_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, counter);
         let f = std::fs::OpenOptions::new()
@@ -498,7 +500,7 @@ fn extract_hardlink<R: Read>(
         })?;
         let final_path = build_dest_path(dest, &r.path)?;
         if let Some(parent) = final_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, counter);
         // No pre-unlink: a stale tmp from a crashed prior extract
@@ -558,7 +560,7 @@ fn extract_symlink<R: Read>(
     if let Some(dest) = dest {
         let final_path = build_dest_path(dest, &s.path)?;
         if let Some(parent) = final_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            create_dir_all_beneath(dest, parent)?;
         }
         let tmp = tmp_sibling(&final_path, counter);
         // No pre-unlink: see the matching comment in extract_hardlink.
@@ -591,7 +593,7 @@ fn extract_directory(
         // Fedora's `filesystem` rpm with `/root` at 0550, `/afs`
         // / `/boot` at 0555, etc. The two-pass approach keeps
         // dirs permissive until the whole extraction has settled.
-        std::fs::create_dir_all(&final_path)?;
+        create_dir_all_beneath(dest, &final_path)?;
     }
     Ok(())
 }

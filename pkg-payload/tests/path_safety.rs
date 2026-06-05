@@ -233,3 +233,62 @@ fn extraction_does_not_follow_symlinks() {
     // we did not write through the symlink target
     assert_eq!(std::fs::read(outside.path().join("victim")).unwrap(), b"untouched");
 }
+
+#[test]
+fn extraction_refuses_to_follow_a_sibling_packages_committed_symlink() {
+    // Shared-dest extraction (pkg-sysroot layering many packages into
+    // one tree): package #1 commits a symlink at dest/escape -> outside.
+    // A second package whose file lands at /escape/loot must NOT have its
+    // parent-dir creation / file open follow that symlink, or the staged
+    // tree escapes dest. We plant the symlink directly -- it is exactly
+    // the post-commit on-disk state package #1 would leave behind.
+    let outside = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("escape")).unwrap();
+
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("escape/loot", b"loot\n")]);
+    let mut manifest = make_manifest(vec![regular("/escape/loot", 0o644, b"loot\n")]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let err = open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::UnsafePathComponent { .. }),
+        "expected UnsafePathComponent, got {err:?}"
+    );
+    // Nothing was written through the symlink into the outside tree.
+    assert!(
+        !outside.path().join("loot").exists(),
+        "extraction must not have written through the committed symlink"
+    );
+}
+
+#[test]
+fn directory_entry_refuses_symlink_in_the_way() {
+    // Same vector via a Directory entry: dest/escape is a symlink, the
+    // manifest declares /escape/sub as a directory. create_dir_all_beneath
+    // must refuse rather than mkdir through the symlink.
+    let outside = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("escape")).unwrap();
+
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[]);
+    let mut manifest = make_manifest(vec![common::directory("/escape/sub", 0o755)]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let err = open(&buf[..], &manifest)
+        .extract_to(dest.path())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::UnsafePathComponent { .. }),
+        "expected UnsafePathComponent, got {err:?}"
+    );
+    assert!(!outside.path().join("sub").exists());
+}
