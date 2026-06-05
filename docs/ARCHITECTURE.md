@@ -120,13 +120,13 @@ For offline distribution: **`.pkgtar`** wraps a closure of pkg-meta + pkg-data +
 Path-component scheme; identity *is* the path. No `-` as separator anywhere.
 
 ```
-gcc/main/13.2.0/1/x86_64/pkg-meta
-gcc/libs/13.2.0/1/x86_64/pkg-meta
-gcc/devel/13.2.0/1/x86_64/pkg-meta
-python3-requests/main/2.31.0/1/noarch/pkg-meta
+gcc/bin/13.2.0/1/x86_64/pkg-meta
+gcc/lib/13.2.0/1/x86_64/pkg-meta
+gcc/dev/13.2.0/1/x86_64/pkg-meta
+python3-requests/data/2.31.0/1/noarch/pkg-meta
 ```
 
-`<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`. `main` is the default subpackage and is always present (parser uniformity, no ambiguity between subpkg and version segments). RPM EVR shape, **epoch dropped** -- rarely used correctly anyway. Comparison via `rpmvercmp` semantics.
+`<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`. The subpkg slot is never elided (parser uniformity, no ambiguity between subpkg and version segments); every subpkg name describes contents -- there is no `main` role-package. RPM EVR shape, **epoch dropped** -- rarely used correctly anyway. Comparison via `rpmvercmp` semantics.
 
 ## Install model
 
@@ -170,13 +170,17 @@ Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, s
 Functional split via path-glob classify rules:
 
 ```
-/usr/lib*/lib*.so.*               -> <name>/libs
-/usr/include/**                   -> <name>/devel
-/usr/lib*/lib*.a                  -> <name>/static
-/usr/lib*/pkgconfig/**            -> <name>/devel
-/usr/share/man/**                 -> <name>/doc
+/usr/lib*/lib*.so.*               -> <name>/lib
+/usr/include/**                   -> <name>/dev
+/usr/lib*/lib*.a                  -> <name>/staticdev
+/usr/lib*/pkgconfig/**            -> <name>/dev
+/usr/share/man/**                 -> <name>/man
+/usr/share/info/**                -> <name>/info
+/usr/share/doc/**                 -> <name>/doc
 /usr/share/locale/<L>/**          -> <name>/lang/<L>
-default                           -> <name>/main
+/usr/lib/debug/**                 -> <name>/debug
+/usr/bin/*, /usr/sbin/*, /usr/libexec/* -> <name>/bin
+default                           -> <name>/data
 ```
 
 License discovery via askalono. Upstream tracking via release-monitoring.org -> opens PRs against the per-upstream git tree.

@@ -2,7 +2,7 @@
 
 Every shipped ELF binary is stripped of its debug information at
 build time. The separated debug data is collected into a single
-`debuginfo` subpackage per package, laid out so that gdb,
+`debug` subpackage per package, laid out so that gdb,
 elfutils, and a future debuginfod find symbols by build-id with no
 extra configuration.
 
@@ -18,7 +18,7 @@ foundation crate, `pkg-strip`, that owns the ELF work.
   and every closure for data almost no production system reads.
 - **Separation, not deletion.** The data is not thrown away; it is
   relocated into an opt-in companion package. A developer debugging
-  a crash installs `foo-debuginfo` and gdb resolves symbols
+  a crash installs `foo/debug` and gdb resolves symbols
   transparently.
 - **Build-id is the join key.** ld's `--build-id` writes a
   content-derived sha1 into `.note.gnu.build-id`. It is stable
@@ -108,7 +108,7 @@ debuglink (the path-mirrored file); both point at the same data.
 
 Debug files are mode `0644`, owned `0:0`.
 
-## Classification: one rule, single debuginfo subpackage
+## Classification: one rule, single debug subpackage
 
 Because the debug data lands in the staging tree under a fixed
 prefix, it flows through the existing path-glob classifier (see
@@ -117,25 +117,26 @@ machinery and `autobuilder-classify`) with a single rule, placed
 ahead of the catch-all:
 
 ```rust
-Rule::fixed("/usr/lib/debug/**", "debuginfo"),
+Rule::fixed("/usr/lib/debug/**", "debug"),
 ```
 
 No new "split" concept in the classifier. Everything under
 `/usr/lib/debug` -- both the real `.debug` files and the
-`.build-id` symlinks -- routes to the `debuginfo` subpackage; the
-stripped runtime binaries route to `main`/`libs` as before.
+`.build-id` symlinks -- routes to the `debug` subpackage; the
+stripped runtime binaries route to `bin`/`lib` as before.
 
-**One `debuginfo` subpackage per package**, covering the debug
+**One `debug` subpackage per package**, covering the debug
 data for binaries from *all* of that package's runtime subpackages
-(main, libs, ...). Per-subpackage debuginfo (`foo-libs-debuginfo`)
-and a separate `debugsource` package (`/usr/src/debug/**`) are
-modern-Fedora refinements that do not earn their complexity during
-bring-up. The build-id layout chosen here keeps the door open for
-both without a format change.
+(bin, lib, ...). Per-subpackage debug splits (Fedora's
+`foo-libs-debuginfo`) and a separate source package
+(`/usr/src/debug/**`, name `debugsrc` reserved) are modern-Fedora
+refinements that do not earn their complexity during bring-up. The
+build-id layout chosen here keeps the door open for both without a
+format change.
 
 ### No auto-Requires
 
-The `debuginfo` subpackage carries no automatic `Requires` on its
+The `debug` subpackage carries no automatic `Requires` on its
 runtime counterparts. It is build-id-addressed and self-locating;
 its only purpose is to be present on disk (or served by a future
 debuginfod) when a developer wants symbols. Installation is an
@@ -159,7 +160,7 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
   field existed continue to parse and round-trip -- the same
   compatibility rule the `uid`/`gid` fields follow in
   [`format.md`](format.md).
-- Recorded on the **stripped runtime binaries** (in main/libs),
+- Recorded on the **stripped runtime binaries** (in bin/lib),
   not on the `.debug` files (whose build-id is already encoded in
   the `.build-id` symlink path).
 - Enables a build-id -> package index and a debuginfod endpoint
@@ -173,7 +174,7 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **ELF executables and shared objects** -- stripped, debug
   separated.
 - **Non-ELF files** -- skipped untouched.
-- **Static archives (`.a`)** -- left intact. They live in `devel`
+- **Static archives (`.a`)** -- left intact. They live in `staticdev`
   and carry their debug data for link-time use; archive stripping
   is uncommon and not worth the special case now.
 - **Already-stripped ELF** (no debug sections) -- no `.debug`
@@ -210,10 +211,11 @@ later.
 
 ## Deferred
 
-- **debugsource** (`/usr/src/debug/**`) -- requires capturing the
-  build's source tree into staging; revisit when there is demand.
-- **Per-subpackage debuginfo** -- the layout supports it; split
-  only if a single `debuginfo` proves too coarse in practice.
+- **debugsrc** (`/usr/src/debug/**`; name reserved) -- requires
+  capturing the build's source tree into staging; revisit when
+  there is demand.
+- **Per-subpackage debug splits** -- the layout supports it; split
+  only if a single `debug` proves too coarse in practice.
 - **debuginfod endpoint** and a **build-id -> package index** --
   both fall out of the recorded `build_id` field; future repo-side
   work, out of scope here.

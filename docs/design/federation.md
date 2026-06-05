@@ -124,7 +124,7 @@ delegation. The derivative's `targets.json` includes:
     ]
   },
   "targets": {
-    "pkgs/glibc/main/2.41/3/x86_64/pkg-meta": { ... derivative-signed ... }
+    "pkgs/glibc/lib/2.41/3/x86_64/pkg-meta": { ... derivative-signed ... }
   }
 }
 ```

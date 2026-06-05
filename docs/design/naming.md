@@ -5,10 +5,10 @@
 Package identity *is* a tuple of path components. No `-` as a structural separator anywhere. Parsing is `split('/')`, never ambiguous.
 
 ```
-gcc/main/13.2.0/1/x86_64/pkg-meta
-gcc/libs/13.2.0/1/x86_64/pkg-meta
-gcc/devel/13.2.0/1/x86_64/pkg-meta
-python3-requests/main/2.31.0/1/noarch/pkg-meta
+gcc/bin/13.2.0/1/x86_64/pkg-meta
+gcc/lib/13.2.0/1/x86_64/pkg-meta
+gcc/dev/13.2.0/1/x86_64/pkg-meta
+python3-requests/data/2.31.0/1/noarch/pkg-meta
 ```
 
 Schema: `<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
@@ -20,11 +20,13 @@ Why path-component:
 - Repository layout = identifier scheme. No translation step.
 - Subpackage convention generalizes naturally to nested subpackages (`lang/de_DE`, `tests/integration`).
 
-## `main` always present
+## The subpkg slot is never elided
 
-Every package has a `<name>/main/...` form. No optional subpkg level.
+Every coordinate carries an explicit subpkg component. No optional subpkg level, no shorthand form.
 
-Why: parser uniformity. `gcc/13.2.0` vs `gcc/libs/13.2.0` -- the parser would have to disambiguate "is `13.2.0` a version or a subpkg?" using regex heuristics. With `main` always present, the path slot is unambiguous: position 1 is always subpkg.
+Why: parser uniformity. `gcc/13.2.0` vs `gcc/lib/13.2.0` -- the parser would have to disambiguate "is `13.2.0` a version or a subpkg?" using regex heuristics. With the slot always filled, the path is unambiguous: position 1 is always subpkg.
+
+There is no `main` subpackage and no other role-word: every subpkg name describes its contents (`bin`, `lib`, `data`, ...). Empty subpackages are dropped at build time, so which subpackages a package emits follows mechanically from which files it installs.
 
 ## Versioning: RPM EVR shape, epoch dropped
 
@@ -41,17 +43,25 @@ Default subpackages emitted by the autobuilder:
 
 | Subpkg | Contents |
 |---|---|
-| `main` | The default, including `/usr/bin/`, `/usr/sbin/`, anything not classified elsewhere |
-| `libs` | `/usr/lib*/lib*.so.*` (versioned shared library files) |
-| `devel` | `/usr/include/**`, `/usr/lib*/pkgconfig/**`, unversioned `.so` symlinks |
-| `static` | `/usr/lib*/lib*.a` |
-| `doc` | `/usr/share/man/**`, `/usr/share/doc/**` |
+| `bin` | `/usr/bin/**`, `/usr/sbin/**`, `/usr/libexec/**` (executable programs) |
+| `lib` | `/usr/lib*/lib*.so.*` (versioned shared library files) |
+| `dev` | `/usr/include/**`, `/usr/lib*/pkgconfig/**`, unversioned `.so` symlinks |
+| `staticdev` | `/usr/lib*/lib*.a` |
+| `doc` | `/usr/share/doc/**` |
+| `man` | `/usr/share/man/**` |
+| `info` | `/usr/share/info/**` |
 | `lang/<L>` | `/usr/share/locale/<L>/**` per-locale translations |
+| `debug` | `/usr/lib/debug/**` (separated debug data, see [`debuginfo.md`](debuginfo.md)) |
+| `data` | The default: anything not classified elsewhere |
 | `tests` | optional, when a probe declares them separable |
+
+The name `debugsrc` is reserved for a future `/usr/src/debug/**` split.
+
+When a package emits both `bin` and `data`, the autobuilder adds an implicit same-version `Requires` from `bin` to `data`: a program's non-code payload (`/usr/share`, `/etc`, ...) always installs with it, while data-only consumers can still take `data` alone.
 
 Per-package classify overrides can introduce new subpackages or reassign files.
 
-Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
+Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `man`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
 
 ## Filenames inside repos
 
@@ -60,10 +70,10 @@ The `pkg-meta` file is always literally named `pkg-meta`. Likewise `pkg-data`. T
 Examples of what filenames look like in the repo:
 
 ```
-pkgs/gcc/main/13.2.0/1/x86_64/pkg-meta
-pkgs/gcc/main/13.2.0/1/x86_64/pkg-data
-pkgs/gcc/libs/13.2.0/1/x86_64/pkg-meta
-pkgs/gcc/libs/13.2.0/1/x86_64/pkg-data
+pkgs/gcc/bin/13.2.0/1/x86_64/pkg-meta
+pkgs/gcc/bin/13.2.0/1/x86_64/pkg-data
+pkgs/gcc/lib/13.2.0/1/x86_64/pkg-meta
+pkgs/gcc/lib/13.2.0/1/x86_64/pkg-data
 ```
 
 ## Offline bundles

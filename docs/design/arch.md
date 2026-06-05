@@ -4,7 +4,7 @@ Every emitted manifest carries an `arch` field. The path-component
 naming scheme puts arch *per subpackage*, not per package:
 
 ```
-gcc/main/13.2.0/1/x86_64/pkg-meta
+gcc/bin/13.2.0/1/x86_64/pkg-meta
 gcc/doc/13.2.0/1/noarch/pkg-meta
 ```
 
@@ -18,11 +18,11 @@ This document specifies the detection rule.
 
 ## Why per-subpackage
 
-A `doc` subpackage that contains only `/usr/share/man/**` and
-`/usr/share/doc/**` is byte-identical regardless of which target
+A `doc` or `man` subpackage that contains only `/usr/share/doc/**`
+or `/usr/share/man/**` is byte-identical regardless of which target
 arch built it. The same is true of `lang/<L>` subpackages
-(`/usr/share/locale/<L>/**`) and pure-data subpackages (icons,
-fonts, configuration drops).
+(`/usr/share/locale/<L>/**`) and `data` subpackages holding only
+arch-neutral payload (icons, fonts, configuration drops).
 
 Emitting these under the build host's arch wastes CDN storage at the
 cost of one full duplicate per supported arch, complicates
@@ -33,7 +33,7 @@ arbiter of which arch's `doc` is canonical when arches diverge.
 `noarch` is already a first-class value in
 [`pkg-format::SUPPORTED_ARCHES`](../../pkg-format/src/lib.rs); the
 [naming scheme](naming.md#path-component-naming) already uses
-`python3-requests/main/.../noarch/pkg-meta` as a canonical example.
+`python3-requests/data/.../noarch/pkg-meta` as a canonical example.
 Detection wires up what the schema already permits.
 
 ## Detection rule

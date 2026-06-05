@@ -105,7 +105,7 @@ consumes, in declared order.
 appears in more than one entry of the stack, the lowest-index
 entry wins. The shadow key is `<name>/<sub>` -- *not*
 `<name>/<sub>/<ver>/<rel>`. If `stack[0]` publishes any version
-of `foo/main`, every `foo/main` in `stack[1..]` is invisible to
+of `foo/bin`, every `foo/bin` in `stack[1..]` is invisible to
 the resolver, regardless of version. This is the mechanism by
 which a downstream registry overrides a recipe inherited from
 upstream (e.g. `gnome` shipping an older `glibc-compat` than
@@ -122,7 +122,7 @@ manifest.toml`) as a structured row, e.g.
 
 ```toml
 [[shadowed]]
-key             = "foo/main"
+key             = "foo/bin"
 chosen_repo     = "stage-gnome"
 chosen_version  = "1.2"
 chosen_release  = "1"

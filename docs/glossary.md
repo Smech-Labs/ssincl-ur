@@ -5,7 +5,7 @@ Terminology used across Ur Linux design and code.
 | Term | Meaning |
 |---|---|
 | **autobuilder** | The pipeline that consumes an upstream tarball + nudges and produces signed `.pkg-meta` manifests. Replaces hand-written specs entirely. |
-| **classify rules** | Path-glob -> subpackage rules that turn build output into multiple subpackages (libs/devel/doc/etc.). |
+| **classify rules** | Path-glob -> subpackage rules that turn build output into multiple subpackages (bin/lib/dev/doc/etc.). |
 | **composition** | The phase that turns raw `.pkg-meta` + `.pkg-data` artifacts into a deployable shape (FHS install, slice, OCI image, disk image). |
 | **DT_NEEDED** | ELF dynamic-section entry naming a required shared library. The basis of GC-style remove safety. |
 | **erofs** | Read-only filesystem (kernel-mainline since 5.4) used as the on-disk format for slices. |
@@ -21,6 +21,6 @@ Terminology used across Ur Linux design and code.
 | **release** | Monotonic integer suffix on a version. Bumped when the same upstream tarball is repackaged with patches/template fixes. |
 | **stage** | A pin on a recipe identifying which step of the bootstrap chain it belongs to (`stage0`, `stage1`, `stage2`, `native`). Used only for toolchain-core recipes that close the fixed-point proof (stage1 == stage2 bytes). |
 | **slice** | An immutable, signed erofs artifact composed from a closure of packages. Mountable directly; stackable. |
-| **subpackage** | A path-component subdivision of a package (e.g., `gcc/libs`, `gcc/devel`). `main` is the default and always present. |
+| **subpackage** | A path-component subdivision of a package (e.g., `gcc/bin`, `gcc/lib`, `gcc/dev`). Every name describes contents; the catch-all is `data`. The subpkg path slot is never elided. |
 | **trigger ruleset** | A fixed, system-owned set of (path-watched -> command) rules that regenerate caches after package changes. Replaces RPM scriptlets that did the same. |
 | **TUF** | The Update Framework. Specification for signed repository metadata supporting key rotation, role delegation, freshness guarantees. |

@@ -190,7 +190,7 @@ the distinction.
 directory and /sbin -> /usr/sbin (never /usr/sbin -> /usr/bin).
 Recipes install admin tools under /usr/sbin (e.g. glibc's ldconfig
 and sln via rootsbindir=/usr/sbin). The classifier keeps the
-/usr/sbin/** -> main rule; /usr/sbin is a distinct path, not a
+/usr/sbin/** -> bin rule; /usr/sbin is a distinct path, not a
 symlink into /usr/bin.
 
 ---
@@ -332,15 +332,14 @@ with `-` in its name must pick a single canonical replacement
 
 ### `classify-mechanical`. Subpackage split is mechanical, not editorial.
 
-**Why:** the classify ruleset (libs / devel / static / lang /
-doc / main) is fixed and applied uniformly. Editorial
-subpackage splits create exceptions that compose-time conflict
-checking can't easily reason about.
+**Why:** the classify ruleset (bin / lib / dev / staticdev /
+doc / man / info / lang / debug / data) is fixed and applied
+uniformly. Editorial subpackage splits create exceptions that
+compose-time conflict checking can't easily reason about.
 
 **Applies to:** every recipe. Overrides in the recipe's
-`[classify]` table exist for genuine ambiguity (e.g., a binary that
-lives at `/usr/libexec/` and is properly `main`, not `devel`),
-not for "I think this should be a different package."
+`[classify]` table exist for genuine ambiguity, not for "I think
+this should be a different package."
 
 ---
 

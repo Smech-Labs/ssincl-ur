@@ -46,17 +46,20 @@ The flags, FHS paths, and environment a probe's `build_plan` emits are not hardc
 Default classify rules turn the staging tree into subpackages:
 
 ```
-/usr/lib*/lib*.so.*               -> <name>/libs
-/usr/include/**                   -> <name>/devel
-/usr/lib*/lib*.a                  -> <name>/static
-/usr/lib*/pkgconfig/**            -> <name>/devel
-/usr/share/man/**                 -> <name>/doc
+/usr/lib*/lib*.so.*               -> <name>/lib
+/usr/include/**                   -> <name>/dev
+/usr/lib*/lib*.a                  -> <name>/staticdev
+/usr/lib*/pkgconfig/**            -> <name>/dev
+/usr/share/man/**                 -> <name>/man
+/usr/share/info/**                -> <name>/info
+/usr/share/doc/**                 -> <name>/doc
 /usr/share/locale/<L>/**          -> <name>/lang/<L>
-/usr/bin/*, /usr/sbin/*           -> <name>/main
-default                           -> <name>/main
+/usr/lib/debug/**                 -> <name>/debug
+/usr/bin/*, /usr/sbin/*, /usr/libexec/* -> <name>/bin
+default                           -> <name>/data
 ```
 
-Per-package overrides can replace specific rules. Nested subpackages (`lang/de_DE`, `tests/integration`) fall out of the path-component scheme for free.
+Per-package overrides can replace specific rules. Nested subpackages (`lang/de_DE`, `tests/integration`) fall out of the path-component scheme for free. Empty subpackages are dropped. When a package emits both `bin` and `data`, classify adds an implicit same-version `Requires` from `bin` to `data` so a program never installs without its non-code payload.
 
 ## Patches
 

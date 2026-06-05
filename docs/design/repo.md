@@ -21,10 +21,10 @@ repo.example.com/
 
 ## Path-safe encoding of `<subpkg>`
 
-The `<subpkg>` segment is the *logical* name of the subpackage (e.g. `main`, `libs`, `lang/en@boldquot`). The on-disk path component is the encoded form: each `/`-separated piece is rewritten so every byte outside `[A-Za-z0-9._-]` becomes `\xNN` (lowercase hex of the byte). `/` is preserved as the path separator so namespace nesting (`lang/<locale>`) shows up as nested directories.
+The `<subpkg>` segment is the *logical* name of the subpackage (e.g. `bin`, `lib`, `lang/en@boldquot`). The on-disk path component is the encoded form: each `/`-separated piece is rewritten so every byte outside `[A-Za-z0-9._-]` becomes `\xNN` (lowercase hex of the byte). `/` is preserved as the path separator so namespace nesting (`lang/<locale>`) shows up as nested directories.
 
 Examples:
-- `main`                       -> `main`                              (identity)
+- `bin`                        -> `bin`                               (identity)
 - `lang/en`                    -> `lang/en`                           (identity)
 - `lang/en@boldquot`           -> `lang/en\x40boldquot`               (encodes `@`)
 - `lang/en_US.UTF-8@boldquot`  -> `lang/en_US.UTF-8\x40boldquot`      (encodes `@`)
@@ -38,7 +38,7 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 
 ## Why split metadata from payload
 
-- **`pkgs/`** is name-addressed (browseable: `ls pkgs/gcc/libs/` returns all versions of that subpkg).
+- **`pkgs/`** is name-addressed (browseable: `ls pkgs/gcc/lib/` returns all versions of that subpkg).
 - **`data/`** is content-addressed and referenced by hash from `pkg-meta`.
 - A package whose payload bytes are unchanged across releases (recompose, rebuild without changes, repackage) shares one `data/` blob.
 - Metadata fetches (search, dep resolution) never touch payload bytes.

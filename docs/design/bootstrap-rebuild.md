@@ -320,7 +320,7 @@ stage2_root   = "<TUF root.json hash>"
 
 [[targets]]
 name          = "gcc"
-subpkg        = "libs"
+subpkg        = "lib"
 version       = "13.2.0"
 release       = 1
 arch          = "x86_64"
@@ -436,7 +436,7 @@ Distinct concepts that share the word "stage". Do not confuse them:
 The autobuilder pipeline only knows about distro stages.
 Intra-package multi-stage is the recipe's own affair: `gcc`'s
 `pkg-build` invocation in stage1 internally goes through GCC's xgcc
-bootstrap, lands a binary, and produces stage1's `gcc/main` package as
+bootstrap, lands a binary, and produces stage1's `gcc/bin` package as
 a single artefact from the pipeline's POV. Same for stage2; same for
 native.
 

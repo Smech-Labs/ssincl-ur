@@ -14,7 +14,7 @@ TOML, machine-emitted by the autobuilder. Canonicalization for signing is handle
 ```toml
 [package]
 name        = "gcc"
-subpkg      = "libs"
+subpkg      = "lib"
 version     = "13.2.0"
 release     = 1
 arch        = "x86_64"
@@ -25,7 +25,7 @@ size        = 12345678
 algorithm   = "tar.zst"
 
 [deps.requires.package]
-"glibc/main"    = ">=2.38"
+"glibc/lib"     = ">=2.38"
 
 [deps.requires.soname]
 "libzstd.so.1"  = ""
@@ -152,14 +152,14 @@ build-id note, has no `build_id` line at all; an empty-string
 `build_id` is a wire-format error.
 
 The id is recorded on the **stripped runtime binary** (the file
-that ships in `main`/`libs`), not on the separated `.debug` file --
+that ships in `bin`/`lib`), not on the separated `.debug` file --
 the debug file's build-id is already encoded in its
 `/usr/lib/debug/.build-id/...` path. Recording it on the runtime
 binary is what lets a consumer map a build-id (from a core dump or
 a running process) back to the package that produced it, and is
 the foundation for a later build-id index and debuginfod endpoint.
 
-The strip pass that separates debug data and the `debuginfo`
+The strip pass that separates debug data and the `debug`
 subpackage policy are specified in
 [`debuginfo.md`](debuginfo.md).
 

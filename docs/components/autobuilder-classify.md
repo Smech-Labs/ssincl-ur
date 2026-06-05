@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Path-glob -> subpackage classification. Default ruleset (debuginfo/libs/devel/static/doc/lang/main) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debuginfo` subpackage.
+Path-glob -> subpackage classification. Default ruleset (debug/lib/dev/staticdev/doc/man/info/lang/bin/data) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debug` subpackage. When a package emits both `bin` and `data`, an implicit same-version Requires from `bin` to `data` keeps a program's non-code payload installed with it.
 
 ## Position in architecture
 
@@ -29,21 +29,21 @@ impl Classifier {
 Default ruleset (initial):
 
 ```
-/usr/lib/debug/**                 -> debuginfo
-/usr/lib*/lib*.so.*               -> libs
-/usr/include/**                   -> devel
-/usr/lib*/lib*.a                  -> static
-/usr/lib*/lib*.so                 -> devel
-/usr/lib*/lib*.la                 -> devel
-/usr/lib*/pkgconfig/**            -> devel
-/usr/lib*/cmake/**                -> devel
-/usr/share/aclocal/**             -> devel
-/usr/share/man/**                 -> doc
+/usr/lib/debug/**                 -> debug
+/usr/lib*/lib*.so.*               -> lib
+/usr/include/**                   -> dev
+/usr/lib*/lib*.a                  -> staticdev
+/usr/lib*/lib*.so                 -> dev
+/usr/lib*/lib*.la                 -> dev
+/usr/lib*/pkgconfig/**            -> dev
+/usr/lib*/cmake/**                -> dev
+/usr/share/aclocal/**             -> dev
+/usr/share/man/**                 -> man
+/usr/share/info/**                -> info
 /usr/share/doc/**                 -> doc
-/usr/share/info/**                -> doc
 /usr/share/locale/<L>/**          -> lang/<L>
-/usr/bin/**, /usr/sbin/**         -> main
-default                           -> main
+/usr/bin/**, /usr/sbin/**, /usr/libexec/** -> bin
+default                           -> data
 ```
 
 ## Key invariants

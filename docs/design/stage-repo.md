@@ -234,8 +234,8 @@ layer         = 0
 result        = "ok"
 duration_s    = 47
 artifacts     = [
-  { name = "m4",  subpkg = "main",  ver = "1.4.21", rel = 1, arch = "x86_64", sha = "..." },
-  { name = "m4",  subpkg = "doc",   ver = "1.4.21", rel = 1, arch = "x86_64", sha = "..." },
+  { name = "m4",  subpkg = "bin",  ver = "1.4.21", rel = 1, arch = "x86_64", sha = "..." },
+  { name = "m4",  subpkg = "man",  ver = "1.4.21", rel = 1, arch = "x86_64", sha = "..." },
 ]
 ```
 
