@@ -380,8 +380,10 @@ classification step inserts cleanly:
 
 A single failed attempt may emit multiple suggestions if multiple
 rules match different signatures in the same log. The existing
-`pending_suggestion_exists_for_name` dedupe (in `journal.rs`)
-prevents duplicates for the same `name` already in flight.
+`active_suggestion_exists_in_closure` dedupe (in `journal.rs`)
+prevents duplicates for the same `name` already in flight within
+the same closure; the same dep name may be suggested independently
+in another closure.
 Patch hints, by contrast, are first-match-wins: opening the block
 transitions the target out of the build loop, so there is at most
 one per failed attempt.
@@ -674,7 +676,7 @@ When the implementing session opens:
 - [ ] MCP: extend `rule_propose` to accept `kind` + new body
       shape; add `rule_graduate`.
 - [ ] Tests: regex captures, scope partitioning, dedupe via
-      `pending_suggestion_exists_for_name`, counter increments
+      `active_suggestion_exists_in_closure`, counter increments
       from accept/reject, the legacy condition shape continues to
       fire.
 - [ ] Six worked-example rules above land as fixtures, used both
