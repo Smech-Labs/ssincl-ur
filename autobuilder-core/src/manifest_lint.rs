@@ -1,6 +1,7 @@
-//! Post-build manifest hygiene: prune + policy gate.
+//! Post-build manifest hygiene: prune + symlink-target fix + policy
+//! gate.
 //!
-//! Runs after classify/merge, before manifests emit. Two passes over
+//! Runs after classify/merge, before manifests emit. Three passes over
 //! the shipped file set, in order:
 //!
 //!   1. [`prune`] drops entries that should simply not ship -- the
@@ -11,7 +12,11 @@
 //!      payload is built from the entry list). This is the `%exclude`
 //!      analogue: "don't ship it", no source patch.
 //!
-//!   2. [`lint`] matches what remains against the [`SPECS`] policy
+//!   2. [`fix_symlink_targets`] repairs DESTDIR-leak symlink targets
+//!      (`/build/staging/<probe>/X` -> `/X`) and denies any other
+//!      target under the sandbox build root.
+//!
+//!   3. [`lint`] matches what remains against the [`SPECS`] policy
 //!      table. Every hit hard-fails the build (`Error::Manifest-
 //!      Policy`).
 //!
@@ -106,6 +111,99 @@ pub struct Violation {
     pub code: &'static str,
     pub path: String,
     pub hint: &'static str,
+}
+
+/// A symlink whose target was repaired by [`fix_symlink_targets`]:
+/// `path` keeps `from` on disk in the merged tree until the caller
+/// re-points it to `to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymlinkRewrite {
+    pub path: String,
+    pub from: String,
+    pub to: String,
+}
+
+const BUILD_ROOT_LEAK_HINT: &str = "symlink target points into the sandbox build root (/build), \
+     which never exists on an installed system; fix the install rule to link the final \
+     installed path, not $PWD or the source tree";
+
+/// Repair or deny symlink targets that leak the sandbox build root.
+///
+/// Inside the sandbox the source tree is `/build` and each probe stages
+/// into `/build/staging/<probe>`; neither exists on an installed
+/// system, so a link target under `/build` is unconditionally a bug.
+/// Targets (relative ones resolved against the link's own directory,
+/// `.`/`..` collapsed lexically) split into two classes:
+///
+///   - `/build/staging/<probe>/<rest>`: the endemic upstream
+///     `ln -s $(DESTDIR)$(libdir)/...` bug. The correct target is
+///     provably `/<rest>` -- the build really installed that file
+///     there -- so the entry is rewritten in place and reported as a
+///     [`SymlinkRewrite`] for the caller to mirror onto the merged
+///     tree (downstream soname scans follow links on disk).
+///   - anything else under `/build` (a `$PWD` link into the source
+///     tree, or the bare staging root): no mechanically correct
+///     rewrite exists, so it is a `build-root-leak` [`Violation`] and
+///     the build hard-fails.
+///
+/// A relative target whose `..` chain escapes `/` is not this gate's
+/// concern and passes through untouched.
+pub fn fix_symlink_targets(
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+) -> (Vec<SymlinkRewrite>, Vec<Violation>) {
+    let mut rewrites = Vec::new();
+    let mut violations = Vec::new();
+    for files in subpackages.values_mut() {
+        for fe in files.iter_mut() {
+            let FileEntry::Symlink(s) = fe else { continue };
+            let Some(comps) = normalize_target(&s.path, &s.target) else {
+                continue;
+            };
+            if comps.first().map(String::as_str) != Some("build") {
+                continue;
+            }
+            if comps.len() > 3 && comps[1] == "staging" {
+                let to = format!("/{}", comps[3..].join("/"));
+                rewrites.push(SymlinkRewrite {
+                    path: s.path.clone(),
+                    from: s.target.clone(),
+                    to: to.clone(),
+                });
+                s.target = to;
+            } else {
+                violations.push(Violation {
+                    code: "build-root-leak",
+                    path: format!("{} -> {}", s.path, s.target),
+                    hint: BUILD_ROOT_LEAK_HINT,
+                });
+            }
+        }
+    }
+    rewrites.sort_by(|a, b| a.path.cmp(&b.path));
+    violations.sort_by(|a, b| a.path.cmp(&b.path));
+    (rewrites, violations)
+}
+
+/// Lexically resolve a symlink target to root-relative components. An
+/// absolute target stands alone; a relative one is joined under the
+/// link's own directory. `.`/`..` collapse without touching any
+/// filesystem; `None` when `..` pops above `/`.
+fn normalize_target(link_path: &str, target: &str) -> Option<Vec<String>> {
+    let mut acc: Vec<String> = Vec::new();
+    if !target.starts_with('/') {
+        acc = link_path.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+        acc.pop();
+    }
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                acc.pop()?;
+            }
+            s => acc.push(s.to_string()),
+        }
+    }
+    Some(acc)
 }
 
 struct Rule {
@@ -444,6 +542,124 @@ mod tests {
         let dropped = prune(&mut m, &[]);
         assert_eq!(dropped, vec!["/usr/lib64/perl5/perllocal.pod".to_string()]);
         assert_eq!(paths(&m), vec!["/var/log/foo"]);
+    }
+
+    // --- symlink target fix/gate ---
+
+    fn link(path: &str, target: &str) -> FileEntry {
+        FileEntry::Symlink(SymlinkEntry {
+            path: path.to_string(),
+            target: target.to_string(),
+            ..Default::default()
+        })
+    }
+
+    fn target_of(m: &BTreeMap<String, Vec<FileEntry>>, path: &str) -> String {
+        m.values()
+            .flatten()
+            .find_map(|fe| match fe {
+                FileEntry::Symlink(s) if s.path == path => Some(s.target.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn staging_prefix_target_is_rewritten() {
+        let mut m = pkg(vec![link(
+            "/usr/lib64/libfoo.so",
+            "/build/staging/auto/usr/lib64/libfoo.so.1.2.3",
+        )]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(
+            rewrites,
+            vec![SymlinkRewrite {
+                path: "/usr/lib64/libfoo.so".to_string(),
+                from: "/build/staging/auto/usr/lib64/libfoo.so.1.2.3".to_string(),
+                to: "/usr/lib64/libfoo.so.1.2.3".to_string(),
+            }]
+        );
+        assert_eq!(target_of(&m, "/usr/lib64/libfoo.so"), "/usr/lib64/libfoo.so.1.2.3");
+    }
+
+    #[test]
+    fn relative_climb_into_staging_is_rewritten() {
+        let mut m = pkg(vec![link(
+            "/usr/lib64/libbar.so",
+            "../../build/staging/auto/usr/lib64/libbar.so.2",
+        )]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(target_of(&m, "/usr/lib64/libbar.so"), "/usr/lib64/libbar.so.2");
+    }
+
+    #[test]
+    fn source_tree_target_is_denied() {
+        let mut m = pkg(vec![link("/usr/bin/foo", "/build/foo-1.0/scripts/foo.sh")]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(rewrites.is_empty());
+        assert_eq!(codes(&violations), vec!["build-root-leak"]);
+        assert_eq!(
+            violations[0].path,
+            "/usr/bin/foo -> /build/foo-1.0/scripts/foo.sh"
+        );
+    }
+
+    #[test]
+    fn bare_staging_root_target_is_denied() {
+        // /build/staging/<probe> with no suffix has no correct rewrite.
+        let mut m = pkg(vec![
+            link("/usr/share/a", "/build/staging/auto"),
+            link("/usr/share/b", "/build/staging"),
+            link("/usr/share/c", "/build"),
+        ]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(rewrites.is_empty());
+        assert_eq!(
+            codes(&violations),
+            vec!["build-root-leak", "build-root-leak", "build-root-leak"]
+        );
+    }
+
+    #[test]
+    fn relative_climb_into_source_tree_is_denied() {
+        let mut m = pkg(vec![link("/usr/bin/foo", "../../build/foo-1.0/foo")]);
+        let (_, violations) = fix_symlink_targets(&mut m);
+        assert_eq!(codes(&violations), vec!["build-root-leak"]);
+    }
+
+    #[test]
+    fn clean_targets_pass_untouched() {
+        let mut m = pkg(vec![
+            link("/usr/lib64/libfoo.so", "libfoo.so.1"),
+            link("/usr/bin/sh", "../lib64/wrapper"),
+            link("/bin", "usr/bin"),
+            link("/etc/mtab", "/proc/self/mounts"),
+            // a path merely *containing* "build" must not trip the gate
+            link("/usr/bin/b", "/usr/share/build-tools/b"),
+        ]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(rewrites.is_empty(), "{rewrites:?}");
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(target_of(&m, "/usr/lib64/libfoo.so"), "libfoo.so.1");
+    }
+
+    #[test]
+    fn target_escaping_root_is_not_this_gates_concern() {
+        let mut m = pkg(vec![link("/usr/x", "../../../../build/y")]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(rewrites.is_empty());
+        assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn regular_files_and_dirs_are_ignored() {
+        let mut m = pkg(vec![reg("/build/x"), dir("/build")]);
+        let (rewrites, violations) = fix_symlink_targets(&mut m);
+        assert!(rewrites.is_empty());
+        assert!(violations.is_empty());
     }
 
     #[test]

@@ -2,8 +2,30 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-04"
+last_updated = "2026-06-05"
 notes = """
+2026-06-05: build-root symlink-target gate. A live build shipped a
+symlink whose target pointed into /build (the sandbox pivot), which
+never exists on an installed system. New manifest_lint pass
+fix_symlink_targets runs between prune and the policy gate: targets
+are resolved lexically (relative ones against the link's own dir,
+././.. collapsed, no filesystem access) and any landing under /build
+splits two ways. /build/staging/<probe>/<rest> -- the endemic upstream
+`ln -s $(DESTDIR)$(libdir)/...` bug -- is auto-rewritten to /<rest>
+(provably correct: the build installed that file there; mirrors RPM
+brp / debhelper behavior), with the merged-tree link re-pointed via
+apply_symlink_rewrites so the soname scan (resolve_symlink follows
+disk) and the payload (writer takes the manifest entry's target)
+agree. Anything else under /build (a $PWD link into the source tree,
+the bare staging root) has no mechanically correct rewrite and
+hard-fails as ManifestPolicy [build-root-leak]. Targets whose ..
+chain escapes / pass through -- not this gate's concern. Tests: 9 new
+manifest_lint cases (rewrite abs+rel, deny source-tree/staging-root/
+bare-/build, clean targets incl. a path merely containing "build",
+root-escape passthrough, non-symlink entries ignored) + 3
+apply_symlink_rewrites fs tests. cargo test -p autobuilder-core
+green (260 lib + integration), clippy clean on new code.
+
 2026-06-04: bounded the in-memory decompress against compression bombs.
 A true single detect-and-extract pass is impossible for tar (strip
 detection needs all entry paths before the first extract), so rather

@@ -360,6 +360,31 @@ pub fn run(
         }
     }
 
+    // Repair DESTDIR-leak symlink targets (/build/staging/<probe>/X -> /X)
+    // and hard-fail any other /build target -- the sandbox build root
+    // never exists on an installed system. Rewrites are mirrored onto
+    // the merged tree so the soname scan (which follows links on disk)
+    // and the payload agree with the manifest.
+    let (link_rewrites, link_leaks) = crate::manifest_lint::fix_symlink_targets(&mut subpackages);
+    if !link_leaks.is_empty() {
+        return Err(Error::ManifestPolicy {
+            package: identity.name.clone(),
+            count: link_leaks.len(),
+            paths: link_leaks
+                .iter()
+                .map(|v| format!("[{}] {}", v.code, v.path))
+                .collect::<Vec<_>>()
+                .join("; "),
+        });
+    }
+    apply_symlink_rewrites(&merged_root, &link_rewrites)?;
+    for rw in &link_rewrites {
+        eprintln!(
+            "autobuilder-core: rewrote staging-leak symlink {} -> {} (was {})",
+            rw.path, rw.to, rw.from
+        );
+    }
+
     let skeleton = effective_skeleton(&identity.name, &config.closure_manifests);
 
     // Materialize discovered license files into the license-anchor
@@ -614,6 +639,27 @@ fn scan_sonames(
         }
     }
     (provided, needed)
+}
+
+/// Re-point merged-tree symlinks whose manifest entry
+/// [`crate::manifest_lint::fix_symlink_targets`] rewrote, so on-disk
+/// state matches the manifest before the soname scan resolves links.
+fn apply_symlink_rewrites(
+    merged_root: &Path,
+    rewrites: &[crate::manifest_lint::SymlinkRewrite],
+) -> Result<(), Error> {
+    for rw in rewrites {
+        let on_disk = merged_root.join(rw.path.trim_start_matches('/'));
+        std::fs::remove_file(&on_disk).map_err(|source| Error::Read {
+            path: on_disk.clone(),
+            source,
+        })?;
+        std::os::unix::fs::symlink(&rw.to, &on_disk).map_err(|source| Error::Read {
+            path: on_disk.clone(),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 /// Follow a symlink chain to the real file it names, staying inside
@@ -902,6 +948,49 @@ mod check_manifest_policy_tests {
     #[test]
     fn clean_package_has_no_findings() {
         check_manifest_policy("foo", &subs(vec![reg("/usr/bin/foo")])).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod apply_symlink_rewrites_tests {
+    use super::*;
+    use crate::manifest_lint::SymlinkRewrite;
+
+    #[test]
+    fn repoints_the_on_disk_link() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("usr/lib64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(
+            "/build/staging/auto/usr/lib64/libfoo.so.1",
+            dir.join("libfoo.so"),
+        )
+        .unwrap();
+        let rw = SymlinkRewrite {
+            path: "/usr/lib64/libfoo.so".to_string(),
+            from: "/build/staging/auto/usr/lib64/libfoo.so.1".to_string(),
+            to: "/usr/lib64/libfoo.so.1".to_string(),
+        };
+        apply_symlink_rewrites(root.path(), &[rw]).unwrap();
+        let target = std::fs::read_link(dir.join("libfoo.so")).unwrap();
+        assert_eq!(target, Path::new("/usr/lib64/libfoo.so.1"));
+    }
+
+    #[test]
+    fn missing_link_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let rw = SymlinkRewrite {
+            path: "/usr/lib64/gone.so".to_string(),
+            from: "/build/x".to_string(),
+            to: "/x".to_string(),
+        };
+        assert!(apply_symlink_rewrites(root.path(), &[rw]).is_err());
+    }
+
+    #[test]
+    fn empty_rewrite_list_is_a_no_op() {
+        let root = tempfile::tempdir().unwrap();
+        apply_symlink_rewrites(root.path(), &[]).unwrap();
     }
 }
 
