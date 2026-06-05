@@ -437,8 +437,8 @@ recipe       = "recipes/libffi.toml"
 generated_by = "scripts/build.sh"
 
 [libgcc]
-sha256       = "6c91487d9fc41e7fccf5e2fd576e02a853cec237857f946143582b51b3e323a3"
-size_bytes   = 100807
+sha256       = "7c2e1d5ec178b9bb18011d5b6792c3b575405ef32a7d438cae78d07b583c7a24"
+size_bytes   = 100801
 recipe       = "recipes/libgcc.toml"
 generated_by = "scripts/build.sh"
 

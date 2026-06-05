@@ -140,6 +140,29 @@ echo "==> rpm2cpio -> ${stage_dir}"
 # from the RPM header below.
 chmod -R u+rwX "${stage_dir}" 2>/dev/null || true
 
+# UsrMerge normalization. Fedora's RPM headers still list a handful of
+# runtime files under the merge-symlink prefixes (/bin, /sbin, /lib,
+# /lib64) -- e.g. libgcc's libgcc_s.so.1 at /lib64. On a /usr-native
+# target those paths collide with the `filesystem` package's
+# `lib64 -> usr/lib64` (etc.) symlinks: pkg-payload's extractor refuses
+# to write *through* a symlinked path component, and autobuilder-core
+# rejects any package that lands on a merge symlink. Relocate every such
+# tree under /usr/<m>/ so stage0 packages are usr-merge-native. Only
+# REAL dirs are moved; a `! -L` guard preserves the merge symlinks
+# themselves (the `filesystem` package ships /lib64 etc. AS symlinks).
+# The manifest awk below applies the identical /usr prefix to each
+# [[files]] path, so payload and manifest stay byte-consistent. Symlink
+# *targets* are left verbatim: with the merge symlinks present at
+# runtime, a relative or merge-dir-absolute target resolves to the same
+# file, and the extractor never traverses a target.
+for m in bin sbin lib lib64; do
+    if [[ -d "${stage_dir}/${m}" && ! -L "${stage_dir}/${m}" ]]; then
+        mkdir -p "${stage_dir}/usr/${m}"
+        cp -a "${stage_dir}/${m}/." "${stage_dir}/usr/${m}/"
+        rm -rf "${stage_dir}/${m}"
+    fi
+done
+
 # Stage0 fixups. A few Fedora runtime helpers assume a package
 # stage0 deliberately omits is co-installed and break otherwise.
 # Each fixup is content-pattern driven (not pinned to a release or
@@ -239,6 +262,13 @@ rpm -qp --qf '[%{FILENAMES}\t%{FILEMODES}\t%{FILESIZES}\t%{FILELINKTOS}\t%{FILED
             if (and(flags, 64)) next                       # GHOST
             if (path == "") fail("empty FILENAMES entry")
             if (path !~ /^\//) fail("non-absolute path: " path)
+            # UsrMerge: relocate merge-dir files under /usr so no
+            # [[files]] path lands on a filesystem-package merge symlink
+            # (lib64/lib/bin/sbin -> usr/...). Mirrors the physical
+            # relocation done to the payload tree above. Applied before
+            # sort so [[files]] stays path-sorted by final location;
+            # symlink targets are untouched.
+            if (path ~ /^\/(bin|sbin|lib|lib64)\//) path = "/usr" path
             records[++n] = path "\t" mode "\t" size "\t" link "\t" sha
             paths_arr[n] = path
         }
