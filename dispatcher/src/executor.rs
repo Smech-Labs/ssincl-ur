@@ -63,9 +63,13 @@ impl BuildGate {
     /// Block until a build slot is free, then take it. The returned
     /// permit releases the slot when dropped.
     fn acquire(&self) -> BuildPermit<'_> {
-        let mut available = self.available.lock().unwrap();
+        // Recover the guard on poison rather than unwrapping: the gate
+        // invariant is just an integer counter, so a worker panicking
+        // elsewhere while holding this lock must not cascade into an
+        // executor-wide abort (matches worker_subprocess.rs::lock_children).
+        let mut available = self.available.lock().unwrap_or_else(|e| e.into_inner());
         while *available == 0 {
-            available = self.cv.wait(available).unwrap();
+            available = self.cv.wait(available).unwrap_or_else(|e| e.into_inner());
         }
         *available -= 1;
         BuildPermit { gate: self }
@@ -80,7 +84,10 @@ struct BuildPermit<'a> {
 
 impl Drop for BuildPermit<'_> {
     fn drop(&mut self) {
-        let mut available = self.gate.available.lock().unwrap();
+        // Recover on poison: a panicking permit drop here would
+        // double-panic and abort the process. Releasing the slot is a
+        // counter increment, safe to do on a poisoned-but-recovered guard.
+        let mut available = self.gate.available.lock().unwrap_or_else(|e| e.into_inner());
         *available += 1;
         self.gate.cv.notify_one();
     }
@@ -350,5 +357,35 @@ fn now_rfc3339() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn build_gate_recovers_from_poisoned_mutex() {
+        let gate = Arc::new(BuildGate::new(1));
+
+        // Poison the gate mutex by panicking while holding the lock.
+        let g = Arc::clone(&gate);
+        let h = std::thread::spawn(move || {
+            let _guard = g.available.lock().unwrap();
+            panic!("poison the gate");
+        });
+        assert!(h.join().is_err());
+        assert!(gate.available.is_poisoned());
+
+        // acquire must still hand out a permit despite the poison
+        // (pre-fix this unwrapped and panicked), taking the slot 1 -> 0.
+        let permit = gate.acquire();
+        assert_eq!(*gate.available.lock().unwrap_or_else(|e| e.into_inner()), 0);
+
+        // Dropping the permit must not double-panic and must restore
+        // the slot 0 -> 1.
+        drop(permit);
+        assert_eq!(*gate.available.lock().unwrap_or_else(|e| e.into_inner()), 1);
+    }
 }
 

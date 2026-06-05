@@ -2,8 +2,19 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-03"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: BuildGate no longer aborts the executor on mutex poison.
+acquire() and Drop for BuildPermit recover the guard via
+.lock().unwrap_or_else(|e| e.into_inner()) (and the same on cv.wait)
+instead of unwrap(), matching worker_subprocess.rs::lock_children. The
+gate invariant is just a permit counter, safe to recover; a worker
+panicking elsewhere while holding the gate lock no longer cascades into
+an executor-wide abort, and the permit Drop no longer risks a
+double-panic. Regression test build_gate_recovers_from_poisoned_mutex.
+Closes the [Correctness] dispatcher:pipeline build-gate finding in
+antipattern-scan-2026-05-29.md.
+
 2026-06-03: GET /api/v1/runs lists every run (all stage repos),
 newest first, behind the Viewer role. New StateStore::list_all_runs
 (default empty for stubs; SqliteStateStore SELECTs the full runs
