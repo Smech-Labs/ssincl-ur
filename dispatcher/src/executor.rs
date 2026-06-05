@@ -92,6 +92,7 @@ pub struct LayerExecutor {
     harness: Arc<dyn WorkerHarness>,
     bus: Arc<EventBus>,
     gate: BuildGate,
+    capacity: usize,
     /// When set, a job's `work/<job-id>/` tree is reaped the instant it
     /// reaches `Succeeded` -- its artefacts are already published, so
     /// the build tree is pure derived output. `None` disables eager
@@ -122,9 +123,18 @@ impl LayerExecutor {
             harness,
             bus,
             gate: BuildGate::new(max_parallel_builds),
+            capacity: max_parallel_builds.max(1),
             gc_work_root: None,
             run_record_sink: None,
         }
+    }
+
+    /// Configured worker-slot capacity: the most concurrent build
+    /// subprocesses the gate ever admits (`config.max_parallel_builds`,
+    /// clamped to >=1 to mirror the gate). Drives the `/api/v1/slots`
+    /// saturation view.
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Enable eager reclamation of succeeded jobs' work dirs. When

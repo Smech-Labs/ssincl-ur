@@ -42,7 +42,7 @@ use axum::{
 use std::convert::Infallible;
 use tokio_stream::{Stream, StreamExt as _};
 use tokio_stream::wrappers::BroadcastStream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::auth::{AuthorizationDecision, TokenVerifier};
@@ -80,6 +80,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/converge", post(converge))
         .route("/api/v1/converge/status", get(converge_status))
+        .route("/api/v1/slots", get(slots_status))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
@@ -616,6 +617,41 @@ async fn converge_status(
         )
     })?;
     Ok(Json(out))
+}
+
+/// Worker-slot saturation snapshot. `capacity` is the daemon's
+/// `max_parallel_builds` (the build gate's permit count); `running`
+/// and `pending` count jobs across every run in those states. The
+/// header gauge in dispatch-web draws one circle per slot from this.
+#[derive(Debug, Serialize)]
+struct SlotsStatus {
+    capacity: usize,
+    running: usize,
+    pending: usize,
+}
+
+/// GET /api/v1/slots -- read-only worker-slot saturation. Viewer role.
+async fn slots_status(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<SlotsStatus>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let count = |state| {
+        app.store
+            .list_jobs(&JobFilter {
+                run_id: None,
+                state: Some(state),
+                registry: None,
+            })
+            .map(|jobs| jobs.len())
+    };
+    let running = count(JobState::Running).map_err(ApiErr::from)?;
+    let pending = count(JobState::Pending).map_err(ApiErr::from)?;
+    Ok(Json(SlotsStatus {
+        capacity: app.executor.capacity(),
+        running,
+        pending,
+    }))
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -1779,3 +1779,71 @@ async fn error_body_carries_machine_readable_code() {
     assert_eq!(err.status, 401);
 }
 
+
+#[tokio::test]
+async fn slots_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/slots")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn slots_reports_capacity_and_running_pending_counts() {
+    let fx = build_fixture();
+    // build_fixture's executor is built with usize::MAX permits.
+    let run = Run {
+        id: RunId::from("R-SLOTS"),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-05-16T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 3,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: None,
+    };
+    fx.state.create_run(&run).unwrap();
+    let mk = |id: &str, state: JobState| Job {
+        id: JobId::from(id),
+        run_id: run.id.clone(),
+        recipe: RecipeName::from("m4"),
+        layer: 0,
+        state,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+        log_path: None,
+        failure_kind: None,
+        version: String::new(),
+        release: 0,
+    };
+    fx.state.create_job(&mk("J-R1", JobState::Running)).unwrap();
+    fx.state.create_job(&mk("J-R2", JobState::Running)).unwrap();
+    fx.state.create_job(&mk("J-P1", JobState::Pending)).unwrap();
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/slots")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let slots: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(slots["capacity"].as_u64(), Some(usize::MAX as u64));
+    assert_eq!(slots["running"].as_u64(), Some(2));
+    assert_eq!(slots["pending"].as_u64(), Some(1));
+}
