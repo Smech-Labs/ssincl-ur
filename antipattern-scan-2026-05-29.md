@@ -23,6 +23,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 ### [HIGH] unwrap()/expect()/Mutex-poison propagation on production code paths (panics reachable from live requests).
 - **Units:** designer:bin+http+config, dispatcher:pipeline, pkg-resolve, pkg-tuf, pkg-state
 - **Fix:** Replace journal.lock().unwrap() (designer/src/http.rs:216) and Mutex poison panics (dispatcher/src/executor.rs:65) with poison-recovery or error propagation so one handler panic does not poison the shared pool; convert expect() on production verify/resolve paths (pkg-resolve/src/resolver.rs:257, pkg-tuf/src/sign.rs:107) to Result.
+- **Status (2026-06-04):** All member findings closed: designer journal-lock poison-recovery + journal compound-write transactions (2026-05-30), pkg-state journal transactions (2026-05-30), dispatcher BuildGate poison-recovery, pkg-resolve expect()->let-else, pkg-tuf verify_role expect()->skip (all 2026-06-04). The whole [HIGH] reliability theme is resolved.
 
 ### [HIGH] Blocking std::fs / full-file-into-memory reads where streaming or async is required.
 - **Units:** dispatcher:api+daemon, autobuilder-core:rest, pkg-gc, cluster:pkg-small, pkg-strip
