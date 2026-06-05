@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-06-04"
+last_updated = "2026-06-05"
 notes = """
+2026-06-05: create_dir_all_beneath now tolerates the concurrent
+EEXIST. pkg-sysroot fans extraction across worker threads into one
+shared sysroot; two threads co-owning a parent dir (two packages
+each declaring `/usr/share/perl5/vendor_perl/Term`, or dozens
+sharing a `/usr/lib/.build-id/<xx>` shard) both observe NotFound
+and both call create_dir -- the loser surfaced
+`File exists (os error 17)`, failing stage0 sysroot assembly
+(reported on perl-Term-ANSIColor, a noarch pkg with no .build-id
+at all, racing on the Term dir). Fix: on EEXIST from create_dir,
+re-stat with symlink_metadata and accept only a genuine directory;
+a non-dir/symlink raced into the slot still refuses with
+UnsafePathComponent, preserving the symlink-safety guarantee.
+Mirrors std::fs::create_dir_all's own EEXIST re-check. Two new
+path.rs tests: 16-thread concurrent create of one deep shared
+path all succeed; a file raced into a path component refuses.
+Cross-component fix approved by the maintainer (the racy create
+lives here, in pkg-payload, not in pkg-sysroot the caller);
+assemble.rs's now-load-bearing comment updated to match. Suite
+green, clippy clean.
+
 2026-06-04: shared-dest extraction no longer follows a sibling
 package's committed symlink. New create_dir_all_beneath (path.rs)
 replaces std::fs::create_dir_all in all three extract paths

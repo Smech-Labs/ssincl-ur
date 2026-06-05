@@ -108,12 +108,16 @@ pub fn assemble_deferred_dir_chmod(
     // is tar.zst decompression plus many small-file writes, which
     // are independently CPU-bound; running serially (the previous
     // shape here) put 90+ s of wall-clock on a single core for a
-    // 200-package stage0 seed. Packages are expected to own
-    // disjoint file paths within one install set, so concurrent
-    // writes don't collide; common parent dirs get repeated
-    // create_dir_all calls, which is fine (EEXIST is treated as
-    // success). `pending_chmods` is order-independent (see
-    // apply_dir_chmod_pass).
+    // 200-package stage0 seed. Packages own disjoint LEAF files
+    // within one install set, so file commits never collide -- but
+    // they co-own ancestor and shard directories (two packages each
+    // declaring `/usr/share/perl5/vendor_perl/Term`, dozens sharing a
+    // `/usr/lib/.build-id/<xx>` shard), so concurrent workers DO race
+    // to create the same parent dir. pkg-payload's
+    // create_dir_all_beneath treats the losing thread's EEXIST as
+    // success (re-stat confirms a real dir); that race tolerance is
+    // load-bearing for this fan-out. `pending_chmods` is
+    // order-independent (see apply_dir_chmod_pass).
     //
     // First error wins; remaining workers drain their current
     // package and exit. We don't try to cancel an in-flight
