@@ -178,7 +178,7 @@ impl<'a> Session<'a> {
                 let sel = Selected::from_manifest(m);
                 if !self.chosen_contains(&sel) {
                     self.chosen_insert(sel, m);
-                    self.enqueue_requires(m)?;
+                    self.enqueue_requires(m);
                 }
                 return Ok(());
             }
@@ -196,7 +196,7 @@ impl<'a> Session<'a> {
         }
         let sel = Selected::from_manifest(candidate);
         self.chosen_insert(sel, candidate);
-        self.enqueue_requires(candidate)?;
+        self.enqueue_requires(candidate);
         Ok(())
     }
 
@@ -247,14 +247,13 @@ impl<'a> Session<'a> {
             return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
         }
         let installed = self.installed_versions(id);
-        if installed.is_empty() {
-            return Err(ResolutionError::NotFound(id.clone()));
-        }
-        let highest_installed = installed
+        let Some(highest_installed) = installed
             .iter()
             .copied()
             .max_by(|a, b| vercmp(&a.package.version, &b.package.version))
-            .expect("non-empty");
+        else {
+            return Err(ResolutionError::NotFound(id.clone()));
+        };
         let candidates = self.repo.map(|r| r.candidates(id)).unwrap_or(&[]);
         let mut best: Option<&Manifest> = None;
         for c in candidates {
@@ -281,7 +280,7 @@ impl<'a> Session<'a> {
         };
         let sel = Selected::from_manifest(best);
         self.chosen_insert(sel, best);
-        self.enqueue_requires(best)?;
+        self.enqueue_requires(best);
         Ok(())
     }
 
@@ -317,7 +316,7 @@ impl<'a> Session<'a> {
         })))
     }
 
-    fn enqueue_requires(&mut self, m: &Manifest) -> Result<(), ResolutionError> {
+    fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
             self.queue.push_back(DepWork {
@@ -326,7 +325,6 @@ impl<'a> Session<'a> {
                 constraint: constraint.clone(),
             });
         }
-        Ok(())
     }
 
     fn walk_dependencies(&mut self) -> Result<(), ResolutionError> {
@@ -396,7 +394,7 @@ impl<'a> Session<'a> {
                 let sel = Selected::from_manifest(m);
                 if !self.chosen_contains(&sel) {
                     self.chosen_insert(sel, m);
-                    self.enqueue_requires(m)?;
+                    self.enqueue_requires(m);
                 }
                 return Ok(());
             }
@@ -415,7 +413,7 @@ impl<'a> Session<'a> {
         };
         let sel = Selected::from_manifest(candidate);
         self.chosen_insert(sel, candidate);
-        self.enqueue_requires(candidate)?;
+        self.enqueue_requires(candidate);
         Ok(())
     }
 
@@ -454,7 +452,7 @@ impl<'a> Session<'a> {
         if let Some(m) = candidate_from_state {
             let sel = Selected::from_manifest(m);
             self.chosen_insert(sel, m);
-            self.enqueue_requires(m)?;
+            self.enqueue_requires(m);
             return Ok(());
         }
         if let Some(repo) = self.repo {
@@ -476,7 +474,7 @@ impl<'a> Session<'a> {
             if let Some(m) = best {
                 let sel = Selected::from_manifest(m);
                 self.chosen_insert(sel, m);
-                self.enqueue_requires(m)?;
+                self.enqueue_requires(m);
                 return Ok(());
             }
         }

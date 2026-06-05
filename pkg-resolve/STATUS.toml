@@ -2,8 +2,20 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-05-21"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: removed two reliability/clarity smells in resolver.rs.
+upgrade_goal no longer calls .max_by(...).expect("non-empty") on the
+installed set: it uses `let Some(highest_installed) = ... else { return
+Err(NotFound) }` and the now-redundant installed.is_empty() pre-guard
+was dropped, so emptiness is one structural path with no latent panic
+if a future refactor moves the guard. enqueue_requires changed from
+-> Result<(), ResolutionError> (it only ever returned Ok) to -> (),
+dropping the misleading ? at all seven call sites. Behavior unchanged;
+covered by existing upgrade_unknown_package_errors_not_found. Closes the
+[Correctness] expect() and [Structural] enqueue_requires findings in
+antipattern-scan-2026-05-29.md.
+
 2026-05-21: Goal::Hold(id) for a not-installed id is now rejected
 with a new ResolutionError::HoldOnNonInstalled variant rather than
 silently accepted.
