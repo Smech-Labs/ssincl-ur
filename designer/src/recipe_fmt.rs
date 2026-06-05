@@ -153,22 +153,25 @@ fn normalize_table(t: &mut Table, section: &str) {
     let is_deps = section == "deps" || section.ends_with("_deps");
 
     for (mut key, item) in t.iter_mut() {
+        // Keys heading nested tables / arrays-of-tables render inside a
+        // [...] / [[...]] header; the key-value suffix decor (" ") would
+        // leak a stray space before the closing bracket.
+        let Item::Value(v) = item else { continue };
+
         let existing = decor_prefix(key.leaf_decor_mut());
         let comments = extract_comments(&existing, "");
         key.leaf_decor_mut().set_prefix(comments);
         key.leaf_decor_mut().set_suffix(" ");
 
-        if let Item::Value(v) = item {
-            if is_deps {
-                if let Some(arr) = v.as_array_mut() {
-                    reformat_deps_array(arr);
-                }
+        if is_deps {
+            if let Some(arr) = v.as_array_mut() {
+                reformat_deps_array(arr);
             }
-            let trailing = trailing_comment(&decor_suffix(v.decor_mut()));
-            let d = v.decor_mut();
-            d.set_prefix(" ");
-            d.set_suffix(trailing);
         }
+        let trailing = trailing_comment(&decor_suffix(v.decor_mut()));
+        let d = v.decor_mut();
+        d.set_prefix(" ");
+        d.set_suffix(trailing);
     }
 }
 
@@ -422,6 +425,15 @@ host_only = []
         // authored relative order (here: unpack_to before path).
         let out = fmt(src);
         assert_eq!(keys_after(&out, "[[source]]"), vec!["name", "unpack_to", "path"]);
+    }
+
+    #[test]
+    fn dotted_aot_header_has_no_trailing_space() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[classify.prepend]]\npattern = \"^/usr/share/terminfo/\"\nsubpackage = \"data\"\n";
+        let out = fmt(src);
+        assert!(out.contains("[[classify.prepend]]"), "{out}");
+        assert!(!out.contains("[[classify.prepend ]]"), "{out}");
+        assert_eq!(fmt(&out), out, "not idempotent:\n{out}");
     }
 
     #[test]
