@@ -34,7 +34,8 @@ Default ruleset (initial):
 /usr/lib*/lib*.so.*               -> lib
 /usr/include/**                   -> dev
 /usr/lib*/lib*.a                  -> staticdev
-/usr/lib*/lib*.so                 -> dev
+/usr/lib*/lib*.so      [symlink] -> dev
+/usr/lib*/lib*.so      [regular] -> lib
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
 /usr/lib*/cmake/**                -> dev
@@ -52,6 +53,12 @@ default                           -> data
 
 - Every file ends up in exactly one subpackage.
 - Rules evaluated in declared order; first match wins.
+- A rule may be restricted to one entry kind (`[symlink]`/`[regular]`
+  above); unrestricted rules match any kind. Needed where a path
+  shape is ambiguous by name alone: an unversioned `lib*.so` is the
+  linker alias when it is a symlink, but a libtool `-release` runtime
+  object (gettext's `libgettextlib-0.26.so`) or dlopen plugin when it
+  is a regular file.
 - `<L>` placeholder in locale rule is captured and used in subpackage name.
 - Empty subpackages (no files matched) are not emitted.
 
