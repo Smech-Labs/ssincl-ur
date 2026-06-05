@@ -130,6 +130,12 @@ size_bytes   = 74439
 recipe       = "recipes/ed.toml"
 generated_by = "scripts/build.sh"
 
+[elfutils]
+sha256       = "89a952979a70b3ef9043f442390cd5ddacb2cc40186fb30caff53fe05a4ceb7d"
+size_bytes   = 559655
+recipe       = "recipes/elfutils.toml"
+generated_by = "scripts/build.sh"
+
 [elfutils-debuginfod-client]
 sha256       = "959f9c581611b774ba840085c28984c882aae75d40b2c3a259abdb950273fa7c"
 size_bytes   = 32803

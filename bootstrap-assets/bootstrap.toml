@@ -30,6 +30,7 @@ seeds = [
     "gcc-c++",
     "glibc-devel",
     "binutils",
+    "elfutils",
     "make",
     "gawk",
     "autoconf",
