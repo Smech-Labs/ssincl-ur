@@ -67,6 +67,11 @@ pub fn default_classifier() -> Classifier {
             // Separated debug tree (strip pass; see docs/design/debuginfo.md).
             // First so a library's .debug never falls into the lib rule below.
             Rule::fixed("/usr/lib/debug/**", "debug"),
+            // gdb auto-load pretty-printers (libisl.so.23.4.0-gdb.py,
+            // libstdc++.so.6-gdb.py) sit next to the shared object;
+            // debugger support belongs with the debug payload, and the
+            // lib glob below would otherwise match them as sonames.
+            Rule::fixed("/usr/lib*/lib*-gdb.py", "debug"),
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
             Rule::fixed("/usr/lib*/lib*.a", "staticdev"),

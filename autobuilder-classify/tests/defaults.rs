@@ -280,6 +280,29 @@ fn first_match_wins_dev_pkgconfig_before_unrelated_lib() {
 }
 
 #[test]
+fn gdb_autoload_scripts_route_to_debug_not_lib() {
+    // libtool installs gdb pretty-printer auto-load scripts next to
+    // the shared object (isl, libstdc++). The versioned-soname glob
+    // would happily match `libisl.so.23.4.0-gdb.py`; the dedicated
+    // rule ahead of it routes them to the debug payload instead.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/libisl.so.23.4.0-gdb.py"),
+        reg("/usr/lib64/libstdc++.so.6.0.34-gdb.py"),
+        reg("/usr/lib64/libisl.so.23.4.0"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "debug"),
+        vec![
+            "/usr/lib64/libisl.so.23.4.0-gdb.py",
+            "/usr/lib64/libstdc++.so.6.0.34-gdb.py",
+        ],
+    );
+    assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/libisl.so.23.4.0"]);
+}
+
+#[test]
 fn debug_tree_routes_to_debug_and_wins_over_lib() {
     let c = default_classifier();
     let files = vec![
