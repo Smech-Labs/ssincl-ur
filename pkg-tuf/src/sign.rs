@@ -104,10 +104,14 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
         if counted.contains(&sig.keyid) {
             continue;
         }
-        let key = root
-            .keys
-            .get(&sig.keyid)
-            .expect("keyid in allowed but missing from keys");
+        // `allowed` is only populated with keyids that passed
+        // root.keys.contains_key above, so this lookup holds today. Skip
+        // (a non-counting signature) rather than expect(): a future
+        // invariant break must degrade to a verification failure, not a
+        // panic -- a panic in a verifier is a denial-of-service shape.
+        let Some(key) = root.keys.get(&sig.keyid) else {
+            continue;
+        };
         if key.check_ed25519().is_err() {
             continue;
         }

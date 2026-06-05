@@ -2,9 +2,20 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-05-20"
+last_updated = "2026-06-04"
 notes = """
-2026-05-20 (latest): canonical-JSON encoder now sorts keys
+2026-06-04: removed an expect() on the live signature-verification
+path. verify_role looked up root.keys.get(&sig.keyid).expect("keyid in
+allowed but missing from keys"); now `let Some(key) = ... else {
+continue; }`, so a missing key is a non-counting signature (matching the
+surrounding malformed-key continue arms) rather than a panic. The arm
+is unreachable today (allowed is built only from keyids that passed
+root.keys.contains_key), so behavior is unchanged -- this hardens the
+crypto path so a future invariant break degrades to a verification
+failure instead of a panic-DoS in the verifier. Closes the [Correctness]
+pkg-tuf expect() finding in antipattern-scan-2026-05-29.md.
+
+2026-05-20: canonical-JSON encoder now sorts keys
 explicitly, robust against the serde_json/preserve_order feature
 flip.
 
