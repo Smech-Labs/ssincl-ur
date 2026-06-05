@@ -2,9 +2,33 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-05-20"
+last_updated = "2026-06-04"
 notes = """
-2026-05-20 (latest): fix Transaction Drop deleting txn_dir on
+2026-06-04: plan.toml recovery now validates every PlanEntry
+before building a PackageId from it, instead of trusting serde.
+Plan::read rejects any entry whose name, subpkg, or variant is not
+a single safe path component (new is_safe_component: exactly one
+Component::Normal equal to the original string -- so "", ".", "..",
+a separator, an absolute/rooted form, or a trailing slash are all
+refused). Pre-fix, a corrupt or tampered plan.toml with name=".."
+(or a separator) flowed through id().relative_path() into
+installed.join(...) and then remove_dir_all / rename in
+roll_back_per_plan, letting recovery delete or move directories
+outside installed/. Recovery runs unattended at State::open, so it
+must fail closed; an invalid plan now surfaces InvalidData and the
+orphan txn is not rolled back against bogus paths. The staging tree
+is normally root-owned (defense-in-depth, not a live exploit), but
+the recovery path no longer fails open on malformed input.
+pkg_format's check_name/check_subpkg are pub(crate); exposing a
+validating constructor from pkg-format is a cross-crate change left
+to the maintainer, so this is a local mirror of the same rule.
+Unit tests (src/journal.rs): is_safe_component accept/reject table,
+Plan::read rejection for traversal name/subpkg/variant, and a
+well-formed plan still loads. Closes the [Security] pkg-state
+finding in antipattern-scan-2026-05-29.md. Full suite green, clippy
+clean on the touched file.
+
+2026-05-20: fix Transaction Drop deleting txn_dir on
 commit-error.
 
 commit() now sets self.finished = true immediately after plan.toml is

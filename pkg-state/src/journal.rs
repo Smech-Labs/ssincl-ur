@@ -1,6 +1,7 @@
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,39 @@ impl PlanEntry {
             None => PackageId::new(&self.name, &self.subpkg),
         }
     }
+
+    // Recovery turns id().relative_path() into installed.join(...) and
+    // then remove_dir_all / rename. A tampered or corrupt plan.toml with
+    // name/subpkg/variant = ".." (or with a path separator, or absolute)
+    // would let recovery delete or move directories outside installed/.
+    // serde does not validate these (unlike pkg_format::parse), so the
+    // recovery path -- which runs unattended at open() -- must fail
+    // closed: every component must be a single safe path segment.
+    fn validate(&self, path: &Path) -> Result<(), Error> {
+        for field in [self.name.as_str(), self.subpkg.as_str()] {
+            if !is_safe_component(field) {
+                return Err(invalid_data(path, "plan entry name/subpkg is not a safe path component"));
+            }
+        }
+        if let Some(v) = &self.variant {
+            if !is_safe_component(v) {
+                return Err(invalid_data(path, "plan entry variant is not a safe path component"));
+            }
+        }
+        Ok(())
+    }
+}
+
+// True only for a single normal path segment: rejects "", ".", "..",
+// anything containing a separator, and absolute/rooted forms. The
+// equality check against the original string also rejects a trailing
+// slash (which Path::components would otherwise normalize away).
+fn is_safe_component(s: &str) -> bool {
+    let mut comps = Path::new(s).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(c)), None) => c == OsStr::new(s),
+        _ => false,
+    }
 }
 
 impl From<&PackageId> for PlanEntry {
@@ -56,7 +90,12 @@ impl Plan {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
         let s = std::str::from_utf8(&bytes).map_err(|_| invalid_data(path, "plan is not utf-8"))?;
-        toml::from_str(s).map_err(|_| invalid_data(path, "plan is not valid toml"))
+        let plan: Plan =
+            toml::from_str(s).map_err(|_| invalid_data(path, "plan is not valid toml"))?;
+        for entry in plan.adds.iter().chain(plan.removes.iter()) {
+            entry.validate(path)?;
+        }
+        Ok(plan)
     }
 }
 
@@ -72,4 +111,62 @@ pub(crate) fn write_applied_marker(txn_dir: &Path) -> Result<(), Error> {
     let f = File::create(&path).map_err(|e| Error::io(&path, e))?;
     f.sync_all().map_err(|e| Error::io(&path, e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_safe_component_accepts_single_segments_rejects_traversal() {
+        for ok in ["glibc", "lib", "6.1.0-2", "a.b", "name-with-dash"] {
+            assert!(is_safe_component(ok), "{ok:?} should be accepted");
+        }
+        for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x", "."] {
+            assert!(!is_safe_component(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn read_rejects_plan_with_traversal_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_path = dir.path().join(PLAN_FILE);
+
+        // name = ".." would make recovery remove_dir_all a directory
+        // above installed/. Must fail closed.
+        std::fs::write(&plan_path, "[[add]]\nname = \"..\"\nsubpkg = \"main\"\n").unwrap();
+        let err = Plan::read(&plan_path).err().expect("traversal name must reject");
+        assert!(format!("{err:?}").contains("safe path component"), "{err:?}");
+
+        // A subpkg carrying a separator is equally unsafe.
+        std::fs::write(
+            &plan_path,
+            "[[remove]]\nname = \"glibc\"\nsubpkg = \"../../etc\"\n",
+        )
+        .unwrap();
+        assert!(Plan::read(&plan_path).is_err(), "separator subpkg must reject");
+
+        // An unsafe variant on an otherwise-valid entry.
+        std::fs::write(
+            &plan_path,
+            "[[add]]\nname = \"kernel\"\nsubpkg = \"main\"\nvariant = \"..\"\n",
+        )
+        .unwrap();
+        assert!(Plan::read(&plan_path).is_err(), "traversal variant must reject");
+    }
+
+    #[test]
+    fn read_accepts_well_formed_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_path = dir.path().join(PLAN_FILE);
+        std::fs::write(
+            &plan_path,
+            "[[add]]\nname = \"glibc\"\nsubpkg = \"main\"\n\
+             [[remove]]\nname = \"kernel\"\nsubpkg = \"main\"\nvariant = \"6.1.0-2\"\n",
+        )
+        .unwrap();
+        let plan = Plan::read(&plan_path).expect("well-formed plan loads");
+        assert_eq!(plan.adds.len(), 1);
+        assert_eq!(plan.removes.len(), 1);
+    }
 }
