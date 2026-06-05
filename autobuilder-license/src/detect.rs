@@ -27,6 +27,52 @@ pub const LOW_CONFIDENCE: f32 = 0.5;
 /// Larger files are skipped -- license texts are well under this in practice.
 pub const MAX_FILE_BYTES: u64 = 1 << 20; // 1 MiB
 
+/// Outcome of fuzzy-matching a single file's bytes against a [`Store`],
+/// classified against the confidence thresholds. Intentionally not a
+/// `Result`: a low-confidence match is a *state* a caller propagates
+/// (e.g. "surface this file for review"), not an error.
+///
+/// This is the one shared matcher both this crate's tree walk
+/// ([`detect_with_store`]) and `license-mcp`'s per-file scan consume, so
+/// the askalono `analyze` + score-classification ladder lives in exactly
+/// one place.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatchOutcome {
+    /// Store empty, input not UTF-8, or best score below the low
+    /// threshold. The caller falls through to its next detection step.
+    None,
+    /// Best score in `[low, high)`: surfaced for review, not auto-accepted.
+    LowConfidence { spdx: String, score: f32 },
+    /// Best score at or above `high`: treated as the file's verdict.
+    Found { spdx: String, score: f32 },
+}
+
+/// Match `bytes` (one file's contents) against `store` using the default
+/// [`LOW_CONFIDENCE`]/[`HIGH_CONFIDENCE`] thresholds.
+pub fn match_text(store: &Store, bytes: &[u8]) -> MatchOutcome {
+    match_text_with_thresholds(store, bytes, LOW_CONFIDENCE, HIGH_CONFIDENCE)
+}
+
+/// Like [`match_text`] but with caller-supplied thresholds. Header-snippet
+/// matching (license-mcp's tier 3) may want a lower bar than whole-file
+/// matching without re-implementing the askalono machinery.
+pub fn match_text_with_thresholds(store: &Store, bytes: &[u8], low: f32, high: f32) -> MatchOutcome {
+    if store.is_empty() {
+        return MatchOutcome::None;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return MatchOutcome::None;
+    };
+    let m = store.inner().analyze(&TextData::from(text));
+    if m.score >= high {
+        MatchOutcome::Found { spdx: m.name.to_string(), score: m.score }
+    } else if m.score >= low {
+        MatchOutcome::LowConfidence { spdx: m.name.to_string(), score: m.score }
+    } else {
+        MatchOutcome::None
+    }
+}
+
 /// Detect licenses across `source_tree` using the bundled template store.
 pub fn detect(source_tree: &Path) -> Result<LicenseReport, Error> {
     detect_with_store(source_tree, &builtin_store())
@@ -71,18 +117,18 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
             }
         };
 
-        let m = store.inner().analyze(&TextData::from(text.as_str()));
         let rel = entry
             .path()
             .strip_prefix(source_tree)
             .unwrap_or(entry.path())
             .to_path_buf();
 
-        if m.score >= HIGH_CONFIDENCE {
-            let expr = SpdxExpression::parse(m.name)?;
-            per_file.insert(rel, expr);
-        } else if m.score >= LOW_CONFIDENCE {
-            low_confidence.push(rel);
+        match match_text(store, text.as_bytes()) {
+            MatchOutcome::Found { spdx, .. } => {
+                per_file.insert(rel, SpdxExpression::parse(&spdx)?);
+            }
+            MatchOutcome::LowConfidence { .. } => low_confidence.push(rel),
+            MatchOutcome::None => {}
         }
     }
 
@@ -197,5 +243,45 @@ mod tests {
         assert!(!is_license_candidate(p("Cargo.toml")));
         assert!(!is_license_candidate(p("LICENSE.tar.gz")));
         assert!(!is_license_candidate(p("license.json")));
+    }
+
+    #[test]
+    fn match_text_empty_store_is_none() {
+        assert_eq!(match_text(&Store::empty(), b"anything"), MatchOutcome::None);
+    }
+
+    #[test]
+    fn match_text_non_utf8_is_none() {
+        let store = builtin_store();
+        assert_eq!(match_text(&store, &[0xff, 0xfe, 0x00]), MatchOutcome::None);
+    }
+
+    #[test]
+    fn match_text_self_match_is_found() {
+        let (spdx, text) = crate::CORPUS[0];
+        let store = builtin_store();
+        match match_text(&store, text.as_bytes()) {
+            MatchOutcome::Found { spdx: got, score } => {
+                assert_eq!(got, spdx);
+                assert!(score >= 0.99, "self-match scored {score}");
+            }
+            other => panic!("expected Found({spdx}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn match_text_with_thresholds_honors_bounds() {
+        let (_, text) = crate::CORPUS[0];
+        let store = builtin_store();
+        // A ~1.0 self-match drops to LowConfidence when `high` is absurd.
+        match match_text_with_thresholds(&store, text.as_bytes(), 0.5, 1.1) {
+            MatchOutcome::LowConfidence { .. } => {}
+            other => panic!("expected LowConfidence with high=1.1, got {other:?}"),
+        }
+        // Both thresholds above the score -> None.
+        assert_eq!(
+            match_text_with_thresholds(&store, text.as_bytes(), 1.1, 1.2),
+            MatchOutcome::None
+        );
     }
 }

@@ -17,7 +17,10 @@ mod store;
 
 pub use aggregate::{aggregate_spdx, find_conflicts};
 pub use corpus::CORPUS;
-pub use detect::{HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, detect, detect_with_store};
+pub use detect::{
+    HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, detect, detect_with_store,
+    match_text, match_text_with_thresholds,
+};
 pub use store::{Store, builtin_store};
 
 /// An SPDX license expression. Wraps a validated SPDX string so downstream

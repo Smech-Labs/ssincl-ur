@@ -194,7 +194,7 @@ fn main() -> ExitCode {
 }
 
 fn load_builtin_store(dir: &Path) -> Result<TemplateStore, String> {
-    let mut store = TemplateStore::new();
+    let mut store = TemplateStore::empty();
     let read = fs::read_dir(dir).map_err(|e| format!("readdir: {e}"))?;
     for ent in read {
         let ent = ent.map_err(|e| format!("read entry: {e}"))?;
@@ -367,7 +367,7 @@ fn apply_resolutions(
             bytes: bytes.as_slice(),
         })
         .collect();
-    let custom = TemplateStore::new();
+    let custom = TemplateStore::empty();
     let empty_lookup = HashMap::new();
     let report = scan_submissions(&submissions, builtin, &custom, &empty_lookup);
 

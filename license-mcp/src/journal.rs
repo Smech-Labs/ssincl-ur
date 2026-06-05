@@ -377,7 +377,7 @@ impl Journal {
     /// take effect without a server restart); slice 5+ may
     /// cache.
     pub fn materialize_store(&self) -> Result<CustomStoreSnapshot, Error> {
-        let mut store = TemplateStore::new();
+        let mut store = TemplateStore::empty();
         let mut by_template_name: HashMap<String, (PatternId, String)> = HashMap::new();
         let mut stmt = self.conn.prepare(
             "SELECT id, spdx, snippet_text FROM patterns \

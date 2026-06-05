@@ -2,9 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-02"
+last_updated = "2026-06-04"
 notes = """
-2026-06-02 (latest): license-api HTTP review surface. A second binary
+2026-06-04: store_match.rs is now a thin adapter over the shared
+autobuilder-license engine instead of a parallel copy. The duplicated
+askalono Store wrapper, the HIGH_CONFIDENCE/LOW_CONFIDENCE constants,
+and the match_store score ladder are gone; store_match.rs re-exports
+autobuilder_license::{Store as TemplateStore, MatchOutcome as
+StoreMatchOutcome, HIGH_CONFIDENCE, LOW_CONFIDENCE, builtin_store} and
+wraps match_text as match_store(bytes, store). MatchOutcome's variants
+match the old StoreMatchOutcome exactly so the alias is drop-in (scan.rs
+/journal.rs match arms unchanged); call sites flipped TemplateStore::new
+->empty and ::builtin->builtin_store. Thresholds can no longer drift; a
+future tier-3 recalibration uses match_text_with_thresholds without
+re-duplicating the engine. 179 lib + 9 integration tests green, clippy
+clean on touched files. Resolves the HIGH duplication finding in
+antipattern-scan-2026-05-29.md. MAX_FILE_BYTES kept separate (distinct
+usize-reject vs u64-skip semantics); aggregate_spdx unification still
+pending.
+
+2026-06-02: license-api HTTP review surface. A second binary
 (license-api) is the human-facing twin of the MCP server -- the same
 dual-surface-over-one-journal split designer uses (designer-mcp +
 designer-api). It serves RBAC-gated /license/v1/* over a Unix socket

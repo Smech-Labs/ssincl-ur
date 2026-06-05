@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use license_mcp::{Journal, TemplateStore, mcp};
+use license_mcp::{Journal, builtin_store, mcp};
 
 const USAGE: &str = "\
 license-mcp -- MCP server for per-file license detection
@@ -82,7 +82,7 @@ fn serve(data_dir_arg: Option<String>) -> ExitCode {
         }
     };
 
-    let ctx = mcp::Context::new(&journal).with_builtin_store(TemplateStore::builtin());
+    let ctx = mcp::Context::new(&journal).with_builtin_store(builtin_store());
     match mcp::serve_stdio(&ctx) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -2,9 +2,23 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-05-20"
+last_updated = "2026-06-04"
 notes = """
-2026-05-20 (latest): LicenseReport.per_file is now BTreeMap, not
+2026-06-04: now the shared license-engine matcher, consumed by both
+this crate and license-mcp. Added MatchOutcome { None, LowConfidence
+{spdx,score}, Found{spdx,score} } + match_text(store, bytes) (default
+HIGH/LOW_CONFIDENCE) + match_text_with_thresholds(store, bytes, low,
+high), exported from lib.rs. detect_with_store refactored to consume
+match_text, so the askalono analyze + score-classification ladder lives
+in exactly one place. license-mcp deleted its duplicate TemplateStore
+wrapper / thresholds / match ladder and now re-exports Store +
+MatchOutcome + match_text via a thin adapter. Behavior-preserving
+(existing detect tests pass); 4 matcher tests added. Resolves the HIGH
+license-mcp duplication finding in antipattern-scan-2026-05-29.md. The
+aggregate_spdx duplication / AND-join parenthesization divergence with
+license-mcp stays open (separate behavioral change).
+
+2026-05-20: LicenseReport.per_file is now BTreeMap, not
 HashMap.
 
 CLAUDE.md mandates "Deterministic. Same source tree -> same

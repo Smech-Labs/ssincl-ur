@@ -82,7 +82,7 @@ impl<'a> Context<'a> {
     pub fn new(journal: &'a Journal) -> Self {
         Self {
             journal,
-            builtin_store: TemplateStore::new(),
+            builtin_store: TemplateStore::empty(),
         }
     }
 
@@ -1571,7 +1571,7 @@ The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 ";
         let j = fresh();
-        let ctx = Context::new(&j).with_builtin_store(crate::TemplateStore::builtin());
+        let ctx = Context::new(&j).with_builtin_store(crate::builtin_store());
 
         let report = parse_tool_success(&call_tool(
             &ctx,

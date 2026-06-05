@@ -567,13 +567,13 @@ copies or substantial portions of the Software.
 ";
 
     fn builtin_with_mit() -> TemplateStore {
-        let mut s = TemplateStore::new();
+        let mut s = TemplateStore::empty();
         s.add("MIT", MIT_TEMPLATE);
         s
     }
 
     fn empty() -> TemplateStore {
-        TemplateStore::new()
+        TemplateStore::empty()
     }
 
     fn no_lookup() -> HashMap<String, String> {
@@ -660,7 +660,7 @@ copies or substantial portions of the Software.
     fn tier_three_custom_store_translates_template_name_to_spdx_via_lookup() {
         // Mimics what the journal layer feeds in: store is keyed
         // by a pseudo pattern_id; lookup maps it to the real SPDX.
-        let mut custom = TemplateStore::new();
+        let mut custom = TemplateStore::empty();
         custom.add("01PATTERN0001", CUSTOM_HEADER);
         let mut lookup: HashMap<String, String> = HashMap::new();
         lookup.insert("01PATTERN0001".to_string(), "MIT".to_string());
@@ -687,7 +687,7 @@ copies or substantial portions of the Software.
         // Standalone callers that don't supply a lookup get the
         // template name as the "spdx" -- the function stays
         // usable without journal-side machinery.
-        let mut custom = TemplateStore::new();
+        let mut custom = TemplateStore::empty();
         custom.add("MIT", CUSTOM_HEADER);
         let r = scan_submissions(
             &[sub("src/foo.c", CUSTOM_HEADER.as_bytes())],
