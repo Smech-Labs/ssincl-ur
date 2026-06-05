@@ -38,6 +38,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         build: BuildSection::default(),
         classify: Default::default(),
         env: BTreeMap::new(),
+        exclude: Vec::new(),
     };
     UpstreamTree {
         root: PathBuf::from(root),
