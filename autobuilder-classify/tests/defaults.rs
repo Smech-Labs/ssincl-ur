@@ -280,6 +280,25 @@ fn first_match_wins_dev_pkgconfig_before_unrelated_lib() {
 }
 
 #[test]
+fn crt_objects_route_to_dev_not_data() {
+    // glibc installs the C runtime startup objects at the libdir top
+    // level; every link needs them, so they belong with the link-time
+    // surface, not the data catch-all.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib64/crt1.o"),
+        reg("/usr/lib64/crti.o"),
+        reg("/usr/lib64/Scrt1.o"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "dev"),
+        vec!["/usr/lib64/crt1.o", "/usr/lib64/crti.o", "/usr/lib64/Scrt1.o"],
+    );
+    assert!(out.get("data").is_none());
+}
+
+#[test]
 fn gdb_autoload_scripts_route_to_debug_not_lib() {
     // libtool installs gdb pretty-printer auto-load scripts next to
     // the shared object (isl, libstdc++). The versioned-soname glob

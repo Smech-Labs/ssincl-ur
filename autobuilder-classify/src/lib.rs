@@ -85,6 +85,10 @@ pub fn default_classifier() -> Classifier {
             // (find_package); needed to compile against the lib, never at
             // runtime. dev, not bin/data.
             Rule::fixed("/usr/lib*/cmake/**", "dev"),
+            // Top-level relocatable objects in a libdir (glibc's crt1.o,
+            // crti.o, Scrt1.o, ...) are link-time inputs for every gcc
+            // invocation; dev, not data.
+            Rule::fixed("/usr/lib*/*.o", "dev"),
             // aclocal m4 macros are consumed by *other* packages'
             // autoreconf at build time; dev, not bin/data.
             Rule::fixed("/usr/share/aclocal/**", "dev"),
