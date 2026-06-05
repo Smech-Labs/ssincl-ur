@@ -38,7 +38,8 @@ DATA_ROOT   := $(REPO)/data
 # Absolutize so a relative override can't embed cwd-dependent paths.
 override DATA_ROOT := $(abspath $(DATA_ROOT))
 CATALOG     := $(DATA_ROOT)/catalog
-TRUST       := $(CATALOG)/trust-roots
+# catalog crate validation requires tuf_root_path to live under trust/.
+TRUST       := $(CATALOG)/trust
 RECIPES     := $(DATA_ROOT)/recipes/dev
 IMAGES      := $(DATA_ROOT)/images
 STAGE_REPO  := $(DATA_ROOT)/repo/stage-dev
@@ -509,7 +510,7 @@ init: build designer-init
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
-	    "$(CACHE_ROOT)"
+	    "$(CACHE_ROOT)" "$(DATA_ROOT)/license"
 	#
 	# helpers ---------------------------------------------------------
 	generate_key() {
@@ -565,7 +566,7 @@ init: build designer-init
 
 	[[stage_repo]]
 	name = \"stage-dev\"
-	tuf_root_path = \"trust-roots/stage-dev.root.json\"
+	tuf_root_path = \"trust/stage-dev.root.json\"
 	tuf_root_sha256 = \"$$trust_sha\"
 
 	[[recipe_registry]]
@@ -612,10 +613,11 @@ init: build designer-init
 	#
 	# 6. dispatch.toml ------------------------------------------------
 	dispatch_body="# Dev dispatcher config. Regenerated on each 'make init' run.
+	# max_parallel_builds is deliberately not pinned: the dispatcher
+	# defaults to available_parallelism/2, which scales per machine.
 	socket_path = \"$(STATE)/api.sock\"
 	state_dir   = \"$(STATE)\"
 	worker_mode = \"subprocess\"
-	max_parallel_builds = 3
 	worker_run_pipeline = true
 	auth_verify_key_hex = \"$$auth_pub_hex\"
 
