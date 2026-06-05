@@ -368,8 +368,8 @@ pub fn run(
     // manifest's [license].files carries bare source-tree paths
     // (e.g. "COPYING") and pkg-format::parse later rejects them
     // as non-absolute. `skeleton` lets the anchor selection match the
-    // emit-time prune: a skeleton-only `main` is judged empty and the
-    // license routes to `[libs]` instead.
+    // emit-time prune: a skeleton-only `data` is judged empty and the
+    // license routes to `[lib]` instead.
     let license_remap = crate::license_install::inject_license_install(
         &merged_root,
         &config.work_root,
@@ -576,11 +576,11 @@ fn resolve_package_identity(
 ///
 /// Regular ELF objects contribute provides (their `DT_SONAME`) and needs
 /// (their `DT_NEEDED`). A symlink contributes the `DT_SONAME` of the
-/// shared object it resolves to in the merged tree as a *need*: a `devel`
+/// shared object it resolves to in the merged tree as a *need*: a `dev`
 /// subpackage's `libfoo.so -> libfoo.so.1` is a link-time declaration of a
-/// runtime soname, and that soname is provided by the `libs` subpackage --
-/// this is the only edge that ties `devel` to `libs`. The caller subtracts
-/// self-provided sonames, so a `libs` versioned compat symlink resolving to
+/// runtime soname, and that soname is provided by the `lib` subpackage --
+/// this is the only edge that ties `dev` to `lib`. The caller subtracts
+/// self-provided sonames, so a `lib` versioned compat symlink resolving to
 /// its own object drops out. Non-ELF files and dangling links contribute
 /// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
 /// are not resolved here; an explicit `extra_requires` covers those.
@@ -871,7 +871,7 @@ mod check_manifest_policy_tests {
     }
 
     fn subs(files: Vec<FileEntry>) -> BTreeMap<String, Vec<FileEntry>> {
-        BTreeMap::from([("main".to_string(), files)])
+        BTreeMap::from([("data".to_string(), files)])
     }
 
     #[test]
@@ -919,6 +919,15 @@ fn emit_manifests(
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
 
+    // Whether `data` will survive the skeleton prune below: the implicit
+    // bin -> data edge must only be declared when a data subpackage
+    // actually ships (a skeleton-only `data` is dropped at emit).
+    let data_survives = subpackages.get("data").is_some_and(|files| {
+        files
+            .iter()
+            .any(|fe| !matches!(fe, FileEntry::Directory(d) if skeleton.contains(&d.path)))
+    });
+
     for (subpkg, files) in subpackages {
         // Soname autodep (see docs/design/autobuilder.md "Directory
         // co-ownership and runtime requires"). Each shipped ELF object's
@@ -941,8 +950,8 @@ fn emit_manifests(
             .cloned()
             .collect();
         // Drop a subpackage that carries nothing after the prune. A pure
-        // library's `main` bucket catches only skeleton dirs (the .so, headers
-        // and docs route to libs/devel/doc); once pruned it is empty and must
+        // library's `data` bucket catches only skeleton dirs (the .so, headers
+        // and docs route to lib/dev/doc); once pruned it is empty and must
         // not ship as a hollow package. The whole-install non-empty check ran
         // earlier (check_install_nonempty), so this only suppresses an empty
         // *subpackage*, never an empty build.
@@ -1024,6 +1033,18 @@ fn emit_manifests(
                         requires
                             .entry(Capability::interp(interp.clone()))
                             .or_default();
+                    }
+                    // Implicit bin -> data edge: a program's non-code
+                    // payload (the `data` catch-all) installs with it.
+                    // Nothing scannable ties them together, so the edge is
+                    // declared here. Operator-declared constraints win.
+                    if subpkg == "bin" && data_survives {
+                        requires
+                            .entry(Capability::package(format!(
+                                "{}/data",
+                                identity.name
+                            )))
+                            .or_insert_with(|| format!("={}", identity.version));
                     }
                     requires
                 },
@@ -1215,7 +1236,7 @@ fn discover_licenses(source_tree: &PathBuf) -> Result<LicenseReport, Error> {
 /// The classifier is built from `autobuilder_classify::default_classifier()`
 /// layered with per-package `ClassifyOverrides` (from
 /// recipe.toml `[classify]`). The result is keyed by subpackage name
-/// (`"libs"`, `"devel"`, `"lang/de_DE"`, ...); the package name
+/// (`"lib"`, `"dev"`, `"lang/de_DE"`, ...); the package name
 /// is folded in at the manifest-emit stage, not here.
 ///
 /// Trigger-owned ghost paths (see `triggers_core::ghost_paths`) are
@@ -1305,7 +1326,7 @@ fn execute_build_plans(
 /// matched the source tree" is a failure, not a no-op. Letting it
 /// through is exactly how the glibc / kernel-headers builds shipped
 /// license-only packages -- classification yielded nothing, then
-/// `inject_license_install` fabricated a `main` subpackage out of
+/// `inject_license_install` fabricated a `data` subpackage out of
 /// the discovered COPYING files and `emit_manifests` published it.
 /// Failing here, before license injection, keeps that phantom
 /// package from ever existing.
@@ -1812,29 +1833,29 @@ mod soname_autodep_tests {
     }
 
     #[test]
-    fn devel_so_symlink_requires_target_soname() {
-        // The core edge: a devel-only file list (just the unversioned `.so`)
-        // requires the soname of the object it points at, which `libs` owns.
+    fn dev_so_symlink_requires_target_soname() {
+        // The core edge: a dev-only file list (just the unversioned `.so`)
+        // requires the soname of the object it points at, which `lib` owns.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &["libc.so.6"]));
-        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1.2.3")];
+        let dev = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1.2.3")];
 
-        let (provided, needed) = scan_sonames(&devel, root);
+        let (provided, needed) = scan_sonames(&dev, root);
         assert!(provided.is_empty(), "a symlink provides nothing");
-        // The target's own DT_NEEDED (libc) is libs' concern, not devel's.
+        // The target's own DT_NEEDED (libc) is lib's concern, not dev's.
         assert_eq!(needed.into_iter().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
     }
 
     #[test]
-    fn devel_symlink_chain_resolves_to_real_object() {
+    fn dev_symlink_chain_resolves_to_real_object() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
         place_symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3");
-        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1")];
+        let dev = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1")];
 
-        let (_provided, needed) = scan_sonames(&devel, root);
+        let (_provided, needed) = scan_sonames(&dev, root);
         assert!(needed.contains("libfoo.so.1"));
     }
 
@@ -1843,26 +1864,26 @@ mod soname_autodep_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
-        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "/usr/lib64/libfoo.so.1.2.3")];
+        let dev = vec![symlink(root, "usr/lib64/libfoo.so", "/usr/lib64/libfoo.so.1.2.3")];
 
-        let (_provided, needed) = scan_sonames(&devel, root);
+        let (_provided, needed) = scan_sonames(&dev, root);
         assert!(needed.contains("libfoo.so.1"));
     }
 
     #[test]
-    fn libs_versioned_symlink_self_elides() {
-        // libs ships the real object plus its `.so.1 -> .so.1.2.3` compat
-        // link. The link resolves to libs' own soname, so the emit rule
+    fn lib_versioned_symlink_self_elides() {
+        // lib ships the real object plus its `.so.1 -> .so.1.2.3` compat
+        // link. The link resolves to lib's own soname, so the emit rule
         // (needed - provided) drops it; the foreign libc need survives.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &["libc.so.6"]));
-        let libs = vec![
+        let lib = vec![
             reg("/usr/lib64/libfoo.so.1.2.3"),
             symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3"),
         ];
 
-        let (provided, needed) = scan_sonames(&libs, root);
+        let (provided, needed) = scan_sonames(&lib, root);
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
         assert!(provided.contains("libfoo.so.1"));
         assert_eq!(requires, vec![&"libc.so.6".to_string()]);
@@ -1872,8 +1893,8 @@ mod soname_autodep_tests {
     fn dangling_symlink_contributes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let devel = vec![symlink(root, "usr/lib64/libbar.so", "libbar.so.9")];
-        let (provided, needed) = scan_sonames(&devel, root);
+        let dev = vec![symlink(root, "usr/lib64/libbar.so", "libbar.so.9")];
+        let (provided, needed) = scan_sonames(&dev, root);
         assert!(provided.is_empty());
         assert!(needed.is_empty());
     }
@@ -2097,7 +2118,7 @@ mod skeleton_prune_tests {
         Manifest {
             package: PackageHeader {
                 name: name.into(),
-                subpkg: "main".into(),
+                subpkg: "data".into(),
                 version: "1".into(),
                 release: 1,
                 arch: "x86_64".into(),
@@ -2180,7 +2201,7 @@ mod skeleton_prune_tests {
 
     fn subpkg_with(files: Vec<FileEntry>) -> BTreeMap<String, Vec<FileEntry>> {
         let mut m = BTreeMap::new();
-        m.insert("main".to_string(), files);
+        m.insert("data".to_string(), files);
         m
     }
 
@@ -2271,7 +2292,7 @@ mod skeleton_prune_tests {
             }),
         ];
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subpackages.insert("main".into(), files);
+        subpackages.insert("data".into(), files);
 
         let identity = PackageIdentity {
             name: "libbsd".into(),
@@ -2323,7 +2344,7 @@ mod skeleton_prune_tests {
 
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         subpackages.insert(
-            "libs".into(),
+            "lib".into(),
             vec![FileEntry::Regular(RegularFile {
                 path: format!("/{rel}"),
                 ..Default::default()
@@ -2359,8 +2380,8 @@ mod skeleton_prune_tests {
 
     #[test]
     fn emit_drops_empty_subpackage_keeps_nonempty() {
-        // `main` holds only skeleton dirs (pruned to empty) -> dropped.
-        // `libs` ships a real file -> kept.
+        // `data` holds only skeleton dirs (pruned to empty) -> dropped.
+        // `lib` ships a real file -> kept.
         let merged = tempfile::tempdir().unwrap();
         let root = merged.path();
         let rel = "usr/lib64/libbsd.so.0";
@@ -2369,9 +2390,9 @@ mod skeleton_prune_tests {
         std::fs::write(&on_disk, b"").unwrap();
 
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subpackages.insert("main".into(), vec![dir("/usr"), dir("/usr/lib64")]);
+        subpackages.insert("data".into(), vec![dir("/usr"), dir("/usr/lib64")]);
         subpackages.insert(
-            "libs".into(),
+            "lib".into(),
             vec![FileEntry::Regular(RegularFile {
                 path: format!("/{rel}"),
                 ..Default::default()
@@ -2404,6 +2425,6 @@ mod skeleton_prune_tests {
         .unwrap();
 
         let subpkgs: Vec<&str> = manifests.iter().map(|m| m.package.subpkg.as_str()).collect();
-        assert_eq!(subpkgs, vec!["libs"], "empty main must be dropped");
+        assert_eq!(subpkgs, vec!["lib"], "empty data must be dropped");
     }
 }

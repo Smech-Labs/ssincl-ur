@@ -51,7 +51,7 @@ fn classify_all(c: &Classifier, files: &[FileEntry]) -> BTreeMap<String, Vec<Fil
 }
 
 #[test]
-fn libs_versioned_so() {
+fn lib_versioned_so() {
     let c = default_classifier();
     let files = vec![
         reg("/usr/lib64/libfoo.so.1"),
@@ -61,7 +61,7 @@ fn libs_versioned_so() {
     let out = classify_all(&c, &files);
     assert_eq!(out.len(), 1);
     assert_eq!(
-        paths_in(&out, "libs"),
+        paths_in(&out, "lib"),
         vec![
             "/usr/lib64/libfoo.so.1",
             "/usr/lib64/libfoo.so.1.2.3",
@@ -71,7 +71,7 @@ fn libs_versioned_so() {
 }
 
 #[test]
-fn devel_headers_and_pkgconfig() {
+fn dev_headers_and_pkgconfig() {
     let c = default_classifier();
     let files = vec![
         reg("/usr/include/foo.h"),
@@ -81,7 +81,7 @@ fn devel_headers_and_pkgconfig() {
     let out = classify_all(&c, &files);
     assert_eq!(out.len(), 1);
     assert_eq!(
-        paths_in(&out, "devel"),
+        paths_in(&out, "dev"),
         vec![
             "/usr/include/foo.h",
             "/usr/include/sys/types.h",
@@ -91,9 +91,9 @@ fn devel_headers_and_pkgconfig() {
 }
 
 #[test]
-fn aclocal_macros_land_in_devel() {
+fn aclocal_macros_land_in_dev() {
     // aclocal `.m4` macros are build-time-only: other packages'
-    // autoreconf reads them. They ship in devel, not main.
+    // autoreconf reads them. They ship in dev, not data.
     let c = default_classifier();
     let files = vec![
         reg("/usr/share/aclocal/npth.m4"),
@@ -101,28 +101,28 @@ fn aclocal_macros_land_in_devel() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
-        paths_in(&out, "devel"),
+        paths_in(&out, "dev"),
         vec!["/usr/share/aclocal/npth.m4", "/usr/share/aclocal/gettext.m4"],
     );
-    assert!(out.get("main").is_none());
+    assert!(out.get("data").is_none());
 }
 
 #[test]
-fn static_archives() {
+fn static_archives_land_in_staticdev() {
     let c = default_classifier();
     let files = vec![
         reg("/usr/lib64/libfoo.a"),
         reg("/usr/lib/libbar.a"),
     ];
     let out = classify_all(&c, &files);
-    assert_eq!(paths_in(&out, "static"), vec!["/usr/lib64/libfoo.a", "/usr/lib/libbar.a"]);
+    assert_eq!(paths_in(&out, "staticdev"), vec!["/usr/lib64/libfoo.a", "/usr/lib/libbar.a"]);
 }
 
 #[test]
-fn unversioned_so_symlink_lands_in_devel() {
+fn unversioned_so_symlink_lands_in_dev() {
     // The unversioned `libfoo.so` is what the linker resolves at
     // build time; ships with the development headers, not the
-    // runtime libs subpackage (which carries the versioned soname
+    // runtime lib subpackage (which carries the versioned soname
     // `libfoo.so.N`).
     let c = default_classifier();
     let files = vec![
@@ -131,17 +131,17 @@ fn unversioned_so_symlink_lands_in_devel() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
-        paths_in(&out, "devel"),
+        paths_in(&out, "dev"),
         vec!["/usr/lib64/libcrypt.so", "/usr/lib/libfoo.so"],
     );
-    assert!(out.get("main").is_none());
-    assert!(out.get("libs").is_none());
+    assert!(out.get("data").is_none());
+    assert!(out.get("lib").is_none());
 }
 
 #[test]
-fn libtool_archive_la_lands_in_devel() {
+fn libtool_archive_la_lands_in_dev() {
     // libtool `.la` archives are build-time artefacts; some
-    // distributions strip them entirely. Ship in devel so they
+    // distributions strip them entirely. Ship in dev so they
     // travel with the rest of the link-time surface.
     let c = default_classifier();
     let files = vec![
@@ -150,17 +150,17 @@ fn libtool_archive_la_lands_in_devel() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
-        paths_in(&out, "devel"),
+        paths_in(&out, "dev"),
         vec!["/usr/lib64/libcrypt.la", "/usr/lib/libfoo.la"],
     );
-    assert!(out.get("main").is_none());
+    assert!(out.get("data").is_none());
 }
 
 #[test]
-fn versioned_so_still_lands_in_libs_after_unversioned_devel_rule() {
-    // Regression: the new `lib*.so` -> devel rule must not eat
+fn versioned_so_still_lands_in_lib_after_unversioned_dev_rule() {
+    // Regression: the `lib*.so` -> dev rule must not eat
     // versioned sonames -- `libfoo.so.1.2.3` is a runtime library
-    // and belongs in libs, not devel.
+    // and belongs in lib, not dev.
     let c = default_classifier();
     let files = vec![
         reg("/usr/lib64/libfoo.so.1"),
@@ -169,14 +169,14 @@ fn versioned_so_still_lands_in_libs_after_unversioned_devel_rule() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
-        paths_in(&out, "libs"),
+        paths_in(&out, "lib"),
         vec!["/usr/lib64/libfoo.so.1", "/usr/lib64/libfoo.so.1.2.3"],
     );
-    assert_eq!(paths_in(&out, "devel"), vec!["/usr/lib64/libfoo.so"]);
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libfoo.so"]);
 }
 
 #[test]
-fn doc_man_and_docdir() {
+fn doc_man_info_split() {
     let c = default_classifier();
     let files = vec![
         reg("/usr/share/man/man1/foo.1"),
@@ -186,8 +186,16 @@ fn doc_man_and_docdir() {
         reg("/usr/share/info/foo.info-1"),
     ];
     let out = classify_all(&c, &files);
-    assert_eq!(out.len(), 1);
-    assert_eq!(out.get("doc").unwrap().len(), 5);
+    assert_eq!(out.len(), 3);
+    assert_eq!(
+        paths_in(&out, "man"),
+        vec!["/usr/share/man/man1/foo.1", "/usr/share/man/man3/bar.3"],
+    );
+    assert_eq!(paths_in(&out, "doc"), vec!["/usr/share/doc/foo/README"]);
+    assert_eq!(
+        paths_in(&out, "info"),
+        vec!["/usr/share/info/foo.info", "/usr/share/info/foo.info-1"],
+    );
 }
 
 #[test]
@@ -206,19 +214,23 @@ fn locale_per_language_split() {
 }
 
 #[test]
-fn main_bins_and_sbins() {
+fn bin_bins_sbins_and_libexec() {
     let c = default_classifier();
     let files = vec![
         reg("/usr/bin/foo"),
         reg("/usr/bin/bar"),
         reg("/usr/sbin/baz"),
+        reg("/usr/libexec/foo/helper"),
     ];
     let out = classify_all(&c, &files);
-    assert_eq!(paths_in(&out, "main"), vec!["/usr/bin/foo", "/usr/bin/bar", "/usr/sbin/baz"]);
+    assert_eq!(
+        paths_in(&out, "bin"),
+        vec!["/usr/bin/foo", "/usr/bin/bar", "/usr/sbin/baz", "/usr/libexec/foo/helper"],
+    );
 }
 
 #[test]
-fn unmatched_falls_to_main() {
+fn unmatched_falls_to_data() {
     let c = default_classifier();
     let files = vec![
         reg("/etc/foo.conf"),
@@ -227,7 +239,7 @@ fn unmatched_falls_to_main() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(out.len(), 1);
-    assert_eq!(out.get("main").unwrap().len(), 3);
+    assert_eq!(out.get("data").unwrap().len(), 3);
 }
 
 #[test]
@@ -236,10 +248,11 @@ fn empty_buckets_not_emitted() {
     let files = vec![reg("/usr/bin/only-thing")];
     let out = classify_all(&c, &files);
     assert_eq!(out.len(), 1);
-    assert!(out.contains_key("main"));
-    assert!(!out.contains_key("libs"));
-    assert!(!out.contains_key("devel"));
+    assert!(out.contains_key("bin"));
+    assert!(!out.contains_key("lib"));
+    assert!(!out.contains_key("dev"));
     assert!(!out.contains_key("doc"));
+    assert!(!out.contains_key("data"));
 }
 
 #[test]
@@ -252,25 +265,25 @@ fn symlinks_and_directories_classify_by_path() {
         dir("/usr/share/doc/foo"),
     ];
     let out = classify_all(&c, &files);
-    assert_eq!(paths_in(&out, "libs"), vec!["/usr/lib64/libfoo.so.1"]);
-    // Unversioned .so symlink is the linker target; devel ships it.
-    assert_eq!(paths_in(&out, "devel"), vec!["/usr/lib64/libfoo.so", "/usr/include/foo"]);
+    assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/libfoo.so.1"]);
+    // Unversioned .so symlink is the linker target; dev ships it.
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libfoo.so", "/usr/include/foo"]);
     assert_eq!(paths_in(&out, "doc"), vec!["/usr/share/doc/foo"]);
 }
 
 #[test]
-fn first_match_wins_devel_pkgconfig_before_unrelated_lib() {
+fn first_match_wins_dev_pkgconfig_before_unrelated_lib() {
     let c = default_classifier();
     let files = vec![reg("/usr/lib64/pkgconfig/zlib.pc")];
     let out = classify_all(&c, &files);
-    assert_eq!(paths_in(&out, "devel"), vec!["/usr/lib64/pkgconfig/zlib.pc"]);
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/pkgconfig/zlib.pc"]);
 }
 
 #[test]
-fn debug_tree_routes_to_debuginfo_and_wins_over_libs() {
+fn debug_tree_routes_to_debug_and_wins_over_lib() {
     let c = default_classifier();
     let files = vec![
-        // A library's separated debug data must not fall into `libs`.
+        // A library's separated debug data must not fall into `lib`.
         reg("/usr/lib/debug/usr/lib64/libfoo.so.1.debug"),
         reg("/usr/lib/debug/usr/bin/foo.debug"),
         // The build-id symlink lives in the same tree.
@@ -280,14 +293,14 @@ fn debug_tree_routes_to_debuginfo_and_wins_over_libs() {
     ];
     let out = classify_all(&c, &files);
     assert_eq!(
-        paths_in(&out, "debuginfo"),
+        paths_in(&out, "debug"),
         vec![
             "/usr/lib/debug/usr/lib64/libfoo.so.1.debug",
             "/usr/lib/debug/usr/bin/foo.debug",
             "/usr/lib/debug/.build-id/ab/cdef.debug",
         ]
     );
-    assert_eq!(paths_in(&out, "libs"), vec!["/usr/lib64/libfoo.so.1"]);
+    assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/libfoo.so.1"]);
 }
 
 #[test]
@@ -303,7 +316,7 @@ fn mixed_tree_split_sanity() {
     ];
     let out = classify_all(&c, &files);
     let buckets: Vec<&str> = out.keys().map(String::as_str).collect();
-    assert_eq!(buckets, vec!["devel", "doc", "lang/fr", "libs", "main", "static"]);
+    assert_eq!(buckets, vec!["bin", "dev", "lang/fr", "lib", "man", "staticdev"]);
 
     let total_in: usize = files.len();
     let total_out: usize = out.values().map(Vec::len).sum();

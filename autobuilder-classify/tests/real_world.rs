@@ -5,7 +5,7 @@
 //! Each fixture asserts the bucket each path lands in under
 //! `default_classifier()`. The spec rule set is intentionally minimal, so a
 //! few real-world cases (cmake config files, python site-packages, node
-//! modules, systemd unit files) intentionally fall through to `main`. Those
+//! modules, systemd unit files) intentionally fall through to `data`. Those
 //! are flagged in the fixture comments so a future override pass has a clean
 //! shopping list -- not a code drift; spec is authoritative.
 
@@ -64,10 +64,10 @@ fn fixture_zlib_autotools() {
             "/usr/share/man/man3/zlib.3",
         ],
         &[
-            ("libs", &["/usr/lib64/libz.so.1.3.1", "/usr/lib64/libz.so.1"]),
-            ("static", &["/usr/lib64/libz.a"]),
+            ("lib", &["/usr/lib64/libz.so.1.3.1", "/usr/lib64/libz.so.1"]),
+            ("staticdev", &["/usr/lib64/libz.a"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/lib64/libz.so",
                     "/usr/lib64/pkgconfig/zlib.pc",
@@ -75,7 +75,7 @@ fn fixture_zlib_autotools() {
                     "/usr/include/zconf.h",
                 ],
             ),
-            ("doc", &["/usr/share/man/man3/zlib.3"]),
+            ("man", &["/usr/share/man/man3/zlib.3"]),
         ],
     );
 }
@@ -99,11 +99,11 @@ fn fixture_openssl_autotools() {
             "/usr/share/doc/openssl/README",
         ],
         &[
-            ("main", &["/usr/bin/openssl"]),
-            ("libs", &["/usr/lib64/libssl.so.3", "/usr/lib64/libcrypto.so.3"]),
-            ("static", &["/usr/lib64/libssl.a", "/usr/lib64/libcrypto.a"]),
+            ("bin", &["/usr/bin/openssl"]),
+            ("lib", &["/usr/lib64/libssl.so.3", "/usr/lib64/libcrypto.so.3"]),
+            ("staticdev", &["/usr/lib64/libssl.a", "/usr/lib64/libcrypto.a"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/lib64/pkgconfig/libssl.pc",
                     "/usr/lib64/pkgconfig/libcrypto.pc",
@@ -112,13 +112,13 @@ fn fixture_openssl_autotools() {
                 ],
             ),
             (
-                "doc",
+                "man",
                 &[
                     "/usr/share/man/man1/openssl.1",
                     "/usr/share/man/man3/SSL_CTX_new.3",
-                    "/usr/share/doc/openssl/README",
                 ],
             ),
+            ("doc", &["/usr/share/doc/openssl/README"]),
         ],
     );
 }
@@ -142,17 +142,17 @@ fn fixture_gettext_locale_heavy() {
             "/usr/share/locale/pt_BR/LC_MESSAGES/gettext.mo",
         ],
         &[
-            ("main", &["/usr/bin/gettext", "/usr/bin/msgfmt"]),
-            ("libs", &["/usr/lib64/libintl.so.8"]),
+            ("bin", &["/usr/bin/gettext", "/usr/bin/msgfmt"]),
+            ("lib", &["/usr/lib64/libintl.so.8"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/include/libintl.h",
                     "/usr/share/aclocal/gettext.m4",
                     "/usr/share/aclocal/iconv.m4",
                 ],
             ),
-            ("doc", &["/usr/share/man/man1/gettext.1"]),
+            ("man", &["/usr/share/man/man1/gettext.1"]),
             (
                 "lang/en_US",
                 &["/usr/share/locale/en_US/LC_MESSAGES/gettext.mo"],
@@ -187,7 +187,7 @@ fn fixture_coreutils_lots_of_bins() {
         ],
         &[
             (
-                "main",
+                "bin",
                 &[
                     "/usr/bin/ls",
                     "/usr/bin/cp",
@@ -196,7 +196,7 @@ fn fixture_coreutils_lots_of_bins() {
                     "/usr/bin/cat",
                 ],
             ),
-            ("doc", &["/usr/share/man/man1/ls.1", "/usr/share/man/man1/cp.1"]),
+            ("man", &["/usr/share/man/man1/ls.1", "/usr/share/man/man1/cp.1"]),
             (
                 "lang/de",
                 &["/usr/share/locale/de/LC_MESSAGES/coreutils.mo"],
@@ -208,7 +208,7 @@ fn fixture_coreutils_lots_of_bins() {
 #[test]
 fn fixture_systemd_mini() {
     // systemd installs unit files under /usr/lib/systemd/system/. These have
-    // no spec-default rule, so they fall to main. Recording this so a future
+    // no spec-default rule, so they fall to data. Recording this so a future
     // override pass can carve them into their own subpackage.
     run(
         "systemd-mini",
@@ -222,30 +222,30 @@ fn fixture_systemd_mini() {
             "/usr/share/man/man1/systemctl.1",
         ],
         &[
+            ("bin", &["/usr/bin/systemctl"]),
             (
-                "main",
+                "data",
                 &[
-                    "/usr/bin/systemctl",
                     "/usr/lib/systemd/system/foo.service",
                     "/usr/lib/systemd/system/foo.socket",
                 ],
             ),
-            ("libs", &["/usr/lib64/libsystemd.so.0"]),
+            ("lib", &["/usr/lib64/libsystemd.so.0"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/include/systemd/sd-bus.h",
                     "/usr/lib64/pkgconfig/libsystemd.pc",
                 ],
             ),
-            ("doc", &["/usr/share/man/man1/systemctl.1"]),
+            ("man", &["/usr/share/man/man1/systemctl.1"]),
         ],
     );
 }
 
 #[test]
 fn fixture_python3_module() {
-    // Python site-packages have no spec-default rule and fall to main.
+    // Python site-packages have no spec-default rule and fall to data.
     run(
         "python3-foo",
         &[
@@ -254,21 +254,23 @@ fn fixture_python3_module() {
             "/usr/lib/python3.12/site-packages/foo-0.1.dist-info/METADATA",
             "/usr/bin/foo",
         ],
-        &[(
-            "main",
-            &[
-                "/usr/lib/python3.12/site-packages/foo/__init__.py",
-                "/usr/lib/python3.12/site-packages/foo/core.py",
-                "/usr/lib/python3.12/site-packages/foo-0.1.dist-info/METADATA",
-                "/usr/bin/foo",
-            ],
-        )],
+        &[
+            ("bin", &["/usr/bin/foo"]),
+            (
+                "data",
+                &[
+                    "/usr/lib/python3.12/site-packages/foo/__init__.py",
+                    "/usr/lib/python3.12/site-packages/foo/core.py",
+                    "/usr/lib/python3.12/site-packages/foo-0.1.dist-info/METADATA",
+                ],
+            ),
+        ],
     );
 }
 
 #[test]
 fn fixture_node_module() {
-    // Node modules have no spec-default rule and fall to main.
+    // Node modules have no spec-default rule and fall to data.
     run(
         "node-foo",
         &[
@@ -276,21 +278,23 @@ fn fixture_node_module() {
             "/usr/lib/node_modules/foo/index.js",
             "/usr/bin/foo",
         ],
-        &[(
-            "main",
-            &[
-                "/usr/lib/node_modules/foo/package.json",
-                "/usr/lib/node_modules/foo/index.js",
-                "/usr/bin/foo",
-            ],
-        )],
+        &[
+            ("bin", &["/usr/bin/foo"]),
+            (
+                "data",
+                &[
+                    "/usr/lib/node_modules/foo/package.json",
+                    "/usr/lib/node_modules/foo/index.js",
+                ],
+            ),
+        ],
     );
 }
 
 #[test]
 fn fixture_cmake_built_library() {
     // CMake export config files are build-time find_package consumers;
-    // they route to devel alongside the .so symlink, pkgconfig, and headers.
+    // they route to dev alongside the .so symlink, pkgconfig, and headers.
     run(
         "cmake-foo",
         &[
@@ -303,9 +307,9 @@ fn fixture_cmake_built_library() {
             "/usr/include/foo/foo.h",
         ],
         &[
-            ("libs", &["/usr/lib64/libfoo.so.1.0", "/usr/lib64/libfoo.so.1"]),
+            ("lib", &["/usr/lib64/libfoo.so.1.0", "/usr/lib64/libfoo.so.1"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/lib64/libfoo.so",
                     "/usr/lib64/cmake/foo/fooConfig.cmake",
@@ -332,19 +336,17 @@ fn fixture_meson_built_library() {
             "/usr/share/doc/bar/CHANGELOG",
         ],
         &[
-            ("libs", &["/usr/lib64/libbar.so.0.1.0", "/usr/lib64/libbar.so.0"]),
+            ("lib", &["/usr/lib64/libbar.so.0.1.0", "/usr/lib64/libbar.so.0"]),
             (
-                "devel",
+                "dev",
                 &[
                     "/usr/lib64/libbar.so",
                     "/usr/lib64/pkgconfig/bar.pc",
                     "/usr/include/bar.h",
                 ],
             ),
-            (
-                "doc",
-                &["/usr/share/man/man3/bar.3", "/usr/share/doc/bar/CHANGELOG"],
-            ),
+            ("man", &["/usr/share/man/man3/bar.3"]),
+            ("doc", &["/usr/share/doc/bar/CHANGELOG"]),
         ],
     );
 }
@@ -360,11 +362,10 @@ fn fixture_cargo_binary() {
             "/usr/share/bash-completion/completions/foo",
         ],
         &[
-            ("main", &["/usr/bin/foo", "/usr/share/bash-completion/completions/foo"]),
-            (
-                "doc",
-                &["/usr/share/man/man1/foo.1", "/usr/share/doc/foo/README.md"],
-            ),
+            ("bin", &["/usr/bin/foo"]),
+            ("data", &["/usr/share/bash-completion/completions/foo"]),
+            ("man", &["/usr/share/man/man1/foo.1"]),
+            ("doc", &["/usr/share/doc/foo/README.md"]),
         ],
     );
 }

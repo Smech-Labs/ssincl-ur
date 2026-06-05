@@ -149,11 +149,11 @@ pub fn inject_license_install(
     // anchor before the append means the license entries themselves
     // never tip the decision; selecting after the turd prune, with the
     // same skeleton set the emit-time prune uses, means a pure library's
-    // skeleton-only `main` is judged empty and the license lands in
-    // `[libs]` instead -- so the emit-time drop reaps `main` and no
+    // skeleton-only `data` is judged empty and the license lands in
+    // `[lib]` instead -- so the emit-time drop reaps `data` and no
     // hollow license-only package ships.
     let anchor =
-        select_license_anchor(subpackages, skeleton).unwrap_or_else(|| "main".to_string());
+        select_license_anchor(subpackages, skeleton).unwrap_or_else(|| "data".to_string());
     let bucket = subpackages.entry(anchor).or_default();
     let existing: BTreeSet<String> = bucket.iter().map(|e| e.path().to_string()).collect();
     for entry in new_entries {
@@ -169,11 +169,11 @@ pub fn inject_license_install(
 /// Pick the subpackage the license should ship in. A subpackage carries
 /// real content if it has any entry that is not an FHS-skeleton directory
 /// -- the same test the emit-time prune applies, so "survives the prune"
-/// and "is a valid anchor" agree. Precedence: `main`, then `libs`, `devel`,
-/// `doc`, `static`, then any `lang/*`, then any other surviving subpackage
-/// except the derived `debuginfo`, and only `debuginfo` as a last resort.
-/// `None` only when nothing survives (a degenerate build the earlier
-/// `check_install_nonempty` already rejects).
+/// and "is a valid anchor" agree. Precedence: `bin`, then `data`, `lib`,
+/// `dev`, `doc`, `man`, `info`, `staticdev`, then any `lang/*`, then any
+/// other surviving subpackage except the derived `debug`, and only `debug`
+/// as a last resort. `None` only when nothing survives (a degenerate build
+/// the earlier `check_install_nonempty` already rejects).
 pub(crate) fn select_license_anchor(
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
     skeleton: &BTreeSet<String>,
@@ -185,7 +185,7 @@ pub(crate) fn select_license_anchor(
     };
     let surviving = |name: &str| subpackages.get(name).is_some_and(|f| survives(f));
 
-    for c in ["main", "libs", "devel", "doc", "static"] {
+    for c in ["bin", "data", "lib", "dev", "doc", "man", "info", "staticdev"] {
         if surviving(c) {
             return Some(c.to_string());
         }
@@ -196,7 +196,7 @@ pub(crate) fn select_license_anchor(
         return Some(name.clone());
     }
     if let Some((name, _)) =
-        subpackages.iter().find(|(n, f)| n.as_str() != "debuginfo" && survives(f))
+        subpackages.iter().find(|(n, f)| n.as_str() != "debug" && survives(f))
     {
         return Some(name.clone());
     }
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn injects_copying_into_main_and_returns_remap() {
+    fn injects_copying_into_data_and_returns_remap() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("src");
         let merged = tmp.path().join("merged");
@@ -280,9 +280,9 @@ mod tests {
         assert!(installed.is_file());
         assert_eq!(fs::read_to_string(&installed).unwrap(), "GPL v3 text");
 
-        // main subpkg now has dir + regular entries.
-        let main = subs.get("main").expect("main subpkg present");
-        let paths: Vec<&str> = main.iter().map(|e| e.path()).collect();
+        // data subpkg now has dir + regular entries.
+        let data = subs.get("data").expect("data subpkg present");
+        let paths: Vec<&str> = data.iter().map(|e| e.path()).collect();
         assert!(paths.contains(&"/usr"), "{paths:?}");
         assert!(paths.contains(&"/usr/share"), "{paths:?}");
         assert!(paths.contains(&"/usr/share/pkg-licenses"), "{paths:?}");
@@ -295,7 +295,7 @@ mod tests {
         let sorted: Vec<&&str> = paths.iter().collect();
         let mut expected = sorted.clone();
         expected.sort();
-        assert_eq!(sorted, expected, "main entries should be path-sorted");
+        assert_eq!(sorted, expected, "data entries should be path-sorted");
     }
 
     #[test]
@@ -330,8 +330,8 @@ mod tests {
             "/usr/share/pkg-licenses/patch/gnulib/COPYING"
         );
         // Subdir intermediate directory got an entry.
-        let main = subs.get("main").unwrap();
-        let paths: Vec<&str> = main.iter().map(|e| e.path()).collect();
+        let data = subs.get("data").unwrap();
+        let paths: Vec<&str> = data.iter().map(|e| e.path()).collect();
         assert!(
             paths.contains(&"/usr/share/pkg-licenses/patch/gnulib"),
             "{paths:?}"
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_duplicate_existing_main_entries() {
+    fn does_not_duplicate_existing_data_entries() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("src");
         let merged = tmp.path().join("merged");
@@ -350,11 +350,11 @@ mod tests {
         fs::create_dir_all(&merged).unwrap();
         fs::write(source.join("COPYING"), "MIT text").unwrap();
 
-        // Pre-populate main with /usr already owned (mirrors what
-        // classify would do for a build that installed /usr/bin/*).
+        // Pre-populate data with /usr already owned (mirrors what
+        // classify would do for a build that installed /usr/share/*).
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         subs.insert(
-            "main".into(),
+            "data".into(),
             vec![FileEntry::Directory(DirectoryEntry {
                 path: "/usr".into(),
                 mode: 0o755,
@@ -367,8 +367,8 @@ mod tests {
         let _ = inject_license_install(&merged, &source, "hello", &report, &mut subs, &BTreeSet::new())
             .unwrap();
 
-        let main = subs.get("main").unwrap();
-        let usr_count = main.iter().filter(|e| e.path() == "/usr").count();
+        let data = subs.get("data").unwrap();
+        let usr_count = data.iter().filter(|e| e.path() == "/usr").count();
         assert_eq!(usr_count, 1, "/usr must not be duplicated");
     }
 
@@ -437,69 +437,69 @@ mod tests {
     }
 
     #[test]
-    fn pure_library_routes_license_to_libs_not_main() {
-        // main holds only skeleton dirs; libs holds the real object.
+    fn pure_library_routes_license_to_lib_not_data() {
+        // data holds only skeleton dirs; lib holds the real object.
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("main".into(), vec![dir("/usr"), dir("/usr/lib64")]);
-        subs.insert("libs".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
+        subs.insert("data".into(), vec![dir("/usr"), dir("/usr/lib64")]);
+        subs.insert("lib".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
 
         let owners = route(&mut subs, &["/usr", "/usr/lib64"]);
-        assert_eq!(owners, vec!["libs".to_string()]);
-        // main must not be resurrected: still only its skeleton dirs.
-        let main: Vec<&str> = subs["main"].iter().map(|e| e.path()).collect();
-        assert_eq!(main, vec!["/usr", "/usr/lib64"]);
+        assert_eq!(owners, vec!["lib".to_string()]);
+        // data must not be resurrected: still only its skeleton dirs.
+        let data: Vec<&str> = subs["data"].iter().map(|e| e.path()).collect();
+        assert_eq!(data, vec!["/usr", "/usr/lib64"]);
     }
 
     #[test]
-    fn non_empty_main_keeps_the_license() {
+    fn non_empty_bin_keeps_the_license() {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("main".into(), vec![dir("/usr"), reg("/usr/bin/foo")]);
-        subs.insert("libs".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
+        subs.insert("bin".into(), vec![dir("/usr"), reg("/usr/bin/foo")]);
+        subs.insert("lib".into(), vec![reg("/usr/lib64/libfoo.so.1")]);
 
         let owners = route(&mut subs, &["/usr", "/usr/lib64"]);
-        assert_eq!(owners, vec!["main".to_string()]);
+        assert_eq!(owners, vec!["bin".to_string()]);
     }
 
     #[test]
     fn pure_doc_package_falls_through_to_doc() {
-        // No main, no libs/devel; everything is manpages.
+        // No bin, no data, no lib/dev; everything is docdir files.
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("doc".into(), vec![reg("/usr/share/man/man1/foo.1")]);
+        subs.insert("doc".into(), vec![reg("/usr/share/doc/foo/README")]);
 
         let owners = route(&mut subs, &["/usr", "/usr/share"]);
         assert_eq!(owners, vec!["doc".to_string()]);
     }
 
     #[test]
-    fn skeleton_only_main_is_not_an_anchor() {
+    fn skeleton_only_data_is_not_an_anchor() {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("main".into(), vec![dir("/usr")]);
+        subs.insert("data".into(), vec![dir("/usr")]);
         subs.insert("doc".into(), vec![reg("/usr/share/doc/foo/README")]);
         let skel: BTreeSet<String> = ["/usr".to_string()].into_iter().collect();
         assert_eq!(select_license_anchor(&subs, &skel).as_deref(), Some("doc"));
     }
 
     #[test]
-    fn debuginfo_is_chosen_only_as_last_resort() {
+    fn debug_is_chosen_only_as_last_resort() {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("debuginfo".into(), vec![reg("/usr/lib/debug/foo.debug")]);
+        subs.insert("debug".into(), vec![reg("/usr/lib/debug/foo.debug")]);
         subs.insert("lang/de".into(), vec![reg("/usr/share/locale/de/LC_MESSAGES/foo.mo")]);
         let skel = BTreeSet::new();
-        // lang/* outranks debuginfo.
+        // lang/* outranks debug.
         assert_eq!(select_license_anchor(&subs, &skel).as_deref(), Some("lang/de"));
 
         let mut only_debug: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        only_debug.insert("debuginfo".into(), vec![reg("/usr/lib/debug/foo.debug")]);
+        only_debug.insert("debug".into(), vec![reg("/usr/lib/debug/foo.debug")]);
         assert_eq!(
             select_license_anchor(&only_debug, &skel).as_deref(),
-            Some("debuginfo")
+            Some("debug")
         );
     }
 
     #[test]
     fn no_survivors_yields_none() {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subs.insert("main".into(), vec![dir("/usr")]);
+        subs.insert("data".into(), vec![dir("/usr")]);
         let skel: BTreeSet<String> = ["/usr".to_string()].into_iter().collect();
         assert_eq!(select_license_anchor(&subs, &skel), None);
     }

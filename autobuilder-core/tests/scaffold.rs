@@ -81,7 +81,7 @@ CFLAGS = "-O2"
 
 [classify]
 prepend = [
-    {{ pattern = "/opt/foo/**", target = "main" }},
+    {{ pattern = "/opt/foo/**", target = "data" }},
 ]
 "#
         ),
@@ -933,12 +933,14 @@ fn run_end_to_end_emits_manifest_and_payload() {
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
-    assert_eq!(result.manifests.len(), 1, "one subpackage manifest");
-    assert_eq!(result.payloads.len(), 1, "one corresponding payload");
+    // /usr/bin/marker routes to `bin`; the parent dirs fall to the `data`
+    // catch-all (no closure here, so no skeleton prune eats them).
+    assert_eq!(result.manifests.len(), 2, "bin + data manifests");
+    assert_eq!(result.payloads.len(), 2, "one payload per subpackage");
 
     let m = &result.manifests[0];
     assert_eq!(m.package.name, "hello");
-    assert_eq!(m.package.subpkg, "main");
+    assert_eq!(m.package.subpkg, "bin");
     assert_eq!(m.package.version, "1.0.0");
     assert_eq!(m.package.release, 1);
     assert_eq!(m.package.arch, "x86_64");
@@ -947,9 +949,16 @@ fn run_end_to_end_emits_manifest_and_payload() {
         "manifest files: {:?}",
         m.files.iter().map(|f| f.path()).collect::<Vec<_>>()
     );
+    // The implicit bin -> data edge, pinned to the same version.
+    assert_eq!(
+        m.deps.requires.get(&pkg_format::Capability::package("hello/data")),
+        Some(&"=1.0.0".to_string()),
+        "bin must require its data sibling"
+    );
+    assert_eq!(result.manifests[1].package.subpkg, "data");
 
     let (path, bytes) = &result.payloads[0];
-    assert_eq!(path, &PathBuf::from("hello/main/1.0.0/1/x86_64/pkg-data"));
+    assert_eq!(path, &PathBuf::from("hello/bin/1.0.0/1/x86_64/pkg-data"));
     assert!(!bytes.is_empty());
     let mut h = Sha256::new();
     h.update(bytes);

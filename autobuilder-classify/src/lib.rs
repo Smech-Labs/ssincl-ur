@@ -15,7 +15,7 @@ pub use glob::Pattern;
 /// What a matching rule produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A fixed subpackage name, e.g. `"libs"` or `"devel"`.
+    /// A fixed subpackage name, e.g. `"lib"` or `"dev"`.
     Fixed(String),
     /// A subpackage name built from the captured `<L>` segment, e.g. the
     /// `lang` prefix yields `lang/<L>` per the spec.
@@ -65,31 +65,32 @@ pub fn default_classifier() -> Classifier {
     Classifier {
         rules: vec![
             // Separated debug tree (strip pass; see docs/design/debuginfo.md).
-            // First so a library's .debug never falls into the libs rule below.
-            Rule::fixed("/usr/lib/debug/**", "debuginfo"),
-            Rule::fixed("/usr/lib*/lib*.so.*", "libs"),
-            Rule::fixed("/usr/include/**", "devel"),
-            Rule::fixed("/usr/lib*/lib*.a", "static"),
+            // First so a library's .debug never falls into the lib rule below.
+            Rule::fixed("/usr/lib/debug/**", "debug"),
+            Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
+            Rule::fixed("/usr/include/**", "dev"),
+            Rule::fixed("/usr/lib*/lib*.a", "staticdev"),
             // Unversioned `.so` symlink (linker-consumed dev target) and
             // libtool `.la` archives are build-time artefacts; ship in
-            // devel, not main.
-            Rule::fixed("/usr/lib*/lib*.so", "devel"),
-            Rule::fixed("/usr/lib*/lib*.la", "devel"),
-            Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
+            // dev, not bin/data.
+            Rule::fixed("/usr/lib*/lib*.so", "dev"),
+            Rule::fixed("/usr/lib*/lib*.la", "dev"),
+            Rule::fixed("/usr/lib*/pkgconfig/**", "dev"),
             // CMake package-config exports are build-time consumers
             // (find_package); needed to compile against the lib, never at
-            // runtime. devel, not main.
-            Rule::fixed("/usr/lib*/cmake/**", "devel"),
+            // runtime. dev, not bin/data.
+            Rule::fixed("/usr/lib*/cmake/**", "dev"),
             // aclocal m4 macros are consumed by *other* packages'
-            // autoreconf at build time; devel, not main.
-            Rule::fixed("/usr/share/aclocal/**", "devel"),
-            Rule::fixed("/usr/share/man/**", "doc"),
+            // autoreconf at build time; dev, not bin/data.
+            Rule::fixed("/usr/share/aclocal/**", "dev"),
+            Rule::fixed("/usr/share/man/**", "man"),
+            Rule::fixed("/usr/share/info/**", "info"),
             Rule::fixed("/usr/share/doc/**", "doc"),
-            Rule::fixed("/usr/share/info/**", "doc"),
             Rule::locale("/usr/share/locale/<L>/**", "lang"),
-            Rule::fixed("/usr/bin/**", "main"),
-            Rule::fixed("/usr/sbin/**", "main"),
-            Rule::fixed("**", "main"),
+            Rule::fixed("/usr/bin/**", "bin"),
+            Rule::fixed("/usr/sbin/**", "bin"),
+            Rule::fixed("/usr/libexec/**", "bin"),
+            Rule::fixed("**", "data"),
         ],
     }
 }

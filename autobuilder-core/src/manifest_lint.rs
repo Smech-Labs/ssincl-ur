@@ -243,7 +243,7 @@ mod tests {
     }
 
     fn pkg(files: Vec<FileEntry>) -> BTreeMap<String, Vec<FileEntry>> {
-        BTreeMap::from([("main".to_string(), files)])
+        BTreeMap::from([("data".to_string(), files)])
     }
 
     fn codes(v: &[Violation]) -> Vec<&str> {

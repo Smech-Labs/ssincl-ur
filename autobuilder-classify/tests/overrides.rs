@@ -2,7 +2,7 @@
 //!
 //! Verifies that ClassifyOverrides.prepend rules preempt the default ruleset
 //! on first-match-wins, including for paths that the default ruleset would
-//! otherwise have routed to `main` or `libs`.
+//! otherwise have routed to `data` or `lib`.
 
 use autobuilder_classify::{default_classifier, from_overrides, ClassifyOverrides, Rule};
 use pkg_format::{FileEntry, RegularFile};
@@ -20,15 +20,15 @@ fn reg(path: &str) -> FileEntry {
 }
 
 #[test]
-fn override_demotes_unversioned_so_back_to_main() {
-    // Unversioned `.so` normally lands in devel under the default
+fn override_demotes_unversioned_so_back_to_bin() {
+    // Unversioned `.so` normally lands in dev under the default
     // ruleset, but a package shipping plugin-loaded shared objects
-    // unversioned in /usr/lib*/ may want them in main. An override
+    // unversioned in /usr/lib*/ may want them in bin. An override
     // prepends a rule that wins first-match before the default
-    // devel rule fires.
+    // dev rule fires.
     let base = default_classifier();
     let overrides = ClassifyOverrides {
-        prepend: vec![Rule::fixed("/usr/lib*/lib*.so", "main")],
+        prepend: vec![Rule::fixed("/usr/lib*/lib*.so", "bin")],
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -37,14 +37,14 @@ fn override_demotes_unversioned_so_back_to_main() {
     ];
     let out = c.classify(&files);
     assert_eq!(
-        out.get("main").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
+        out.get("bin").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
         Some(vec!["/usr/lib64/libfoo.so"]),
     );
     assert_eq!(
-        out.get("libs").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
+        out.get("lib").map(|v| v.iter().map(|f| f.path()).collect::<Vec<_>>()),
         Some(vec!["/usr/lib64/libfoo.so.1"]),
     );
-    assert!(out.get("devel").is_none(), "default devel rule must be preempted");
+    assert!(out.get("dev").is_none(), "default dev rule must be preempted");
 }
 
 #[test]
@@ -61,14 +61,14 @@ fn override_creates_new_subpackage_with_extras_in_name() {
     ];
     let out = c.classify(&files);
     assert_eq!(out.get("extras").unwrap().len(), 2);
-    assert_eq!(out.get("main").unwrap().len(), 1);
+    assert_eq!(out.get("bin").unwrap().len(), 1);
 }
 
 #[test]
-fn override_redirects_locale_to_main() {
+fn override_redirects_locale_to_data() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
-        prepend: vec![Rule::fixed("/usr/share/locale/**", "main")],
+        prepend: vec![Rule::fixed("/usr/share/locale/**", "data")],
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -77,7 +77,7 @@ fn override_redirects_locale_to_main() {
     ];
     let out = c.classify(&files);
     assert_eq!(out.len(), 1);
-    assert_eq!(out.get("main").unwrap().len(), 2);
+    assert_eq!(out.get("data").unwrap().len(), 2);
     assert!(!out.keys().any(|k| k.starts_with("lang/")));
 }
 
