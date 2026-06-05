@@ -429,7 +429,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "closure_abandon",
                 "description":
-                    "Mark a closure abandoned. The `reason` is recorded on the closure row. Targets inside the closure are not touched -- abandon them individually with `target_abandon` if needed.",
+                    "Mark a closure abandoned. The `reason` is recorded on the closure row. Targets inside the closure are not touched -- abandon them individually with `target_abandon` if needed. Still-pending seed suggestions for the closure are auto-rejected (decided_by 'system:closure-terminal') so they stop blocking re-emission of the same dep name in a future closure.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

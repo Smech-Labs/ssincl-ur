@@ -163,7 +163,8 @@ impl Journal {
             "UPDATE closures SET state = ?1, note = COALESCE(?2, note), updated_at = ?3 \
              WHERE name = ?4 AND state IN ({from_list})"
         );
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             &sql,
             params![next.as_str(), note, &now, name],
         )?;
@@ -176,6 +177,24 @@ impl Journal {
                 ),
             });
         }
+        // A closure going terminal (abandoned / completed) leaves its
+        // still-pending seed suggestions stranded: nothing will ever
+        // expand them, yet they keep blocking re-emission of the same
+        // dep name in a future closure via the global-name dedup. Reap
+        // them to `rejected`. Deliberately a bare UPDATE, not
+        // decide_suggestion: closure abandonment is no evidence about a
+        // rule's quality, so rule success/failure counters stay put.
+        if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
+            tx.execute(
+                "UPDATE seed_suggestions \
+                 SET state = 'rejected', decided_at = ?1, \
+                     decided_by = 'system:closure-terminal', decision_note = ?2 \
+                 WHERE state = 'pending' \
+                   AND closure_id = (SELECT id FROM closures WHERE name = ?3)",
+                params![&now, format!("parent closure {name} {}", next.as_str()), name],
+            )?;
+        }
+        tx.commit()?;
         self.closure_by_name(name)?.ok_or_else(|| {
             Error::NotImplemented("closure disappeared between update and read")
         })
@@ -2732,6 +2751,107 @@ mod tests {
         let id = insert_basic_suggestion(&j, "readline");
         let after = j.reject_suggestion(&id, "auke", Some("optional only")).unwrap();
         assert_eq!(after.state, SuggestionState::Rejected);
+    }
+
+    fn insert_suggestion_in(
+        j: &Journal,
+        name: &str,
+        closure_id: Option<ClosureId>,
+        derived_from_rule_id: Option<RuleId>,
+    ) -> SuggestionId {
+        j.insert_suggestion(&NewSeedSuggestion {
+            name: name.into(),
+            detail: "".into(),
+            source_kind: SuggestionSource::ClosureExpand,
+            source_attempt_id: None,
+            confidence: SuggestionConfidence::High,
+            version: None,
+            closure_id,
+            derived_from_rule_id,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn closure_going_terminal_reaps_its_pending_suggestions() {
+        let j = open();
+        let gnome = seed_closure(&j); // "gnome", active
+        let other = j
+            .insert_closure(&NewClosure {
+                name: "other".into(),
+                spec_path: "data/designer/closures/other/closure.toml".into(),
+            })
+            .unwrap();
+        // A rule plus a gnome suggestion derived from it: the reap must
+        // not touch the rule's failure counter.
+        let rid = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "r".into(),
+                description: "".into(),
+                condition: r#"{"verdict":"fail_link","log_match":"x"}"#.into(),
+                mutation: r#"{"emit_suggestion":{"name_template":"x"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let in_gnome = insert_suggestion_in(&j, "a", Some(gnome.clone()), None);
+        let derived = insert_suggestion_in(&j, "b", Some(gnome.clone()), Some(rid.clone()));
+        let in_other = insert_suggestion_in(&j, "c", Some(other), None);
+        let no_closure = insert_suggestion_in(&j, "d", None, None);
+
+        j.set_closure_state(
+            "gnome",
+            ClosureState::Abandoned,
+            &[ClosureState::Active],
+            Some("done"),
+        )
+        .unwrap();
+
+        // gnome's pending suggestions are reaped to rejected, stamped
+        // by the system actor with the terminal-closure note.
+        let a = j.get_suggestion(&in_gnome).unwrap().unwrap();
+        assert_eq!(a.state, SuggestionState::Rejected);
+        assert_eq!(a.decided_by.as_deref(), Some("system:closure-terminal"));
+        assert_eq!(
+            a.decision_note.as_deref(),
+            Some("parent closure gnome abandoned")
+        );
+        assert_eq!(
+            j.get_suggestion(&derived).unwrap().unwrap().state,
+            SuggestionState::Rejected
+        );
+        // ...but the derived rule's counters are untouched.
+        let rule = j.get_rule(&rid).unwrap().unwrap();
+        assert_eq!(rule.failures, 0);
+        assert_eq!(rule.successes, 0);
+        // A sibling closure and a NULL-closure suggestion are untouched.
+        assert_eq!(
+            j.get_suggestion(&in_other).unwrap().unwrap().state,
+            SuggestionState::Pending
+        );
+        assert_eq!(
+            j.get_suggestion(&no_closure).unwrap().unwrap().state,
+            SuggestionState::Pending
+        );
+    }
+
+    #[test]
+    fn closure_pause_does_not_reap_suggestions() {
+        let j = open();
+        let gnome = seed_closure(&j);
+        let sid = insert_suggestion_in(&j, "a", Some(gnome), None);
+        j.set_closure_state(
+            "gnome",
+            ClosureState::Paused,
+            &[ClosureState::Active],
+            Some("hold"),
+        )
+        .unwrap();
+        assert_eq!(
+            j.get_suggestion(&sid).unwrap().unwrap().state,
+            SuggestionState::Pending
+        );
     }
 
     #[test]
