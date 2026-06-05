@@ -717,29 +717,43 @@ impl Journal {
     }
 
     /// True if a pending `seed_suggestions` row already exists for
-    /// `name`. Used together with [`target_name_exists_in_closure`]
-    /// to dedup the manifest-driven suggestion path.
-    pub fn pending_suggestion_exists_for_name(&self, name: &str) -> Result<bool, Error> {
+    /// `name` *within `closure_id`*. Used together with
+    /// [`target_name_exists_in_closure`] to dedup the recipe
+    /// build_deps suggestion path. Scoped per closure: the same dep
+    /// name may be pending independently in another closure, and a
+    /// row carrying a different (or NULL) closure_id never matches.
+    pub fn pending_suggestion_exists_in_closure(
+        &self,
+        closure_id: &ClosureId,
+        name: &str,
+    ) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM seed_suggestions \
-             WHERE state = 'pending' AND name = ?1",
-            params![name],
+             WHERE state = 'pending' AND closure_id = ?1 AND name = ?2",
+            params![closure_id, name],
             |row| row.get(0),
         )?;
         Ok(n > 0)
     }
 
     /// True if a non-rejected `seed_suggestions` row already exists
-    /// for `name` -- pending, accepted, or snoozed. Stricter dedupe
-    /// gate than [`pending_suggestion_exists_for_name`]; covers the
+    /// for `name` *within `closure_id`* -- pending, accepted, or
+    /// snoozed. Stricter dedupe gate than
+    /// [`pending_suggestion_exists_in_closure`]; covers the
     /// accepted-but-target-not-yet-created window and any operator
     /// snooze. Rejected rows are ignored (re-emission after explicit
-    /// rejection requires the operator to clear the row).
-    pub fn active_suggestion_exists_for_name(&self, name: &str) -> Result<bool, Error> {
+    /// rejection requires the operator to clear the row). Scoped per
+    /// closure, same as the pending gate.
+    pub fn active_suggestion_exists_in_closure(
+        &self,
+        closure_id: &ClosureId,
+        name: &str,
+    ) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM seed_suggestions \
-             WHERE name = ?1 AND state IN ('pending', 'accepted', 'snoozed')",
-            params![name],
+             WHERE closure_id = ?1 AND name = ?2 \
+               AND state IN ('pending', 'accepted', 'snoozed')",
+            params![closure_id, name],
             |row| row.get(0),
         )?;
         Ok(n > 0)
@@ -2855,32 +2869,53 @@ mod tests {
     }
 
     #[test]
-    fn active_suggestion_exists_for_name_covers_pending_accepted_snoozed() {
+    fn active_suggestion_exists_in_closure_covers_pending_accepted_snoozed() {
         let j = open();
-        assert!(!j.active_suggestion_exists_for_name("readline").unwrap());
+        let c = seed_closure(&j);
+        assert!(!j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
 
-        let id = insert_basic_suggestion(&j, "readline");
-        assert!(j.active_suggestion_exists_for_name("readline").unwrap());
-        assert!(j.pending_suggestion_exists_for_name("readline").unwrap());
+        let id = insert_suggestion_in(&j, "readline", Some(c.clone()), None);
+        assert!(j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
+        assert!(j.pending_suggestion_exists_in_closure(&c, "readline").unwrap());
 
         // Accepted still counts as active -- the dedupe needs to
         // cover the window where a suggestion is accepted but no
         // target row exists yet.
         j.accept_suggestion(&id, "auke", None).unwrap();
-        assert!(j.active_suggestion_exists_for_name("readline").unwrap());
-        assert!(!j.pending_suggestion_exists_for_name("readline").unwrap());
+        assert!(j.active_suggestion_exists_in_closure(&c, "readline").unwrap());
+        assert!(!j.pending_suggestion_exists_in_closure(&c, "readline").unwrap());
     }
 
     #[test]
-    fn active_suggestion_exists_for_name_ignores_rejected() {
+    fn active_suggestion_exists_in_closure_ignores_rejected() {
         let j = open();
-        let id = insert_basic_suggestion(&j, "pcre2");
+        let c = seed_closure(&j);
+        let id = insert_suggestion_in(&j, "pcre2", Some(c.clone()), None);
         j.reject_suggestion(&id, "auke", Some("not now")).unwrap();
         // A rejected row must NOT block re-emission -- the operator
         // explicitly said no; designer can ask again later if the
         // signal recurs.
-        assert!(!j.active_suggestion_exists_for_name("pcre2").unwrap());
-        assert!(!j.pending_suggestion_exists_for_name("pcre2").unwrap());
+        assert!(!j.active_suggestion_exists_in_closure(&c, "pcre2").unwrap());
+        assert!(!j.pending_suggestion_exists_in_closure(&c, "pcre2").unwrap());
+    }
+
+    #[test]
+    fn suggestion_dedup_is_scoped_per_closure() {
+        let j = open();
+        let a = seed_closure(&j); // "gnome"
+        let b = j
+            .insert_closure(&NewClosure {
+                name: "other".into(),
+                spec_path: "data/designer/closures/other/closure.toml".into(),
+            })
+            .unwrap();
+        insert_suggestion_in(&j, "readline", Some(a.clone()), None);
+        // A pending "readline" in closure A must not suppress emission
+        // of "readline" in closure B -- each closure expands its own
+        // deps independently.
+        assert!(j.active_suggestion_exists_in_closure(&a, "readline").unwrap());
+        assert!(!j.active_suggestion_exists_in_closure(&b, "readline").unwrap());
+        assert!(!j.pending_suggestion_exists_in_closure(&b, "readline").unwrap());
     }
 
     // ---- list_blocked_targets_with_dep_hints ----

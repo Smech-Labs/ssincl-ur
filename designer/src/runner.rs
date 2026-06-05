@@ -1171,7 +1171,10 @@ impl Runner {
                 {
                     continue;
                 }
-                if self.journal.active_suggestion_exists_for_name(&name)? {
+                if self
+                    .journal
+                    .active_suggestion_exists_in_closure(&target.closure_id, &name)?
+                {
                     continue;
                 }
                 self.journal.insert_suggestion(&NewSeedSuggestion {
@@ -1255,8 +1258,8 @@ impl Runner {
     /// retires bad rules via the existing `rule_retire` flow.
     ///
     /// Dedupe: a pending suggestion with the same `name` already
-    /// in flight blocks a duplicate emission -- the existing
-    /// `pending_suggestion_exists_for_name` is the dedupe gate.
+    /// in flight *in this closure* blocks a duplicate emission --
+    /// `active_suggestion_exists_in_closure` is the dedupe gate.
     fn try_emit_classification_suggestions(
         &self,
         target: &Target,
@@ -1316,7 +1319,10 @@ impl Runner {
             // tick, a stale match from a prior attempt, or an
             // accepted suggestion whose target row hasn't been
             // materialised yet.
-            if self.journal.active_suggestion_exists_for_name(&name)? {
+            if self
+                .journal
+                .active_suggestion_exists_in_closure(&target.closure_id, &name)?
+            {
                 continue;
             }
             let detail = if emit.detail.is_empty() {
@@ -5472,7 +5478,7 @@ ld: error: cannot find -lreadline
                 source_attempt_id: None,
                 confidence: SuggestionConfidence::High,
                 version: None,
-                closure_id: None,
+                closure_id: Some(target.closure_id.clone()),
                 derived_from_rule_id: None,
             })
             .unwrap();
@@ -5560,7 +5566,7 @@ ld: error: cannot find -lreadline
                 source_attempt_id: None,
                 confidence: SuggestionConfidence::High,
                 version: None,
-                closure_id: None,
+                closure_id: Some(target.closure_id.clone()),
                 derived_from_rule_id: None,
             })
             .unwrap();
@@ -5578,6 +5584,53 @@ ld: error: cannot find -lreadline
             sugs.is_empty(),
             "accepted suggestion should still dedupe; got {sugs:?}",
         );
+    }
+
+    #[test]
+    fn classification_firing_reemits_when_pending_name_is_in_another_closure() {
+        // The dedupe gate is per-closure: a pending "readline" in some
+        // *other* closure must not suppress emitting "readline" for the
+        // closure this attempt belongs to. Each closure expands its own
+        // deps independently.
+        let tmp = tempfile::tempdir().unwrap();
+        let (runner, target, attempt_id) =
+            classification_fixture(&tmp, LINK_FAILURE_LOG);
+        let other = runner
+            .journal
+            .insert_closure(&crate::rows::NewClosure {
+                name: "other".into(),
+                spec_path: "".into(),
+            })
+            .unwrap();
+        runner
+            .journal
+            .insert_suggestion(&NewSeedSuggestion {
+                name: "readline".into(),
+                detail: "pending in a different closure".into(),
+                source_kind: SuggestionSource::Operator,
+                source_attempt_id: None,
+                confidence: SuggestionConfidence::High,
+                version: None,
+                closure_id: Some(other),
+                derived_from_rule_id: None,
+            })
+            .unwrap();
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "link-readline-x",
+            r#"{"verdict":"fail_link","pattern":"cannot find -lreadline"}"#,
+            r#"{"emit_suggestion":{"name_template":"readline"}}"#,
+        );
+        let sugs = runner
+            .try_emit_classification_suggestions(
+                &target,
+                &attempt_id,
+                AttemptVerdict::FailLink,
+                Some("see log"),
+                Some(tmp.path().join("attempt.log").to_str().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(sugs.len(), 1, "should emit despite other-closure pending");
     }
 
     #[test]

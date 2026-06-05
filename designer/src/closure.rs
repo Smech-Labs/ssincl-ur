@@ -247,7 +247,7 @@ pub fn seed_build_deps_from_recipe(
         if journal.target_name_exists_in_closure(closure_id, dep)? {
             continue;
         }
-        if journal.pending_suggestion_exists_for_name(dep)? {
+        if journal.pending_suggestion_exists_in_closure(closure_id, dep)? {
             continue;
         }
         journal.insert_suggestion(&NewSeedSuggestion {
