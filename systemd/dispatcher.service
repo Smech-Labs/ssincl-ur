@@ -7,7 +7,12 @@ Type=simple
 WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.cargo/bin/cargo run -p dispatcher --bin dispatch -- serve --config data/config/dispatch.toml
+# Data tree root. The Environment= line is the in-repo default;
+# `make install-units DATA_ROOT=...` pins a different tree via
+# deploy.env, which overrides it.
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+EnvironmentFile=-%h/.config/urlinux/deploy.env
+ExecStart=%h/.cargo/bin/cargo run -p dispatcher --bin dispatch -- serve --config ${URLINUX_DATA_ROOT}/config/dispatch.toml
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

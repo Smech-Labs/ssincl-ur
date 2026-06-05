@@ -7,13 +7,15 @@ Type=simple
 WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+EnvironmentFile=-%h/.config/urlinux/deploy.env
 # Data-dir is the license tree (the journal lives at
-# data/license/journal.sqlite), but the socket goes next to the other
-# api.socks at data/state/ -- where dispatch-web's proxy looks for it --
-# and the verify key lives in the dispatcher tree at data/keys/, not
-# under data/license/. The license corpus is global (not registry-
+# <root>/license/journal.sqlite), but the socket goes next to the other
+# api.socks at <root>/state/ -- where dispatch-web's proxy looks for it --
+# and the verify key lives in the dispatcher tree at <root>/keys/, not
+# under <root>/license/. The license corpus is global (not registry-
 # scoped); license-api checks the token role only.
-ExecStart=%h/.cargo/bin/cargo run -p license-mcp --bin license-api -- serve data/license --socket data/state/license-api.sock --auth-verify-key-file data/keys/auth-dev.pub.hex
+ExecStart=%h/.cargo/bin/cargo run -p license-mcp --bin license-api -- serve ${URLINUX_DATA_ROOT}/license --socket ${URLINUX_DATA_ROOT}/state/license-api.sock --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

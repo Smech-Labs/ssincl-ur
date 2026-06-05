@@ -768,9 +768,21 @@ designer-token: build
 	echo "  restart the runner to pick it up: systemctl --user restart designer-run.service"
 
 # --- systemd user units ---------------------------------------------
+#
+# Every unit defaults URLINUX_DATA_ROOT to the in-repo data/ and reads
+# $(DEPLOY_ENV) as an override (EnvironmentFile beats Environment=).
+# install-units (re)writes that file from DATA_ROOT, so
+# `make init install-units enable DATA_ROOT=/srv/foo` deploys against
+# a custom tree end to end -- units, configs, and helper targets all
+# agree on one root.
+
+DEPLOY_ENV := $(HOME)/.config/urlinux/deploy.env
 
 install-units:
-	mkdir -p "$(UNIT_DST)"
+	mkdir -p "$(UNIT_DST)" "$(dir $(DEPLOY_ENV))"
+	printf 'URLINUX_DATA_ROOT=%s\n' "$(DATA_ROOT)" > "$(DEPLOY_ENV).tmp"
+	mv "$(DEPLOY_ENV).tmp" "$(DEPLOY_ENV)"
+	echo "  wrote $(DEPLOY_ENV) (URLINUX_DATA_ROOT=$(DATA_ROOT))"
 	for u in $(UNITS); do
 	    install -m 0644 "$(UNIT_SRC)/$$u" "$(UNIT_DST)/$$u"
 	    echo "  installed $(UNIT_DST)/$$u"

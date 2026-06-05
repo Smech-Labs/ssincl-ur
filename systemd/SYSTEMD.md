@@ -25,15 +25,23 @@ Background processes for the urlinux dev loop run as systemd **user** units, not
 
 ## How they're wired
 
-All three units share:
+All units share:
 
-- `WorkingDirectory=/home/sofar/git/urlinux`
-- `ExecStart=/usr/bin/cargo run -p <crate> --bin <bin> -- <args>` -- intentional. We're still iterating on these crates, so each unit start re-compiles. Once a crate is stable, flip to a release binary path.
+- `WorkingDirectory=%h/git/urlinux`
+- `ExecStart=%h/.cargo/bin/cargo run -p <crate> --bin <bin> -- <args>` -- intentional. We're still iterating on these crates, so each unit start re-compiles. Once a crate is stable, flip to a release binary path.
 - `Restart=on-failure`, `RestartSec=2`
 - `Environment=RUST_BACKTRACE=1`
 - `KillSignal=SIGTERM`, `TimeoutStopSec=10`
 
-All `data/...` paths in `ExecStart` are relative to `WorkingDirectory`, so the repo is self-contained: clone, symlink units, start.
+## Data tree selection
+
+Every path a unit touches derives from one variable, `URLINUX_DATA_ROOT`:
+
+- Each unit carries `Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data` -- the in-repo default.
+- Each unit also reads `EnvironmentFile=-%h/.config/urlinux/deploy.env`; settings from the file override the `Environment=` default, and the leading `-` makes a missing file a no-op.
+- `make install-units` (re)writes `deploy.env` from the Makefile's `DATA_ROOT`, so `make init install-units enable DATA_ROOT=/srv/foo` deploys against a custom tree end to end. Plain `make install-units` pins the default.
+
+The active root is always inspectable: `systemctl --user show -p Environment dispatcher` plus `cat ~/.config/urlinux/deploy.env`.
 
 ## Daily usage
 

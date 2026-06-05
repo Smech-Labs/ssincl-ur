@@ -7,14 +7,17 @@ Type=simple
 WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-# Data-dir is the workspace data/ root (the key cache lives at
-# data/upstream-keys-cache/ and the bootstrap list at
-# data/upstream-keys-bootstrap.list), the socket goes next to the other
-# api.socks at data/state/ -- where dispatch-web's proxy looks for it --
-# and the verify key lives in the dispatcher tree at data/keys/. The
-# resolver is stateless + not registry-scoped; it checks the token role
-# only (Viewer reads; Curator for key_lookup persist).
-ExecStart=%h/.cargo/bin/cargo run -p upstream-resolver --bin upstream-resolver-api -- serve data --socket data/state/upstream-resolver-api.sock --auth-verify-key-file data/keys/auth-dev.pub.hex
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+EnvironmentFile=-%h/.config/urlinux/deploy.env
+# Data-dir is the data root itself (the key cache lives at
+# <root>/upstream-keys-cache/ and the bootstrap list at
+# <root>/upstream-keys-bootstrap.list), the socket goes next to the
+# other api.socks at <root>/state/ -- where dispatch-web's proxy looks
+# for it -- and the verify key lives in the dispatcher tree at
+# <root>/keys/. The resolver is stateless + not registry-scoped; it
+# checks the token role only (Viewer reads; Curator for key_lookup
+# persist).
+ExecStart=%h/.cargo/bin/cargo run -p upstream-resolver --bin upstream-resolver-api -- serve ${URLINUX_DATA_ROOT} --socket ${URLINUX_DATA_ROOT}/state/upstream-resolver-api.sock --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

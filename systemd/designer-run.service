@@ -9,7 +9,9 @@ Type=simple
 WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer -- run data/designer --watch
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+EnvironmentFile=-%h/.config/urlinux/deploy.env
+ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer -- run ${URLINUX_DATA_ROOT}/designer --watch
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

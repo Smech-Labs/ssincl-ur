@@ -9,12 +9,14 @@ Type=simple
 WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+EnvironmentFile=-%h/.config/urlinux/deploy.env
 # Data-dir is the designer tree (journal + config live under
-# data/designer), but the socket goes next to the dispatcher's
-# api.sock at data/state/ -- where dispatch-web's trivial-startup
+# <root>/designer), but the socket goes next to the dispatcher's
+# api.sock at <root>/state/ -- where dispatch-web's trivial-startup
 # proxy looks for it -- and the verify key lives in the dispatcher
-# tree at data/keys/, not under data/designer/.
-ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer-api -- serve data/designer --socket data/state/designer-api.sock --auth-verify-key-file data/keys/auth-dev.pub.hex
+# tree at <root>/keys/, not under <root>/designer/.
+ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer-api -- serve ${URLINUX_DATA_ROOT}/designer --socket ${URLINUX_DATA_ROOT}/state/designer-api.sock --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
