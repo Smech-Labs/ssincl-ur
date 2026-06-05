@@ -3193,6 +3193,7 @@
           h("th", null, "actions"),
           h("th", null, "when"),
           h("th", null, "name"),
+          h("th", null, "closure"),
           h("th", null, "source"),
           h("th", null, "confidence"),
           h("th", null, "detail"),
@@ -3232,6 +3233,13 @@
             h("td", { class: "actions" }, actionCell),
             h("td", null, fmtAgo(s.decided_at || s.created_at)),
             h("td", { title: s.name || "" }, h("span", { class: "id-target" }, ellipsize(s.name, 24))),
+            h(
+              "td",
+              { title: s.closure_name || s.closure_id || "" },
+              s.closure_name
+                ? ellipsize(s.closure_name, 16)
+                : h("span", { class: "muted" }, "--"),
+            ),
             h("td", null, s.source_kind),
             h("td", null, s.confidence),
             h("td", { class: "detail", title: s.detail || "" }, ellipsize(s.detail, 120)),

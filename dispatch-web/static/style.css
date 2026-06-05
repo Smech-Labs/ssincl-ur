@@ -219,6 +219,7 @@ table.designer-closures td.num, table.designer-closures th.num {
   font-variant-numeric: tabular-nums;
 }
 tr.scratch-orphan td { color: var(--warn); }
+table.designer-suggestions .muted { color: var(--fg-mute); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }
 table.builds td.build-packages {
   font-family: var(--mono);
