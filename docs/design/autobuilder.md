@@ -51,6 +51,7 @@ Default classify rules turn the staging tree into subpackages:
 /usr/include/**                   -> <name>/dev
 /usr/lib*/lib*.a                  -> <name>/staticdev
 /usr/lib*/pkgconfig/**            -> <name>/dev
+/usr/lib*/*.o                     -> <name>/dev
 /usr/share/man/**                 -> <name>/man
 /usr/share/info/**                -> <name>/info
 /usr/share/doc/**                 -> <name>/doc

@@ -38,6 +38,7 @@ Default ruleset (initial):
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
 /usr/lib*/cmake/**                -> dev
+/usr/lib*/*.o                     -> dev
 /usr/share/aclocal/**             -> dev
 /usr/share/man/**                 -> man
 /usr/share/info/**                -> info
