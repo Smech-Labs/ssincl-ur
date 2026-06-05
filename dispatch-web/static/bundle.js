@@ -133,12 +133,13 @@
   }
 
   // A decision-action button. On click it runs `run()` (which POSTs
-  // to designer-api), then re-renders the current view. `run()` may
-  // resolve to the sentinel `false` to abort quietly (e.g. the
+  // to designer-api), then re-renders the current view -- or runs
+  // `after()` instead when given (e.g. navigate elsewhere). `run()`
+  // may resolve to the sentinel `false` to abort quietly (e.g. the
   // operator cancelled a prompt). Errors are shown via alert with the
   // server's message -- a viewer token hitting a curator endpoint
   // reads back as a 403 here.
-  function decideBtn(label, cls, run) {
+  function decideBtn(label, cls, run, after) {
     return h(
       "button",
       {
@@ -152,7 +153,11 @@
               btn.disabled = false;
               return;
             }
-            await route({ keepScroll: true });
+            if (after) {
+              after();
+            } else {
+              await route({ keepScroll: true });
+            }
           } catch (e) {
             window.alert(String((e && e.message) || e));
             btn.disabled = false;
@@ -3115,7 +3120,11 @@
     return str.length > n ? str.slice(0, n) + "..." : str;
   }
 
-  function renderProposalsTable(proposals) {
+  // opts.afterDecide, when set, runs after a successful decision in
+  // place of the default in-place re-render (used by the target
+  // detail page to bounce back to the designer overview).
+  function renderProposalsTable(proposals, opts) {
+    const afterDecide = opts && opts.afterDecide;
     return h(
       "table",
       { class: "designer-proposals" },
@@ -3149,13 +3158,13 @@
           // -- and show a state badge with decided_by instead.
           const actionCell = p.state === "pending"
             ? [
-                decideBtn("approve", "ok", () => decide({ decision: "approve" })),
+                decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide),
                 decideBtn("reject", "no", () => {
                   const note = window.prompt("reject -- reason (optional):");
                   if (note === null) return false;
                   return decide({ decision: "reject", note: note || null });
-                }),
-                decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
+                }, afterDecide),
+                decideBtn("withdraw", null, () => decide({ decision: "withdraw" }), afterDecide),
               ]
             : h(
                 "span",
@@ -4270,7 +4279,14 @@
       h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
     );
     if (d.pending_proposal) {
-      wrap.appendChild(renderProposalsTable([d.pending_proposal]));
+      // Deciding the pending proposal is why an operator opened this
+      // page; once it's decided, send them back to the overview
+      // instead of repainting a page with nothing left to act on.
+      wrap.appendChild(renderProposalsTable([d.pending_proposal], {
+        afterDecide: () => {
+          window.location.hash = "#/designer";
+        },
+      }));
       wrap.appendChild(
         renderLazyDiff("review diff (vs target repo)", "proposals", d.pending_proposal.id),
       );
