@@ -2,12 +2,12 @@
 # Edit bootstrap.toml + rerun the script; do not hand-edit.
 
 upstream_name      = "vim-filesystem"
-upstream_version   = "9.2.500-1.fc43"
-upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/v/vim-filesystem-9.2.500-1.fc43.noarch.rpm"
-upstream_sha256    = "ac3397100aedfec81dcdd67561e927f37aacc6bba9d64598add1f43759ca3d55"
+upstream_version   = "9.2.530-1.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/v/vim-filesystem-9.2.530-1.fc43.noarch.rpm"
+upstream_sha256    = "e46d7f44a56908b6e23524ea2a0ddc6239b5c585cbfdec0f9f790215c97228ad"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
 urlinux_name       = "vim-filesystem"
-urlinux_version    = "9.2.500"
+urlinux_version    = "9.2.530"
 urlinux_release    = "stage0.1"
 urlinux_arch       = "noarch"

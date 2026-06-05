@@ -2,9 +2,9 @@
 # Edit bootstrap.toml + rerun the script; do not hand-edit.
 
 upstream_name      = "glibc-minimal-langpack"
-upstream_version   = "2.42-12.fc43"
-upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/g/glibc-minimal-langpack-2.42-12.fc43.x86_64.rpm"
-upstream_sha256    = "aae26fe010e42b458b55609b44f77220691f7a5bb8e69726ea31fb4dcb913c2c"
+upstream_version   = "2.42-13.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/g/glibc-minimal-langpack-2.42-13.fc43.x86_64.rpm"
+upstream_sha256    = "c1560c588293efc1f69e70b09f5fccb16814b2d2501053da12735a6d6862faab"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
 urlinux_name       = "glibc-minimal-langpack"

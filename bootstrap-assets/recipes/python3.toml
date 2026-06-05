@@ -2,12 +2,12 @@
 # Edit bootstrap.toml + rerun the script; do not hand-edit.
 
 upstream_name      = "python3"
-upstream_version   = "3.14.4-2.fc43"
-upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/p/python3-3.14.4-2.fc43.x86_64.rpm"
-upstream_sha256    = "9bbf7b66722a62d133d89fb711ebc50b8b55abaf0517b761001cbcb21b00fbcc"
+upstream_version   = "3.14.5-1.fc43"
+upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/p/python3-3.14.5-1.fc43.x86_64.rpm"
+upstream_sha256    = "1782c3a36e34956cac99693a6e9eea8c83ea3a32702342d58a1e85f5ec089ec9"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
 urlinux_name       = "python3"
-urlinux_version    = "3.14.4"
+urlinux_version    = "3.14.5"
 urlinux_release    = "stage0.1"
 urlinux_arch       = "x86_64"

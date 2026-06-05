@@ -281,20 +281,20 @@ recipe       = "recipes/gettext-runtime.toml"
 generated_by = "scripts/build.sh"
 
 [glibc]
-sha256       = "194a0320fc47455f8660b24e18b221bab4f5252a5085eb222a9baa2f326225b0"
-size_bytes   = 2232055
+sha256       = "81bc60e8e35f12992a035c2d91a1328cb0e143ce2156825813b42172f44ab1b9"
+size_bytes   = 2231211
 recipe       = "recipes/glibc.toml"
 generated_by = "scripts/build.sh"
 
 [glibc-common]
-sha256       = "718e009a951ed0acc0014a9c3393678a74b4c6144bb6f7137141dd693f174f13"
-size_bytes   = 275157
+sha256       = "f40c9941e44008d937cd8f7f9847e0a55b9ccb56295af69d9b48ca69c829a119"
+size_bytes   = 275407
 recipe       = "recipes/glibc-common.toml"
 generated_by = "scripts/build.sh"
 
 [glibc-devel]
-sha256       = "cc46f1f6e46c88d30d9ac779b3b2e40dece890636dd68ba9f0bae49a8ff9e142"
-size_bytes   = 392410
+sha256       = "45fbc5ccec42d10b4dd2a4b46f4bc601f29699c518c35752635decbc7a8fbba2"
+size_bytes   = 392361
 recipe       = "recipes/glibc-devel.toml"
 generated_by = "scripts/build.sh"
 
@@ -407,8 +407,8 @@ recipe       = "recipes/libcom_err.toml"
 generated_by = "scripts/build.sh"
 
 [libcurl]
-sha256       = "977fbafd36350bbb76e7b448c1a94c78c22ec64f9c2754aad7f93e90b830ee1f"
-size_bytes   = 398559
+sha256       = "db15d89141870c0814125df52ab3a9b02d2a86baa89eb2af700f7dd1accb09b6"
+size_bytes   = 398247
 recipe       = "recipes/libcurl.toml"
 generated_by = "scripts/build.sh"
 
@@ -419,8 +419,8 @@ recipe       = "recipes/libeconf.toml"
 generated_by = "scripts/build.sh"
 
 [libedit]
-sha256       = "903a19d48dbee172d28c16e62b49eedf8b76e9a0113cb862a7770229810c16ee"
-size_bytes   = 97253
+sha256       = "d786d640826c2289a84980f19bdba7350eaa26840a3c60b9b39fdd676038de86"
+size_bytes   = 97488
 recipe       = "recipes/libedit.toml"
 generated_by = "scripts/build.sh"
 
@@ -1139,14 +1139,14 @@ recipe       = "recipes/python-pip-wheel.toml"
 generated_by = "scripts/build.sh"
 
 [python3]
-sha256       = "d5f2093de02fd2d84e37526743dca4057c066654e7fae32dc482bb8cc72c0638"
-size_bytes   = 15751
+sha256       = "ebdcedd720b04b6570a1b6d245c10bbd5c0ebae0539b4fe7168c4b8bcccce3fe"
+size_bytes   = 15704
 recipe       = "recipes/python3.toml"
 generated_by = "scripts/build.sh"
 
 [python3-libs]
-sha256       = "c4c811d3cacd78e2d1630e413c030540880ba3315a96e1b2f72c11e94068be7f"
-size_bytes   = 8639956
+sha256       = "5eb6f185711262bf452e0332aa568c37ec07ee6a3b28e193dbd1961e271197ec"
+size_bytes   = 8637787
 recipe       = "recipes/python3-libs.toml"
 generated_by = "scripts/build.sh"
 
@@ -1211,14 +1211,14 @@ recipe       = "recipes/tar.toml"
 generated_by = "scripts/build.sh"
 
 [tzdata]
-sha256       = "38f352677d6848d638bb2ad045a27e76cd3307fb678ddf5c51f35c9174ad46db"
-size_bytes   = 205681
+sha256       = "52b6a2f911a61a5c6ba3adf97c71c29a4a1681bd4edbf5c8b5737be91bdef96b"
+size_bytes   = 205969
 recipe       = "recipes/tzdata.toml"
 generated_by = "scripts/build.sh"
 
 [vim-filesystem]
-sha256       = "ac35ffd89b85d09b968c7a882af7fc0c5dbf068c3a77d038c41fe05de91f56dc"
-size_bytes   = 475
+sha256       = "56e5616f3f5be0241b89b08af9edc93167ea20684b5f474a01fa3de06d20911d"
+size_bytes   = 474
 recipe       = "recipes/vim-filesystem.toml"
 generated_by = "scripts/build.sh"
 
