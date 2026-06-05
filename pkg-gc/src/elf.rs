@@ -24,17 +24,30 @@ pub enum ElfError {
 /// Returns Ok(None) if the file is not ELF (script, text, missing). Errors
 /// only on I/O failure or genuinely malformed ELF headers.
 pub fn read_deps(path: &Path) -> Result<Option<ElfDeps>, ElfError> {
-    let mut buf = Vec::new();
     let mut f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(ElfError::Io { path: path.to_path_buf(), source: e }),
     };
-    f.read_to_end(&mut buf)
-        .map_err(|e| ElfError::Io { path: path.to_path_buf(), source: e })?;
-    if buf.len() < 4 || &buf[0..4] != b"\x7fELF" {
+    // Read only the 4-byte ELF magic first. Most files in an install
+    // tree are non-ELF (scripts, fonts, firmware, data blobs) and must
+    // not be slurped whole just to be rejected -- that is an unbounded
+    // memory/IO cost per scan. A file shorter than 4 bytes can't be ELF.
+    let mut magic = [0u8; 4];
+    if let Err(e) = f.read_exact(&mut magic) {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            return Ok(None);
+        }
+        return Err(ElfError::Io { path: path.to_path_buf(), source: e });
+    }
+    if &magic != b"\x7fELF" {
         return Ok(None);
     }
+    // Confirmed ELF: read the rest for section parsing. The cursor is at
+    // offset 4, so appending continues the file -- no seek, no re-read.
+    let mut buf = magic.to_vec();
+    f.read_to_end(&mut buf)
+        .map_err(|e| ElfError::Io { path: path.to_path_buf(), source: e })?;
     parse(&buf, path).map(Some)
 }
 

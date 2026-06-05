@@ -39,6 +39,18 @@ fn non_elf_returns_none() {
 }
 
 #[test]
+fn file_shorter_than_magic_returns_none() {
+    // A file with fewer than 4 bytes can't be ELF; the magic read hits
+    // EOF and must surface as None, not an error.
+    let dir = tempdir().unwrap();
+    for body in [&b""[..], &b"\x7f"[..], &b"\x7fEL"[..]] {
+        let path = dir.path().join("short");
+        std::fs::write(&path, body).unwrap();
+        assert!(pkg_gc::elf::read_deps(&path).unwrap().is_none());
+    }
+}
+
+#[test]
 fn missing_file_returns_none_not_error() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("missing");

@@ -2,9 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-05-20"
+last_updated = "2026-06-04"
 notes = """
-2026-05-20 (latest): strip " (deleted)" from /proc/<pid>/maps paths.
+2026-06-04: elf::read_deps no longer slurps every file to check the
+4-byte ELF magic. It read_exacts only the magic first (sub-4-byte file
+-> Ok(None) via UnexpectedEof), rejecting non-ELF files without reading
+their bodies; a confirmed ELF is then read fully with the magic bytes
+reused as the buffer prefix (no seek/re-read). binary_blocker and
+sonames_provided iterate every Regular file of every package, so this
+removes a full read+alloc per non-ELF data blob (firmware/fonts/
+archives) per scan. New test file_shorter_than_magic_returns_none.
+Closes the [Correctness] pkg-gc whole-file-read finding in
+antipattern-scan-2026-05-29.md. (The separate binary_blocker
+O(K*N*F) caching smell and the elf-dispatch dedup with pkg-strip remain
+open.)
+
+2026-05-20: strip " (deleted)" from /proc/<pid>/maps paths.
 
 The Linux kernel appends " (deleted)" to a mapping whose backing
 file has been unlinked or replaced -- exactly the upgrade case
