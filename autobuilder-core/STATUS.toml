@@ -4,6 +4,21 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: corrected the unpack() doc to stop claiming an explicit
+symlink-target escape check that the code never performed. Reality,
+now documented: entry paths are rejected if absolute or `..`-bearing
+(check_safe_relative), hard-link targets get the same explicit
+rejection before rebasing onto dest (rebase_link_target), and symlink
+targets are written verbatim by tar's per-entry unpack with confinement
+delegated to the tar crate (rejecting `..` in symlink targets would
+break legitimate relative symlinks like ../lib/foo; a symlink is inert
+until dereferenced). Added unpack_tar_rejects_hardlink_with_unsafe_target
+to pin the hard-link claim the doc still makes. Closes the [Security]
+autobuilder-core:rest doc/code-drift finding in
+antipattern-scan-2026-05-29.md; the deeper write-through-committed-
+symlink concern remains tracked as the pkg-payload finding. 31 unpack
+lib tests green, clippy clean.
+
 2026-06-04: shebang interpreter autodep -- the script-world sibling of the
 DT_NEEDED->soname pass. scan_shebangs (pipeline.rs) reads the first
 BINPRM_BUF_SIZE (256) bytes of every shipped executable (mode & 0o111),

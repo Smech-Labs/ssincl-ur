@@ -76,12 +76,16 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 
 /// Unpack an archive into `dest`. `dest` is created if missing.
 ///
-/// Path-traversal safety: every entry's path must be relative and
-/// must not contain `..` segments. Symlink targets are likewise
-/// rejected if they would escape `dest`. Both tar's
-/// `Archive::unpack` and zip's `enclosed_name` provide the same
-/// guarantees underneath; the explicit pre-checks here keep the
-/// guarantee visible at this layer.
+/// Path-traversal safety: every entry path is rejected if it is
+/// absolute or contains a `..` segment (`check_safe_relative`), and
+/// every hard-link target gets the same rejection before it is rebased
+/// onto `dest` (`rebase_link_target`) -- both are explicit pre-checks
+/// at this layer. Symlink targets are NOT re-inspected here: tar's
+/// per-entry `unpack` writes the symlink verbatim (a symlink is inert
+/// on disk until something dereferences it, and source trees
+/// legitimately carry relative symlinks such as `../lib/foo`), so
+/// symlink-target confinement is delegated to the tar crate rather than
+/// claimed at this layer. Zip entry paths go through `enclosed_name`.
 /// On success, returns the leading directory component that was
 /// stripped (the rpmbuild `%setup` convention, when every entry
 /// shares a single top-level directory). Returns `None` when no
@@ -696,6 +700,38 @@ mod tests {
         }
         // Defense-in-depth: nothing leaked outside dest.
         assert!(!Path::new("/etc/escape").exists());
+    }
+
+    #[test]
+    fn unpack_tar_rejects_hardlink_with_unsafe_target() {
+        // The doc claims hard-link targets are explicitly checked at
+        // this layer (rebase_link_target -> check_safe_relative). Pin
+        // it: a hard link whose target escapes via `..` is rejected.
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        let body = b"hi\n";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, "pkg/real", &body[..]).unwrap();
+
+        let mut lh = tar::Header::new_gnu();
+        lh.set_entry_type(tar::EntryType::Link);
+        lh.set_size(0);
+        lh.set_mode(0o644);
+        ar.append_link(&mut lh, "pkg/evil", "../../escape").unwrap();
+        let tarball = ar.into_inner().unwrap();
+
+        let archive = tmp.path().join("hardlink.tar.gz");
+        write(&archive, &gzip(&tarball));
+        let dest = tmp.path().join("out");
+        match unpack(&archive, &dest) {
+            Err(Error::UnpackUnsafePath { entry, .. }) => {
+                assert_eq!(entry, Path::new("../../escape"));
+            }
+            other => panic!("expected UnpackUnsafePath for hard-link target, got {other:?}"),
+        }
     }
 
     #[test]
