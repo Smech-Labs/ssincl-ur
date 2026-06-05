@@ -76,6 +76,10 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*.so", "devel"),
             Rule::fixed("/usr/lib*/lib*.la", "devel"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "devel"),
+            // CMake package-config exports are build-time consumers
+            // (find_package); needed to compile against the lib, never at
+            // runtime. devel, not main.
+            Rule::fixed("/usr/lib*/cmake/**", "devel"),
             // aclocal m4 macros are consumed by *other* packages'
             // autoreconf at build time; devel, not main.
             Rule::fixed("/usr/share/aclocal/**", "devel"),

@@ -289,8 +289,8 @@ fn fixture_node_module() {
 
 #[test]
 fn fixture_cmake_built_library() {
-    // CMake export config files have no spec-default rule and fall to main
-    // even though they conventionally belong to devel. Override territory.
+    // CMake export config files are build-time find_package consumers;
+    // they route to devel alongside the .so symlink, pkgconfig, and headers.
     run(
         "cmake-foo",
         &[
@@ -308,15 +308,10 @@ fn fixture_cmake_built_library() {
                 "devel",
                 &[
                     "/usr/lib64/libfoo.so",
-                    "/usr/lib64/pkgconfig/foo.pc",
-                    "/usr/include/foo/foo.h",
-                ],
-            ),
-            (
-                "main",
-                &[
                     "/usr/lib64/cmake/foo/fooConfig.cmake",
                     "/usr/lib64/cmake/foo/fooConfigVersion.cmake",
+                    "/usr/lib64/pkgconfig/foo.pc",
+                    "/usr/include/foo/foo.h",
                 ],
             ),
         ],
