@@ -5,7 +5,7 @@
     "version": 4,
     "expires": "2030-01-01T00:00:00Z",
     "targets": {
-      "hello/main/1.0.0/1/x86_64/pkg-meta": {
+      "hello/bin/1.0.0/1/x86_64/pkg-meta": {
         "length": 1024,
         "hashes": {
           "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
@@ -16,7 +16,7 @@
   "signatures": [
     {
       "keyid": "c3f860ca5da4454d33496ca33bb48f0cdcd5b731be7316b67ca191db0185aa26",
-      "sig": "e9ccb2cfa93df05eeae661444ee8e0a2c231c6cf56f1c6b33f714964fb4ce37553e4f7b784167de96b7168bd6d3f4864d3c6a14ade93da325a5330ad9ec5d906"
+      "sig": "c2bf2568f45bfabc6b22b4079f66020593b1dc47587d0357959976fc59b436a1d63335f271dd27e9ecaa7e4da2ab2ea3a6c1aba218d68b08d444344bc8c1860d"
     }
   ]
 }

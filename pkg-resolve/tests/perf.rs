@@ -28,7 +28,7 @@ fn linear_chain_of_10k_resolves_under_budget() {
     let names: Vec<String> = (0..PACKAGES).map(|i| format!("pkg{i:05}")).collect();
     for i in 0..PACKAGES {
         let next_key = if i + 1 < PACKAGES {
-            format!("{}/main", names[i + 1])
+            format!("{}/bin", names[i + 1])
         } else {
             String::new()
         };
@@ -37,13 +37,13 @@ fn linear_chain_of_10k_resolves_under_budget() {
         } else {
             vec![(next_key.as_str(), "*")]
         };
-        repo.insert(manifest(&names[i], "main", "1.0.0", &requires, &[], &[], false));
+        repo.insert(manifest(&names[i], "bin", "1.0.0", &requires, &[], &[], false));
     }
 
     let resolver = Resolver::from_repo(&repo);
     let start = Instant::now();
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(&names[0], "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(&names[0], "bin")))])
         .expect("resolves");
     let elapsed = start.elapsed();
 
@@ -67,12 +67,12 @@ fn ten_thousand_independent_installs_resolve_under_budget() {
     let mut repo = RepoIndex::new();
     let names: Vec<String> = (0..PACKAGES).map(|i| format!("pkg{i:05}")).collect();
     for n in &names {
-        repo.insert(simple(n, "main", "1.0.0"));
+        repo.insert(simple(n, "bin", "1.0.0"));
     }
 
     let goals: Vec<Goal> = names
         .iter()
-        .map(|n| Goal::Install(PackageSpec::any(PackageId::new(n, "main"))))
+        .map(|n| Goal::Install(PackageSpec::any(PackageId::new(n, "bin"))))
         .collect();
 
     let resolver = Resolver::from_repo(&repo);
@@ -103,7 +103,7 @@ fn linear_chain_of_70k_resolves_under_budget() {
     let names: Vec<String> = (0..FEDORA_SCALE).map(|i| format!("pkg{i:05}")).collect();
     for i in 0..FEDORA_SCALE {
         let next_key = if i + 1 < FEDORA_SCALE {
-            format!("{}/main", names[i + 1])
+            format!("{}/bin", names[i + 1])
         } else {
             String::new()
         };
@@ -112,13 +112,13 @@ fn linear_chain_of_70k_resolves_under_budget() {
         } else {
             vec![(next_key.as_str(), "*")]
         };
-        repo.insert(manifest(&names[i], "main", "1.0.0", &requires, &[], &[], false));
+        repo.insert(manifest(&names[i], "bin", "1.0.0", &requires, &[], &[], false));
     }
 
     let resolver = Resolver::from_repo(&repo);
     let start = Instant::now();
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(&names[0], "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(&names[0], "bin")))])
         .expect("resolves");
     let elapsed = start.elapsed();
 
@@ -143,12 +143,12 @@ fn seventy_thousand_independent_installs_resolve_under_budget() {
     let mut repo = RepoIndex::new();
     let names: Vec<String> = (0..FEDORA_SCALE).map(|i| format!("pkg{i:05}")).collect();
     for n in &names {
-        repo.insert(simple(n, "main", "1.0.0"));
+        repo.insert(simple(n, "bin", "1.0.0"));
     }
 
     let goals: Vec<Goal> = names
         .iter()
-        .map(|n| Goal::Install(PackageSpec::any(PackageId::new(n, "main"))))
+        .map(|n| Goal::Install(PackageSpec::any(PackageId::new(n, "bin"))))
         .collect();
 
     let resolver = Resolver::from_repo(&repo);

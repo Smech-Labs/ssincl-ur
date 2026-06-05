@@ -381,7 +381,7 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
         .join("stage-dev")
         .join("pkgs")
         .join("hello")
-        .join("main")
+        .join("bin")
         .join("1.0.0")
         .join("3")
         .join("x86_64");
@@ -442,7 +442,7 @@ fn serve_data_dir_local_package_contents_404_when_stage_repo_absent() {
 
 const MINIMAL_PKG_META: &str = r#"[package]
 name    = "hello"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.0"
 release = 3
 arch    = "x86_64"

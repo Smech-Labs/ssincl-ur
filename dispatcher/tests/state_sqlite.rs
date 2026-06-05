@@ -139,7 +139,7 @@ fn create_job_and_round_trip() {
 
     let aref = ArtifactRef {
         name: "m4".into(),
-        subpkg: "main".into(),
+        subpkg: "bin".into(),
         version: "1.4.21".into(),
         release: 1,
         arch: "x86_64".into(),
@@ -503,7 +503,7 @@ fn append_event_round_trips_every_variant() {
 
     let aref = ArtifactRef {
         name: "m4".into(),
-        subpkg: "main".into(),
+        subpkg: "bin".into(),
         version: "1.4.21".into(),
         release: 1,
         arch: "x86_64".into(),

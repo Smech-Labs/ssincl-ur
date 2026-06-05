@@ -20,20 +20,20 @@ fn open_against_fresh_root_succeeds() {
 #[test]
 fn plan_install_emits_one_fetch_per_selected() {
     let root = fresh_engine_dir();
-    let repo = RepoIndex::from_manifests([manifest("hello", "main", "1.0.0", 4096)]);
+    let repo = RepoIndex::from_manifests([manifest("hello", "bin", "1.0.0", 4096)]);
     let store = MapStore::new();
     let engine = pkg_install::open(root.path(), &repo, &store).expect("open");
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
+            "hello", "bin",
         )))])
         .expect("plan");
 
     assert_eq!(plan.closure.install.len(), 1);
     assert_eq!(plan.fetches.len(), 1);
     let f = &plan.fetches[0];
-    assert_eq!(f.selected.id, PackageId::new("hello", "main"));
+    assert_eq!(f.selected.id, PackageId::new("hello", "bin"));
     assert_eq!(f.selected.version, "1.0.0");
     assert_eq!(f.data_size, 4096);
     assert_eq!(f.data_sha256, "11".repeat(32));
@@ -50,7 +50,7 @@ fn plan_unresolvable_returns_resolve_error() {
 
     let err = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "missing", "main",
+            "missing", "bin",
         )))])
         .unwrap_err();
     assert!(matches!(err, Error::Resolve(_)));

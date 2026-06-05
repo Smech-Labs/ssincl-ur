@@ -218,8 +218,8 @@ fn walk_subpkgs(
         out.insert(id, manifest);
         // Don't return: a multi-installable package's variants live in
         // sibling subdirectories one level deeper, e.g.
-        //   kernel/main/manifest.toml         (single-instance, this entry)
-        //   kernel/main/6.1.0-1/manifest.toml (variant, deeper)
+        //   kernel/bin/manifest.toml         (single-instance, this entry)
+        //   kernel/bin/6.1.0-1/manifest.toml (variant, deeper)
         // are both valid simultaneously and the walker must find both.
     }
     for entry in fs::read_dir(cursor).map_err(|e| Error::io(cursor, e))? {

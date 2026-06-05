@@ -134,7 +134,7 @@ mod tests {
 
         // name = ".." would make recovery remove_dir_all a directory
         // above installed/. Must fail closed.
-        std::fs::write(&plan_path, "[[add]]\nname = \"..\"\nsubpkg = \"main\"\n").unwrap();
+        std::fs::write(&plan_path, "[[add]]\nname = \"..\"\nsubpkg = \"bin\"\n").unwrap();
         let err = Plan::read(&plan_path).err().expect("traversal name must reject");
         assert!(format!("{err:?}").contains("safe path component"), "{err:?}");
 
@@ -149,7 +149,7 @@ mod tests {
         // An unsafe variant on an otherwise-valid entry.
         std::fs::write(
             &plan_path,
-            "[[add]]\nname = \"kernel\"\nsubpkg = \"main\"\nvariant = \"..\"\n",
+            "[[add]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"..\"\n",
         )
         .unwrap();
         assert!(Plan::read(&plan_path).is_err(), "traversal variant must reject");
@@ -161,8 +161,8 @@ mod tests {
         let plan_path = dir.path().join(PLAN_FILE);
         std::fs::write(
             &plan_path,
-            "[[add]]\nname = \"glibc\"\nsubpkg = \"main\"\n\
-             [[remove]]\nname = \"kernel\"\nsubpkg = \"main\"\nvariant = \"6.1.0-2\"\n",
+            "[[add]]\nname = \"glibc\"\nsubpkg = \"bin\"\n\
+             [[remove]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"6.1.0-2\"\n",
         )
         .unwrap();
         let plan = Plan::read(&plan_path).expect("well-formed plan loads");

@@ -48,7 +48,7 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     }
     let (name, subpkg) = match target.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (target.to_string(), "main".to_string()),
+        None => (target.to_string(), "bin".to_string()),
     };
     let idx = repo_index_for(ctx)?;
     let id = pkg_resolve::PackageId::new(name.clone(), subpkg.clone());

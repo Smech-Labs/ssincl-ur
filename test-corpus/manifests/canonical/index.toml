@@ -15,7 +15,7 @@ file             = "01-key-ordering.toml"
 description      = "keys within tables in non-canonical order"
 expect           = "ok"
 canonical_check  = "stable-key-order"
-canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
 property         = "stable-key-order"
 
 [[vector]]
@@ -23,7 +23,7 @@ file             = "02-whitespace-noise.toml"
 description      = "extra inline whitespace and blank lines around tables"
 expect           = "ok"
 canonical_check  = "whitespace-normalization"
-canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
 property         = "whitespace-normalization"
 
 [[vector]]
@@ -31,7 +31,7 @@ file             = "03-comment-stripping.toml"
 description      = "top-level, inline, and block comments must be stripped"
 expect           = "ok"
 canonical_check  = "comments-stripped"
-canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
 property         = "comments-stripped"
 
 [[vector]]
@@ -39,7 +39,7 @@ file             = "04-number-formatting.toml"
 description      = "hex (0x01) and underscore-separated (1_000_000) integers"
 expect           = "ok"
 canonical_check  = "decimal-integer-only"
-canonical_sha256 = "2ef47aa3f6c9cbe197073a209f453abb2b5b7364146de4f0be23f361019acb14"
+canonical_sha256 = "715b2867090443a848661266eca4d6cc412b8fcf4c8687ad1f336bf164d14cdf"
 property         = "decimal-integer-only"
 
 [[vector]]
@@ -47,7 +47,7 @@ file             = "05-array-of-tables-order.toml"
 description      = "[[files]] entries given in non-path-sorted order"
 expect           = "ok"
 canonical_check  = "files-sorted-by-path"
-canonical_sha256 = "61d6b8e5b0d6f45b0752df009f2f73f0a590932bc8aece1d42d96424e9fea58b"
+canonical_sha256 = "8ca4b1c6e778c9149869b378632ddeadd07a1a438ebef312540d559197cf28c2"
 property         = "files-sorted-by-path"
 
 [[vector]]
@@ -55,5 +55,5 @@ file             = "06-trailing-whitespace.toml"
 description      = "two trailing newlines instead of canonical single trailing newline"
 expect           = "ok"
 canonical_check  = "single-trailing-newline"
-canonical_sha256 = "8e746b846e1a5a291df08e0138c332de4ec50fc5976b83f38c59586d4239111d"
+canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
 property         = "single-trailing-newline"

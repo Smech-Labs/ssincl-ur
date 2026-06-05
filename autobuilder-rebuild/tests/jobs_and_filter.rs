@@ -23,8 +23,8 @@ fn rebuild_jobs_sorted_and_unique_per_recipe() {
     let diff = libb_diff();
     let mut idx = StubIndex::new();
     idx.insert("C", "recipeC", &["libB.so.1"]);
-    idx.insert("A/main", "recipeA", &["libB.so.1"]);
-    idx.insert("A/devel", "recipeA", &["libB.so.1"]);
+    idx.insert("A/bin", "recipeA", &["libB.so.1"]);
+    idx.insert("A/dev", "recipeA", &["libB.so.1"]);
     idx.insert("B", "recipeB", &["libB.so.1"]);
     let affected = affected_consumers(&diff, &idx);
     let jobs = rebuild_jobs(

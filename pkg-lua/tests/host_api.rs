@@ -103,9 +103,9 @@ fn emit_package_round_trips_name_files_and_full_deps() {
         "emit_package('foo', \
             {'/usr/bin/foo', '/usr/lib/libfoo.so.1'}, \
             { \
-              requires = { ['bar/main'] = '>=1.2', ['libc/main'] = '*' }, \
-              provides = { ['foo/main'] = {} }, \
-              conflicts = { ['old-foo/main'] = '<2.0' } \
+              requires = { ['bar/bin'] = '>=1.2', ['libc/bin'] = '*' }, \
+              provides = { ['foo/bin'] = {} }, \
+              conflicts = { ['old-foo/bin'] = '<2.0' } \
             })",
     )
     .unwrap();
@@ -117,11 +117,11 @@ fn emit_package_round_trips_name_files_and_full_deps() {
         files,
         &vec![PathBuf::from("/usr/bin/foo"), PathBuf::from("/usr/lib/libfoo.so.1")]
     );
-    assert_eq!(deps.requires.get(&Capability::package("bar/main")).map(String::as_str), Some(">=1.2"));
-    assert_eq!(deps.requires.get(&Capability::package("libc/main")).map(String::as_str), Some("*"));
-    assert!(deps.provides.contains_key(&Capability::package("foo/main")));
-    assert_eq!(deps.provides.get(&Capability::package("foo/main")), Some(&ProvideAttrs::default()));
-    assert_eq!(deps.conflicts.get(&Capability::package("old-foo/main")).map(String::as_str), Some("<2.0"));
+    assert_eq!(deps.requires.get(&Capability::package("bar/bin")).map(String::as_str), Some(">=1.2"));
+    assert_eq!(deps.requires.get(&Capability::package("libc/bin")).map(String::as_str), Some("*"));
+    assert!(deps.provides.contains_key(&Capability::package("foo/bin")));
+    assert_eq!(deps.provides.get(&Capability::package("foo/bin")), Some(&ProvideAttrs::default()));
+    assert_eq!(deps.conflicts.get(&Capability::package("old-foo/bin")).map(String::as_str), Some("<2.0"));
 }
 
 #[test]

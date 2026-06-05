@@ -99,7 +99,7 @@ fn transaction_add_drives_restart_detection() {
     let mut txn = state.begin_transaction().unwrap();
     txn.add(manifest(
         "openssl",
-        "libs",
+        "lib",
         "3.2",
         vec![regular("/usr/lib64/libssl.so.3")],
     ))
@@ -126,7 +126,7 @@ fn transaction_remove_drives_restart_detection() {
 
     let m = manifest(
         "olddaemon",
-        "main",
+        "bin",
         "1.0",
         vec![regular("/usr/sbin/olddaemon"), regular("/usr/lib/libold.so.1")],
     );

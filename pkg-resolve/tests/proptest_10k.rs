@@ -32,7 +32,7 @@ fn graph_strategy() -> impl Strategy<Value = GraphSpec> {
             name_strategy(),
             version_strategy(),
             proptest::collection::vec(
-                (name_strategy(), version_strategy()).prop_map(|(n, v)| (format!("{n}/main"), format!(">={v}"))),
+                (name_strategy(), version_strategy()).prop_map(|(n, v)| (format!("{n}/bin"), format!(">={v}"))),
                 0..3,
             ),
         ),
@@ -51,19 +51,19 @@ proptest! {
         all_names.sort();
         all_names.dedup();
         for name in &all_names {
-            repo.insert(simple(name, "main", "0.0.1"));
+            repo.insert(simple(name, "bin", "0.0.1"));
         }
         for (name, version, requires) in &graph {
             let req_pairs: Vec<(&str, &str)> = requires
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            repo.insert(manifest(name, "main", version, &req_pairs, &[], &[], false));
+            repo.insert(manifest(name, "bin", version, &req_pairs, &[], &[], false));
         }
         let resolver = Resolver::from_repo(&repo);
         let target = &graph[0].0;
         let result = resolver.resolve(&[Goal::Install(PackageSpec::any(
-            PackageId::new(target.clone(), "main"),
+            PackageId::new(target.clone(), "bin"),
         ))]);
         match result {
             Ok(closure) => {
@@ -99,11 +99,11 @@ proptest! {
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            state.insert(manifest(name, "main", version, &req_pairs, &[], &[], false));
+            state.insert(manifest(name, "bin", version, &req_pairs, &[], &[], false));
         }
 
         let target_name = graph[target_idx].0.clone();
-        let target_id = PackageId::new(target_name.clone(), "main");
+        let target_id = PackageId::new(target_name.clone(), "bin");
         let resolver = Resolver::from_state(&state);
         let result = resolver.resolve(&[Goal::Remove(target_id.clone())]);
 
@@ -135,19 +135,19 @@ proptest! {
         all_names.sort();
         all_names.dedup();
         for name in &all_names {
-            repo.insert(simple(name, "main", "0.0.1"));
+            repo.insert(simple(name, "bin", "0.0.1"));
         }
         for (name, version, requires) in &graph {
             let req_pairs: Vec<(&str, &str)> = requires
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            repo.insert(manifest(name, "main", version, &req_pairs, &[], &[], false));
+            repo.insert(manifest(name, "bin", version, &req_pairs, &[], &[], false));
         }
         let resolver = Resolver::from_repo(&repo);
         let target = &graph[0].0;
         let goal = [Goal::Install(PackageSpec::any(
-            PackageId::new(target.clone(), "main"),
+            PackageId::new(target.clone(), "bin"),
         ))];
         let a = resolver.resolve(&goal);
         let b = resolver.resolve(&goal);

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 fn sample_manifest() -> Manifest {
     let mut requires = BTreeMap::new();
-    requires.insert(Capability::package("glibc/main"), ">=2.38".into());
-    requires.insert(Capability::package("libzstd/libs"), ">=1.5".into());
+    requires.insert(Capability::package("glibc/lib"), ">=2.38".into());
+    requires.insert(Capability::package("libzstd/lib"), ">=1.5".into());
 
     let mut provides = BTreeMap::new();
     provides.insert(Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
@@ -16,7 +16,7 @@ fn sample_manifest() -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "gcc".into(),
-            subpkg: "libs".into(),
+            subpkg: "lib".into(),
             version: "13.2.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -123,7 +123,7 @@ fn special_characters_are_escaped_in_strings() {
 fn key_quoting_for_paths_with_slash() {
     let m = sample_manifest();
     let s = String::from_utf8(pkg_format::write(&m)).unwrap();
-    assert!(s.contains("\"glibc/main\" = \">=2.38\""));
+    assert!(s.contains("\"glibc/lib\" = \">=2.38\""));
     assert!(s.contains("\"libgcc_s.so.1\" = {}"));
 }
 
@@ -358,7 +358,7 @@ fn build_id_rejects_empty_uppercase_nonhex_and_odd_length() {
             r#"
 [package]
 name = "x"
-subpkg = "main"
+subpkg = "bin"
 version = "1"
 release = 1
 arch = "x86_64"
@@ -534,7 +534,7 @@ fn subpkg_empty_rejected() {
 
 #[test]
 fn subpkg_leading_slash_rejected() {
-    let err = parse_with(|m| m.package.subpkg = "/libs".into());
+    let err = parse_with(|m| m.package.subpkg = "/lib".into());
     assert!(err.to_string().contains("subpkg"), "got: {err}");
 }
 

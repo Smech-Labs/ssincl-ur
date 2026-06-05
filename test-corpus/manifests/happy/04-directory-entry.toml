@@ -1,6 +1,6 @@
 [package]
 name    = "tree-pkg"
-subpkg  = "main"
+subpkg  = "bin"
 version = "0.1.0"
 release = 1
 arch    = "x86_64"

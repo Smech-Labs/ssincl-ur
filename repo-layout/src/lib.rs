@@ -352,7 +352,7 @@ mod tests {
         // Most names are already in the safe set and pass through unchanged
         // -- existing on-disk layouts keep working.
         for n in &[
-            "main", "libs", "devel", "doc", "static", "terminfo",
+            "bin", "lib", "dev", "doc", "staticdev", "terminfo",
             "lang/en", "lang/fr", "lang/pt_BR",
         ] {
             assert_eq!(encode_subpkg_path(n), *n);
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn encode_decode_round_trip() {
         for n in &[
-            "main",
+            "bin",
             "lang/en@boldquot",
             "lang/en_US.UTF-8@boldquot",
             "lang/fr",
@@ -440,24 +440,24 @@ mod tests {
         let p = pkgs_path(
             Path::new("/srv/repo"),
             "gcc",
-            "libs",
+            "lib",
             "14.2.0",
             3,
             "x86_64",
         );
         assert_eq!(
             p,
-            PathBuf::from("/srv/repo/pkgs/gcc/libs/14.2.0/3/x86_64/pkg-meta")
+            PathBuf::from("/srv/repo/pkgs/gcc/lib/14.2.0/3/x86_64/pkg-meta")
         );
     }
 
     #[test]
     fn pkgs_target_key_matches_pkgs_path_minus_root() {
-        let key = pkgs_target_key("gcc", "libs", "14.2.0", 3, "x86_64");
+        let key = pkgs_target_key("gcc", "lib", "14.2.0", 3, "x86_64");
         let path = pkgs_path(
             Path::new("/srv/repo"),
             "gcc",
-            "libs",
+            "lib",
             "14.2.0",
             3,
             "x86_64",
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn parse_pkgs_target_key_round_trips_forward_encoder() {
         for (name, sub, ver, rel, arch) in [
-            ("gcc", "libs", "14.2.0", 3u64, "x86_64"),
+            ("gcc", "lib", "14.2.0", 3u64, "x86_64"),
             ("m4", "lang/bg", "1.4.19", 1, "x86_64"),
             ("attr", "lang/en@boldquot", "2.5.2", 1, "noarch"),
         ] {
@@ -507,12 +507,12 @@ mod tests {
 
     #[test]
     fn parse_pkgs_target_key_rejects_wrong_shape() {
-        assert!(parse_pkgs_target_key("pkgs/a/main/1/1/x86_64/junk").is_none());
-        assert!(parse_pkgs_target_key("pkgs/a/main/1/1/x86_64").is_none());
+        assert!(parse_pkgs_target_key("pkgs/a/bin/1/1/x86_64/junk").is_none());
+        assert!(parse_pkgs_target_key("pkgs/a/bin/1/1/x86_64").is_none());
         assert!(parse_pkgs_target_key("composer/x").is_none());
         assert!(parse_pkgs_target_key("pkgs/bad-shape").is_none());
         // Empty positional segment (a `//` in the key) is rejected.
-        assert!(parse_pkgs_target_key("pkgs/a/main//1/x86_64/pkg-meta").is_none());
+        assert!(parse_pkgs_target_key("pkgs/a/bin//1/x86_64/pkg-meta").is_none());
         // A subpkg the encoder would never emit (unescaped `@`) fails decode.
         assert!(parse_pkgs_target_key("pkgs/a/lang@bad/1/1/x86_64/pkg-meta").is_none());
     }

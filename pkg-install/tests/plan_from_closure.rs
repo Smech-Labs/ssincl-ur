@@ -25,8 +25,8 @@ fn empty_closure_yields_empty_plan() {
 
 #[test]
 fn install_closure_derives_one_fetch_per_selected() {
-    let m_a = manifest("a", "main", "1.0.0", 1024);
-    let m_b = manifest("b", "main", "2.0.0", 4096);
+    let m_a = manifest("a", "bin", "1.0.0", 1024);
+    let m_b = manifest("b", "bin", "2.0.0", 4096);
     let repo = RepoIndex::from_manifests([m_a.clone(), m_b.clone()]);
     let closure = Closure {
         install: vec![selected_from(&m_a), selected_from(&m_b)],
@@ -49,8 +49,8 @@ fn install_closure_derives_one_fetch_per_selected() {
 
 #[test]
 fn upgrade_new_side_appears_in_fetches() {
-    let m_old = manifest("u", "main", "1.0.0", 100);
-    let m_new = manifest("u", "main", "2.0.0", 200);
+    let m_old = manifest("u", "bin", "1.0.0", 100);
+    let m_new = manifest("u", "bin", "2.0.0", 200);
     let repo = RepoIndex::from_manifests([m_old.clone(), m_new.clone()]);
     let closure = Closure {
         upgrade: vec![(selected_from(&m_old), selected_from(&m_new))],
@@ -69,7 +69,7 @@ fn removes_do_not_appear_in_fetches() {
     // Removals never need bytes. A pure-remove closure plans to zero
     // fetches and zero estimated disk regardless of what the repo
     // says about the removed package.
-    let m = manifest("gone", "main", "1.0.0", 9999);
+    let m = manifest("gone", "bin", "1.0.0", 9999);
     let repo = RepoIndex::from_manifests([m.clone()]);
     let closure = Closure {
         remove: vec![selected_from(&m)],
@@ -90,7 +90,7 @@ fn gc_checks_always_empty_on_closure_constructor() {
     // also "loaded" in some other story still gets gc_checks = []
     // here -- the caller is responsible for any safety scanning they
     // want before applying.
-    let m = manifest("nv", "main", "1.0.0", 0);
+    let m = manifest("nv", "bin", "1.0.0", 0);
     let repo = RepoIndex::new();
     let closure = Closure {
         remove: vec![selected_from(&m)],
@@ -114,8 +114,8 @@ fn selected_missing_from_repo_surfaces_manifest_missing_at_plan_time() {
     // different stories about one condition. Post-fix the plan path
     // errors with the same ManifestMissing variant apply does, so
     // both phases agree.
-    let m_present = manifest("present", "main", "1.0.0", 50);
-    let m_missing = manifest("ghost", "main", "1.0.0", 999);
+    let m_present = manifest("present", "bin", "1.0.0", 50);
+    let m_missing = manifest("ghost", "bin", "1.0.0", 999);
     let repo = RepoIndex::from_manifests([m_present.clone()]);
     let closure = Closure {
         install: vec![selected_from(&m_present), selected_from(&m_missing)],

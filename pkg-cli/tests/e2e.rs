@@ -14,7 +14,7 @@ fn search_finds_repo_match() {
     let out = run(&["--repo", tmp.path().to_str().unwrap(), "search", "foo"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("libfoo/bin"), "stdout: {}", stdout);
     assert!(stdout.contains("1.0.0"));
 }
 
@@ -42,7 +42,7 @@ fn info_prints_manifest_summary() {
     let out = run(&["info", path.to_str().unwrap()]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/main 2.0.0-1"));
+    assert!(stdout.contains("libfoo/bin 2.0.0-1"));
     assert!(stdout.contains("license:"));
 }
 
@@ -80,7 +80,7 @@ fn query_lists_installed() {
     ]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/main 3.1.4-1"), "stdout: {}", stdout);
+    assert!(stdout.contains("libfoo/bin 3.1.4-1"), "stdout: {}", stdout);
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn install_dry_run_emits_plan() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Plan:"));
-    assert!(stdout.contains("+ libfoo/main 1.0.0"));
+    assert!(stdout.contains("+ libfoo/bin 1.0.0"));
 }
 
 #[test]

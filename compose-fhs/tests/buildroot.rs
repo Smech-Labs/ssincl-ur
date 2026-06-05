@@ -68,7 +68,7 @@ fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> 
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),

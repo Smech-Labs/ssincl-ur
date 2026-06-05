@@ -23,7 +23,7 @@ fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: 
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -161,7 +161,7 @@ fn validate_dedups_referenced_blobs_across_packages() {
 fn validate_surfaces_manifest_parse_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let dir = root.join("pkgs/bad/main/1.0.0/1/x86_64");
+    let dir = root.join("pkgs/bad/bin/1.0.0/1/x86_64");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("pkg-meta"), b"not a valid manifest").unwrap();
 

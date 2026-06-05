@@ -113,7 +113,7 @@ fn str_field<'a>(tbl: &'a toml::Value, key: &str) -> Option<&'a str> {
 }
 
 fn source_label(src: &toml::Value) -> String {
-    str_field(src, "name").unwrap_or("main").to_string()
+    str_field(src, "name").unwrap_or("bin").to_string()
 }
 
 /// L1 / L2: every `[[patch]].file` must resolve to a blob under

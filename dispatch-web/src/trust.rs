@@ -360,8 +360,8 @@ mod tests {
                 "version": 7,
                 "expires": "2099-01-01T00:00:00Z",
                 "targets": {
-                  "pkgs/a/main/1/1/x86_64/pkg-meta": {"length": 10, "hashes": {"sha256": "ab"}},
-                  "pkgs/b/main/1/1/x86_64/pkg-meta": {"length": 20, "hashes": {"sha256": "cd"}}
+                  "pkgs/a/bin/1/1/x86_64/pkg-meta": {"length": 10, "hashes": {"sha256": "ab"}},
+                  "pkgs/b/bin/1/1/x86_64/pkg-meta": {"length": 20, "hashes": {"sha256": "cd"}}
                 }
               },
               "signatures": [{"keyid": "abc123", "sig": "00"}]

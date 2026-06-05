@@ -56,7 +56,7 @@ fn build_order_equality_is_by_layers() {
 fn manifest_ref_value_equality() {
     let a = ManifestRef {
         name: "m4".into(),
-        subpackage: "main".into(),
+        subpackage: "bin".into(),
         version: "1.4.21".into(),
         release: 1,
     };

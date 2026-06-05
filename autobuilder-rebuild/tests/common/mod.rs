@@ -31,7 +31,7 @@ pub fn mk_manifest(
     Manifest {
         package: PackageHeader {
             name: name.to_string(),
-            subpkg: "main".to_string(),
+            subpkg: "bin".to_string(),
             version: version.to_string(),
             release: 1,
             arch: "x86_64".to_string(),

@@ -39,7 +39,7 @@ pub fn make_manifest(files: Vec<FileEntry>) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "demo".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),

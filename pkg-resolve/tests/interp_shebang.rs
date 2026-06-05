@@ -31,7 +31,7 @@ fn pkg(name: &str, version: &str, interp_requires: &[&str], files: &[&str]) -> M
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -60,7 +60,7 @@ fn pkg(name: &str, version: &str, interp_requires: &[&str], files: &[&str]) -> M
 
 fn install(repo: &RepoIndex, want: &str) -> Result<Vec<pkg_resolve::Selected>, String> {
     Resolver::from_repo(repo)
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(want, "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new(want, "bin")))])
         .map(|c| c.install)
         .map_err(|e| format!("{e:?}"))
 }
@@ -73,7 +73,7 @@ fn absolute_shebang_pulls_in_the_interpreter_package() {
     repo.insert(pkg("perl", "5.40", &[], &["/usr/bin/perl"]));
 
     let got = install(&repo, "automake").expect("resolves");
-    assert!(got.contains(&sel("perl", "main", "5.40")), "perl pulled in: {got:?}");
+    assert!(got.contains(&sel("perl", "bin", "5.40")), "perl pulled in: {got:?}");
 }
 
 #[test]
@@ -85,8 +85,8 @@ fn env_indirection_resolves_by_basename_under_bindir() {
     repo.insert(pkg("python", "3.12", &[], &["/usr/bin/python3"]));
 
     let got = install(&repo, "tool").expect("resolves");
-    assert!(got.contains(&sel("coreutils", "main", "9.5")), "env -> coreutils: {got:?}");
-    assert!(got.contains(&sel("python", "main", "3.12")), "python3 -> python: {got:?}");
+    assert!(got.contains(&sel("coreutils", "bin", "9.5")), "env -> coreutils: {got:?}");
+    assert!(got.contains(&sel("python", "bin", "3.12")), "python3 -> python: {got:?}");
 }
 
 #[test]
@@ -121,5 +121,5 @@ fn interpreter_shipped_by_self_is_satisfied_without_a_second_package() {
     repo.insert(pkg("bash", "5.2", &["/usr/bin/sh"], &["/usr/bin/sh", "/usr/bin/bashbug"]));
 
     let got = install(&repo, "bash").expect("self-satisfied");
-    assert_eq!(got, vec![sel("bash", "main", "5.2")]);
+    assert_eq!(got, vec![sel("bash", "bin", "5.2")]);
 }

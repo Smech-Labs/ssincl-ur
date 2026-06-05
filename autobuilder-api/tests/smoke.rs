@@ -180,7 +180,7 @@ fn job_event_tagged_union_round_trips() {
             ts: "2026-05-15T12:01:00Z".into(),
             artifact: ArtifactRef {
                 name: "m4".into(),
-                subpkg: "main".into(),
+                subpkg: "bin".into(),
                 version: "1.4.21".into(),
                 release: 1,
                 arch: "x86_64".into(),
@@ -216,7 +216,7 @@ fn job_event_tagged_union_round_trips() {
 fn dtos_round_trip() {
     let aref = ArtifactRef {
         name: "gcc".into(),
-        subpkg: "libs".into(),
+        subpkg: "lib".into(),
         version: "13.2.0".into(),
         release: 1,
         arch: "x86_64".into(),

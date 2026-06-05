@@ -69,11 +69,11 @@ mod tests {
     #[test]
     fn pkg_meta_path_layout_matches_dispatcher() {
         let root = Path::new("/srv/stage-dev");
-        let a = artifact("m4", "main", "1.4.19", 1, "x86_64");
+        let a = artifact("m4", "bin", "1.4.19", 1, "x86_64");
         let p = pkg_meta_path(root, &a);
         assert_eq!(
             p,
-            PathBuf::from("/srv/stage-dev/pkgs/m4/main/1.4.19/1/x86_64/pkg-meta")
+            PathBuf::from("/srv/stage-dev/pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta")
         );
     }
 
@@ -85,7 +85,7 @@ mod tests {
         s.push_str(
             r#"[package]
 name    = "demo"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.0"
 release = 1
 arch    = "x86_64"
@@ -132,9 +132,9 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
     #[test]
     fn parse_requires_extracts_unique_names_in_order() {
         let bytes = manifest_toml_with_requires(&[
-            ("readline/main", "*"),
-            ("ncurses/devel", "*"),
-            ("readline/devel", "*"), // duplicate name part -> dedup
+            ("readline/bin", "*"),
+            ("ncurses/dev", "*"),
+            ("readline/dev", "*"), // duplicate name part -> dedup
         ]);
         let names = parse_requires_names(&bytes).unwrap();
         assert_eq!(names, vec!["ncurses".to_string(), "readline".into()]);

@@ -8,10 +8,10 @@ use pkg_resolve::{
 
 #[test]
 fn remove_explicit_package() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let resolver = Resolver::from_state(&state);
-    let closure = resolver.resolve(&[Goal::Remove(PackageId::new("foo", "main"))]).unwrap();
-    assert_eq!(closure.remove, vec![sel("foo", "main", "1.0")]);
+    let closure = resolver.resolve(&[Goal::Remove(PackageId::new("foo", "bin"))]).unwrap();
+    assert_eq!(closure.remove, vec![sel("foo", "bin", "1.0")]);
     assert!(closure.install.is_empty());
 }
 
@@ -20,51 +20,51 @@ fn remove_unknown_errors_not_found() {
     let state = StateView::default();
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Remove(PackageId::new("ghost", "main"))])
+        .resolve(&[Goal::Remove(PackageId::new("ghost", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NotFound(_)), "{err}");
 }
 
 #[test]
 fn upgrade_chooses_higher_version_from_repo() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "1.2"));
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "1.2"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
         .unwrap();
     assert_eq!(
         closure.upgrade,
-        vec![(sel("foo", "main", "1.0"), sel("foo", "main", "2.0"))]
+        vec![(sel("foo", "bin", "1.0"), sel("foo", "bin", "2.0"))]
     );
     assert!(closure.install.is_empty());
 }
 
 #[test]
 fn upgrade_with_no_higher_version_errors() {
-    let state = StateView::from_manifests([simple("foo", "main", "2.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "2.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "1.0"));
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "1.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
 }
 
 #[test]
 fn hold_blocks_upgrade() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("foo", "main")),
-            Goal::Upgrade(PackageId::new("foo", "main")),
+            Goal::Hold(PackageId::new("foo", "bin")),
+            Goal::Upgrade(PackageId::new("foo", "bin")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -72,12 +72,12 @@ fn hold_blocks_upgrade() {
 
 #[test]
 fn hold_blocks_remove() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let resolver = Resolver::from_state(&state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("foo", "main")),
-            Goal::Remove(PackageId::new("foo", "main")),
+            Goal::Hold(PackageId::new("foo", "bin")),
+            Goal::Remove(PackageId::new("foo", "bin")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -95,20 +95,20 @@ fn hold_on_non_installed_id_rejected() {
     // Post-fix the resolver rejects it with HoldOnNonInstalled so the
     // operator can either install first or drop the Hold.
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "1.0"));
+    repo.insert(simple("foo", "bin", "1.0"));
     let state = StateView::new();
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("foo", "main")),
+            Goal::Hold(PackageId::new("foo", "bin")),
             Goal::Install(PackageSpec {
-                id: PackageId::new("foo", "main"),
+                id: PackageId::new("foo", "bin"),
                 constraint: VersionConstraint::any(),
             }),
         ])
         .unwrap_err();
     assert!(
-        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "main")),
+        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "bin")),
         "{err}"
     );
 }
@@ -122,10 +122,10 @@ fn hold_alone_on_non_installed_id_rejected() {
     let state = StateView::new();
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Hold(PackageId::new("foo", "main"))])
+        .resolve(&[Goal::Hold(PackageId::new("foo", "bin"))])
         .unwrap_err();
     assert!(
-        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "main")),
+        matches!(err, ResolutionError::HoldOnNonInstalled(ref id) if id == &PackageId::new("foo", "bin")),
         "{err}"
     );
 }
@@ -134,21 +134,21 @@ fn hold_alone_on_non_installed_id_rejected() {
 fn explicit_conflict_rejected() {
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "a", "main", "1.0",
+        "a", "bin", "1.0",
         &[],
         &[],
-        &[("b/main", "*")],
+        &[("b/bin", "*")],
         false,
     ));
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("a/main", "*"), ("b/main", "*")],
+        "app", "bin", "1.0",
+        &[("a/bin", "*"), ("b/bin", "*")],
         &[], &[], false,
     ));
-    repo.insert(simple("b", "main", "1.0"));
+    repo.insert(simple("b", "bin", "1.0"));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::Conflict(_)), "{err}");
     let msg = resolver.explain_failure(&err);
@@ -158,12 +158,12 @@ fn explicit_conflict_rejected() {
 #[test]
 fn version_range_constraint_excludes_out_of_range() {
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "0.9"));
-    repo.insert(simple("foo", "main", "2.5"));
+    repo.insert(simple("foo", "bin", "0.9"));
+    repo.insert(simple("foo", "bin", "2.5"));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
         .resolve(&[Goal::Install(PackageSpec {
-            id: PackageId::new("foo", "main"),
+            id: PackageId::new("foo", "bin"),
             constraint: VersionConstraint::parse(">=1.0, <2.0").unwrap(),
         })])
         .unwrap_err();
@@ -172,18 +172,18 @@ fn version_range_constraint_excludes_out_of_range() {
 
 #[test]
 fn install_into_state_emits_install_only_for_new_packages() {
-    let state = StateView::from_manifests([simple("dep", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("dep", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("dep/main", "*")],
+        "app", "bin", "1.0",
+        &[("dep/bin", "*")],
         &[], &[], false,
     ));
-    repo.insert(simple("dep", "main", "1.0"));
+    repo.insert(simple("dep", "bin", "1.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap();
-    assert_eq!(closure.install, vec![sel("app", "main", "1.0")]);
+    assert_eq!(closure.install, vec![sel("app", "bin", "1.0")]);
     assert!(closure.upgrade.is_empty());
 }

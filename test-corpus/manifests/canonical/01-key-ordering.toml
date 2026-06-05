@@ -3,7 +3,7 @@ release = 1
 arch    = "x86_64"
 name    = "hello"
 version = "1.0.0"
-subpkg  = "main"
+subpkg  = "bin"
 
 [payload]
 size      = 0

@@ -312,7 +312,7 @@ mod tests {
         "version": 3,
         "expires": "2099-01-01T00:00:00Z",
         "targets": {
-          "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "aa"}},
+          "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "aa"}},
           "pkgs/hello/doc/1.0.0/1/noarch/pkg-meta":  {"length": 1, "hashes": {"sha256": "bb"}}
         }
       },
@@ -325,7 +325,7 @@ mod tests {
         "version": 11,
         "expires": "2099-01-01T00:00:00Z",
         "targets": {
-          "pkgs/m4/main/1.4.19/1/x86_64/pkg-meta":     {"length": 1, "hashes": {"sha256": "cc"}},
+          "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta":     {"length": 1, "hashes": {"sha256": "cc"}},
           "pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta":  {"length": 1, "hashes": {"sha256": "dd"}},
           "pkgs/m4/lang/cs/1.4.19/1/x86_64/pkg-meta":  {"length": 1, "hashes": {"sha256": "ee"}}
         }
@@ -538,7 +538,7 @@ mod tests {
     fn tally_counts_multi_segment_subpackages() {
         let mut t = BTreeMap::new();
         for p in [
-            "pkgs/m4/main/1.4.19/1/x86_64/pkg-meta",
+            "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta",
             "pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta",
             "pkgs/m4/lang/bg/1.4.19/2/x86_64/pkg-meta",
             "pkgs/m4/lang/cs/1.4.19/1/x86_64/pkg-meta",

@@ -2537,7 +2537,7 @@ mod tests {
             .path()
             .join("repo/scratch")
             .join(job_id)
-            .join("pkgs/hello/main/1.0.0/1/x86_64");
+            .join("pkgs/hello/bin/1.0.0/1/x86_64");
         std::fs::create_dir_all(&per_job_meta).unwrap();
         std::fs::write(per_job_meta.join("pkg-meta"), MINIMAL_HELLO_META).unwrap();
 
@@ -2562,7 +2562,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let meta_dir = tmp
             .path()
-            .join("pkgs/hello/main/1.0.0/1/x86_64");
+            .join("pkgs/hello/bin/1.0.0/1/x86_64");
         std::fs::create_dir_all(&meta_dir).unwrap();
         std::fs::write(meta_dir.join("pkg-meta"), MINIMAL_HELLO_META).unwrap();
 
@@ -2577,7 +2577,7 @@ mod tests {
         match &state.view {
             View::Contents { title, content, .. } => {
                 assert!(title.contains("hello"), "{title}");
-                assert!(content.contains("[main]"), "{content}");
+                assert!(content.contains("[bin "), "{content}");
                 assert!(content.contains("/usr/bin/hello"), "{content}");
                 assert!(content.contains("1 subpackage"), "{content}");
             }
@@ -2590,7 +2590,7 @@ mod tests {
     /// data/repo/stage-dev/pkgs/<name>/.
     const MINIMAL_HELLO_META: &str = r#"[package]
 name    = "hello"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.0"
 release = 1
 arch    = "x86_64"

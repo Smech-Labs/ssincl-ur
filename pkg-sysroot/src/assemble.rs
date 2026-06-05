@@ -174,7 +174,7 @@ fn extract_one(
 ) -> Result<(InstalledPackage, u64, Vec<(PathBuf, u32)>), Error> {
     let (name, subpkg) = match spec.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (spec.to_string(), "main".to_string()),
+        None => (spec.to_string(), "bin".to_string()),
     };
     // Walk the priority chain: first repo that has this
     // (name, subpkg) wins. stage-dev typically comes first so
@@ -219,7 +219,7 @@ pub fn apply_dir_chmod_pass(
 ) -> Result<(), Error> {
     pkg_payload::apply_pending_dir_chmods(pending).map_err(|e| Error::Extract {
         name: "<deferred chmod pass>".into(),
-        subpkg: "main".into(),
+        subpkg: "bin".into(),
         version: String::new(),
         release: 0,
         arch: String::new(),
@@ -374,10 +374,10 @@ mod tests {
     fn find_manifest_returns_pkgnotfound_when_dir_missing() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join("pkgs")).unwrap();
-        let err = find_manifest(&tmp.path().join("pkgs"), "ghost", "main").unwrap_err();
+        let err = find_manifest(&tmp.path().join("pkgs"), "ghost", "bin").unwrap_err();
         assert!(
             matches!(&err, Error::PackageNotFound { name, subpkg, .. }
-                if name == "ghost" && subpkg == "main"),
+                if name == "ghost" && subpkg == "bin"),
             "got {err:?}"
         );
     }
@@ -385,12 +385,12 @@ mod tests {
     #[test]
     fn find_manifest_returns_dir_empty_when_no_pkg_meta_below() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("pkgs/foo/main");
+        let p = tmp.path().join("pkgs/foo/bin");
         fs::create_dir_all(&p).unwrap();
-        let err = find_manifest(&tmp.path().join("pkgs"), "foo", "main").unwrap_err();
+        let err = find_manifest(&tmp.path().join("pkgs"), "foo", "bin").unwrap_err();
         assert!(
             matches!(&err, Error::PackageDirEmpty { name, subpkg, .. }
-                if name == "foo" && subpkg == "main"),
+                if name == "foo" && subpkg == "bin"),
             "got {err:?}"
         );
     }

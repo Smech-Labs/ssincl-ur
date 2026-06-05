@@ -891,8 +891,8 @@ mod tests {
         write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4\"\nrelease=1\n");
         let stage = tmp.path().join("stage");
         // baseline 1.4-1 (no extra file), new 1.5-1 (adds /usr/bin/m4x).
-        meta_at(&stage, "m4", "main", "1.4", 1, None);
-        meta_at(&stage, "m4", "main", "1.5", 1, Some("/usr/bin/m4x"));
+        meta_at(&stage, "m4", "bin", "1.4", 1, None);
+        meta_at(&stage, "m4", "bin", "1.5", 1, Some("/usr/bin/m4x"));
 
         let j = Journal::open_in_memory().unwrap();
         let aid = seed(&j, "m4", &cand);
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(d.kind, "update");
         assert_eq!(d.subpackages.len(), 1);
         let s = &d.subpackages[0];
-        assert_eq!(s.subpkg, "main");
+        assert_eq!(s.subpkg, "bin");
         assert_eq!(s.new_nvr.as_deref(), Some("m4-1.5-1"));
         assert_eq!(s.baseline_nvr.as_deref(), Some("m4-1.4-1"));
         let ud = s.unidiff.as_ref().unwrap();
@@ -927,8 +927,8 @@ mod tests {
         let stage = tmp.path().join("stage");
         let scratch = tmp.path().join("scratch");
         // baseline -4 in stage; new -5 only in scratch/<job> (adds a file).
-        meta_at(&stage, "m4", "main", "1.4.19", 4, None);
-        meta_at(&scratch.join("job-xyz"), "m4", "main", "1.4.19", 5, Some("/usr/bin/m4x"));
+        meta_at(&stage, "m4", "bin", "1.4.19", 4, None);
+        meta_at(&scratch.join("job-xyz"), "m4", "bin", "1.4.19", 5, Some("/usr/bin/m4x"));
 
         let j = Journal::open_in_memory().unwrap();
         let aid = seed(&j, "m4", &cand);

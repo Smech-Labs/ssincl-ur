@@ -1,6 +1,6 @@
 [package]
 name        =     "hello"
-subpkg      =     "main"
+subpkg      =     "bin"
 version     =     "1.0.0"
 release     =     1
 arch        =     "x86_64"

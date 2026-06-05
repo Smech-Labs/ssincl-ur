@@ -1,4 +1,4 @@
 [package]
 name    = "hello"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.

@@ -23,7 +23,7 @@ fn flipping_a_target_path_invalidates_signature() {
     tampered
         .signed
         .targets
-        .insert("pkgs/evil/main/1.0.0/1/x86_64/pkg-meta".to_string(), file);
+        .insert("pkgs/evil/bin/1.0.0/1/x86_64/pkg-meta".to_string(), file);
 
     let err = verify_role::<Targets>(&root, &tampered).unwrap_err();
     matches!(err, Error::ThresholdNotMet { .. })

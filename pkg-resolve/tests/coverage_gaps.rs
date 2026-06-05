@@ -12,8 +12,8 @@ use pkg_resolve::{
 
 #[test]
 fn free_function_constructors_match_associated_constructors() {
-    let repo = RepoIndex::from_manifests([simple("a", "main", "1.0")]);
-    let state = StateView::from_manifests([simple("b", "main", "1.0")]);
+    let repo = RepoIndex::from_manifests([simple("a", "bin", "1.0")]);
+    let state = StateView::from_manifests([simple("b", "bin", "1.0")]);
     let _ = from_repo(&repo);
     let _ = from_state(&state);
     let _ = from_both(&repo, &state);
@@ -22,14 +22,14 @@ fn free_function_constructors_match_associated_constructors() {
 #[test]
 fn repo_index_exposes_ids_and_manifests() {
     let mut repo = RepoIndex::new();
-    repo.insert(simple("zlib", "main", "1.0"));
-    repo.insert(simple("openssl", "main", "3.0"));
+    repo.insert(simple("zlib", "bin", "1.0"));
+    repo.insert(simple("openssl", "bin", "3.0"));
     let ids: Vec<_> = repo.ids().cloned().collect();
-    assert!(ids.contains(&PackageId::new("zlib", "main")));
-    assert!(ids.contains(&PackageId::new("openssl", "main")));
+    assert!(ids.contains(&PackageId::new("zlib", "bin")));
+    assert!(ids.contains(&PackageId::new("openssl", "bin")));
     assert_eq!(repo.manifests().count(), 2);
-    assert!(!repo.candidates(&PackageId::new("zlib", "main")).is_empty());
-    assert!(repo.candidates(&PackageId::new("ghost", "main")).is_empty());
+    assert!(!repo.candidates(&PackageId::new("zlib", "bin")).is_empty());
+    assert!(repo.candidates(&PackageId::new("ghost", "bin")).is_empty());
 }
 
 #[test]
@@ -37,15 +37,15 @@ fn state_view_get_len_is_empty_and_ids_work() {
     let empty = StateView::default();
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
-    assert!(empty.get(&PackageId::new("a", "main")).is_none());
+    assert!(empty.get(&PackageId::new("a", "bin")).is_none());
 
     let state = StateView::from_manifests([
-        simple("a", "main", "1.0"),
-        simple("b", "main", "2.0"),
+        simple("a", "bin", "1.0"),
+        simple("b", "bin", "2.0"),
     ]);
     assert!(!state.is_empty());
     assert_eq!(state.len(), 2);
-    assert!(state.get(&PackageId::new("a", "main")).is_some());
+    assert!(state.get(&PackageId::new("a", "bin")).is_some());
     let ids: Vec<_> = state.ids().cloned().collect();
     assert_eq!(ids.len(), 2);
     assert_eq!(state.manifests().count(), 2);
@@ -53,7 +53,7 @@ fn state_view_get_len_is_empty_and_ids_work() {
 
 #[test]
 fn package_spec_exact_builds_eq_constraint() {
-    let spec = PackageSpec::exact(PackageId::new("foo", "main"), "1.2.3");
+    let spec = PackageSpec::exact(PackageId::new("foo", "bin"), "1.2.3");
     assert!(spec.constraint.matches("1.2.3"));
     assert!(!spec.constraint.matches("1.2.4"));
 }
@@ -63,22 +63,22 @@ fn hold_blocks_install_to_a_different_version() {
     // foo/main 1.0 is installed and held; user asks for >=2.0. The held
     // version cannot move and the requested constraint cannot be met
     // without moving it, so HoldViolated wins over NoCandidate.
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("foo", "main")),
+            Goal::Hold(PackageId::new("foo", "bin")),
             Goal::Install(PackageSpec {
-                id: PackageId::new("foo", "main"),
+                id: PackageId::new("foo", "bin"),
                 constraint: VersionConstraint::parse(">=2.0").unwrap(),
             }),
         ])
         .unwrap_err();
     match err {
         ResolutionError::HoldViolated { id, version } => {
-            assert_eq!(id, PackageId::new("foo", "main"));
+            assert_eq!(id, PackageId::new("foo", "bin"));
             assert_eq!(version, "1.0");
         }
         other => panic!("expected HoldViolated, got {other:?}"),
@@ -89,19 +89,19 @@ fn hold_blocks_install_to_a_different_version() {
 fn hold_blocks_a_transitive_dependency_walk() {
     // app requires libfoo >=2.0; libfoo 1.0 is installed and held. The
     // dependency walk sees the held mismatch and refuses to upgrade.
-    let state = StateView::from_manifests([simple("libfoo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("libfoo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("libfoo", "main", "2.0"));
+    repo.insert(simple("libfoo", "bin", "2.0"));
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("libfoo/main", ">=2.0")],
+        "app", "bin", "1.0",
+        &[("libfoo/bin", ">=2.0")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("libfoo", "main")),
-            Goal::Install(PackageSpec::any(PackageId::new("app", "main"))),
+            Goal::Hold(PackageId::new("libfoo", "bin")),
+            Goal::Install(PackageSpec::any(PackageId::new("app", "bin"))),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -112,23 +112,23 @@ fn virtual_dep_satisfied_by_already_installed_state() {
     // Virtual provider lives in state, not repo; the resolver walks
     // initial_installed and accepts it without pulling anything new.
     let state = StateView::from_manifests([manifest(
-        "openssl", "libs", "3.0",
+        "openssl", "lib", "3.0",
         &[],
         &["libcrypto.so.3"],
         &[], false,
     )]);
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "app", "main", "1.0",
+        "app", "bin", "1.0",
         &[("libcrypto.so.3", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap();
     use common::sel;
-    assert!(closure.install.contains(&sel("app", "main", "1.0")));
+    assert!(closure.install.contains(&sel("app", "bin", "1.0")));
     // openssl/libs is pulled into chosen so the dependent check sees it;
     // since it was already installed it stays out of the install list.
     assert!(!closure.install.iter().any(|s| s.id.name == "openssl"));
@@ -139,16 +139,16 @@ fn virtual_dep_picks_highest_versioned_provider_in_repo() {
     // Two repo packages provide libcrypto.so.3; the higher-version one
     // wins the best-of-repo selection inside satisfy_virtual.
     let mut repo = RepoIndex::new();
-    repo.insert(manifest("openssl", "libs", "3.0", &[], &["libcrypto.so.3"], &[], false));
-    repo.insert(manifest("openssl", "libs", "3.5", &[], &["libcrypto.so.3"], &[], false));
+    repo.insert(manifest("openssl", "lib", "3.0", &[], &["libcrypto.so.3"], &[], false));
+    repo.insert(manifest("openssl", "lib", "3.5", &[], &["libcrypto.so.3"], &[], false));
     repo.insert(manifest(
-        "app", "main", "1.0",
+        "app", "bin", "1.0",
         &[("libcrypto.so.3", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_repo(&repo);
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap();
     assert!(closure.install.iter().any(|s| s.id.name == "openssl"));
 }
@@ -158,22 +158,22 @@ fn explicit_conflict_against_virtual_provide_is_rejected() {
     // 'safer' Conflicts against any package providing 'libcrypto.so.3';
     // exercises the virtual branch of check_global_conflicts.
     let mut repo = RepoIndex::new();
-    repo.insert(manifest("openssl", "libs", "3.0", &[], &["libcrypto.so.3"], &[], false));
+    repo.insert(manifest("openssl", "lib", "3.0", &[], &["libcrypto.so.3"], &[], false));
     repo.insert(manifest(
-        "safer", "main", "1.0",
+        "safer", "bin", "1.0",
         &[],
         &[],
         &[("libcrypto.so.3", "*")],
         false,
     ));
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("safer/main", "*"), ("openssl/libs", "*")],
+        "app", "bin", "1.0",
+        &[("safer/bin", "*"), ("openssl/lib", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     let msg = resolver.explain_failure(&err);
     assert!(msg.contains("libcrypto.so.3"), "msg: {msg}");
@@ -183,20 +183,20 @@ fn explicit_conflict_against_virtual_provide_is_rejected() {
 fn install_without_repo_uses_only_state() {
     // No repo, state already satisfies the goal -- exercise install_goal
     // returning early via initial_installed.
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let resolver = Resolver::from_state(&state);
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "bin")))])
         .unwrap();
     assert!(closure.install.is_empty());
 }
 
 #[test]
 fn upgrade_without_repo_has_no_candidate() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
 }
@@ -206,21 +206,21 @@ fn upgrade_unknown_package_errors_not_found() {
     let state = StateView::default();
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("ghost", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("ghost", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NotFound(_)), "{err}");
 }
 
 #[test]
 fn hold_blocks_upgrade_of_held_package() {
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("foo", "main")),
-            Goal::Upgrade(PackageId::new("foo", "main")),
+            Goal::Hold(PackageId::new("foo", "bin")),
+            Goal::Upgrade(PackageId::new("foo", "bin")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -232,14 +232,14 @@ fn bad_constraint_in_requires_surfaces_bad_constraint_error() {
     // dependency walk parses constraints lazily and surfaces the error.
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("dep/main", ">=")],
+        "app", "bin", "1.0",
+        &[("dep/bin", ">=")],
         &[], &[], false,
     ));
-    repo.insert(simple("dep", "main", "1.0"));
+    repo.insert(simple("dep", "bin", "1.0"));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::BadConstraint(_)), "{err}");
 }
@@ -324,25 +324,25 @@ fn conflicting_constraints_on_transitive_dep_explain() {
     // requiring package as the blame.
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "a", "main", "1.0",
-        &[("libfoo/main", ">=2.0")],
+        "a", "bin", "1.0",
+        &[("libfoo/bin", ">=2.0")],
         &[], &[], false,
     ));
     repo.insert(manifest(
-        "b", "main", "1.0",
-        &[("libfoo/main", "<2.0")],
+        "b", "bin", "1.0",
+        &[("libfoo/bin", "<2.0")],
         &[], &[], false,
     ));
-    repo.insert(simple("libfoo", "main", "1.5"));
-    repo.insert(simple("libfoo", "main", "2.5"));
+    repo.insert(simple("libfoo", "bin", "1.5"));
+    repo.insert(simple("libfoo", "bin", "2.5"));
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("a/main", "*"), ("b/main", "*")],
+        "app", "bin", "1.0",
+        &[("a/bin", "*"), ("b/bin", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::Conflict(_)), "{err}");
 }
@@ -355,26 +355,26 @@ fn virtual_dep_satisfied_by_already_chosen_package() {
     // lookup -- no second openssl insertion, no repo walk.
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "openssl", "libs", "3.0",
+        "openssl", "lib", "3.0",
         &[],
         &["libcrypto.so.3"],
         &[], false,
     ));
     repo.insert(manifest(
-        "app1", "main", "1.0",
-        &[("openssl/libs", "*")],
+        "app1", "bin", "1.0",
+        &[("openssl/lib", "*")],
         &[], &[], false,
     ));
     repo.insert(manifest(
-        "app2", "main", "1.0",
+        "app2", "bin", "1.0",
         &[("libcrypto.so.3", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_repo(&repo);
     let closure = resolver
         .resolve(&[
-            Goal::Install(PackageSpec::any(PackageId::new("app1", "main"))),
-            Goal::Install(PackageSpec::any(PackageId::new("app2", "main"))),
+            Goal::Install(PackageSpec::any(PackageId::new("app1", "bin"))),
+            Goal::Install(PackageSpec::any(PackageId::new("app2", "bin"))),
         ])
         .unwrap();
     assert_eq!(
@@ -392,13 +392,13 @@ fn malformed_pkg_id_key_falls_through_to_virtual_lookup() {
     // user-facing.
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "app", "main", "1.0",
+        "app", "bin", "1.0",
         &[("foo/", "*")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_repo(&repo);
     let err = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap_err();
     let msg = resolver.explain_failure(&err);
     assert!(msg.contains("foo/"), "msg: {msg}");

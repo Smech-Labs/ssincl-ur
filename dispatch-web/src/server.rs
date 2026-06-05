@@ -1203,7 +1203,7 @@ mod tests {
 
     #[test]
     fn safe_subpkg_accepts_lang_locale_segments() {
-        assert!(is_safe_subpkg("main"));
+        assert!(is_safe_subpkg("bin"));
         assert!(is_safe_subpkg("lang/af"));
         assert!(is_safe_subpkg("lang/zh_CN.UTF-8"));
         assert!(is_safe_subpkg("dev-tools"));
@@ -1219,7 +1219,7 @@ mod tests {
         assert!(!is_safe_subpkg(".."));
         assert!(!is_safe_subpkg("../etc"));
         assert!(!is_safe_subpkg("lang/.."));
-        assert!(!is_safe_subpkg("/main"));
+        assert!(!is_safe_subpkg("/bin"));
         assert!(!is_safe_subpkg("main/"));
         assert!(!is_safe_subpkg(".hidden"));
         assert!(!is_safe_subpkg("a\\b"));
@@ -1343,24 +1343,24 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             .path()
             .join("pkgs")
             .join("acl")
-            .join("main")
+            .join("bin")
             .join("2.3.2")
             .join("1")
             .join("x86_64");
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("pkg-meta"), pkg_meta_with_deps()).unwrap();
 
-        let body = render_subpkg_contents(tmp.path(), "acl", "main", "2.3.2", 1);
+        let body = render_subpkg_contents(tmp.path(), "acl", "bin", "2.3.2", 1);
         assert!(body.contains("license:   GPL-2.0-or-later"), "spdx missing: {body}");
-        assert!(body.contains("requires:  package:glibc/main >= 2.39, package:libattr/main = 2.5"), "requires missing: {body}");
-        assert!(body.contains("provides:  package:libacl/main"), "provides missing: {body}");
-        assert!(body.contains("conflicts: package:acl-legacy/main"), "conflicts missing: {body}");
+        assert!(body.contains("requires:  package:glibc/lib >= 2.39, package:libattr/lib = 2.5"), "requires missing: {body}");
+        assert!(body.contains("provides:  package:libacl/lib"), "provides missing: {body}");
+        assert!(body.contains("conflicts: package:acl-legacy/bin"), "conflicts missing: {body}");
     }
 
     fn pkg_meta_with_deps() -> String {
         r#"[package]
 name    = "acl"
-subpkg  = "main"
+subpkg  = "bin"
 version = "2.3.2"
 release = 1
 arch    = "x86_64"
@@ -1371,14 +1371,14 @@ sha256    = "0000000000000000000000000000000000000000000000000000000000000000"
 size      = 4096
 
 [deps.requires.package]
-"glibc/main" = ">= 2.39"
-"libattr/main" = "= 2.5"
+"glibc/lib" = ">= 2.39"
+"libattr/lib" = "= 2.5"
 
 [deps.provides.package]
-"libacl/main" = {}
+"libacl/lib" = {}
 
 [deps.conflicts.package]
-"acl-legacy/main" = ""
+"acl-legacy/bin" = ""
 
 [multi-installable]
 enabled = false

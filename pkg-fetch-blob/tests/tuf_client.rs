@@ -32,7 +32,7 @@ fn fixture_manifest(name: &str, payload_sha: &str, size: u64) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -296,7 +296,7 @@ fn target_missing_from_view_surfaces_clearly() {
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().unwrap();
 
-    let err = match client.fetch_target_bytes(&view, "pkgs/ghost/main/1.0.0/1/x86_64/pkg-meta") {
+    let err = match client.fetch_target_bytes(&view, "pkgs/ghost/bin/1.0.0/1/x86_64/pkg-meta") {
         Ok(_) => panic!("expected TargetMissing"),
         Err(e) => e,
     };

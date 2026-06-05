@@ -780,7 +780,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         assert!(!recipe_built_at_nvr(root, "bzip2", "1.0.8", 1, "x86_64"));
-        let meta = pkgs_path(root, "bzip2", "main", "1.0.8", 1, "x86_64");
+        let meta = pkgs_path(root, "bzip2", "bin", "1.0.8", 1, "x86_64");
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"name = \"bzip2\"\n").unwrap();
         assert!(recipe_built_at_nvr(root, "bzip2", "1.0.8", 1, "x86_64"));
@@ -793,7 +793,7 @@ mod tests {
         // or it re-dispatches the recipe every pass (the loop bug).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let meta = pkgs_path(root, "filesystem", "main", "0.1.0", 2, "noarch");
+        let meta = pkgs_path(root, "filesystem", "bin", "0.1.0", 2, "noarch");
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
         assert!(recipe_built_at_nvr(root, "filesystem", "0.1.0", 2, "x86_64"));
@@ -1048,7 +1048,7 @@ mod tests {
         // path, different bytes) must move the fingerprint.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let meta = pkgs_path(root, "gmp", "devel", "6.3.0", 2, "noarch");
+        let meta = pkgs_path(root, "gmp", "dev", "6.3.0", 2, "noarch");
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"filesystem = \"\"\n").unwrap();
 
@@ -1075,7 +1075,7 @@ mod tests {
         let root = tmp.path();
         // A build at a different release, and one at a different arch.
         for (rel, arch) in [(2u64, "x86_64"), (1, "aarch64")] {
-            let m = pkgs_path(root, "bzip2", "main", "1.0.8", rel, arch);
+            let m = pkgs_path(root, "bzip2", "bin", "1.0.8", rel, arch);
             std::fs::create_dir_all(m.parent().unwrap()).unwrap();
             std::fs::write(&m, b"x").unwrap();
         }

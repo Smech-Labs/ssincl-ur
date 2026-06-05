@@ -20,7 +20,7 @@ fn empty_state_has_no_packages() {
     let tmp = TempDir::new().unwrap();
     let state = State::open(tmp.path()).unwrap();
     assert_eq!(state.list().count(), 0);
-    assert!(state.get(&PackageId::new("foo", "main")).is_none());
+    assert!(state.get(&PackageId::new("foo", "bin")).is_none());
     assert!(state.owner_of(Path::new("/usr/bin/anything")).is_none());
 }
 
@@ -28,7 +28,7 @@ fn empty_state_has_no_packages() {
 fn add_then_commit_makes_package_visible() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
     let id = PackageId::from_manifest(&m);
 
     let mut txn = state.begin_transaction().unwrap();
@@ -44,7 +44,7 @@ fn add_then_commit_makes_package_visible() {
 fn rollback_drops_staged_state() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(m).unwrap();
@@ -59,7 +59,7 @@ fn rollback_drops_staged_state() {
 fn drop_without_commit_cleans_staging() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     {
         let mut txn = state.begin_transaction().unwrap();
@@ -74,7 +74,7 @@ fn drop_without_commit_cleans_staging() {
 fn remove_then_commit_drops_package() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
     let id = PackageId::from_manifest(&m);
 
     let mut txn = state.begin_transaction().unwrap();
@@ -86,13 +86,13 @@ fn remove_then_commit_drops_package() {
     txn.commit().unwrap();
 
     assert!(state.get(&id).is_none());
-    assert!(!tmp.path().join("installed/foo/main").exists());
+    assert!(!tmp.path().join("installed/foo/bin").exists());
 }
 
 #[test]
 fn reopen_recovers_persisted_state() {
     let tmp = TempDir::new().unwrap();
-    let m_a = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m_a = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
     let m_b = manifest(
         "bar",
         "lib",
@@ -129,13 +129,13 @@ fn reopen_recovers_persisted_state() {
 fn manifest_on_disk_is_canonical_bytes() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(m.clone()).unwrap();
     txn.commit().unwrap();
 
-    let on_disk = std::fs::read(tmp.path().join("installed/foo/main/manifest.toml")).unwrap();
+    let on_disk = std::fs::read(tmp.path().join("installed/foo/bin/manifest.toml")).unwrap();
     assert_eq!(on_disk, pkg_format::canonical_bytes(&m));
 }
 
@@ -144,7 +144,7 @@ fn remove_unknown_package_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
     let mut txn = state.begin_transaction().unwrap();
-    let err = txn.remove(&PackageId::new("ghost", "main")).unwrap_err();
+    let err = txn.remove(&PackageId::new("ghost", "bin")).unwrap_err();
     assert!(matches!(err, pkg_state::Error::NotInstalled(_)));
 }
 
@@ -152,7 +152,7 @@ fn remove_unknown_package_errors() {
 fn duplicate_add_in_same_txn_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(m.clone()).unwrap();
@@ -164,14 +164,14 @@ fn duplicate_add_in_same_txn_errors() {
 fn upgrade_via_remove_and_add_in_one_transaction() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let v1 = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let v1 = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
     let id = PackageId::from_manifest(&v1);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(v1).unwrap();
     txn.commit().unwrap();
 
-    let mut v2 = manifest("foo", "main", vec![regular("/usr/bin/foo-v2")]);
+    let mut v2 = manifest("foo", "bin", vec![regular("/usr/bin/foo-v2")]);
     v2.package.version = "2.0.0".into();
     let mut txn = state.begin_transaction().unwrap();
     txn.remove(&id).unwrap();
@@ -187,7 +187,7 @@ fn upgrade_via_remove_and_add_in_one_transaction() {
 fn staged_views_expose_pending_adds_and_removes() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let installed_m = manifest("old", "main", vec![regular("/usr/bin/old")]);
+    let installed_m = manifest("old", "bin", vec![regular("/usr/bin/old")]);
     let installed_id = PackageId::from_manifest(&installed_m);
 
     let mut prep = state.begin_transaction().unwrap();

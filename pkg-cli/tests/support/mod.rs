@@ -15,7 +15,7 @@ pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),

@@ -5127,7 +5127,7 @@ recipe_path = "{}"
         let body = format!(
             r#"[package]
 name    = "m4"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.4.19"
 release = 1
 arch    = "x86_64"
@@ -5138,7 +5138,7 @@ size      = 0
 algorithm = "tar.zst"
 
 [deps.requires.package]
-"{dep_name}/main" = "*"
+"{dep_name}/bin" = "*"
 
 [deps.provides]
 
@@ -5175,7 +5175,7 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
         let stage_root = tmp.path().join("stage");
         // Pre-stage a pkg-meta the runner will scan after Pass.
         let meta_path = stage_root
-            .join("pkgs/m4/main/1.4.19/1/x86_64/pkg-meta");
+            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
         write_pkg_meta_with_one_dep(&meta_path, "readline");
         let _ = stub(
             socket.clone(),
@@ -5183,7 +5183,7 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
                 accepted_with(&sample_run("01KAB000000000000000000000")),
                 ok_with(&sample_job("running")),
                 ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
                 )),
             ],
         );
@@ -5211,7 +5211,7 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
                 accepted_with(&sample_run("01KAB000000000000000000000")),
                 ok_with(&sample_job("running")),
                 ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
                 )),
             ],
         );
@@ -5245,7 +5245,7 @@ recipe_path = "/abs/readline"
         let socket = tmp.path().join("d.sock");
         let stage_root = tmp.path().join("stage");
         write_pkg_meta_with_one_dep(
-            &stage_root.join("pkgs/m4/main/1.4.19/1/x86_64/pkg-meta"),
+            &stage_root.join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta"),
             "readline", // already a target in this closure -> skipped
         );
         let _ = stub(
@@ -5254,7 +5254,7 @@ recipe_path = "/abs/readline"
                 accepted_with(&sample_run("01KAB000000000000000000000")),
                 ok_with(&sample_job("running")),
                 ok_with(&sample_job_single_with_artifact(
-                    "succeeded", "m4", "main", "1.4.19", 1, "x86_64",
+                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
                 )),
             ],
         );

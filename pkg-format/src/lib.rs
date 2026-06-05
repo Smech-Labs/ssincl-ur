@@ -89,7 +89,7 @@ impl Namespace {
 
 /// A namespaced capability -- the key of a dependency relation. `name` is
 /// the capability within its `namespace` (a soname like `libc.so.6`, a
-/// coordinate like `glibc/main`, a module export). Ordered by
+/// coordinate like `glibc/lib`, a module export). Ordered by
 /// `(namespace, name)` so a `BTreeMap<Capability, _>` groups by namespace
 /// for the `[deps.<rel>.<ns>]` canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

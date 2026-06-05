@@ -305,7 +305,7 @@ mod tests {
     // the uncompressed total is 12445.
     const VALID_PKG_META: &[u8] = br#"[package]
 name    = "hello"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.0"
 release = 1
 arch    = "x86_64"
@@ -361,8 +361,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         "version": 7,
         "expires": "2099-01-01T00:00:00Z",
         "targets": {
-          "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta":   {"length": 917,  "hashes": {"sha256": "aa"}},
-          "pkgs/m4/main/1.4.19/1/x86_64/pkg-meta":     {"length": 1825, "hashes": {"sha256": "bb"}},
+          "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta":   {"length": 917,  "hashes": {"sha256": "aa"}},
+          "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta":     {"length": 1825, "hashes": {"sha256": "bb"}},
           "pkgs/m4/doc/1.4.19/1/x86_64/pkg-meta":      {"length": 995,  "hashes": {"sha256": "cc"}},
           "pkgs/m4/lang/bg/1.4.19/1/x86_64/pkg-meta":  {"length": 1032, "hashes": {"sha256": "dd"}}
         }
@@ -376,7 +376,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         "version": 4,
         "expires": "2099-01-01T00:00:00Z",
         "targets": {
-          "pkgs/glibc-compat/main/2.31/1/x86_64/pkg-meta": {"length": 100, "hashes": {"sha256": "ee"}}
+          "pkgs/glibc-compat/bin/2.31/1/x86_64/pkg-meta": {"length": 100, "hashes": {"sha256": "ee"}}
         }
       },
       "signatures": []
@@ -388,7 +388,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         "version": 9,
         "expires": "2099-01-01T00:00:00Z",
         "targets": {
-          "pkgs/glibc-compat/main/2.39/1/x86_64/pkg-meta": {"length": 200, "hashes": {"sha256": "ff"}}
+          "pkgs/glibc-compat/bin/2.39/1/x86_64/pkg-meta": {"length": 200, "hashes": {"sha256": "ff"}}
         }
       },
       "signatures": []
@@ -432,7 +432,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert_eq!(v.totals.packages, 2);
         let m4 = v.packages.iter().find(|p| p.name == "m4").unwrap();
         let sub_names: Vec<&str> = m4.subpackages.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(sub_names, vec!["doc", "lang/bg", "main"]);
+        assert_eq!(sub_names, vec!["bin", "doc", "lang/bg"]);
         for sub in &m4.subpackages {
             for ver in &sub.versions {
                 assert_eq!(ver.repo, "stage-dev");
@@ -459,7 +459,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         ])
         .unwrap();
         let glibc = v.packages.iter().find(|p| p.name == "glibc-compat").unwrap();
-        let main = glibc.subpackages.iter().find(|s| s.name == "main").unwrap();
+        let main = glibc.subpackages.iter().find(|s| s.name == "bin").unwrap();
         assert_eq!(main.versions.len(), 2);
         // Newest version first; repo tag is preserved on each row so
         // a UI can show the overlay relationship.
@@ -484,7 +484,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 "version": 1,
                 "expires": "2099-01-01T00:00:00Z",
                 "targets": {
-                  "pkgs/a/main/1.0/1/x86_64/pkg-meta": {"length": 10, "hashes": {"sha256": "ff"}},
+                  "pkgs/a/bin/1.0/1/x86_64/pkg-meta": {"length": 10, "hashes": {"sha256": "ff"}},
                   "compose/manifest.json":             {"length": 20, "hashes": {"sha256": "ee"}},
                   "pkgs/bad-shape":                    {"length": 30, "hashes": {"sha256": "dd"}}
                 }
@@ -513,9 +513,9 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 "version": 1,
                 "expires": "2099-01-01T00:00:00Z",
                 "targets": {
-                  "pkgs/x/main/1.0.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "a"}},
-                  "pkgs/x/main/1.0.0/2/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "b"}},
-                  "pkgs/x/main/0.9.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "c"}}
+                  "pkgs/x/bin/1.0.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "a"}},
+                  "pkgs/x/bin/1.0.0/2/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "b"}},
+                  "pkgs/x/bin/0.9.0/1/x86_64/pkg-meta": {"length": 1, "hashes": {"sha256": "c"}}
                 }
               },
               "signatures": []
@@ -569,7 +569,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         let stage_root = tmp.path().join("stage-dev");
         let metadata_dir = stage_root.join("metadata");
-        let key = "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta";
+        let key = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta";
         write_targets(
             &metadata_dir,
             &format!(

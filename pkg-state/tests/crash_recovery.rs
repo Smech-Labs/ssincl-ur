@@ -136,7 +136,7 @@ fn sigkill_after_marker_keeps_post_state() {
         "crash after applied marker must keep post-state"
     );
     assert!(
-        s.get(&PackageId::new("crash-test", "main")).is_some(),
+        s.get(&PackageId::new("crash-test", "bin")).is_some(),
         "the committed package must be visible"
     );
     let staging = state_root.join("installed.staging");
@@ -153,13 +153,13 @@ fn sigkill_after_removes_restores_pre_state() {
     let ready = workdir.path().join("ready");
     std::fs::create_dir_all(&state_root).unwrap();
 
-    let id = PackageId::new("preinstalled", "main");
+    let id = PackageId::new("preinstalled", "bin");
     {
         let mut state = pkg_state::open(&state_root).expect("seed open");
         let mut txn = state.begin_transaction().unwrap();
         txn.add(manifest(
             "preinstalled",
-            "main",
+            "bin",
             vec![regular("/usr/bin/preinstalled")],
         ))
         .unwrap();

@@ -12,22 +12,22 @@ use tempfile::TempDir;
 
 #[test]
 fn package_id_with_variant_constructor_sets_variant() {
-    let id = PackageId::with_variant("kernel", "main", "6.1.0-1");
+    let id = PackageId::with_variant("kernel", "bin", "6.1.0-1");
     assert_eq!(id.name, "kernel");
-    assert_eq!(id.subpkg, "main");
+    assert_eq!(id.subpkg, "bin");
     assert_eq!(id.variant.as_deref(), Some("6.1.0-1"));
 }
 
 #[test]
 fn package_id_display_single_instance() {
-    let id = PackageId::new("foo", "main");
-    assert_eq!(format!("{}", id), "foo/main");
+    let id = PackageId::new("foo", "bin");
+    assert_eq!(format!("{}", id), "foo/bin");
 }
 
 #[test]
 fn package_id_display_with_variant() {
-    let id = PackageId::with_variant("kernel", "main", "6.1.0-1");
-    assert_eq!(format!("{}", id), "kernel/main/6.1.0-1");
+    let id = PackageId::with_variant("kernel", "bin", "6.1.0-1");
+    assert_eq!(format!("{}", id), "kernel/bin/6.1.0-1");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn recovery_rollback_with_missing_target_is_noop() {
     fs::create_dir(&txn).unwrap();
     fs::write(
         txn.join("plan.toml"),
-        b"[[add]]\nname = \"ghost\"\nsubpkg = \"main\"\n",
+        b"[[add]]\nname = \"ghost\"\nsubpkg = \"bin\"\n",
     )
     .unwrap();
     let state = State::open(tmp.path()).expect("missing-target rollback must succeed");
@@ -127,7 +127,7 @@ fn recovery_rollback_with_missing_backup_skips_restore() {
     fs::create_dir(&txn).unwrap();
     fs::write(
         txn.join("plan.toml"),
-        b"[[remove]]\nname = \"ghost\"\nsubpkg = \"main\"\n",
+        b"[[remove]]\nname = \"ghost\"\nsubpkg = \"bin\"\n",
     )
     .unwrap();
     let state = State::open(tmp.path()).expect("missing-backup rollback must succeed");
@@ -143,22 +143,22 @@ fn recovery_rollback_remove_clears_existing_target_then_restores_backup() {
     let tmp = TempDir::new().unwrap();
     let _seed = State::open(tmp.path()).unwrap();
 
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
     let id = PackageId::from_manifest(&m);
     let canonical = pkg_format::canonical_bytes(&m);
 
-    let installed_pkg = tmp.path().join("installed/foo/main");
+    let installed_pkg = tmp.path().join("installed/foo/bin");
     fs::create_dir_all(&installed_pkg).unwrap();
     fs::write(installed_pkg.join("manifest.toml"), b"stale-bytes").unwrap();
     fs::write(installed_pkg.join("stray"), b"leftover").unwrap();
 
     let txn = tmp.path().join("installed.staging/txn-99999-5");
-    let backup_pkg = txn.join("backup/foo/main");
+    let backup_pkg = txn.join("backup/foo/bin");
     fs::create_dir_all(&backup_pkg).unwrap();
     fs::write(backup_pkg.join("manifest.toml"), &canonical).unwrap();
     fs::write(
         txn.join("plan.toml"),
-        b"[[remove]]\nname = \"foo\"\nsubpkg = \"main\"\n",
+        b"[[remove]]\nname = \"foo\"\nsubpkg = \"bin\"\n",
     )
     .unwrap();
 
@@ -179,20 +179,20 @@ fn recovery_rollback_restores_variant_remove() {
     let tmp = TempDir::new().unwrap();
     let _seed = State::open(tmp.path()).unwrap();
 
-    let m = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
+    let m = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
     let id = PackageId::from_manifest(&m);
     let canonical = pkg_format::canonical_bytes(&m);
 
     let backup_pkg = tmp
         .path()
-        .join("installed.staging/txn-99999-4/backup/kernel/main/6.1.0-1");
+        .join("installed.staging/txn-99999-4/backup/kernel/bin/6.1.0-1");
     fs::create_dir_all(&backup_pkg).unwrap();
     fs::write(backup_pkg.join("manifest.toml"), &canonical).unwrap();
 
     let txn = tmp.path().join("installed.staging/txn-99999-4");
     fs::write(
         txn.join("plan.toml"),
-        b"[[remove]]\nname = \"kernel\"\nsubpkg = \"main\"\nvariant = \"6.1.0-1\"\n",
+        b"[[remove]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"6.1.0-1\"\n",
     )
     .unwrap();
 
@@ -200,7 +200,7 @@ fn recovery_rollback_restores_variant_remove() {
     assert!(state.get(&id).is_some(), "restored variant must be visible");
     assert!(
         tmp.path()
-            .join("installed/kernel/main/6.1.0-1/manifest.toml")
+            .join("installed/kernel/bin/6.1.0-1/manifest.toml")
             .exists()
     );
     assert!(!txn.exists(), "recovery must clean up the orphan txn dir");
@@ -210,7 +210,7 @@ fn recovery_rollback_restores_variant_remove() {
 fn corrupt_manifest_under_installed_returns_parse_error() {
     let tmp = TempDir::new().unwrap();
     let _seed = State::open(tmp.path()).unwrap();
-    let pkg_dir = tmp.path().join("installed/foo/main");
+    let pkg_dir = tmp.path().join("installed/foo/bin");
     fs::create_dir_all(&pkg_dir).unwrap();
     fs::write(pkg_dir.join("manifest.toml"), b"not = a [[ valid manifest").unwrap();
 
@@ -238,7 +238,7 @@ fn rollback_propagates_io_error_when_txn_dir_vanishes() {
     // clean up.
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(m).unwrap();
@@ -261,7 +261,7 @@ fn rollback_propagates_io_error_when_txn_dir_vanishes() {
 fn add_without_commit_then_drop_cleans_only_own_txn() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let m = manifest("foo", "main", vec![regular("/usr/bin/foo")]);
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
 
     {
         let mut txn = state.begin_transaction().unwrap();
@@ -290,13 +290,13 @@ fn commit_error_mid_rename_preserves_backups_for_recovery() {
     // backstop, but that path is not exercised here.)
     let tmp = TempDir::new().unwrap();
     let state_root = tmp.path();
-    let id_a = PackageId::new("pkg-a", "main");
+    let id_a = PackageId::new("pkg-a", "bin");
 
     // Seed: install pkg-a so we have something to remove.
     {
         let mut state = State::open(state_root).unwrap();
         let mut txn = state.begin_transaction().unwrap();
-        txn.add(manifest("pkg-a", "main", vec![regular("/usr/bin/a")]))
+        txn.add(manifest("pkg-a", "bin", vec![regular("/usr/bin/a")]))
             .unwrap();
         txn.commit().unwrap();
     }
@@ -314,7 +314,7 @@ fn commit_error_mid_rename_preserves_backups_for_recovery() {
         let mut state = State::open(state_root).unwrap();
         let mut txn = state.begin_transaction().unwrap();
         txn.remove(&id_a).unwrap();
-        txn.add(manifest("pkg-b", "main", vec![regular("/usr/bin/b")]))
+        txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
             .unwrap();
 
         // Find the txn_dir (single entry under installed.staging/).
@@ -361,13 +361,13 @@ fn commit_error_keeps_live_state_and_disk_consistent() {
     // pre-commit immediately, with no re-open required.
     let tmp = TempDir::new().unwrap();
     let state_root = tmp.path();
-    let id_a = PackageId::new("pkg-a", "main");
-    let id_b = PackageId::new("pkg-b", "main");
+    let id_a = PackageId::new("pkg-a", "bin");
+    let id_b = PackageId::new("pkg-b", "bin");
 
     let mut state = State::open(state_root).unwrap();
     {
         let mut txn = state.begin_transaction().unwrap();
-        txn.add(manifest("pkg-a", "main", vec![regular("/usr/bin/a")]))
+        txn.add(manifest("pkg-a", "bin", vec![regular("/usr/bin/a")]))
             .unwrap();
         txn.commit().unwrap();
     }
@@ -375,7 +375,7 @@ fn commit_error_keeps_live_state_and_disk_consistent() {
     {
         let mut txn = state.begin_transaction().unwrap();
         txn.remove(&id_a).unwrap();
-        txn.add(manifest("pkg-b", "main", vec![regular("/usr/bin/b")]))
+        txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
             .unwrap();
 
         let staging = state_root.join("installed.staging");

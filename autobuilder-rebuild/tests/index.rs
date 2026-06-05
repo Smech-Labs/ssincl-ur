@@ -86,8 +86,8 @@ fn consumer_pulled_in_by_multiple_sonames_appears_once() {
 fn multiple_packages_one_recipe_collapses_to_one_recipe() {
     let diff = libb_major_bump_diff();
     let mut idx = StubIndex::new();
-    idx.insert("A/main", "A", &["libB.so.1"]);
-    idx.insert("A/devel", "A", &["libB.so.1"]);
+    idx.insert("A/bin", "A", &["libB.so.1"]);
+    idx.insert("A/dev", "A", &["libB.so.1"]);
     let af = affected_consumers(&diff, &idx);
     assert_eq!(af.all_packages.len(), 2);
     assert_eq!(af.recipes.len(), 1);

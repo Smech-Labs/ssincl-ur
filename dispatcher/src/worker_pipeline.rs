@@ -316,7 +316,7 @@ fn build_manifest_and_payload(
     let mut manifest = pkg_format::Manifest {
         package: pkg_format::PackageHeader {
             name: name.to_string(),
-            subpkg: "main".to_string(),
+            subpkg: "bin".to_string(),
             version: version.to_string(),
             release: 1,
             arch: "x86_64".to_string(),
@@ -357,7 +357,7 @@ fn build_manifest_and_payload(
 
     let artifact = ArtifactRef {
         name: name.to_string(),
-        subpkg: "main".to_string(),
+        subpkg: "bin".to_string(),
         version: version.to_string(),
         release: 1,
         arch: "x86_64".to_string(),
@@ -1282,15 +1282,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         // Write the sample (owns /usr/share/tree-pkg) at its pkgs path.
-        let meta = repo_layout::pkgs_path(root, "tree-pkg", "main", "0.1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(root, "tree-pkg", "bin", "0.1.0", 1, "x86_64");
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, DIR_META).unwrap();
 
         let got = collect_closure_manifests(
             &[
-                installed("tree-pkg", "main", "0.1.0", 1),
+                installed("tree-pkg", "bin", "0.1.0", 1),
                 // Not on disk -> skipped, never aborts the collection.
-                installed("ghost", "main", "9.9", 1),
+                installed("ghost", "bin", "9.9", 1),
             ],
             &[root],
         );
@@ -1308,12 +1308,12 @@ mod tests {
         let primary = tmp.path().join("dev");
         let fallback = tmp.path().join("stage0");
         // Present only in the fallback repo; the chain must find it.
-        let meta = repo_layout::pkgs_path(&fallback, "tree-pkg", "main", "0.1.0", 1, "x86_64");
+        let meta = repo_layout::pkgs_path(&fallback, "tree-pkg", "bin", "0.1.0", 1, "x86_64");
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, DIR_META).unwrap();
 
         let got = collect_closure_manifests(
-            &[installed("tree-pkg", "main", "0.1.0", 1)],
+            &[installed("tree-pkg", "bin", "0.1.0", 1)],
             &[primary.as_path(), fallback.as_path()],
         );
         assert_eq!(got.len(), 1);
@@ -1329,7 +1329,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for (subpkg, arch) in [
-            ("main", "x86_64"),
+            ("bin", "x86_64"),
             ("doc", "noarch"),
             ("lang/fr", "noarch"),
             ("lang/de", "noarch"),
@@ -1341,10 +1341,10 @@ mod tests {
         assert_eq!(
             subpackages_of(root, "m4").unwrap(),
             vec![
+                "bin".to_string(),
                 "doc".to_string(),
                 "lang/de".to_string(),
                 "lang/fr".to_string(),
-                "main".to_string(),
             ]
         );
     }
@@ -1360,7 +1360,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for (subpkg, arch) in [
-            ("main", "x86_64"),
+            ("bin", "x86_64"),
             ("lang/en@boldquot", "noarch"),
             ("lang/en@quot", "noarch"),
             ("lang/en_US.UTF-8", "noarch"),
@@ -1372,10 +1372,10 @@ mod tests {
         assert_eq!(
             subpackages_of(root, "attr").unwrap(),
             vec![
+                "bin".to_string(),
                 "lang/en@boldquot".to_string(),
                 "lang/en@quot".to_string(),
                 "lang/en_US.UTF-8".to_string(),
-                "main".to_string(),
             ],
             "logical subpkg names must round-trip through encode/decode"
         );
@@ -1461,7 +1461,7 @@ mod tests {
         let r = publish_outcome_to_count(
             "real-pipeline",
             PublishOutcome::Rejected {
-                reason: "path-immutability violation at pkgs/libxcrypt/main/4.5.2/1/x86_64/pkg-meta".into(),
+                reason: "path-immutability violation at pkgs/libxcrypt/bin/4.5.2/1/x86_64/pkg-meta".into(),
             },
             5,
         );
@@ -1544,7 +1544,7 @@ mod tests {
             build_manifest_and_payload("m4", "1.4.21", &cfg).unwrap();
         let parsed = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
         assert_eq!(parsed.package.name, "m4");
-        assert_eq!(parsed.package.subpkg, "main");
+        assert_eq!(parsed.package.subpkg, "bin");
         assert_eq!(parsed.package.version, "1.4.21");
         assert_eq!(parsed.package.release, 1);
         assert_eq!(parsed.package.arch, "x86_64");
@@ -1575,7 +1575,7 @@ mod tests {
         pkg_format::Manifest {
             package: pkg_format::PackageHeader {
                 name: name.into(),
-                subpkg: "main".into(),
+                subpkg: "bin".into(),
                 version: version.into(),
                 release: 1,
                 arch: "x86_64".into(),
@@ -1643,7 +1643,7 @@ mod tests {
         let err = assert_reproducible(&a, &b).expect_err("manifest divergence");
         assert!(
             matches!(&err, Error::ReproGate { message }
-                     if message.contains("manifest 0") && message.contains("hello/main")),
+                     if message.contains("manifest 0") && message.contains("hello/bin")),
             "{err:?}"
         );
     }

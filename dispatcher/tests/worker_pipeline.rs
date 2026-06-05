@@ -188,7 +188,7 @@ fn demo_worker_publishes_pkg_format_manifest() {
 
     let artifact = ArtifactRef {
         name: "m4".into(),
-        subpkg: "main".into(),
+        subpkg: "bin".into(),
         version: "1.4.21".into(),
         release: 1,
         arch: "x86_64".into(),
@@ -201,7 +201,7 @@ fn demo_worker_publishes_pkg_format_manifest() {
     let manifest_bytes = fs::read(&meta_path).unwrap();
     let manifest = pkg_format::parse(&manifest_bytes).expect("pkg-format parses");
     assert_eq!(manifest.package.name, "m4");
-    assert_eq!(manifest.package.subpkg, "main");
+    assert_eq!(manifest.package.subpkg, "bin");
     assert_eq!(manifest.package.version, "1.4.21");
     assert_eq!(manifest.package.release, 1);
     assert_eq!(manifest.package.arch, "x86_64");
@@ -438,7 +438,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
     assert_eq!(pkg_tuf::verify_role(&root, &signed_timestamp).unwrap(), 1);
 
     // Targets contains the synthetic m4 pkg-meta entry.
-    let key = "pkgs/m4/main/1.4.21/1/x86_64/pkg-meta";
+    let key = "pkgs/m4/bin/1.4.21/1/x86_64/pkg-meta";
     assert!(signed_targets.signed.targets.contains_key(key));
 }
 
@@ -991,7 +991,7 @@ needed = []
     })
     .expect("real autotools pipeline run must succeed end-to-end");
 
-    // The "main" subpkg should carry /usr/bin/hello -- read the
+    // The "bin" subpkg should carry /usr/bin/hello -- read the
     // pkg-meta back off disk and verify its signature against the
     // configured signing key. Publisher layout is
     // `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
@@ -1006,7 +1006,7 @@ needed = []
         .find_map(|p| {
             let bytes = fs::read(&p).ok()?;
             let m = pkg_format::parse(&bytes).ok()?;
-            (m.package.name == "hello" && m.package.subpkg == "main").then_some(m)
+            (m.package.name == "hello" && m.package.subpkg == "bin").then_some(m)
         })
         .unwrap_or_else(|| panic!("no main subpkg manifest published under {stage_repo_root:?}"));
 

@@ -88,19 +88,19 @@ fn main() {
 
     match mode {
         "park-after-add" => {
-            txn.add(manifest("crash-test", "main")).expect("add");
+            txn.add(manifest("crash-test", "bin")).expect("add");
             std::fs::write(&ready_marker, b"ready").expect("write ready marker");
             loop {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
         "remove-then-commit" => {
-            txn.remove(&PackageId::new("preinstalled", "main"))
+            txn.remove(&PackageId::new("preinstalled", "bin"))
                 .expect("remove");
             txn.commit().expect("commit");
         }
         "add-then-commit" => {
-            txn.add(manifest("crash-test", "main")).expect("add");
+            txn.add(manifest("crash-test", "bin")).expect("add");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),

@@ -23,7 +23,7 @@ fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -103,7 +103,7 @@ fn install_extracts_files_to_rootfs_and_commits_state() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
+            "hello", "bin",
         )))])
         .unwrap();
     let result = engine.apply(plan).unwrap();
@@ -118,16 +118,16 @@ fn install_extracts_files_to_rootfs_and_commits_state() {
         & 0o7777;
     assert_eq!(mode, 0o755);
 
-    // Metadata committed: state_root/installed/hello/main/manifest.toml exists.
+    // Metadata committed: state_root/installed/hello/bin/manifest.toml exists.
     let installed_meta = state_root
         .path()
-        .join("installed/hello/main/manifest.toml");
+        .join("installed/hello/bin/manifest.toml");
     assert!(installed_meta.exists(), "manifest not committed to state");
 
     // TxResult shape: one install, no removes/triggers/restart.
     assert_eq!(result.installed.len(), 1);
     assert_eq!(result.installed[0].name, "hello");
-    assert_eq!(result.installed[0].subpkg, "main");
+    assert_eq!(result.installed[0].subpkg, "bin");
     assert!(result.removed.is_empty());
     assert!(result.triggers_run.is_empty());
     assert!(result.needs_restart.is_empty());
@@ -158,7 +158,7 @@ fn install_aborts_when_store_lacks_payload() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "ghost", "main",
+            "ghost", "bin",
         )))])
         .unwrap();
     let err = engine.apply(plan).unwrap_err();
@@ -171,7 +171,7 @@ fn install_aborts_when_store_lacks_payload() {
     assert!(
         !state_root
             .path()
-            .join("installed/ghost/main/manifest.toml")
+            .join("installed/ghost/bin/manifest.toml")
             .exists()
     );
 }
@@ -204,7 +204,7 @@ fn install_aborts_when_payload_bytes_tampered() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "flip", "main",
+            "flip", "bin",
         )))])
         .unwrap();
     let err = engine.apply(plan).unwrap_err();
@@ -213,7 +213,7 @@ fn install_aborts_when_payload_bytes_tampered() {
     assert!(
         !state_root
             .path()
-            .join("installed/flip/main/manifest.toml")
+            .join("installed/flip/bin/manifest.toml")
             .exists()
     );
 }
@@ -259,7 +259,7 @@ fn remove_unlinks_files_and_drops_state_metadata() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("legacy", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("legacy", "bin"))])
         .unwrap();
     let result = engine.apply(plan).unwrap();
 
@@ -267,7 +267,7 @@ fn remove_unlinks_files_and_drops_state_metadata() {
     assert!(
         !state_root
             .path()
-            .join("installed/legacy/main/manifest.toml")
+            .join("installed/legacy/bin/manifest.toml")
             .exists()
     );
     assert!(result.installed.is_empty());
@@ -306,7 +306,7 @@ fn remove_blocks_when_gc_check_present() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("nv", "bin"))])
         .unwrap();
     assert_eq!(plan.gc_checks.len(), 1);
     let err = engine.apply(plan).unwrap_err();
@@ -321,7 +321,7 @@ fn remove_blocks_when_gc_check_present() {
     assert!(
         state_root
             .path()
-            .join("installed/nv/main/manifest.toml")
+            .join("installed/nv/bin/manifest.toml")
             .exists()
     );
 }
@@ -358,7 +358,7 @@ fn upgrade_replaces_payload_bytes_and_state_metadata() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("hello", "main"))])
+        .plan(&[Goal::Upgrade(PackageId::new("hello", "bin"))])
         .unwrap();
     assert_eq!(plan.closure.upgrade.len(), 1);
     assert!(plan.closure.install.is_empty());
@@ -375,7 +375,7 @@ fn upgrade_replaces_payload_bytes_and_state_metadata() {
 
     // State manifest reflects v2.
     let installed_meta = std::fs::read_to_string(
-        state_root.path().join("installed/hello/main/manifest.toml"),
+        state_root.path().join("installed/hello/bin/manifest.toml"),
     )
     .unwrap();
     assert!(installed_meta.contains("2.0.0"), "got:\n{installed_meta}");
@@ -433,7 +433,7 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
     )
     .unwrap();
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("herd", "main"))])
+        .plan(&[Goal::Upgrade(PackageId::new("herd", "bin"))])
         .unwrap();
     engine.apply(plan).unwrap();
 
@@ -479,7 +479,7 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "main")))])
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "bin")))])
         .unwrap();
     let result = engine.apply(plan).unwrap();
 
@@ -487,7 +487,7 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
     assert!(
         state_root
             .path()
-            .join("installed/foo/main/manifest.toml")
+            .join("installed/foo/bin/manifest.toml")
             .exists()
     );
 
@@ -540,7 +540,7 @@ fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "main")))])
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "bin")))])
         .unwrap();
     let result = engine
         .apply_with(
@@ -555,7 +555,7 @@ fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
     assert!(
         state_root
             .path()
-            .join("installed/foo/main/manifest.toml")
+            .join("installed/foo/bin/manifest.toml")
             .exists(),
         "metadata commit must still happen with skip_triggers"
     );
@@ -626,7 +626,7 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     )
     .unwrap();
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("foo", "main"))])
+        .plan(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
         .unwrap();
     let result = engine
         .apply_with(
@@ -707,7 +707,7 @@ fn upgrade_blocks_strict_when_old_lib_held_by_running_process() {
     )
     .unwrap();
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("pinned", "main"))])
+        .plan(&[Goal::Upgrade(PackageId::new("pinned", "bin"))])
         .unwrap();
     // Blocker must show up in the dry-run-able Plan, not just at apply.
     assert_eq!(
@@ -729,7 +729,7 @@ fn upgrade_blocks_strict_when_old_lib_held_by_running_process() {
     }
     // Pre-upgrade state is preserved: v1 still installed.
     let state = pkg_state::open(state_root.path()).unwrap();
-    let m = state.get(&pkg_state::PackageId::new("pinned", "main")).unwrap();
+    let m = state.get(&pkg_state::PackageId::new("pinned", "bin")).unwrap();
     assert_eq!(m.package.version, "1.0.0");
 }
 
@@ -760,7 +760,7 @@ fn force_overrides_kernel_module_blocker_and_records_it() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("nv", "bin"))])
         .unwrap();
     assert_eq!(plan.gc_checks.len(), 1);
 
@@ -773,7 +773,7 @@ fn force_overrides_kernel_module_blocker_and_records_it() {
     assert!(
         !state_root
             .path()
-            .join("installed/nv/main/manifest.toml")
+            .join("installed/nv/bin/manifest.toml")
             .exists()
     );
     assert_eq!(result.removed.len(), 1);
@@ -813,7 +813,7 @@ fn apply_with_default_opts_still_refuses_blocked_remove() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("sent", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("sent", "bin"))])
         .unwrap();
     let err = engine
         .apply_with(plan, ApplyOptions::default())
@@ -846,7 +846,7 @@ fn unblocked_apply_with_force_records_no_overrides() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "plain", "main",
+            "plain", "bin",
         )))])
         .unwrap();
     let result = engine
@@ -903,7 +903,7 @@ fn remove_unlinks_directory_entries_via_rmdir() {
     )
     .unwrap();
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("dirpkg", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("dirpkg", "bin"))])
         .unwrap();
     engine.apply(plan).unwrap();
 
@@ -974,8 +974,8 @@ fn install_plus_remove_in_same_transaction_preserves_collision() {
 
     let plan = engine
         .plan(&[
-            Goal::Install(PackageSpec::any(PackageId::new("shipper-v2", "main"))),
-            Goal::Remove(PackageId::new("shipper", "main")),
+            Goal::Install(PackageSpec::any(PackageId::new("shipper-v2", "bin"))),
+            Goal::Remove(PackageId::new("shipper", "bin")),
         ])
         .unwrap();
     let result = engine.apply(plan).unwrap();
@@ -989,13 +989,13 @@ fn install_plus_remove_in_same_transaction_preserves_collision() {
     assert!(
         !state_root
             .path()
-            .join("installed/shipper/main/manifest.toml")
+            .join("installed/shipper/bin/manifest.toml")
             .exists()
     );
     assert!(
         state_root
             .path()
-            .join("installed/shipper-v2/main/manifest.toml")
+            .join("installed/shipper-v2/bin/manifest.toml")
             .exists()
     );
     assert_eq!(result.installed.len(), 1);
@@ -1060,8 +1060,8 @@ fn closure_with_one_bad_payload_leaves_rootfs_clean() {
 
     let plan = engine
         .plan(&[
-            Goal::Install(PackageSpec::any(PackageId::new("good", "main"))),
-            Goal::Install(PackageSpec::any(PackageId::new("zbad", "main"))),
+            Goal::Install(PackageSpec::any(PackageId::new("good", "bin"))),
+            Goal::Install(PackageSpec::any(PackageId::new("zbad", "bin"))),
         ])
         .unwrap();
     let err = engine.apply(plan).unwrap_err();
@@ -1084,13 +1084,13 @@ fn closure_with_one_bad_payload_leaves_rootfs_clean() {
     assert!(
         !state_root
             .path()
-            .join("installed/good/main/manifest.toml")
+            .join("installed/good/bin/manifest.toml")
             .exists()
     );
     assert!(
         !state_root
             .path()
-            .join("installed/zbad/main/manifest.toml")
+            .join("installed/zbad/bin/manifest.toml")
             .exists()
     );
 }

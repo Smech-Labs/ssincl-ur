@@ -44,7 +44,7 @@ impl From<&str> for Soname {
 /// where `<base>` is non-empty and contains no `/` (subpackage
 /// keys carry a slash). This deliberately rejects:
 ///
-/// - Package keys (`"glibc/main"`) -- contain `/`.
+/// - Package keys (`"glibc/bin"`) -- contain `/`.
 /// - Bare `libfoo.so` (no version digits) -- not a usable soname.
 /// - Non-`.so` provides.
 ///
@@ -127,7 +127,7 @@ mod tests {
         Manifest {
             package: PackageHeader {
                 name: "x".into(),
-                subpkg: "main".into(),
+                subpkg: "bin".into(),
                 version: "1".into(),
                 release: 1,
                 arch: "x86_64".into(),
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn classify_provides_extracts_sonames_sorted() {
         let m = mk_manifest(
-            &["libB.so.2", "libA.so.1", "glibc/main"],
+            &["libB.so.2", "libA.so.1", "glibc/bin"],
             &[],
         );
         let got = classify_provides(&m);
@@ -172,7 +172,7 @@ mod tests {
     fn classify_requires_extracts_sonames_sorted() {
         let m = mk_manifest(
             &[],
-            &["libZ.so.1", "libA.so.5", "glibc/main"],
+            &["libZ.so.1", "libA.so.5", "glibc/bin"],
         );
         let got = classify_requires(&m);
         let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn classifier_rejects_non_sonames() {
         assert!(!is_soname(""));
-        assert!(!is_soname("glibc/main"));
+        assert!(!is_soname("glibc/bin"));
         assert!(!is_soname("libfoo.so"));
         assert!(!is_soname("libfoo.so.abc"));
         assert!(!is_soname(".so.1"));

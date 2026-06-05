@@ -372,11 +372,11 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn build_contents_view_lists_regular_directory_and_symlink() {
         let tmp = tempfile::tempdir().unwrap();
-        write_meta(tmp.path(), "main", "1.0.0", &minimal_meta("main", "1.0.0"));
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
         let (title, body) = build_contents_view(tmp.path(), "hello");
         assert!(title.contains("hello"));
         // Header line with subpkg, version, file count.
-        assert!(body.contains("[main]"), "{body}");
+        assert!(body.contains("[bin ]"), "{body}");
         assert!(body.contains("hello 1.0.0-1.x86_64"), "{body}");
         assert!(body.contains("3 files"), "{body}");
         // Directory entry.
@@ -421,8 +421,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // release=2 shows only release 2.
         let tmp = tempfile::tempdir().unwrap();
         for r in [1u32, 2, 3] {
-            write_meta_release(tmp.path(), "main", "4.5.2", r);
-            write_meta_release(tmp.path(), "devel", "4.5.2", r);
+            write_meta_release(tmp.path(), "bin", "4.5.2", r);
+            write_meta_release(tmp.path(), "dev", "4.5.2", r);
         }
         // Unfiltered: all 6 (3 releases x 2 subpkgs) subpackages.
         let (_, all_body) = build_contents_view(tmp.path(), "hello");
@@ -446,7 +446,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // Filter on a release that doesn't exist -- the listing
         // collapses to the "no parseable pkg-meta" placeholder.
         let tmp = tempfile::tempdir().unwrap();
-        write_meta_release(tmp.path(), "main", "4.5.2", 1);
+        write_meta_release(tmp.path(), "bin", "4.5.2", 1);
         let (_, body) = build_contents_view_filtered(
             tmp.path(),
             "hello",
@@ -458,16 +458,16 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn build_contents_view_merges_multiple_subpackages_sorted() {
         let tmp = tempfile::tempdir().unwrap();
-        write_meta(tmp.path(), "main", "1.0.0", &minimal_meta("main", "1.0.0"));
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
         write_meta(tmp.path(), "doc", "1.0.0", &minimal_meta("doc", "1.0.0"));
         let (_, body) = build_contents_view(tmp.path(), "hello");
         // Both subpackages appear.
-        assert!(body.contains("[main"), "{body}");
+        assert!(body.contains("[bin "), "{body}");
         assert!(body.contains("[doc "), "{body}");
-        // Doc sorts before main lexicographically.
+        // Bin sorts before doc lexicographically.
+        let bin = body.find("[bin ").unwrap();
         let doc = body.find("[doc ").unwrap();
-        let main = body.find("[main").unwrap();
-        assert!(doc < main, "expected doc subpkg listed before main: {body}");
+        assert!(bin < doc, "expected bin subpkg listed before doc: {body}");
         assert!(body.contains("2 subpackages"), "{body}");
     }
 
@@ -488,7 +488,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn build_contents_view_surfaces_parse_errors_inline() {
         let tmp = tempfile::tempdir().unwrap();
-        write_meta(tmp.path(), "main", "1.0.0", "this is not valid TOML !!");
+        write_meta(tmp.path(), "bin", "1.0.0", "this is not valid TOML !!");
         let (_, body) = build_contents_view(tmp.path(), "hello");
         assert!(body.contains("no parseable pkg-meta"), "{body}");
         assert!(body.contains("parse "), "{body}");

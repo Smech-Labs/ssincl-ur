@@ -266,7 +266,7 @@ fn unknown_manifest_aborts_with_manifest_missing() {
     let sel = Selected::new(
         pkg_resolve::PackageId {
             name: "ghost".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
         },
         "1.0.0",
     );
@@ -443,7 +443,7 @@ fn error_manifest_missing_renders_with_selected() {
     let sel = Selected::new(
         pkg_resolve::PackageId {
             name: "x".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
         },
         "1.0.0",
     );
@@ -458,7 +458,7 @@ fn error_signature_untrusted_renders_with_selected() {
     let sel = Selected::new(
         pkg_resolve::PackageId {
             name: "y".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
         },
         "2.0.0",
     );

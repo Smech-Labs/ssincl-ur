@@ -51,7 +51,7 @@ fn manifest(name: &str, file_path: &str, content: &[u8]) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -243,11 +243,11 @@ fn sigkill_after_commit_before_unlink_keeps_post_state_with_orphan_files() {
 
     let s = pkg_state::open(&state_root).expect("reopen after crash");
     assert!(
-        s.get(&PackageId::new("crash-test", "main")).is_some(),
+        s.get(&PackageId::new("crash-test", "bin")).is_some(),
         "install committed before crash"
     );
     assert!(
-        s.get(&PackageId::new("legacy", "main")).is_none(),
+        s.get(&PackageId::new("legacy", "bin")).is_none(),
         "remove committed before crash"
     );
 
@@ -297,8 +297,8 @@ fn sigkill_after_unlink_before_triggers_keeps_full_post_state() {
     let _ = child.wait();
 
     let s = pkg_state::open(&state_root).expect("reopen after crash");
-    assert!(s.get(&PackageId::new("crash-test", "main")).is_some());
-    assert!(s.get(&PackageId::new("legacy", "main")).is_none());
+    assert!(s.get(&PackageId::new("crash-test", "bin")).is_some());
+    assert!(s.get(&PackageId::new("legacy", "bin")).is_none());
 
     assert!(rootfs.join("usr/bin/crash-test").exists());
     assert!(

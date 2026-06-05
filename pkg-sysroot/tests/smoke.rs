@@ -22,7 +22,7 @@ fn installed_package_is_pub() {
     // Just verifying the type exposes all the fields callers need.
     let p = InstalledPackage {
         name: "x".into(),
-        subpkg: "main".into(),
+        subpkg: "bin".into(),
         version: "1.0".into(),
         release: 1,
         arch: "x86_64".into(),
@@ -70,7 +70,7 @@ fn assemble_with_no_packages_creates_empty_sysroot() {
 fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
     // No assertion on package lookup here -- just confirm the
     // "name/subpkg" syntax parses to a NotFound (the package
-    // doesn't exist in this empty stage), not a "main" hardcoded
+    // doesn't exist in this empty stage), not a "bin" hardcoded
     // default. Surfaces the slash split via the error payload.
     let tmp = tempfile::tempdir().unwrap();
     let stage: PathBuf = tmp.path().join("stage");

@@ -94,7 +94,7 @@ fn build_and_register(id: u8, store: &MapStore) -> Manifest {
     let mut m = Manifest {
         package: PackageHeader {
             name: name.clone(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -192,8 +192,8 @@ fn step(
     .unwrap();
 
     let goals = match op {
-        Op::Install(id) => vec![Goal::Install(PackageSpec::any(PackageId::new(name_for(id), "main")))],
-        Op::Remove(id) => vec![Goal::Remove(PackageId::new(name_for(id), "main"))],
+        Op::Install(id) => vec![Goal::Install(PackageSpec::any(PackageId::new(name_for(id), "bin")))],
+        Op::Remove(id) => vec![Goal::Remove(PackageId::new(name_for(id), "bin"))],
     };
 
     let plan = match engine.plan(&goals) {

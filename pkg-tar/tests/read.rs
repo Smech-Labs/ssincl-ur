@@ -26,7 +26,7 @@ fn manifest_for_blob(name: &str, blob: &[u8]) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -245,7 +245,7 @@ fn extract_rejects_manifest_name_traversal() {
     let mut m = manifest_for_blob("hello", &blob);
     m.package.name = "..".into();
     let meta_bytes = pkg_format::canonical_bytes(&m);
-    let innocuous = "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta";
+    let innocuous = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta";
     let tar_bytes = build_tar_zst(&[
         (innocuous, &meta_bytes),
         (blob_path(&sha256_of(&blob)).as_str(), &blob),
@@ -264,9 +264,9 @@ fn extract_rejects_manifest_name_traversal() {
         }
         other => panic!("unexpected: {other:?}"),
     }
-    // Nothing escaped dest: the sibling "main" dir the traversal aimed
+    // Nothing escaped dest: the sibling "bin" dir the traversal aimed
     // at must not exist.
-    let escaped = tmp.path().join("main");
+    let escaped = tmp.path().join("bin");
     assert!(!escaped.exists(), "extraction escaped dest to {escaped:?}");
 }
 
@@ -486,10 +486,10 @@ fn unknown_entry_path_rejected() {
 
 #[test]
 fn pkgs_path_not_ending_in_pkg_meta_rejected() {
-    let tar_bytes = build_tar_zst(&[("pkgs/hello/main/1/1/x86_64/extra-file", b"hello")]);
+    let tar_bytes = build_tar_zst(&[("pkgs/hello/bin/1/1/x86_64/extra-file", b"hello")]);
     match read_bundle(Cursor::new(&tar_bytes)) {
         Err(Error::UnknownTarEntry { path }) => {
-            assert_eq!(path, "pkgs/hello/main/1/1/x86_64/extra-file");
+            assert_eq!(path, "pkgs/hello/bin/1/1/x86_64/extra-file");
         }
         other => panic!("unexpected: {other:?}"),
     }

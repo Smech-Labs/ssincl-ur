@@ -250,7 +250,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         let job = tmp.path().join("01KSJOBA");
         write(
-            &job.join("pkgs/patch/main/2.8/1/x86_64/pkg-meta"),
+            &job.join("pkgs/patch/bin/2.8/1/x86_64/pkg-meta"),
             b"patch-main",
         );
         write(
@@ -315,15 +315,15 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     fn multiple_attempts_sorted_newest_first_by_job_id() {
         let tmp = tempfile::tempdir().unwrap();
         write(
-            &tmp.path().join("01KS00A/pkgs/foo/main/1/1/x86_64/pkg-meta"),
+            &tmp.path().join("01KS00A/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
             b"a",
         );
         write(
-            &tmp.path().join("01KS99Z/pkgs/foo/main/1/1/x86_64/pkg-meta"),
+            &tmp.path().join("01KS99Z/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
             b"b",
         );
         write(
-            &tmp.path().join("01KS50M/pkgs/foo/main/1/1/x86_64/pkg-meta"),
+            &tmp.path().join("01KS50M/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
             b"c",
         );
         let v = load_view(tmp.path()).unwrap();
@@ -349,14 +349,14 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         // Real pkg-meta:
         write(
-            &tmp.path().join("01KSJOB/pkgs/foo/main/1/1/x86_64/pkg-meta"),
+            &tmp.path().join("01KSJOB/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
             b"ok",
         );
         // Stray file under the same attempt:
         write(&tmp.path().join("01KSJOB/notes.txt"), b"junk");
         // pkg-meta under a malformed path (missing 'pkgs' prefix):
         write(
-            &tmp.path().join("01KSJOB/wrong/foo/main/1/1/x86_64/pkg-meta"),
+            &tmp.path().join("01KSJOB/wrong/foo/bin/1/1/x86_64/pkg-meta"),
             b"bad",
         );
         let v = load_view(tmp.path()).unwrap();

@@ -306,7 +306,7 @@ stage = "build"
 strip = 1
 
 [[source]]
-name      = "main"
+name      = "bin"
 url       = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.gz"
 sha256    = "abc"
 unpack_to = "."

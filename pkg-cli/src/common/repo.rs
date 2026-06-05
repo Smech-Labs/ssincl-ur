@@ -108,7 +108,7 @@ mod tests {
         Manifest {
             package: PackageHeader {
                 name: name.into(),
-                subpkg: "main".into(),
+                subpkg: "bin".into(),
                 version: ver.into(),
                 release: 1,
                 arch: "x86_64".into(),
@@ -163,7 +163,7 @@ mod tests {
         write_canonical(tmp.path(), &m);
 
         let idx = load(tmp.path()).unwrap();
-        let id = pkg_resolve::PackageId::new("libfoo", "main");
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
 
@@ -181,8 +181,8 @@ mod tests {
         write_canonical(tmp.path(), &canonical);
 
         let idx = load(tmp.path()).unwrap();
-        let flat_id = pkg_resolve::PackageId::new("libflat", "main");
-        let canon_id = pkg_resolve::PackageId::new("libcanonical", "main");
+        let flat_id = pkg_resolve::PackageId::new("libflat", "bin");
+        let canon_id = pkg_resolve::PackageId::new("libcanonical", "bin");
         assert!(idx
             .candidates(&flat_id)
             .iter()
@@ -205,7 +205,7 @@ mod tests {
         .unwrap();
 
         let idx = load(tmp.path()).unwrap();
-        let id = pkg_resolve::PackageId::new("libfoo", "main");
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
 }

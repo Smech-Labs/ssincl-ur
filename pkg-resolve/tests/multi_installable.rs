@@ -17,21 +17,21 @@ fn multi(name: &str, sub: &str, version: &str) -> pkg_format::Manifest {
 
 #[test]
 fn install_adds_alongside_existing_multi_installable_version() {
-    // kernel/main 6.1 is already installed; user asks for kernel/main >=6.5.
-    // Repo has kernel/main 6.5 marked multi-installable. The new version
+    // kernel/bin 6.1 is already installed; user asks for kernel/bin >=6.5.
+    // Repo has kernel/bin 6.5 marked multi-installable. The new version
     // is added; the old version is not displaced. closure.install carries
     // the new version, closure.upgrade is empty, closure.remove is empty.
-    let state = StateView::from_manifests([multi("kernel", "main", "6.1")]);
+    let state = StateView::from_manifests([multi("kernel", "bin", "6.1")]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.5"));
+    repo.insert(multi("kernel", "bin", "6.5"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec {
-            id: PackageId::new("kernel", "main"),
+            id: PackageId::new("kernel", "bin"),
             constraint: VersionConstraint::parse(">=6.5").unwrap(),
         })])
         .unwrap();
-    assert_eq!(closure.install, vec![sel("kernel", "main", "6.5")]);
+    assert_eq!(closure.install, vec![sel("kernel", "bin", "6.5")]);
     assert!(closure.upgrade.is_empty(), "{:?}", closure);
     assert!(closure.remove.is_empty(), "{:?}", closure);
 }
@@ -40,19 +40,19 @@ fn install_adds_alongside_existing_multi_installable_version() {
 fn single_installable_install_still_upgrades_existing_version() {
     // Sanity check: a non-multi-installable package whose installed
     // version doesn't match the constraint upgrades, not adds alongside.
-    let state = StateView::from_manifests([simple("foo", "main", "1.0")]);
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "main", "2.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec {
-            id: PackageId::new("foo", "main"),
+            id: PackageId::new("foo", "bin"),
             constraint: VersionConstraint::parse(">=2.0").unwrap(),
         })])
         .unwrap();
     assert_eq!(
         closure.upgrade,
-        vec![(sel("foo", "main", "1.0"), sel("foo", "main", "2.0"))]
+        vec![(sel("foo", "bin", "1.0"), sel("foo", "bin", "2.0"))]
     );
     assert!(closure.install.is_empty(), "{:?}", closure);
 }
@@ -62,56 +62,56 @@ fn upgrade_of_multi_installable_adds_alongside() {
     // Goal::Upgrade on a multi-installable picks the highest
     // higher-than-installed candidate and adds it; existing instances stay.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.10"));
+    repo.insert(multi("kernel", "bin", "6.10"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "bin"))])
         .unwrap();
-    assert_eq!(closure.install, vec![sel("kernel", "main", "6.10")]);
+    assert_eq!(closure.install, vec![sel("kernel", "bin", "6.10")]);
     assert!(closure.upgrade.is_empty(), "{:?}", closure);
     assert!(closure.remove.is_empty(), "{:?}", closure);
 }
 
 #[test]
 fn upgrade_floor_is_the_highest_installed_version() {
-    // If kernel/main 6.5 is installed, an upgrade must pick something
+    // If kernel/bin 6.5 is installed, an upgrade must pick something
     // strictly higher than 6.5 -- 6.1 in the repo doesn't qualify even
     // though it's higher than nothing.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.1"));
-    repo.insert(multi("kernel", "main", "6.5"));
+    repo.insert(multi("kernel", "bin", "6.1"));
+    repo.insert(multi("kernel", "bin", "6.5"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "main"))])
+        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
 }
 
 #[test]
 fn remove_drops_every_installed_instance() {
-    // Goal::Remove(kernel/main) removes both installed versions; the
+    // Goal::Remove(kernel/bin) removes both installed versions; the
     // closure carries a Selected per version.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let resolver = Resolver::from_state(&state);
     let closure = resolver
-        .resolve(&[Goal::Remove(PackageId::new("kernel", "main"))])
+        .resolve(&[Goal::Remove(PackageId::new("kernel", "bin"))])
         .unwrap();
     let mut got = closure.remove.clone();
     got.sort();
     assert_eq!(
         got,
-        vec![sel("kernel", "main", "6.1"), sel("kernel", "main", "6.5")]
+        vec![sel("kernel", "bin", "6.1"), sel("kernel", "bin", "6.5")]
     );
 }
 
@@ -121,15 +121,15 @@ fn install_already_satisfied_by_any_existing_multi_instance() {
     // permissive constraint is satisfied by either -- no new install
     // is required, closure is empty.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.10"));
+    repo.insert(multi("kernel", "bin", "6.10"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
         .resolve(&[Goal::Install(PackageSpec {
-            id: PackageId::new("kernel", "main"),
+            id: PackageId::new("kernel", "bin"),
             constraint: VersionConstraint::parse(">=6.0").unwrap(),
         })])
         .unwrap();
@@ -138,17 +138,17 @@ fn install_already_satisfied_by_any_existing_multi_instance() {
 
 #[test]
 fn hold_blocks_remove_of_multi_installable() {
-    // Hold(kernel/main) refuses Remove(kernel/main); the user has to
+    // Hold(kernel/bin) refuses Remove(kernel/bin); the user has to
     // unhold first.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let resolver = Resolver::from_state(&state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("kernel", "main")),
-            Goal::Remove(PackageId::new("kernel", "main")),
+            Goal::Hold(PackageId::new("kernel", "bin")),
+            Goal::Remove(PackageId::new("kernel", "bin")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -160,14 +160,14 @@ fn hold_blocks_upgrade_of_multi_installable() {
     // operation on the id, including add-alongside upgrades, because the
     // spec treats Upgrade as a version-set change even for
     // multi-installable packages.
-    let state = StateView::from_manifests([multi("kernel", "main", "6.1")]);
+    let state = StateView::from_manifests([multi("kernel", "bin", "6.1")]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.5"));
+    repo.insert(multi("kernel", "bin", "6.5"));
     let resolver = Resolver::from_both(&repo, &state);
     let err = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("kernel", "main")),
-            Goal::Upgrade(PackageId::new("kernel", "main")),
+            Goal::Hold(PackageId::new("kernel", "bin")),
+            Goal::Upgrade(PackageId::new("kernel", "bin")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -177,61 +177,61 @@ fn hold_blocks_upgrade_of_multi_installable() {
 fn hold_does_not_block_multi_installable_install_alongside() {
     // Hold pins existing instances; adding a new version alongside does
     // not change any existing instance, so it should succeed under hold.
-    let state = StateView::from_manifests([multi("kernel", "main", "6.1")]);
+    let state = StateView::from_manifests([multi("kernel", "bin", "6.1")]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "main", "6.5"));
+    repo.insert(multi("kernel", "bin", "6.5"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
         .resolve(&[
-            Goal::Hold(PackageId::new("kernel", "main")),
+            Goal::Hold(PackageId::new("kernel", "bin")),
             Goal::Install(PackageSpec {
-                id: PackageId::new("kernel", "main"),
+                id: PackageId::new("kernel", "bin"),
                 constraint: VersionConstraint::parse(">=6.5").unwrap(),
             }),
         ])
         .unwrap();
-    assert_eq!(closure.install, vec![sel("kernel", "main", "6.5")]);
+    assert_eq!(closure.install, vec![sel("kernel", "bin", "6.5")]);
 }
 
 #[test]
 fn dependency_against_id_satisfied_by_any_multi_instance() {
-    // app requires kernel/main >=6.0; multiple kernel versions are
+    // app requires kernel/bin >=6.0; multiple kernel versions are
     // installed and one of them matches. Dep walk picks any satisfying
     // version (any constraint hit short-circuits).
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
     ]);
     let mut repo = RepoIndex::new();
     repo.insert(manifest(
-        "app", "main", "1.0",
-        &[("kernel/main", ">=6.0")],
+        "app", "bin", "1.0",
+        &[("kernel/bin", ">=6.0")],
         &[], &[], false,
     ));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "main")))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
         .unwrap();
-    assert_eq!(closure.install, vec![sel("app", "main", "1.0")]);
+    assert_eq!(closure.install, vec![sel("app", "bin", "1.0")]);
 }
 
 #[test]
 fn remove_blocked_when_dependent_still_needs_provided_version() {
-    // dependent requires kernel/main >=6.5; state has 6.1 + 6.5. Remove
-    // of kernel/main drops both, leaving the dependent unsatisfied --
+    // dependent requires kernel/bin >=6.5; state has 6.1 + 6.5. Remove
+    // of kernel/bin drops both, leaving the dependent unsatisfied --
     // refuse with DependentBlocksRemoval.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
         manifest(
-            "headers", "main", "1.0",
-            &[("kernel/main", ">=6.5")],
+            "headers", "bin", "1.0",
+            &[("kernel/bin", ">=6.5")],
             &[], &[], false,
         ),
     ]);
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Remove(PackageId::new("kernel", "main"))])
+        .resolve(&[Goal::Remove(PackageId::new("kernel", "bin"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::DependentBlocksRemoval { .. }), "{err}");
 }
@@ -241,10 +241,10 @@ fn state_view_drops_duplicate_multi_installable_version_inserts() {
     // Inserting the same (id, version) twice for a multi-installable
     // package is a no-op; the resolver should not see two copies.
     let state = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.1"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.1"),
     ]);
-    assert_eq!(state.versions(&PackageId::new("kernel", "main")).len(), 1);
+    assert_eq!(state.versions(&PackageId::new("kernel", "bin")).len(), 1);
 }
 
 #[test]
@@ -252,9 +252,9 @@ fn state_view_single_installable_insert_replaces() {
     // Conversely, inserting a non-multi-installable package twice with
     // different versions keeps only the latest insertion.
     let mut state = StateView::new();
-    state.insert(simple("foo", "main", "1.0"));
-    state.insert(simple("foo", "main", "2.0"));
-    let versions = state.versions(&PackageId::new("foo", "main"));
+    state.insert(simple("foo", "bin", "1.0"));
+    state.insert(simple("foo", "bin", "2.0"));
+    let versions = state.versions(&PackageId::new("foo", "bin"));
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].package.version, "2.0");
 }
@@ -271,33 +271,33 @@ fn dep_satisfaction_from_state_picks_highest_regardless_of_insert_order() {
     // matching version via vercmp, mirroring what pick_candidate
     // does on the repo side.
     //
-    // Two state-view orderings of the same set: kernel/main 6.1 +
-    // kernel/main 6.5 (both multi-installable) + an app that
-    // requires kernel/main *. The closure must be byte-identical.
+    // Two state-view orderings of the same set: kernel/bin 6.1 +
+    // kernel/bin 6.5 (both multi-installable) + an app that
+    // requires kernel/bin *. The closure must be byte-identical.
     let app = manifest(
         "app",
-        "main",
+        "bin",
         "1.0",
-        &[("kernel/main", "*")],
+        &[("kernel/bin", "*")],
         &[],
         &[],
         false,
     );
 
     let low_first = StateView::from_manifests([
-        multi("kernel", "main", "6.1"),
-        multi("kernel", "main", "6.5"),
+        multi("kernel", "bin", "6.1"),
+        multi("kernel", "bin", "6.5"),
         app.clone(),
     ]);
     let high_first = StateView::from_manifests([
-        multi("kernel", "main", "6.5"),
-        multi("kernel", "main", "6.1"),
+        multi("kernel", "bin", "6.5"),
+        multi("kernel", "bin", "6.1"),
         app.clone(),
     ]);
 
     let repo = RepoIndex::new();
     let goal = Goal::Install(PackageSpec {
-        id: PackageId::new("app", "main"),
+        id: PackageId::new("app", "bin"),
         constraint: VersionConstraint::any(),
     });
 

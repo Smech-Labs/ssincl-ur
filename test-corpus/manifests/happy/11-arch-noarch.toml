@@ -1,6 +1,6 @@
 [package]
 name    = "fonts-dejavu"
-subpkg  = "main"
+subpkg  = "bin"
 version = "2.37"
 release = 1
 arch    = "noarch"

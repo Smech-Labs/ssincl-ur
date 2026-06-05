@@ -5,7 +5,7 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let (name, subpkg) = match args.name.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (args.name.clone(), "main".to_string()),
+        None => (args.name.clone(), "bin".to_string()),
     };
     let mut hits = Vec::new();
     for (id, m) in state.list() {

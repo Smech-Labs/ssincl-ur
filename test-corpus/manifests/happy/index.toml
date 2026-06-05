@@ -59,6 +59,6 @@ description = "arch=noarch; architecture-independent payload"
 expect      = "ok"
 
 [[vector]]
-file        = "12-subpkg-libs.toml"
+file        = "12-subpkg-lib.toml"
 description = "subpkg=libs; provides multiple sonames"
 expect      = "ok"

@@ -300,7 +300,7 @@ mod tests {
         let entries: Vec<String> = (0..packages)
             .map(|i| {
                 format!(
-                    "\"pkgs/pkg{i}/main/1.0.0/1/x86_64/pkg-meta\": {{\"length\": 1, \"hashes\": {{\"sha256\": \"aa\"}}}}"
+                    "\"pkgs/pkg{i}/bin/1.0.0/1/x86_64/pkg-meta\": {{\"length\": 1, \"hashes\": {{\"sha256\": \"aa\"}}}}"
                 )
             })
             .collect();

@@ -24,7 +24,7 @@ fn open_5k_packages_under_one_second() {
         for i in 0..PACKAGES {
             let name = format!("pkg{i:05}");
             let file = format!("/usr/bin/{name}");
-            txn.add(manifest(&name, "main", vec![regular(&file)]))
+            txn.add(manifest(&name, "bin", vec![regular(&file)]))
                 .unwrap();
         }
         txn.commit().unwrap();

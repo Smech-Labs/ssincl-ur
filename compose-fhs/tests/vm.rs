@@ -114,7 +114,7 @@ fn fixture_manifest(lib: (&str, &[u8]), bin: (&str, &[u8])) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "foo".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -270,7 +270,7 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
     // Sanity on the host side before we ship it anywhere.
     let host_meta = state_root
         .path()
-        .join("installed/foo/main/manifest.toml");
+        .join("installed/foo/bin/manifest.toml");
     assert!(
         host_meta.exists(),
         "pkg-state record must exist host-side after finalize"
@@ -342,11 +342,11 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
     //    package identity).
     run_ok(
         &mut vm,
-        "test -f /var/lib/pkg/installed/foo/main/manifest.toml",
+        "test -f /var/lib/pkg/installed/foo/bin/manifest.toml",
     );
     let meta = run_ok(
         &mut vm,
-        "cat /var/lib/pkg/installed/foo/main/manifest.toml",
+        "cat /var/lib/pkg/installed/foo/bin/manifest.toml",
     );
     assert!(
         meta.contains("name = \"foo\""),

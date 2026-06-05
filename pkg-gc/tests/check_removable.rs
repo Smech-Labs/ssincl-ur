@@ -30,12 +30,12 @@ fn removable_when_no_other_package_uses_lib() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap();
 }
 
@@ -58,16 +58,16 @@ fn refuses_when_other_binary_dt_needs_our_soname() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     install(
         &mut state,
-        manifest("user", "main", "1.0", vec![regular("/usr/bin/userapp")]),
+        manifest("user", "bin", "1.0", vec![regular("/usr/bin/userapp")]),
     );
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     let err = scanner
-        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap_err();
     match err {
         RemoveBlocker::InstalledBinaryNeeds { binary, soname } => {
@@ -92,13 +92,13 @@ fn refuses_when_running_process_maps_a_file() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     write_proc_pid(proc_dir.path(), 4242, "longrunning", &["/usr/lib64/libfoo.so.1"]);
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     let err = scanner
-        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap_err();
     match err {
         RemoveBlocker::RunningProcessHolds { pid, mapped_path } => {
@@ -131,7 +131,7 @@ fn refuses_when_running_process_holds_a_deleted_inode() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     write_proc_pid_deleted(
         proc_dir.path(),
@@ -142,7 +142,7 @@ fn refuses_when_running_process_holds_a_deleted_inode() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     let err = scanner
-        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap_err();
     match err {
         RemoveBlocker::RunningProcessHolds { pid, mapped_path } => {
@@ -254,7 +254,7 @@ fn unknown_package_is_trivially_removable() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("ghost", "main"))
+        .check_removable(&state, &PackageId::new("ghost", "bin"))
         .unwrap();
 }
 
@@ -279,22 +279,22 @@ fn cascade_set_unblocks_when_dependent_is_also_removed() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     install(
         &mut state,
-        manifest("user", "main", "1.0", vec![regular("/usr/bin/userapp")]),
+        manifest("user", "bin", "1.0", vec![regular("/usr/bin/userapp")]),
     );
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     let solo: BTreeSet<PackageId> =
-        [PackageId::new("foo", "libs")].into_iter().collect();
+        [PackageId::new("foo", "lib")].into_iter().collect();
     let blocked = scanner.check_removable_set(&state, &solo);
-    assert!(blocked.contains_key(&PackageId::new("foo", "libs")));
+    assert!(blocked.contains_key(&PackageId::new("foo", "lib")));
 
     let pair: BTreeSet<PackageId> = [
-        PackageId::new("foo", "libs"),
-        PackageId::new("user", "main"),
+        PackageId::new("foo", "lib"),
+        PackageId::new("user", "bin"),
     ]
     .into_iter()
     .collect();
@@ -322,14 +322,14 @@ fn cascade_does_not_unblock_running_process() {
     );
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     write_proc_pid(proc_dir.path(), 99, "leftover", &["/usr/lib64/libfoo.so.1"]);
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
-    let pair: BTreeSet<PackageId> = [PackageId::new("foo", "libs")].into_iter().collect();
+    let pair: BTreeSet<PackageId> = [PackageId::new("foo", "lib")].into_iter().collect();
     let blocked = scanner.check_removable_set(&state, &pair);
-    match blocked.get(&PackageId::new("foo", "libs")) {
+    match blocked.get(&PackageId::new("foo", "lib")) {
         Some(RemoveBlocker::RunningProcessHolds { .. }) => {}
         other => panic!("expected RunningProcessHolds, got {other:?}"),
     }
@@ -358,7 +358,7 @@ fn does_not_block_on_self_dt_needed() {
         &mut state,
         manifest(
             "foo",
-            "main",
+            "bin",
             "1.0",
             vec![
                 regular("/usr/lib64/libfoo.so.1"),
@@ -369,6 +369,6 @@ fn does_not_block_on_self_dt_needed() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("foo", "main"))
+        .check_removable(&state, &PackageId::new("foo", "bin"))
         .unwrap();
 }

@@ -20,7 +20,7 @@ fn manifest_for_blob(blob: &[u8]) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "hello".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -106,7 +106,7 @@ fn roundtrip_one_manifest_one_blob() {
     let entries = read_tar_zst_entries(&out);
     let key_hex = hex::encode(sha256_of(&blob));
     let expected_blob_path = format!("data/{}/{}/{}", &key_hex[..2], &key_hex[2..4], key_hex);
-    let expected_manifest_path = "pkgs/hello/main/1.0.0/1/x86_64/pkg-meta".to_string();
+    let expected_manifest_path = "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta".to_string();
 
     assert_eq!(
         entries.get(&expected_blob_path).map(|v| v.as_slice()),

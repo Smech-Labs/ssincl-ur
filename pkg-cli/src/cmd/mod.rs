@@ -94,7 +94,7 @@ pub(crate) fn parse_spec(s: &str) -> Result<pkg_resolve::PackageSpec, Error> {
     };
     let (name, subpkg) = match name.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (name.to_string(), "main".to_string()),
+        None => (name.to_string(), "bin".to_string()),
     };
     let id = pkg_resolve::PackageId::new(name, subpkg);
     Ok(match version {
@@ -106,6 +106,6 @@ pub(crate) fn parse_spec(s: &str) -> Result<pkg_resolve::PackageSpec, Error> {
 pub(crate) fn parse_name(s: &str) -> pkg_resolve::PackageId {
     match s.split_once('/') {
         Some((n, sub)) => pkg_resolve::PackageId::new(n, sub),
-        None => pkg_resolve::PackageId::new(s, "main"),
+        None => pkg_resolve::PackageId::new(s, "bin"),
     }
 }

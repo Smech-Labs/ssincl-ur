@@ -39,7 +39,7 @@ fn manifest_with_one_file(
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -186,7 +186,7 @@ fn install_loop_against_http_repo_lands_file_on_rootfs() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
+            "hello", "bin",
         )))])
         .expect("plan");
     assert_eq!(plan.fetches.len(), 1);

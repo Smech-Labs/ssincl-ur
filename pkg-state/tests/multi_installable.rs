@@ -15,14 +15,14 @@ fn two_variants_coexist() {
 
     let v1 = multi_installable_manifest(
         "kernel",
-        "main",
+        "bin",
         "6.1.0",
         1,
         vec![regular("/boot/vmlinuz-6.1.0-1")],
     );
     let v2 = multi_installable_manifest(
         "kernel",
-        "main",
+        "bin",
         "6.2.0",
         1,
         vec![regular("/boot/vmlinuz-6.2.0-1")],
@@ -41,19 +41,19 @@ fn two_variants_coexist() {
     assert_ne!(id1, id2, "variants must have distinct ids");
     assert!(
         tmp.path()
-            .join("installed/kernel/main/6.1.0-1/manifest.toml")
+            .join("installed/kernel/bin/6.1.0-1/manifest.toml")
             .exists()
     );
     assert!(
         tmp.path()
-            .join("installed/kernel/main/6.2.0-1/manifest.toml")
+            .join("installed/kernel/bin/6.2.0-1/manifest.toml")
             .exists()
     );
 }
 
 #[test]
 fn variant_id_includes_version_release() {
-    let m = multi_installable_manifest("kernel", "main", "6.1.0", 3, vec![]);
+    let m = multi_installable_manifest("kernel", "bin", "6.1.0", 3, vec![]);
     let id = PackageId::from_manifest(&m);
     assert_eq!(id.variant.as_deref(), Some("6.1.0-3"));
 }
@@ -62,8 +62,8 @@ fn variant_id_includes_version_release() {
 fn remove_one_variant_keeps_the_other() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
-    let v1 = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
-    let v2 = multi_installable_manifest("kernel", "main", "6.2.0", 1, vec![]);
+    let v1 = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
+    let v2 = multi_installable_manifest("kernel", "bin", "6.2.0", 1, vec![]);
     let id1 = PackageId::from_manifest(&v1);
     let id2 = PackageId::from_manifest(&v2);
 
@@ -80,12 +80,12 @@ fn remove_one_variant_keeps_the_other() {
     assert!(state.get(&id2).is_some());
     assert!(
         !tmp.path()
-            .join("installed/kernel/main/6.1.0-1")
+            .join("installed/kernel/bin/6.1.0-1")
             .exists()
     );
     assert!(
         tmp.path()
-            .join("installed/kernel/main/6.2.0-1/manifest.toml")
+            .join("installed/kernel/bin/6.2.0-1/manifest.toml")
             .exists()
     );
 }
@@ -93,8 +93,8 @@ fn remove_one_variant_keeps_the_other() {
 #[test]
 fn reopen_recovers_both_variants() {
     let tmp = TempDir::new().unwrap();
-    let v1 = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
-    let v2 = multi_installable_manifest("kernel", "main", "6.2.0", 1, vec![]);
+    let v1 = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
+    let v2 = multi_installable_manifest("kernel", "bin", "6.2.0", 1, vec![]);
     let id1 = PackageId::from_manifest(&v1);
     let id2 = PackageId::from_manifest(&v2);
 
@@ -126,8 +126,8 @@ fn add_multi_after_single_in_same_txn_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let single = manifest("kernel", "main", vec![regular("/boot/vmlinuz")]);
-    let multi = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
+    let single = manifest("kernel", "bin", vec![regular("/boot/vmlinuz")]);
+    let multi = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(single).unwrap();
@@ -140,7 +140,7 @@ fn add_multi_after_single_in_same_txn_errors() {
             attempted,
         } => {
             assert_eq!(name, "kernel");
-            assert_eq!(subpkg, "main");
+            assert_eq!(subpkg, "bin");
             assert!(
                 existing.contains("single-instance"),
                 "existing={existing}"
@@ -160,8 +160,8 @@ fn add_single_after_multi_in_same_txn_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let multi = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
-    let single = manifest("kernel", "main", vec![regular("/boot/vmlinuz")]);
+    let multi = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
+    let single = manifest("kernel", "bin", vec![regular("/boot/vmlinuz")]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(multi).unwrap();
@@ -191,12 +191,12 @@ fn add_multi_when_single_already_installed_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let single = manifest("kernel", "main", vec![regular("/boot/vmlinuz")]);
+    let single = manifest("kernel", "bin", vec![regular("/boot/vmlinuz")]);
     let mut txn = state.begin_transaction().unwrap();
     txn.add(single).unwrap();
     txn.commit().unwrap();
 
-    let multi = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
+    let multi = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
     let mut txn = state.begin_transaction().unwrap();
     let err = txn.add(multi).unwrap_err();
     assert!(matches!(err, pkg_state::Error::ModeConflict { .. }));
@@ -207,12 +207,12 @@ fn add_single_when_multi_already_installed_errors() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let multi = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
+    let multi = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
     let mut txn = state.begin_transaction().unwrap();
     txn.add(multi).unwrap();
     txn.commit().unwrap();
 
-    let single = manifest("kernel", "main", vec![regular("/boot/vmlinuz")]);
+    let single = manifest("kernel", "bin", vec![regular("/boot/vmlinuz")]);
     let mut txn = state.begin_transaction().unwrap();
     let err = txn.add(single).unwrap_err();
     assert!(matches!(err, pkg_state::Error::ModeConflict { .. }));
@@ -223,8 +223,8 @@ fn add_multi_variants_for_same_subpkg_does_not_conflict() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let v1 = multi_installable_manifest("kernel", "main", "6.1.0", 1, vec![]);
-    let v2 = multi_installable_manifest("kernel", "main", "6.2.0", 1, vec![]);
+    let v1 = multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![]);
+    let v2 = multi_installable_manifest("kernel", "bin", "6.2.0", 1, vec![]);
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(v1).unwrap();
@@ -237,11 +237,11 @@ fn mode_conflict_does_not_apply_across_distinct_subpkgs() {
     let tmp = TempDir::new().unwrap();
     let mut state = State::open(tmp.path()).unwrap();
 
-    let single = manifest("kernel", "main", vec![regular("/boot/vmlinuz")]);
+    let single = manifest("kernel", "bin", vec![regular("/boot/vmlinuz")]);
     let multi = multi_installable_manifest("kernel", "headers", "6.1.0", 1, vec![]);
 
     let mut txn = state.begin_transaction().unwrap();
-    txn.add(single).expect("single kernel/main must stage");
+    txn.add(single).expect("single kernel/bin must stage");
     txn.add(multi).expect("multi kernel/headers is a different subpkg");
     txn.commit().expect("distinct subpkgs do not conflict");
 }

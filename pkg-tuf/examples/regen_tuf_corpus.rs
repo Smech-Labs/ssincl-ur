@@ -177,7 +177,7 @@ fn write_valid_chain_bootstrap(
         "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
     );
     targets.targets.insert(
-        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        "hello/bin/1.0.0/1/x86_64/pkg-meta".to_string(),
         TargetFile {
             length: 1024,
             hashes,
@@ -316,7 +316,7 @@ fn write_attack_rollback(
         "3333333333333333333333333333333333333333333333333333333333333333".to_string(),
     );
     tg.targets.insert(
-        "hello/main/0.9.0/1/x86_64/pkg-meta".to_string(),
+        "hello/bin/0.9.0/1/x86_64/pkg-meta".to_string(),
         TargetFile {
             length: 1024,
             hashes,
@@ -412,7 +412,7 @@ fn write_attack_mix_and_match(
         "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
     );
     tg.targets.insert(
-        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        "hello/bin/1.0.0/1/x86_64/pkg-meta".to_string(),
         TargetFile {
             length: 1024,
             hashes,
@@ -453,7 +453,7 @@ fn write_attack_mix_and_match(
         "9999999999999999999999999999999999999999999999999999999999999999".to_string(),
     );
     tg.targets.insert(
-        "hello/main/1.0.0/1/x86_64/pkg-meta".to_string(),
+        "hello/bin/1.0.0/1/x86_64/pkg-meta".to_string(),
         TargetFile {
             length: 31, // matches the 31-byte companion blob
             hashes,

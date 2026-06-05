@@ -54,7 +54,7 @@ fn install_into_state(state_root: &std::path::Path, m: pkg_format::Manifest) {
 }
 
 fn module_manifest(name: &str, modname: &str) -> pkg_format::Manifest {
-    let mut m = manifest(name, "main", "1.0.0", 0);
+    let mut m = manifest(name, "bin", "1.0.0", 0);
     m.files.push(FileEntry::Regular(RegularFile {
         path: format!("/usr/lib/modules/6.0.0/kernel/drivers/{}.ko", modname),
         mode: 0o644,
@@ -71,16 +71,16 @@ fn module_manifest(name: &str, modname: &str) -> pkg_format::Manifest {
 fn estimated_disk_sums_install_payload_sizes() {
     let (_env, state_root, rootfs, proc_dir) = env();
     let repo = RepoIndex::from_manifests([
-        manifest("a", "main", "1.0.0", 1024),
-        manifest("b", "main", "2.0.0", 4096),
+        manifest("a", "bin", "1.0.0", 1024),
+        manifest("b", "bin", "2.0.0", 4096),
     ]);
     let store = MapStore::new();
     let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
         .plan(&[
-            Goal::Install(PackageSpec::any(PackageId::new("a", "main"))),
-            Goal::Install(PackageSpec::any(PackageId::new("b", "main"))),
+            Goal::Install(PackageSpec::any(PackageId::new("a", "bin"))),
+            Goal::Install(PackageSpec::any(PackageId::new("b", "bin"))),
         ])
         .unwrap();
 
@@ -90,12 +90,12 @@ fn estimated_disk_sums_install_payload_sizes() {
 #[test]
 fn gc_checks_empty_when_install_only() {
     let (_env, state_root, rootfs, proc_dir) = env();
-    let repo = RepoIndex::from_manifests([manifest("a", "main", "1.0.0", 0)]);
+    let repo = RepoIndex::from_manifests([manifest("a", "bin", "1.0.0", 0)]);
     let store = MapStore::new();
     let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
-        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("a", "main")))])
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("a", "bin")))])
         .unwrap();
 
     assert!(plan.gc_checks.is_empty());
@@ -104,7 +104,7 @@ fn gc_checks_empty_when_install_only() {
 #[test]
 fn gc_checks_empty_when_safe_remove() {
     let (_env, state_root, rootfs, proc_dir) = env();
-    install_into_state(&state_root, manifest("orphan", "main", "1.0.0", 0));
+    install_into_state(&state_root, manifest("orphan", "bin", "1.0.0", 0));
 
     let repo = RepoIndex::new();
     let store = MapStore::new();
@@ -113,7 +113,7 @@ fn gc_checks_empty_when_safe_remove() {
             .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("orphan", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("orphan", "bin"))])
         .unwrap();
 
     assert_eq!(plan.closure.remove.len(), 1);
@@ -131,7 +131,7 @@ fn gc_checks_blocks_remove_of_loaded_kernel_module() {
     let engine = pkg_install::Engine::open_with(&state_root, &repo, &store, rootfs, proc_dir).unwrap();
 
     let plan = engine
-        .plan(&[Goal::Remove(PackageId::new("nv", "main"))])
+        .plan(&[Goal::Remove(PackageId::new("nv", "bin"))])
         .unwrap();
 
     assert_eq!(plan.gc_checks.len(), 1);
@@ -150,7 +150,7 @@ fn gc_checks_clear_when_holder_in_same_remove_set() {
     // cascade clears both.
     let (_env, state_root, rootfs, proc_dir) = env();
     install_into_state(&state_root, module_manifest("nv", "nvidia"));
-    install_into_state(&state_root, manifest("nv-utils", "main", "1.0.0", 0));
+    install_into_state(&state_root, manifest("nv-utils", "bin", "1.0.0", 0));
     write_proc_modules(&proc_dir, &[]); // no module loaded -> nv removable
 
     let repo = RepoIndex::new();
@@ -159,8 +159,8 @@ fn gc_checks_clear_when_holder_in_same_remove_set() {
 
     let plan = engine
         .plan(&[
-            Goal::Remove(PackageId::new("nv", "main")),
-            Goal::Remove(PackageId::new("nv-utils", "main")),
+            Goal::Remove(PackageId::new("nv", "bin")),
+            Goal::Remove(PackageId::new("nv-utils", "bin")),
         ])
         .unwrap();
 

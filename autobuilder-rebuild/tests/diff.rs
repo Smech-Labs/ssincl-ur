@@ -111,7 +111,7 @@ fn package_keys_are_not_misread_as_sonames() {
     candidate
         .deps
         .provides
-        .insert(pkg_format::Capability::package("glibc/main"), Default::default());
+        .insert(pkg_format::Capability::package("glibc/bin"), Default::default());
     let diff = diff_abi(
         Some(&previous),
         &candidate,

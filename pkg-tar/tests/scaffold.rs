@@ -12,7 +12,7 @@ fn dummy_manifest() -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "hello".into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),

@@ -7,7 +7,7 @@
     "meta": {
       "targets.json": {
         "version": 4,
-        "length": 613,
+        "length": 612,
         "hashes": {
           "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
@@ -17,7 +17,7 @@
   "signatures": [
     {
       "keyid": "8bf5a507dc237a32c90c0a23b34bab6b386826145a5b726da75c91d466e4bf33",
-      "sig": "88f4dabe7906a0ca0e567f7d650576e2807ffce9eb012c7dac1677e6a79a9da5b4053068af85f97b541babc762ce383609a3634dd86f82d7c1cafa5aaec0d300"
+      "sig": "24ff4059f5855b96ec9b945b33dbba646397dea9773985764193507f7ca180e82f66c59761cdda2c446f4371af54c011f3db62bd6a480435302ebeee6b600e0b"
     }
   ]
 }

@@ -1,6 +1,6 @@
 [package]
 name    = "libfoo"
-subpkg  = "libs"
+subpkg  = "lib"
 version = "2.4.1"
 release = 3
 arch    = "x86_64"
@@ -11,7 +11,7 @@ size      = 8192
 algorithm = "tar.zst"
 
 [deps.requires.package]
-"glibc/main" = ">=2.38"
+"glibc/lib" = ">=2.38"
 
 [deps.provides.soname]
 "libfoo.so.2" = {}

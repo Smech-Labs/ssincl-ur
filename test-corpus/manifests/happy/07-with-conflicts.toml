@@ -1,6 +1,6 @@
 [package]
 name    = "sendmail-compat"
-subpkg  = "main"
+subpkg  = "bin"
 version = "1.0.0"
 release = 1
 arch    = "x86_64"
@@ -16,8 +16,8 @@ algorithm = "tar.zst"
 "sendmail" = {}
 
 [deps.conflicts.package]
-"postfix/main" = "*"
-"exim/main"    = "*"
+"postfix/bin" = "*"
+"exim/bin"    = "*"
 
 [multi-installable]
 enabled = false

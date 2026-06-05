@@ -7,7 +7,7 @@ pub fn base() -> Manifest {
     Manifest {
         package: PackageHeader {
             name: "gcc".into(),
-            subpkg: "libs".into(),
+            subpkg: "lib".into(),
             version: "13.2.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -39,7 +39,7 @@ pub fn variant(idx: usize) -> Manifest {
         0 => {}
         1 => {
             m.package.name = "glibc".into();
-            m.package.subpkg = "main".into();
+            m.package.subpkg = "bin".into();
             m.package.version = "2.39".into();
         }
         2 => {
@@ -50,10 +50,10 @@ pub fn variant(idx: usize) -> Manifest {
         3 => {
             m.deps
                 .requires
-                .insert(pkg_format::Capability::package("glibc/main"), ">=2.38".into());
+                .insert(pkg_format::Capability::package("glibc/lib"), ">=2.38".into());
             m.deps
                 .requires
-                .insert(pkg_format::Capability::package("libzstd/libs"), ">=1.5".into());
+                .insert(pkg_format::Capability::package("libzstd/lib"), ">=1.5".into());
             m.deps
                 .provides
                 .insert(pkg_format::Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
@@ -112,7 +112,7 @@ pub fn variant(idx: usize) -> Manifest {
             }
             m.deps
                 .conflicts
-                .insert(pkg_format::Capability::package("legacy-pkg/main"), "<1.0".into());
+                .insert(pkg_format::Capability::package("legacy-pkg/bin"), "<1.0".into());
         }
         10 => {
             m.package.subpkg = "with-special_chars-123".into();

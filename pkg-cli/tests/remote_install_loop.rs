@@ -42,7 +42,7 @@ fn manifest_with_one_file(
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -215,7 +215,7 @@ fn install_loop_against_signed_http_repo_lands_file() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
+            "hello", "bin",
         )))])
         .expect("plan");
     assert_eq!(plan.fetches.len(), 1);
@@ -342,7 +342,7 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libsearchme/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("libsearchme/bin"), "stdout: {}", stdout);
     assert!(stdout.contains("1.0.0"));
 }
 
@@ -381,7 +381,7 @@ fn info_by_name_looks_up_signed_http_repo_via_binary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libinfome/main 1.0.0"), "stdout: {}", stdout);
+    assert!(stdout.contains("libinfome/bin 1.0.0"), "stdout: {}", stdout);
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn info_path_mode_still_works_against_local_file() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libpathmode/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("libpathmode/bin"), "stdout: {}", stdout);
 }
 
 #[test]

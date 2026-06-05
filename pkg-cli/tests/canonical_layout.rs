@@ -38,7 +38,7 @@ fn manifest_with_one_file(
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: version.into(),
             release: 1,
             arch: "x86_64".into(),
@@ -124,7 +124,7 @@ fn install_loop_against_canonical_repo_layout() {
 
     let plan = engine
         .plan(&[Goal::Install(PackageSpec::any(PackageId::new(
-            "hello", "main",
+            "hello", "bin",
         )))])
         .unwrap();
     assert_eq!(plan.fetches.len(), 1);
@@ -158,7 +158,7 @@ fn search_finds_manifest_in_canonical_layout_via_binary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/main"), "stdout: {}", stdout);
+    assert!(stdout.contains("libfoo/bin"), "stdout: {}", stdout);
     assert!(stdout.contains("2.1.0"), "stdout: {}", stdout);
 }
 

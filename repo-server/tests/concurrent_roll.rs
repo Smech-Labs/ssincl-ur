@@ -25,7 +25,7 @@ fn build_item(name: &str, payload: &[u8]) -> PublishItem {
     let m = Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0".into(),
             release: 1,
             arch: "x86_64".into(),

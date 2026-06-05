@@ -107,12 +107,12 @@ fn recipe_not_in_registry_errors() {
 fn direct_deps_resolve_to_manifests() {
     let r = registry(vec![recipe("foo", &["m4"], &["autoconf"])]);
     let resolver = StubResolver::new(vec![
-        ("m4", vec![manifest("m4", "main", "1.4.21", 1)]),
+        ("m4", vec![manifest("m4", "bin", "1.4.21", 1)]),
         (
             "autoconf",
             vec![
-                manifest("autoconf", "main", "2.72", 1),
-                manifest("m4", "main", "1.4.21", 1), // duplicate across deps
+                manifest("autoconf", "bin", "2.72", 1),
+                manifest("m4", "bin", "1.4.21", 1), // duplicate across deps
             ],
         ),
     ]);
@@ -120,8 +120,8 @@ fn direct_deps_resolve_to_manifests() {
     assert_eq!(
         out,
         vec![
-            manifest("autoconf", "main", "2.72", 1),
-            manifest("m4", "main", "1.4.21", 1),
+            manifest("autoconf", "bin", "2.72", 1),
+            manifest("m4", "bin", "1.4.21", 1),
         ]
     );
 }
@@ -131,8 +131,8 @@ fn dedup_is_by_full_manifest_tuple() {
     // Same name+sub, different version -> two separate manifests.
     let r = registry(vec![recipe("foo", &["libfoo", "libbar"], &[])]);
     let resolver = StubResolver::new(vec![
-        ("libfoo", vec![manifest("zstd", "main", "1.5.5", 1)]),
-        ("libbar", vec![manifest("zstd", "main", "1.5.6", 1)]),
+        ("libfoo", vec![manifest("zstd", "bin", "1.5.5", 1)]),
+        ("libbar", vec![manifest("zstd", "bin", "1.5.6", 1)]),
     ]);
     let out = closure(&r, &"foo".into(), &resolver).unwrap();
     assert_eq!(out.len(), 2);
@@ -142,15 +142,15 @@ fn dedup_is_by_full_manifest_tuple() {
 fn output_sorted_for_determinism() {
     let r = registry(vec![recipe("foo", &["zlib", "acl"], &[])]);
     let resolver = StubResolver::new(vec![
-        ("zlib", vec![manifest("zlib", "main", "1.3", 1)]),
-        ("acl", vec![manifest("acl", "main", "2.3", 1)]),
+        ("zlib", vec![manifest("zlib", "bin", "1.3", 1)]),
+        ("acl", vec![manifest("acl", "bin", "2.3", 1)]),
     ]);
     let out = closure(&r, &"foo".into(), &resolver).unwrap();
     assert_eq!(
         out,
         vec![
-            manifest("acl", "main", "2.3", 1),
-            manifest("zlib", "main", "1.3", 1),
+            manifest("acl", "bin", "2.3", 1),
+            manifest("zlib", "bin", "1.3", 1),
         ]
     );
 }
@@ -172,7 +172,7 @@ fn each_direct_dep_resolved_at_most_once() {
     let r = registry(vec![recipe("foo", &["m4"], &["m4"])]);
     let resolver = StubResolver::new(vec![(
         "m4",
-        vec![manifest("m4", "main", "1.4.21", 1)],
+        vec![manifest("m4", "bin", "1.4.21", 1)],
     )]);
     let out = closure(&r, &"foo".into(), &resolver).unwrap();
     assert_eq!(out.len(), 1);

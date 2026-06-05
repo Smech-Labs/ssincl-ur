@@ -64,7 +64,7 @@ fn manifest(name: &str, file_path: &str, content: &[u8]) -> Manifest {
     Manifest {
         package: PackageHeader {
             name: name.into(),
-            subpkg: "main".into(),
+            subpkg: "bin".into(),
             version: "1.0.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -169,7 +169,7 @@ fn main() {
             let plan = engine
                 .plan(&[pkg_resolve::Goal::Install(PackageSpec::any(PackageId::new(
                     "crash-test",
-                    "main",
+                    "bin",
                 )))])
                 .expect("plan");
             let _ = engine.apply(plan); // hook never returns; ignore Ok / Err
@@ -191,9 +191,9 @@ fn main() {
                 .plan(&[
                     pkg_resolve::Goal::Install(PackageSpec::any(PackageId::new(
                         "crash-test",
-                        "main",
+                        "bin",
                     ))),
-                    pkg_resolve::Goal::Remove(PackageId::new("legacy", "main")),
+                    pkg_resolve::Goal::Remove(PackageId::new("legacy", "bin")),
                 ])
                 .expect("plan");
             let _ = engine.apply(plan);

@@ -40,7 +40,7 @@ fn remove_dry_run_emits_plan() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("- libfoo/main 1.0.0"), "stdout: {}", stdout);
+    assert!(stdout.contains("- libfoo/bin 1.0.0"), "stdout: {}", stdout);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn compose_slice_dry_run_resolves_closure() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/main"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/bin"));
 }
 
 #[test]
@@ -222,11 +222,11 @@ fn verify_sig_rejects_bad_signature() {
 fn search_subpkg_match() {
     let tmp = tempfile::tempdir().unwrap();
     let mut m = fixture_manifest("libfoo", "1.0.0");
-    m.package.subpkg = "devel".into();
+    m.package.subpkg = "dev".into();
     write_manifest(tmp.path(), &m);
-    let out = run(&["--repo", tmp.path().to_str().unwrap(), "search", "devel"]);
+    let out = run(&["--repo", tmp.path().to_str().unwrap(), "search", "dev"]);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/devel"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/dev"));
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn parse_spec_with_version_and_subpkg() {
     std::fs::create_dir_all(&state_root).unwrap();
     std::fs::create_dir_all(&payload_dir).unwrap();
     let mut m = fixture_manifest("libfoo", "1.0.0");
-    m.package.subpkg = "devel".into();
+    m.package.subpkg = "dev".into();
     write_manifest(&repo_dir, &m);
     let _ = pkg_state::open(&state_root).unwrap();
 
@@ -308,12 +308,12 @@ fn parse_spec_with_version_and_subpkg() {
         "--repo", repo_dir.to_str().unwrap(),
         "--state-root", state_root.to_str().unwrap(),
         "--payload-dir", payload_dir.to_str().unwrap(),
-        "install", "--dry-run", "libfoo/devel=1.0.0",
+        "install", "--dry-run", "libfoo/dev=1.0.0",
     ]);
     assert!(
         out.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/devel 1.0.0"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/dev 1.0.0"));
 }

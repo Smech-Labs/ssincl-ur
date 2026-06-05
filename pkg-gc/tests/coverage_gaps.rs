@@ -44,7 +44,7 @@ fn free_check_removable_uses_real_root() {
     // blocker check returns clean and we see Ok(()).
     let pkg_root = tempdir().unwrap();
     let state = State::open(pkg_root.path()).unwrap();
-    pkg_gc::check_removable(&state, &PackageId::new("definitely-not-installed", "main"))
+    pkg_gc::check_removable(&state, &PackageId::new("definitely-not-installed", "bin"))
         .unwrap();
 }
 
@@ -166,7 +166,7 @@ fn process_blocker_skips_when_manifest_has_no_regular_files() {
         &mut state,
         manifest(
             "linkonly",
-            "main",
+            "bin",
             "1.0",
             vec![symlink("/usr/bin/foo", "/usr/bin/bar")],
         ),
@@ -174,7 +174,7 @@ fn process_blocker_skips_when_manifest_has_no_regular_files() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("linkonly", "main"))
+        .check_removable(&state, &PackageId::new("linkonly", "bin"))
         .unwrap();
 }
 
@@ -197,16 +197,16 @@ fn binary_blocker_skips_non_elf_files_in_other_packages() {
     place_file(rootfs.path(), "/usr/bin/wrapper", b"#!/bin/sh\nexec /usr/bin/foo\n");
     install(
         &mut state,
-        manifest("foo", "libs", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib64/libfoo.so.1")]),
     );
     install(
         &mut state,
-        manifest("user", "main", "1.0", vec![regular("/usr/bin/wrapper")]),
+        manifest("user", "bin", "1.0", vec![regular("/usr/bin/wrapper")]),
     );
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("foo", "libs"))
+        .check_removable(&state, &PackageId::new("foo", "lib"))
         .unwrap();
 }
 
@@ -224,7 +224,7 @@ fn sonames_provided_skips_library_paths_that_lack_soname() {
         &mut state,
         manifest(
             "noelflib",
-            "main",
+            "bin",
             "1.0",
             vec![regular("/usr/lib/libnodynamic.so")],
         ),
@@ -232,7 +232,7 @@ fn sonames_provided_skips_library_paths_that_lack_soname() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("noelflib", "main"))
+        .check_removable(&state, &PackageId::new("noelflib", "bin"))
         .unwrap();
 }
 
@@ -268,7 +268,7 @@ fn library_path_classifier_ignores_non_so_files() {
         &mut state,
         manifest(
             "soupy",
-            "main",
+            "bin",
             "1.0",
             vec![regular("/usr/share/data.soup")],
         ),
@@ -276,6 +276,6 @@ fn library_path_classifier_ignores_non_so_files() {
 
     let scanner = Scanner::new(rootfs.path(), proc_dir.path());
     scanner
-        .check_removable(&state, &PackageId::new("soupy", "main"))
+        .check_removable(&state, &PackageId::new("soupy", "bin"))
         .unwrap();
 }

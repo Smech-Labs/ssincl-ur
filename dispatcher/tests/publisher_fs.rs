@@ -59,7 +59,7 @@ fn publish_layer_writes_data_and_pkg_meta() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let p = publisher_with("test", &root);
-    let it = item("m4", "main", "1.4.21", 1, b"---manifest---");
+    let it = item("m4", "bin", "1.4.21", 1, b"---manifest---");
 
     let outcome = p
         .publish_layer(
@@ -83,7 +83,7 @@ fn publish_layer_writes_data_and_pkg_meta() {
     let pkg_meta = root
         .join("pkgs")
         .join("m4")
-        .join("main")
+        .join("bin")
         .join("1.4.21")
         .join("1")
         .join("x86_64")
@@ -99,7 +99,7 @@ fn publish_layer_unknown_stage_repo_errors() {
     let err = p
         .publish_layer(
             &StageRepoName::from("missing"),
-            &[item("m4", "main", "1.0", 1, b"x")],
+            &[item("m4", "bin", "1.0", 1, b"x")],
             &RunId::from("R1"),
         )
         .expect_err("unknown repo");
@@ -123,7 +123,7 @@ fn publish_layer_empty_returns_noop() {
 fn payload_sha_mismatch_errors() {
     let dir = tempfile::tempdir().unwrap();
     let p = publisher_with("test", &dir.path().to_path_buf());
-    let mut it = item("m4", "main", "1.0", 1, b"x");
+    let mut it = item("m4", "bin", "1.0", 1, b"x");
     it.artifact.sha256 = "0".repeat(64); // mismatch with payload's real sha
     let err = p
         .publish_layer(
@@ -143,7 +143,7 @@ fn republish_same_content_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let p = publisher_with("test", &root);
-    let it = item("m4", "main", "1.0", 1, b"manifest-v1");
+    let it = item("m4", "bin", "1.0", 1, b"manifest-v1");
 
     let first = p
         .publish_layer(
@@ -164,7 +164,7 @@ fn republish_same_content_is_idempotent() {
 
     // Manifest content unchanged.
     let pkg_meta = root
-        .join("pkgs/m4/main/1.0/1/x86_64/pkg-meta");
+        .join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta");
     assert_eq!(fs::read(&pkg_meta).unwrap(), b"manifest-v1");
 }
 
@@ -173,8 +173,8 @@ fn republish_different_manifest_at_same_path_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let p = publisher_with("test", &root);
-    let v1 = item("m4", "main", "1.0", 1, b"first");
-    let v2 = item("m4", "main", "1.0", 1, b"different");
+    let v1 = item("m4", "bin", "1.0", 1, b"first");
+    let v2 = item("m4", "bin", "1.0", 1, b"different");
 
     p.publish_layer(&StageRepoName::from("test"), &[v1], &RunId::from("R1"))
         .unwrap();
@@ -191,7 +191,7 @@ fn republish_different_manifest_at_same_path_is_rejected() {
         other => panic!("expected Rejected, got {other:?}"),
     }
     // Original content preserved.
-    let pkg_meta = root.join("pkgs/m4/main/1.0/1/x86_64/pkg-meta");
+    let pkg_meta = root.join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta");
     assert_eq!(fs::read(&pkg_meta).unwrap(), b"first");
 }
 
@@ -204,15 +204,15 @@ fn rejected_layer_does_not_partially_apply() {
     // Land a baseline manifest at name=m4 rel=1.
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"original")],
+        &[item("m4", "bin", "1.0", 1, b"original")],
         &RunId::from("R0"),
     )
     .unwrap();
 
     // New layer has a good item (make) and a bad item (m4 with
     // different manifest at the same path).
-    let make_v1 = item("make", "main", "4.4.1", 1, b"make-manifest");
-    let m4_v2 = item("m4", "main", "1.0", 1, b"different");
+    let make_v1 = item("make", "bin", "4.4.1", 1, b"make-manifest");
+    let m4_v2 = item("m4", "bin", "1.0", 1, b"different");
     let outcome = p
         .publish_layer(
             &StageRepoName::from("test"),
@@ -224,7 +224,7 @@ fn rejected_layer_does_not_partially_apply() {
 
     // The good item must NOT have landed: pre-pass detected the
     // collision before any pass-2/pass-3 writes.
-    let make_path = root.join("pkgs/make/main/4.4.1/1/x86_64/pkg-meta");
+    let make_path = root.join("pkgs/make/bin/4.4.1/1/x86_64/pkg-meta");
     assert!(
         !make_path.exists(),
         "good item must not be written when layer is Rejected"
@@ -272,7 +272,7 @@ fn data_blob_dedup_across_subpkgs_with_same_payload() {
     let root = dir.path().to_path_buf();
     let p = publisher_with("test", &root);
 
-    let a = item("m4", "main", "1.0", 1, b"manifest-A");
+    let a = item("m4", "bin", "1.0", 1, b"manifest-A");
     let b = item("m4", "doc", "1.0", 1, b"manifest-B");
     let outcome = p
         .publish_layer(
@@ -288,7 +288,7 @@ fn data_blob_dedup_across_subpkgs_with_same_payload() {
         .join(&SAMPLE_PAYLOAD_SHA[2..4])
         .join(SAMPLE_PAYLOAD_SHA);
     assert!(data_path.exists());
-    assert!(root.join("pkgs/m4/main/1.0/1/x86_64/pkg-meta").exists());
+    assert!(root.join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta").exists());
     assert!(root.join("pkgs/m4/doc/1.0/1/x86_64/pkg-meta").exists());
 }
 
@@ -393,7 +393,7 @@ fn publish_layer_without_tuf_signer_does_not_write_metadata() {
     let p = publisher_with("test", &root);
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -410,7 +410,7 @@ fn publish_layer_with_tuf_signer_writes_three_role_files() {
 
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest-v1")],
+        &[item("m4", "bin", "1.0", 1, b"manifest-v1")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -430,14 +430,14 @@ fn tuf_targets_contains_pkgs_path_with_sha256() {
     let manifest = b"manifest-v1";
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, manifest)],
+        &[item("m4", "bin", "1.0", 1, manifest)],
         &RunId::from("R1"),
     )
     .unwrap();
 
     let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
     let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
-    let key = "pkgs/m4/main/1.0/1/x86_64/pkg-meta";
+    let key = "pkgs/m4/bin/1.0/1/x86_64/pkg-meta";
     let entry = signed.signed.targets.get(key).expect("target entry");
     assert_eq!(entry.length, manifest.len() as u64);
     assert!(entry.hashes.get("sha256").is_some());
@@ -452,13 +452,13 @@ fn tuf_versions_increment_across_publishes() {
 
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest-a")],
+        &[item("m4", "bin", "1.0", 1, b"manifest-a")],
         &RunId::from("R1"),
     )
     .unwrap();
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("make", "main", "4.4.1", 1, b"manifest-b")],
+        &[item("make", "bin", "4.4.1", 1, b"manifest-b")],
         &RunId::from("R2"),
     )
     .unwrap();
@@ -492,7 +492,7 @@ fn tuf_snapshot_pins_targets_hash() {
         .with_tuf_signer("test", make_signer(7));
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -526,7 +526,7 @@ fn tuf_signatures_verify_with_pkg_tuf_root() {
         .with_tuf_signer("test", make_signer(7));
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -568,7 +568,7 @@ fn root_json_bootstrapped_on_first_publish() {
 
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -594,7 +594,7 @@ fn root_json_self_verifies() {
         .with_tuf_signer("test", make_signer(7));
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -614,14 +614,14 @@ fn root_json_idempotent_across_publishes() {
         .with_tuf_signer("test", make_signer(7));
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"a")],
+        &[item("m4", "bin", "1.0", 1, b"a")],
         &RunId::from("R1"),
     )
     .unwrap();
     let bytes_after_first = fs::read(root.join("metadata/1.root.json")).unwrap();
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("make", "main", "4.4.1", 1, b"b")],
+        &[item("make", "bin", "4.4.1", 1, b"b")],
         &RunId::from("R2"),
     )
     .unwrap();
@@ -663,13 +663,13 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
 
     p.publish_layer(
         &StageRepoName::from("with-key"),
-        &[item("m4", "main", "1.0", 1, b"x")],
+        &[item("m4", "bin", "1.0", 1, b"x")],
         &RunId::from("R1"),
     )
     .unwrap();
     p.publish_layer(
         &StageRepoName::from("without-key"),
-        &[item("m4", "main", "1.0", 1, b"x")],
+        &[item("m4", "bin", "1.0", 1, b"x")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -720,7 +720,7 @@ fn no_tmp_files_remain_after_successful_publish() {
     let p = publisher_with("test", &root);
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("m4", "main", "1.0", 1, b"manifest")],
+        &[item("m4", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -762,10 +762,10 @@ fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
         .with_tuf_signer("test", make_signer(11));
 
     // Publish foo (main + doc + lang/fr) and bar (main) at the same release.
-    let foo_main = item("foo", "main", "1.0", 1, b"foo-main");
+    let foo_main = item("foo", "bin", "1.0", 1, b"foo-main");
     let foo_doc = item("foo", "doc", "1.0", 1, b"foo-doc");
     let foo_lang_fr = item("foo", "lang/fr", "1.0", 1, b"foo-lang-fr");
-    let bar_main = item("bar", "main", "2.0", 1, b"bar-main");
+    let bar_main = item("bar", "bin", "2.0", 1, b"bar-main");
     p.publish_layer(
         &StageRepoName::from("test"),
         &[foo_main, foo_doc, foo_lang_fr, bar_main],
@@ -774,10 +774,10 @@ fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
     .expect("publish");
 
     // All four pkg-meta files on disk.
-    let foo_main_p = root.join("pkgs/foo/main/1.0/1/x86_64/pkg-meta");
+    let foo_main_p = root.join("pkgs/foo/bin/1.0/1/x86_64/pkg-meta");
     let foo_doc_p = root.join("pkgs/foo/doc/1.0/1/x86_64/pkg-meta");
     let foo_lang_p = root.join("pkgs/foo/lang/fr/1.0/1/x86_64/pkg-meta");
-    let bar_main_p = root.join("pkgs/bar/main/2.0/1/x86_64/pkg-meta");
+    let bar_main_p = root.join("pkgs/bar/bin/2.0/1/x86_64/pkg-meta");
     assert!(foo_main_p.exists());
     assert!(foo_doc_p.exists());
     assert!(foo_lang_p.exists());
@@ -807,7 +807,7 @@ fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
         signed
             .signed
             .targets
-            .contains_key("pkgs/bar/main/2.0/1/x86_64/pkg-meta"),
+            .contains_key("pkgs/bar/bin/2.0/1/x86_64/pkg-meta"),
         "bar target key was removed by mistake",
     );
 
@@ -841,7 +841,7 @@ fn retract_errors_when_no_matching_targets() {
         .with_tuf_signer("test", make_signer(13));
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("foo", "main", "1.0", 1, b"manifest")],
+        &[item("foo", "bin", "1.0", 1, b"manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -866,7 +866,7 @@ fn retract_then_republish_same_nvra_succeeds() {
 
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("foo", "main", "1.0", 1, b"manifest-a")],
+        &[item("foo", "bin", "1.0", 1, b"manifest-a")],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -875,7 +875,7 @@ fn retract_then_republish_same_nvra_succeeds() {
     let outcome = p
         .publish_layer(
             &StageRepoName::from("test"),
-            &[item("foo", "main", "1.0", 1, b"manifest-b-different")],
+            &[item("foo", "bin", "1.0", 1, b"manifest-b-different")],
             &RunId::from("R1"),
         )
         .expect("republish after retract");
