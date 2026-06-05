@@ -97,6 +97,9 @@ fn scan_finds_elf_and_skips_non_elf() {
     // ELF magic + class byte; build-id unreadable -> reported with None.
     fs::write(root.path().join("usr/bin/foo"), b"\x7fELF\x02rest").unwrap();
     fs::write(root.path().join("usr/share/doc/README"), b"hello\n").unwrap();
+    // A file shorter than the 4-byte magic must be skipped, not error
+    // (exercises the magic-read EOF path).
+    fs::write(root.path().join("usr/share/doc/tiny"), b"\x7fE").unwrap();
 
     let found = scan(root.path()).unwrap();
     assert_eq!(found.len(), 1);

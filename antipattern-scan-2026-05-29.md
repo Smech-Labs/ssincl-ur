@@ -361,9 +361,10 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - `pkg-strip/src/error.rs:18-19`
   - Error::NotImplemented(&'static str) exists but, now that strip_tree/strip_entries are fully implemented (lib.rs:121-175), nothing in the crate constructs it. It is a leftover from the scaffold-stub era and is unreachable production code. Ad-hoc/dead error variants make the error surface harder to reason about and to test to the crate's >=90% bar.
   - _Fix:_ Remove the NotImplemented variant (and its grep in any match), or document why it is retained as part of the public API.
-- **[Structural] cluster:pkg-small** -- Whole-file read into memory just to test 4-byte ELF magic
+- **[FIXED 2026-06-04] [Structural] cluster:pkg-small** -- Whole-file read into memory just to test 4-byte ELF magic
   - `pkg-strip/src/lib.rs:101`
   - scan_dir does fs::read(&path) -- pulling the entire file content into RAM -- for every regular file in the staging tree, solely to call is_elf(&data) (which inspects only the first 4 bytes) and then read_build_id. A staging tree routinely contains large non-ELF payloads (firmware blobs, data files, archives); reading each fully into a Vec before discarding non-ELF files is an unnecessary memory/IO cost and an OOM hazard on big trees. The debuginfo spec explicitly notes static archives and arbitrary non-ELF files live in the tree.
+  - _Resolution (2026-06-04):_ `scan_dir` now opens each regular file and `read_exact`s only the 4-byte magic (sub-4-byte file -> `continue` via UnexpectedEof); non-ELF files are skipped without reading their bodies. Only a confirmed ELF is read fully for `read_build_id`, reusing the magic as the buffer prefix (cursor at offset 4, no seek). Mirrors the pkg-gc::elf fix. Extended `scan_finds_elf_and_skips_non_elf` with a sub-magic file to cover the EOF-skip branch. pkg-strip suite green, clippy clean. (The shared elf-reader-crate dedup with pkg-gc -- the related Convention finding -- stays open.)
   - _Fix:_ Read only a small prefix (e.g. first 4-16 bytes) to test ELF magic; fall back to a full read (or memory-map) only for files that pass the magic check and need build-id parsing.
 - **[Convention] cluster:probes** -- Reproducibility-env injection diverges across probes with no shared policy
   - `autobuilder-probe-cmake/src/lib.rs:60-64`

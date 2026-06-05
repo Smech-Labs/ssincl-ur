@@ -2,8 +2,20 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 60
-last_updated = "2026-05-30"
+last_updated = "2026-06-04"
 notes = """
+2026-06-04: scan_dir no longer reads every staging file fully just to
+test the 4-byte ELF magic. It opens each regular file and read_exacts
+only the magic (sub-4-byte file -> continue via UnexpectedEof), skipping
+non-ELF payloads (firmware/fonts/archives/data) without reading their
+bodies; only a confirmed ELF is read fully for read_build_id, reusing
+the magic as the buffer prefix (no seek). Mirrors the pkg-gc::elf fix.
+Removes the OOM hazard on large trees flagged by the debuginfo spec.
+Extended scan_finds_elf_and_skips_non_elf with a sub-magic file. Closes
+the [Structural] cluster:pkg-small whole-file-read finding in
+antipattern-scan-2026-05-29.md. (The shared elf-reader dedup with
+pkg-gc remains open.)
+
 2026-05-30: strip_entries dedups the .build-id symlink by build-id.
 
 Byte-identical binaries installed under several names (glibc's getconf

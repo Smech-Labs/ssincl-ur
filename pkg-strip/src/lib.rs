@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 mod elf;
@@ -99,10 +100,26 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
         if meta.is_dir() {
             scan_dir(root, &path, out)?;
         } else if meta.is_file() {
-            let data = fs::read(&path).map_err(|source| Error::Io { path: path.clone(), source })?;
-            if !is_elf(&data) {
+            // Read only the 4-byte ELF magic first. A staging tree
+            // routinely holds large non-ELF payloads (firmware blobs,
+            // fonts, archives, data files); slurping each fully into a
+            // Vec just to reject it is an OOM hazard on big trees.
+            let mut f = fs::File::open(&path)
+                .map_err(|source| Error::Io { path: path.clone(), source })?;
+            let mut magic = [0u8; 4];
+            match f.read_exact(&mut magic) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => continue,
+                Err(source) => return Err(Error::Io { path: path.clone(), source }),
+            }
+            if !is_elf(&magic) {
                 continue;
             }
+            // Confirmed ELF: read the rest for the build-id note. Cursor
+            // is at offset 4, so appending continues the file.
+            let mut data = magic.to_vec();
+            f.read_to_end(&mut data)
+                .map_err(|source| Error::Io { path: path.clone(), source })?;
             let build_id = read_build_id(&data).unwrap_or(None);
             let install_path = install_path_of(root, &path)?;
             out.push(ElfScan { install_path, build_id });
