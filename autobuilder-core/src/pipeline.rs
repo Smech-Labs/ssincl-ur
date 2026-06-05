@@ -569,7 +569,18 @@ fn resolve_package_identity(
 /// Scan a subpackage's shipped files for ELF soname deps. Returns
 /// `(provided, needed)`: the set of `DT_SONAME`s these files declare and
 /// the set of `DT_NEEDED`s they link. Both sorted (BTreeSet) for
-/// deterministic emit; non-ELF files contribute nothing.
+/// deterministic emit.
+///
+/// Regular ELF objects contribute provides (their `DT_SONAME`) and needs
+/// (their `DT_NEEDED`). A symlink contributes the `DT_SONAME` of the
+/// shared object it resolves to in the merged tree as a *need*: a `devel`
+/// subpackage's `libfoo.so -> libfoo.so.1` is a link-time declaration of a
+/// runtime soname, and that soname is provided by the `libs` subpackage --
+/// this is the only edge that ties `devel` to `libs`. The caller subtracts
+/// self-provided sonames, so a `libs` versioned compat symlink resolving to
+/// its own object drops out. Non-ELF files and dangling links contribute
+/// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
+/// are not resolved here; an explicit `extra_requires` covers those.
 fn scan_sonames(
     files: &[FileEntry],
     merged_root: &Path,
@@ -577,19 +588,74 @@ fn scan_sonames(
     let mut provided = BTreeSet::new();
     let mut needed = BTreeSet::new();
     for entry in files {
-        let FileEntry::Regular(r) = entry else {
-            continue;
-        };
-        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
-        let Some(deps) = crate::elf::read_elf_deps(&on_disk) else {
-            continue;
-        };
-        if let Some(soname) = deps.soname {
-            provided.insert(soname);
+        match entry {
+            FileEntry::Regular(r) => {
+                let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+                let Some(deps) = crate::elf::read_elf_deps(&on_disk) else {
+                    continue;
+                };
+                if let Some(soname) = deps.soname {
+                    provided.insert(soname);
+                }
+                needed.extend(deps.needed);
+            }
+            FileEntry::Symlink(s) => {
+                let Some(on_disk) = resolve_symlink(&s.path, merged_root) else {
+                    continue;
+                };
+                if let Some(soname) = crate::elf::read_elf_deps(&on_disk).and_then(|d| d.soname) {
+                    needed.insert(soname);
+                }
+            }
+            FileEntry::Directory(_) => {}
         }
-        needed.extend(deps.needed);
     }
     (provided, needed)
+}
+
+/// Follow a symlink chain to the real file it names, staying inside
+/// `merged_root` (the package's view of `/`). Returns the on-disk path of
+/// the terminal non-symlink, or `None` if the chain dangles, loops, or
+/// would escape the tree. Targets are resolved relative to the link's own
+/// directory; an absolute target is rooted at `merged_root`, never the host
+/// filesystem -- so `std::fs::canonicalize` is deliberately not used.
+fn resolve_symlink(link_path: &str, merged_root: &Path) -> Option<PathBuf> {
+    const MAX_HOPS: usize = 16;
+    let mut logical = walk_components(Vec::new(), link_path)?;
+    for _ in 0..MAX_HOPS {
+        let on_disk = merged_root.join(logical.join("/"));
+        let meta = std::fs::symlink_metadata(&on_disk).ok()?;
+        if !meta.file_type().is_symlink() {
+            return Some(on_disk);
+        }
+        let target = std::fs::read_link(&on_disk).ok()?;
+        let target = target.to_str()?;
+        let base = if target.starts_with('/') {
+            Vec::new()
+        } else {
+            let mut b = logical;
+            b.pop();
+            b
+        };
+        logical = walk_components(base, target)?;
+    }
+    None
+}
+
+/// Fold the slash-separated segments of `path` onto `acc`, applying `.` and
+/// `..` lexically. Returns `None` if a `..` would pop above the tree root --
+/// the guard that keeps `resolve_symlink` inside `merged_root`.
+fn walk_components(mut acc: Vec<String>, path: &str) -> Option<Vec<String>> {
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                acc.pop()?;
+            }
+            s => acc.push(s.to_string()),
+        }
+    }
+    Some(acc)
 }
 
 /// Largest shebang line the kernel honors: Linux reads the first
@@ -1723,7 +1789,7 @@ mod check_install_nonempty_tests {
 #[cfg(test)]
 mod soname_autodep_tests {
     use super::*;
-    use pkg_format::RegularFile;
+    use pkg_format::{RegularFile, SymlinkEntry};
 
     fn reg(path: &str) -> FileEntry {
         FileEntry::Regular(RegularFile {
@@ -1736,6 +1802,128 @@ mod soname_autodep_tests {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
+    }
+
+    /// Create a symlink on disk under `root` and return the matching
+    /// manifest `FileEntry`. `link_rel` is tree-relative (no leading slash);
+    /// `target` is the raw link body (relative or absolute).
+    fn symlink(root: &Path, link_rel: &str, target: &str) -> FileEntry {
+        let p = root.join(link_rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &p).unwrap();
+        FileEntry::Symlink(SymlinkEntry {
+            path: format!("/{link_rel}"),
+            target: target.to_string(),
+            ..Default::default()
+        })
+    }
+
+    /// Bare on-disk symlink with no manifest entry -- an intermediate hop in
+    /// a chain that lives in another subpackage's file list.
+    fn place_symlink(root: &Path, link_rel: &str, target: &str) {
+        let p = root.join(link_rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &p).unwrap();
+    }
+
+    fn lib(soname: &str, needed: &[&str]) -> Vec<u8> {
+        crate::test_elf::build_elf64(Some(soname), needed)
+    }
+
+    #[test]
+    fn devel_so_symlink_requires_target_soname() {
+        // The core edge: a devel-only file list (just the unversioned `.so`)
+        // requires the soname of the object it points at, which `libs` owns.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &["libc.so.6"]));
+        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1.2.3")];
+
+        let (provided, needed) = scan_sonames(&devel, root);
+        assert!(provided.is_empty(), "a symlink provides nothing");
+        // The target's own DT_NEEDED (libc) is libs' concern, not devel's.
+        assert_eq!(needed.into_iter().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
+    }
+
+    #[test]
+    fn devel_symlink_chain_resolves_to_real_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
+        place_symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3");
+        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1")];
+
+        let (_provided, needed) = scan_sonames(&devel, root);
+        assert!(needed.contains("libfoo.so.1"));
+    }
+
+    #[test]
+    fn absolute_target_roots_at_merged_tree_not_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
+        let devel = vec![symlink(root, "usr/lib64/libfoo.so", "/usr/lib64/libfoo.so.1.2.3")];
+
+        let (_provided, needed) = scan_sonames(&devel, root);
+        assert!(needed.contains("libfoo.so.1"));
+    }
+
+    #[test]
+    fn libs_versioned_symlink_self_elides() {
+        // libs ships the real object plus its `.so.1 -> .so.1.2.3` compat
+        // link. The link resolves to libs' own soname, so the emit rule
+        // (needed - provided) drops it; the foreign libc need survives.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &["libc.so.6"]));
+        let libs = vec![
+            reg("/usr/lib64/libfoo.so.1.2.3"),
+            symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3"),
+        ];
+
+        let (provided, needed) = scan_sonames(&libs, root);
+        let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
+        assert!(provided.contains("libfoo.so.1"));
+        assert_eq!(requires, vec![&"libc.so.6".to_string()]);
+    }
+
+    #[test]
+    fn dangling_symlink_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let devel = vec![symlink(root, "usr/lib64/libbar.so", "libbar.so.9")];
+        let (provided, needed) = scan_sonames(&devel, root);
+        assert!(provided.is_empty());
+        assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn symlink_to_object_without_soname_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/tool", &crate::test_elf::build_elf64(None, &["libc.so.6"]));
+        let files = vec![symlink(root, "usr/bin/tool-link", "tool")];
+        let (_provided, needed) = scan_sonames(&files, root);
+        assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn escaping_target_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = vec![symlink(root, "usr/lib64/x.so", "../../../../etc/hostname")];
+        let (_provided, needed) = scan_sonames(&files, root);
+        assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn symlink_cycle_terminates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place_symlink(root, "usr/lib64/a.so", "b.so");
+        let files = vec![symlink(root, "usr/lib64/b.so", "a.so")];
+        let (_provided, needed) = scan_sonames(&files, root);
+        assert!(needed.is_empty());
     }
 
     #[test]
