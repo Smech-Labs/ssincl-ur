@@ -75,6 +75,23 @@ header .tokenbox button {
 header .tokenbox button:hover { text-decoration: underline; }
 header .tokenbox button::before { content: "["; }
 header .tokenbox button::after { content: "]"; }
+header .slotbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--fg-mute);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.2em 0.5em;
+}
+header .slotbox.busy { border-color: var(--warn); }
+header .slotbox .slot-dots { letter-spacing: 0.1em; line-height: 1; }
+header .slotbox .slot-run { color: var(--ok); }
+header .slotbox .slot-queue { color: var(--warn); }
+header .slotbox .slot-free { color: #bbb; }
+header .slotbox .slot-count { color: var(--fg); }
 
 nav {
   padding: 0.5em 1em;

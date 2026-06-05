@@ -6822,6 +6822,50 @@
     }
   }
 
+  // -- Header worker-slot gauge --------------------------------------
+
+  // GET /api/v1/slots (proxied): {capacity, running, pending}. Draws
+  // one circle per worker slot -- filled for a running build, a queued
+  // half-circle for each pending job waiting on a free slot, hollow for
+  // the rest. Hidden when the dispatcher is unreachable. Capacities
+  // above SLOT_DOTS_MAX collapse to a numeric badge so a many-core box
+  // (or an uncapped dev daemon) can't flood the header.
+  const SLOT_DOTS_MAX = 24;
+  async function updateSlots() {
+    const el = document.getElementById("slotbox");
+    if (!el) return;
+    try {
+      const s = await api("/api/v1/slots");
+      const cap = Math.max(0, s.capacity | 0);
+      const running = Math.max(0, s.running | 0);
+      const pending = Math.max(0, s.pending | 0);
+      const free = Math.max(0, cap - running);
+      clear(el);
+      el.appendChild(h("span", { class: "slot-label" }, "workers"));
+      if (cap > 0 && cap <= SLOT_DOTS_MAX) {
+        const filled = Math.min(running, cap);
+        const queued = Math.min(pending, cap - filled);
+        const dots = h("span", { class: "slot-dots" });
+        for (let i = 0; i < cap; i++) {
+          let cls = "slot-free", glyph = "○";
+          if (i < filled) { cls = "slot-run"; glyph = "●"; }
+          else if (i < filled + queued) { cls = "slot-queue"; glyph = "◑"; }
+          dots.appendChild(h("span", { class: cls }, glyph));
+        }
+        el.appendChild(dots);
+      } else {
+        el.appendChild(h("span", { class: "slot-count" }, `${running}/${cap}`));
+      }
+      el.title =
+        `${running} running, ${pending} pending, ${free} free of ${cap} worker slot(s)`;
+      el.setAttribute("aria-label", el.title);
+      el.classList.toggle("busy", running >= cap && cap > 0);
+      el.hidden = false;
+    } catch (_e) {
+      el.hidden = true;
+    }
+  }
+
   function init() {
     const main = document.getElementById("main");
     if (main && main.parentNode) {
@@ -6830,6 +6874,8 @@
     refreshTokenBox();
     updateDiskFree();
     setInterval(updateDiskFree, 30000);
+    updateSlots();
+    setInterval(updateSlots, 5000);
     window.addEventListener("hashchange", route);
     route();
   }
