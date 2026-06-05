@@ -73,6 +73,36 @@ const SPECS: &[Spec] = &[
         hint: "/opt is outside the managed FHS tree; fix the install prefix to land under /usr",
     },
     Spec {
+        code: "usr-man",
+        glob: "/usr/man/**",
+        severity: Severity::Deny,
+        hint: "man pages belong under /usr/share/man, not /usr/man; fix the install prefix/mandir",
+    },
+    Spec {
+        code: "usr-info",
+        glob: "/usr/info/**",
+        severity: Severity::Deny,
+        hint: "info pages belong under /usr/share/info, not /usr/info; fix the install prefix/infodir",
+    },
+    Spec {
+        code: "root-man",
+        glob: "/man/**",
+        severity: Severity::Deny,
+        hint: "man pages belong under /usr/share/man, not the root /man; fix the install prefix/mandir",
+    },
+    Spec {
+        code: "root-info",
+        glob: "/info/**",
+        severity: Severity::Deny,
+        hint: "info pages belong under /usr/share/info, not the root /info; fix the install prefix/infodir",
+    },
+    Spec {
+        code: "root-share",
+        glob: "/share/**",
+        severity: Severity::Deny,
+        hint: "architecture-independent data belongs under /usr/share, not the root /share; force --prefix=/usr (a bare ${exec_prefix}/share leak)",
+    },
+    Spec {
         code: "libtool-archive",
         glob: "**/*.la",
         severity: Severity::Warn,
@@ -267,6 +297,40 @@ mod tests {
     fn bare_usr_local_dir_is_denied() {
         let v = lint(&pkg(vec![dir("/usr/local")]));
         assert_eq!(codes(&v), vec!["usr-local"]);
+    }
+
+    #[test]
+    fn misplaced_doc_dirs_are_denied() {
+        let v = lint(&pkg(vec![
+            reg("/usr/man/man1/foo.1"),
+            reg("/usr/info/foo.info"),
+            reg("/man/man1/foo.1"),
+            reg("/info/foo.info"),
+            reg("/share/foo/data"),
+        ]));
+        assert_eq!(
+            codes(&v),
+            vec!["root-info", "root-man", "root-share", "usr-info", "usr-man"]
+        );
+        assert!(v.iter().all(|x| x.severity == Severity::Deny));
+    }
+
+    #[test]
+    fn bare_misplaced_dirs_are_denied() {
+        let v = lint(&pkg(vec![dir("/usr/man"), dir("/info"), dir("/share")]));
+        assert_eq!(codes(&v), vec!["root-info", "root-share", "usr-man"]);
+    }
+
+    #[test]
+    fn correct_share_tree_is_clean() {
+        // The canonical /usr/share/{man,info} layout must not trip the
+        // root-anchored misplacement gates.
+        let v = lint(&pkg(vec![
+            reg("/usr/share/man/man1/foo.1"),
+            reg("/usr/share/info/foo.info"),
+            reg("/usr/share/foo/data"),
+        ]));
+        assert!(v.is_empty(), "{v:?}");
     }
 
     #[test]
