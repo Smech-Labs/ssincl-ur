@@ -896,11 +896,18 @@ fn load_recent_proposal_decisions(
 
 fn load_pending_suggestions(conn: &Connection) -> rusqlite::Result<Vec<SuggestionView>> {
     let mut stmt = conn.prepare(
+        // Pending suggestions whose closure is terminal (completed /
+        // abandoned) are dead weight -- the closure they would expand
+        // no longer exists. Keep them out of the operator's queue.
+        // active / paused closures stay visible (paused is transient);
+        // a NULL closure_id (operator / upstream sources) can't be
+        // attributed to a dead closure, so it stays too.
         "SELECT s.id, s.name, s.source_kind, s.detail, s.confidence, s.state,
                 s.created_at, s.closure_id, c.name
          FROM seed_suggestions s
          LEFT JOIN closures c ON c.id = s.closure_id
          WHERE s.state = 'pending'
+           AND (s.closure_id IS NULL OR c.state IN ('active', 'paused'))
          ORDER BY s.created_at DESC
          LIMIT ?1",
     )?;
@@ -1419,6 +1426,56 @@ mod tests {
         // Pending row leaves decision fields None even when surfaced.
         assert!(v.pending_suggestions[0].decided_at.is_none());
         assert!(v.pending_suggestions[0].decided_by.is_none());
+    }
+
+    /// Pending suggestions belonging to a terminal closure (completed
+    /// / abandoned) are dropped from the queue; active / paused closures
+    /// and NULL-closure suggestions stay.
+    #[test]
+    fn pending_suggestions_for_terminal_closures_are_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (1);
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets   (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                         topo_rank INTEGER NOT NULL DEFAULT 0,
+                                         recipe_path TEXT,
+                                         attempts_used INTEGER NOT NULL DEFAULT 0,
+                                         blocked_on TEXT,
+                                         updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT);
+                 INSERT INTO closures VALUES ('ca', 'live',    'active',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cp', 'held',    'paused',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cd', 'done',    'completed', 't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cx', 'dropped', 'abandoned', 't0', 't0', NULL);
+                 INSERT INTO seed_suggestions VALUES ('s-active',    'a', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:00Z', NULL, NULL, NULL, 'ca');
+                 INSERT INTO seed_suggestions VALUES ('s-paused',    'b', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:01Z', NULL, NULL, NULL, 'cp');
+                 INSERT INTO seed_suggestions VALUES ('s-completed', 'c', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:02Z', NULL, NULL, NULL, 'cd');
+                 INSERT INTO seed_suggestions VALUES ('s-abandoned', 'd', 'closure_expand', 'd', 'high', 'pending', '2026-05-18T00:00:03Z', NULL, NULL, NULL, 'cx');
+                 INSERT INTO seed_suggestions VALUES ('s-null',      'e', 'operator',       'd', 'high', 'pending', '2026-05-18T00:00:04Z', NULL, NULL, NULL, NULL);",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let ids: Vec<&str> = v
+            .pending_suggestions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert!(ids.contains(&"s-active"));
+        assert!(ids.contains(&"s-paused"));
+        assert!(ids.contains(&"s-null"));
+        assert!(!ids.contains(&"s-completed"));
+        assert!(!ids.contains(&"s-abandoned"));
+        assert_eq!(v.pending_suggestions.len(), 3);
     }
 
     /// When a target has a `recipe_path` pointing at a parseable
