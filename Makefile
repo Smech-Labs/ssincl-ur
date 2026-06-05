@@ -32,6 +32,11 @@ SHELL := /bin/bash
 REPO        := $(CURDIR)
 
 DATA_ROOT   := $(REPO)/data
+# A command-line `make init DATA_ROOT=...` override propagates into
+# every derived path below AND into the configs init generates
+# (catalog git_url, dispatch socket/state, designer config.toml).
+# Absolutize so a relative override can't embed cwd-dependent paths.
+override DATA_ROOT := $(abspath $(DATA_ROOT))
 CATALOG     := $(DATA_ROOT)/catalog
 TRUST       := $(CATALOG)/trust-roots
 RECIPES     := $(DATA_ROOT)/recipes/dev
@@ -280,15 +285,28 @@ seed: $(SEED_STAMPS)
 # run` opens data/designer/{designer.pid,config.toml} before anything
 # creates them. `designer init` is the supported bootstrap: it runs
 # init_data_dir (the dir + subdirs), creates the journal, and writes
-# config.toml from a template whose defaults already match this tree
+# config.toml from a template whose defaults are RELATIVE paths
 # (dispatcher_socket=data/state/api.sock, token=data/keys/designer.token,
-# scratch_stage_repo=stage-dev, all relative to the unit's
-# WorkingDirectory). Idempotent: config.toml is written only if absent,
-# so a hand-edited config survives re-runs.
+# canonical_recipes_root=data/recipes/dev) resolved against the
+# invoking cwd -- correct only for the default DATA_ROOT under the
+# unit's WorkingDirectory. The sed below rewrites exactly those
+# pristine template defaults to this tree's absolute paths, so a
+# DATA_ROOT override gets a working config. Idempotent twice over:
+# `designer init` writes config.toml only if absent, and the sed
+# anchors match only untouched template lines -- a hand-edited
+# config survives re-runs byte-for-byte.
 
 designer-init:
 	cargo build --quiet -p designer --bin designer
 	"$(REPO)/target/debug/designer" init "$(DESIGNER)"
+	cfg="$(DESIGNER)/config.toml"
+	sed \
+	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
+	    -e 's|^canonical_recipes_root = "data/recipes/dev"$$|canonical_recipes_root = "$(RECIPES)"|' \
+	    -e 's|^path = "data/keys/designer.token"$$|path = "$(KEYS)/designer.token"|' \
+	    -e 's|^# scratch_stage_repo_root = "data/repo/stage-dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
+	    "$$cfg" > "$$cfg.tmp"
+	mv "$$cfg.tmp" "$$cfg"
 
 # --- prime-recipes: (re)register data/recipes/dev into the cache ----
 #
