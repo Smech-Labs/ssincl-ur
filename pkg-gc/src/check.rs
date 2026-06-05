@@ -77,18 +77,58 @@ impl Scanner {
         state: &State,
         candidates: &BTreeSet<PackageId>,
     ) -> BTreeMap<PackageId, RemoveBlocker> {
+        // Scan every retained package's binaries for DT_NEEDED exactly
+        // once, rather than re-reading every installed file for every
+        // candidate (was O(K*N*F) full ELF reads). The cascade set is
+        // constant across the candidate loop, so the index is too:
+        // packages being removed in this set never count as blockers, so
+        // skip them at build time.
+        let binary_needs = self.collect_binary_needs(state, candidates);
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
             let blocker = self
                 .module_blocker(manifest)
-                .or_else(|| self.binary_blocker(state, id, manifest, candidates))
+                .or_else(|| self.binary_blocker(manifest, &binary_needs))
                 .or_else(|| self.process_blocker(manifest));
             if let Some(b) = blocker {
                 out.insert(id.clone(), b);
             }
         }
         out
+    }
+
+    /// One pass over every retained package's regular files, collecting
+    /// each binary's DT_NEEDED list. Packages in `candidates` (the set
+    /// being removed together) are excluded: a DT_NEEDED from a package
+    /// that is itself leaving does not block removal. Built once per
+    /// `check_removable_set` and shared across candidates.
+    fn collect_binary_needs(
+        &self,
+        state: &State,
+        candidates: &BTreeSet<PackageId>,
+    ) -> Vec<BinaryNeed> {
+        let mut needs = Vec::new();
+        for (other_id, other_manifest) in state.list() {
+            if candidates.contains(other_id) {
+                continue;
+            }
+            for fe in &other_manifest.files {
+                let FileEntry::Regular(r) = fe else { continue };
+                let on_disk = self.resolve(Path::new(&r.path));
+                let deps = match elf::read_deps(&on_disk) {
+                    Ok(Some(d)) => d,
+                    _ => continue,
+                };
+                if !deps.needed.is_empty() {
+                    needs.push(BinaryNeed {
+                        binary: PathBuf::from(&r.path),
+                        needed: deps.needed,
+                    });
+                }
+            }
+        }
+        needs
     }
 
     fn module_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
@@ -119,36 +159,20 @@ impl Scanner {
 
     fn binary_blocker(
         &self,
-        state: &State,
-        candidate: &PackageId,
         manifest: &Manifest,
-        cascade: &BTreeSet<PackageId>,
+        binary_needs: &[BinaryNeed],
     ) -> Option<RemoveBlocker> {
         let candidate_sonames = sonames_provided(self, manifest);
         if candidate_sonames.is_empty() {
             return None;
         }
-        for (other_id, other_manifest) in state.list() {
-            if other_id == candidate {
-                continue;
-            }
-            if cascade.contains(other_id) {
-                continue;
-            }
-            for fe in &other_manifest.files {
-                let FileEntry::Regular(r) = fe else { continue };
-                let on_disk = self.resolve(Path::new(&r.path));
-                let deps = match elf::read_deps(&on_disk) {
-                    Ok(Some(d)) => d,
-                    _ => continue,
-                };
-                for needed in &deps.needed {
-                    if candidate_sonames.contains(needed.as_str()) {
-                        return Some(RemoveBlocker::InstalledBinaryNeeds {
-                            binary: PathBuf::from(&r.path),
-                            soname: needed.clone(),
-                        });
-                    }
+        for need in binary_needs {
+            for needed in &need.needed {
+                if candidate_sonames.contains(needed.as_str()) {
+                    return Some(RemoveBlocker::InstalledBinaryNeeds {
+                        binary: need.binary.clone(),
+                        soname: needed.clone(),
+                    });
                 }
             }
         }
@@ -180,6 +204,14 @@ impl Scanner {
         }
         None
     }
+}
+
+/// One retained-package binary and the sonames it DT_NEEDs. Collected
+/// once per `check_removable_set` so the candidate loop does not re-read
+/// every installed ELF.
+struct BinaryNeed {
+    binary: PathBuf,
+    needed: Vec<String>,
 }
 
 fn sonames_provided(scanner: &Scanner, manifest: &Manifest) -> BTreeSet<String> {

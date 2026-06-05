@@ -4,6 +4,17 @@ spec = "docs/components/pkg-gc.md"
 progress_pct = 90
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: binary_blocker no longer re-reads every installed file per
+candidate. check_removable_set now builds a per-binary DT_NEEDED index
+once (collect_binary_needs, one pass over retained packages excluding
+the candidate set) and binary_blocker scans that in-memory slice, so
+removing K packages is O(N*F) ELF reads instead of O(K*N*F). Identical
+semantics (preserves list+file order for first-match; cascade applied at
+build). Verified by existing refuses_when_other_binary_dt_needs_our_soname
+and cascade_set_unblocks_when_dependent_is_also_removed. Closes the
+[Correctness] pkg-gc binary_blocker scalability finding in
+antipattern-scan-2026-05-29.md.
+
 2026-06-04: elf::read_deps no longer slurps every file to check the
 4-byte ELF magic. It read_exacts only the magic first (sub-4-byte file
 -> Ok(None) via UnexpectedEof), rejecting non-ELF files without reading
