@@ -60,12 +60,12 @@ pub struct Context<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
     pub dispatcher: Option<DispatcherCtx>,
-    /// Root of the canonical recipe registry the `proposal_decide`
-    /// MCP tool promotes winning candidates into when the
-    /// operator approves. Mirrors `Config::canonical_recipes_root`.
-    /// Absent: `proposal_decide` with `decision = "approve"`
-    /// refuses, matching the TUI's behaviour after the bare-
-    /// fallback was removed.
+    /// Root of the canonical recipe registry. Read-only over MCP:
+    /// `redo` clones a canonical recipe into a fresh candidate and
+    /// `proposal_inspect` names the registry for its diff. The MCP
+    /// surface never *writes* here -- promotion (approve) is human-
+    /// only and lives on the dispatch-web -> designer-api path.
+    /// Mirrors `Config::canonical_recipes_root`.
     pub canonical_recipes_root: Option<PathBuf>,
     /// On-disk stage repo root (`Config::scratch_stage_repo_root`).
     /// Lets `attempt_inspect` / `proposal_inspect` attach the binary
@@ -105,10 +105,9 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Attach a canonical recipe registry root so `proposal_decide`
-    /// can run the full promote ceremony on approve. Without this,
-    /// approve-via-MCP refuses (the same contract the TUI now
-    /// enforces).
+    /// Attach a canonical recipe registry root so read-only tools
+    /// (`redo`, `proposal_inspect`) can resolve canonical recipes.
+    /// The MCP surface never writes here; promotion is human-only.
     pub fn with_canonical_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.canonical_recipes_root = Some(root.into());
         self
@@ -366,12 +365,12 @@ fn tools_list_result() -> Value {
             {
                 "name": "proposal_decide",
                 "description":
-                    "Decide a pending proposal. `decision` is one of 'approve', 'reject', 'withdraw'. `approve` runs the full promote ceremony (canonical-tree copy + registry append + journal decide + target advance to promoted) and refuses when `canonical_recipes_root` is unconfigured on the server -- a bare Approved write without the rest desyncs the journal. `reject` returns the parent target to building so designer's loop tries another mutation. After writing the decision, designer is best-effort woken via SIGUSR1.",
+                    "Decide a pending proposal. Over MCP, `decision` is one of 'reject' or 'withdraw' only. `reject` returns the parent target to building so designer's loop tries another mutation; `withdraw` retires the proposal without rebuilding. `approve` (promotion: canonical-tree copy + registry append + target advance to promoted) is a HUMAN-ONLY action and is NOT callable over MCP -- it lives solely on the RBAC-gated dispatch-web approval surface (Role::Curator), so no agent can land a recipe in the canonical tree. After writing the decision, designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id":       { "type": "string" },
-                        "decision": { "type": "string", "enum": ["approve", "reject", "withdraw"] },
+                        "decision": { "type": "string", "enum": ["reject", "withdraw"] },
                         "decided_by": { "type": "string" },
                         "note":     { "type": "string" }
                     },
@@ -1368,17 +1367,27 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let id = ProposalId::from(id_str.as_str());
     let verb = crate::decision::ProposalVerb::parse(&decision).map_err(|e| e.to_string())?;
 
-    // Note: the TUI's approve flow also fires a *landing* dispatch
-    // (registry build that publishes the promoted recipe's binary)
-    // and rebuilds every accepted-suggester. The MCP path reports
-    // `rebuild_requests` and the promoted name but does not
-    // dispatch -- approve-via-MCP callers invoke the dispatcher
-    // separately (or use the TUI / web). The decision core owns the
-    // promote ceremony; this handler only serializes.
+    // Promotion (approve) lands a recipe in the canonical tree and is
+    // a human-only privilege. It is reachable solely through the
+    // RBAC-gated dispatch-web -> designer-api path (Role::Curator,
+    // actor stamped from the verified token sub). The MCP transport
+    // is the agent surface and carries no caller identity, so it must
+    // never promote: an agent may only `reject` or `withdraw`, neither
+    // of which writes outside data/designer/. The promote ceremony
+    // lives in the HTTP handler (src/http.rs) and the decision core.
+    if verb == crate::decision::ProposalVerb::Approve {
+        return Err(
+            "approve refused: promoting a proposal into the canonical recipe tree is a \
+             human-only action and is not available over MCP. Approve through the dispatch-web \
+             approval surface (RBAC Curator). Agents may only 'reject' or 'withdraw'."
+                .to_string(),
+        );
+    }
+
     let out = crate::decision::decide_proposal(&ctx.decision_ctx(), &id, verb, &decided_by, note.as_deref())
         .map_err(|e| e.to_string())?;
     let after = &out.proposal;
-    let mut resp = json!({
+    Ok(json!({
         "id": after.id,
         "state": after.state.as_str(),
         "target_id": after.target_id,
@@ -1386,18 +1395,7 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
         "decided_by": after.decided_by,
         "decision_note": after.decision_note,
         "designer_woken": out.designer_woken,
-    });
-    if let Some(p) = &out.promote {
-        resp["promoted"] = json!({
-            "name": p.promoted_name,
-            "dest_dir": p.dest_dir.display().to_string(),
-            "files_copied": p.files_copied,
-            "registry_updated": p.registry_updated,
-            "target_promoted": p.target_promoted,
-            "rebuild_requests": p.rebuild_requests.len(),
-        });
-    }
-    Ok(resp)
+    }))
 }
 
 fn tool_block_resolve(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -3040,7 +3038,12 @@ mod tests {
     }
 
     #[test]
-    fn proposal_decide_approve_runs_full_promote() {
+    fn proposal_decide_approve_refused_over_mcp_even_when_promotable() {
+        // Promotion is a human-only privilege (dispatch-web ->
+        // designer-api, RBAC Curator). Even with the canonical root
+        // fully wired so the promote ceremony *could* run, the MCP
+        // surface must refuse approve and leave the journal and the
+        // canonical tree untouched -- no agent may land a recipe.
         let j = fresh();
         let (_keepalive, canon, p, t) = seed_approve_setup(&j, "m4");
         let ctx = Context::read_only(&j).with_canonical_root(&canon);
@@ -3054,26 +3057,24 @@ mod tests {
                 "note": "LGTM",
             }),
         );
-        let body = payload(&v);
-        assert_eq!(body["state"], "approved");
-        assert_eq!(body["decided_by"], "auke");
-        assert_eq!(body["decision_note"], "LGTM");
-        assert_eq!(body["promoted"]["target_promoted"], true);
-        assert_eq!(body["promoted"]["registry_updated"], true);
-        // Target now Promoted, not stuck at Proposed.
+        assert_eq!(v["result"]["isError"], true);
+        assert!(tool_text(&v).contains("human-only"), "{}", tool_text(&v));
+        // Nothing promoted: proposal stays Pending, target stays Proposed.
+        let prop = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(prop.state, ProposalState::Pending);
+        assert!(prop.decided_at.is_none());
         let target = j.get_target(&t).unwrap().unwrap();
-        assert_eq!(target.state, TargetState::Promoted);
-        // Filesystem side effects landed.
-        assert!(canon.join("recipes/m4/recipe.toml").is_file());
-        let reg = std::fs::read_to_string(canon.join("registry.toml")).unwrap();
-        assert!(reg.contains("path = \"recipes/m4\""));
+        assert_eq!(target.state, TargetState::Proposed);
+        // No canonical-tree side effects.
+        assert!(!canon.join("recipes/m4/recipe.toml").exists());
     }
 
     #[test]
-    fn proposal_decide_approve_without_canonical_root_refuses() {
-        // The bare-fallback bug this fix targets: approve must
-        // refuse without canonical_recipes_root rather than half-
-        // updating the journal.
+    fn proposal_decide_approve_refused_without_canonical_root() {
+        // Refusal is unconditional on server config: with no canonical
+        // root configured the approve still fails with the human-only
+        // message (not a canonical-root-missing message) and touches
+        // nothing.
         let j = fresh();
         let (p, t) = seed_proposal(&j);
         let v = call(&j, "proposal_decide", json!({
@@ -3082,7 +3083,7 @@ mod tests {
             "decided_by": "auke",
         }));
         assert_eq!(v["result"]["isError"], true);
-        assert!(tool_text(&v).contains("canonical_recipes_root not configured"));
+        assert!(tool_text(&v).contains("human-only"), "{}", tool_text(&v));
         // Nothing touched: proposal stays Pending, target stays Proposed.
         let prop = j.get_proposal(&p).unwrap().unwrap();
         assert_eq!(prop.state, ProposalState::Pending);
@@ -3125,27 +3126,18 @@ mod tests {
     #[test]
     fn proposal_decide_already_decided_is_tool_error() {
         let j = fresh();
-        let (_keepalive, canon, p, _) = seed_approve_setup(&j, "m4");
-        let ctx = Context::read_only(&j).with_canonical_root(&canon);
-        let _ = call_with_ctx(
-            &ctx,
-            "proposal_decide",
-            json!({
-                "id": p.as_str(),
-                "decision": "approve",
-                "decided_by": "auke",
-            }),
-        );
+        let (p, _) = seed_proposal(&j);
+        let _ = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "reject",
+            "decided_by": "auke",
+        }));
         // Second decision on the already-decided proposal must fail.
-        let v = call_with_ctx(
-            &ctx,
-            "proposal_decide",
-            json!({
-                "id": p.as_str(),
-                "decision": "withdraw",
-                "decided_by": "auke",
-            }),
-        );
+        let v = call(&j, "proposal_decide", json!({
+            "id": p.as_str(),
+            "decision": "withdraw",
+            "decided_by": "auke",
+        }));
         assert_eq!(v["result"]["isError"], true);
     }
 
@@ -3153,23 +3145,24 @@ mod tests {
     fn proposal_decide_with_pidfile_attempts_to_wake() {
         // End-to-end: write a pidfile for ourselves, install SIG_IGN
         // so the signal doesn't kill the test, decide a proposal,
-        // and assert designer_woken=true.
+        // and assert designer_woken=true. Reject wakes designer the
+        // same way approve would; approve is not callable over MCP.
         let _lock = wake::test_flag_lock();
         wake::install_sigusr1_handler().unwrap();
         let j = fresh();
-        let (_keepalive, canon, p, _) = seed_approve_setup(&j, "m4");
+        let (p, _) = seed_proposal(&j);
         let pid_tmp = tempfile::tempdir().unwrap();
         let pid_path = pid_tmp.path().join("designer.pid");
         wake::write_pidfile(&pid_path).unwrap();
 
-        let ctx = Context::with_pidfile(&j, &pid_path).with_canonical_root(&canon);
+        let ctx = Context::with_pidfile(&j, &pid_path);
         let v = call_with_ctx(&ctx, "proposal_decide", json!({
             "id": p.as_str(),
-            "decision": "approve",
+            "decision": "reject",
             "decided_by": "auke",
         }));
         let body = payload(&v);
-        assert_eq!(body["state"], "approved");
+        assert_eq!(body["state"], "rejected");
         assert_eq!(body["designer_woken"], true);
     }
 
