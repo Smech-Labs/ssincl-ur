@@ -384,9 +384,8 @@ pub fn run(
         &subpackages,
         &skeleton_symlinks(&config.closure_manifests),
     )?;
-    // Post-build manifest policy: deny-rule hits hard-fail here (before
-    // emit), warn-rule hits are collected and folded into `warnings`.
-    let policy_warnings = check_manifest_policy(&identity.name, &subpackages)?;
+    // Post-build manifest policy: any hit hard-fails here, before emit.
+    check_manifest_policy(&identity.name, &subpackages)?;
     let license_hint = tree.recipe.recipe.license_hint.trim();
     let (mut manifests, payloads) = emit_manifests(
         &identity,
@@ -407,7 +406,7 @@ pub fn run(
         );
     }
 
-    let mut warnings = policy_warnings;
+    let mut warnings = Vec::new();
     if let Some(key) = signing_key {
         let pubkey_hex = pkg_sign::encode_pubkey(&key.public_key());
         for manifest in manifests.iter_mut() {
@@ -835,30 +834,20 @@ fn check_usrmerge(
 }
 
 /// Run the post-build manifest policy ([`crate::manifest_lint`]) over
-/// every shipped path. Deny-rule hits become a hard `ManifestPolicy`
-/// error; warn-rule hits are returned as `Warning`s for the caller to
-/// fold into the build result.
+/// every shipped path. Any hit is a hard `ManifestPolicy` error.
 fn check_manifest_policy(
     package: &str,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
-) -> Result<Vec<Warning>, Error> {
-    use crate::manifest_lint::Severity;
+) -> Result<(), Error> {
     // The skeleton package legitimately owns the FHS frame, including
     // the empty /usr/local and /opt directories FHS mandates exist.
     if package == SKELETON_PACKAGE {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut warns = Vec::new();
-    let mut denied = Vec::new();
-    for v in crate::manifest_lint::lint(subpackages) {
-        match v.severity {
-            Severity::Deny => denied.push(format!("[{}] {}", v.code, v.path)),
-            Severity::Warn => warns.push(Warning::new(
-                "manifest-policy",
-                format!("[{}] {} -- {}", v.code, v.path, v.hint),
-            )),
-        }
-    }
+    let denied: Vec<String> = crate::manifest_lint::lint(subpackages)
+        .into_iter()
+        .map(|v| format!("[{}] {}", v.code, v.path))
+        .collect();
     if !denied.is_empty() {
         return Err(Error::ManifestPolicy {
             package: package.to_string(),
@@ -866,7 +855,7 @@ fn check_manifest_policy(
             paths: denied.join("; "),
         });
     }
-    Ok(warns)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -901,30 +890,18 @@ mod check_manifest_policy_tests {
     }
 
     #[test]
-    fn warn_rule_passes_with_warning() {
-        let warns =
-            check_manifest_policy("foo", &subs(vec![reg("/usr/lib64/libfoo.la")])).unwrap();
-        assert_eq!(warns.len(), 1);
-        assert_eq!(warns[0].kind, "manifest-policy");
-        assert!(warns[0].message.contains("libtool-archive"));
-    }
-
-    #[test]
     fn skeleton_package_is_exempt() {
         // filesystem legitimately ships the empty /usr/local + /opt frame.
         let files = vec![
             FileEntry::Directory(DirectoryEntry { path: "/usr/local".into(), ..Default::default() }),
             FileEntry::Directory(DirectoryEntry { path: "/opt".into(), ..Default::default() }),
         ];
-        let warns = check_manifest_policy(SKELETON_PACKAGE, &subs(files)).unwrap();
-        assert!(warns.is_empty(), "{warns:?}");
+        check_manifest_policy(SKELETON_PACKAGE, &subs(files)).unwrap();
     }
 
     #[test]
     fn clean_package_has_no_findings() {
-        let warns =
-            check_manifest_policy("foo", &subs(vec![reg("/usr/bin/foo")])).unwrap();
-        assert!(warns.is_empty(), "{warns:?}");
+        check_manifest_policy("foo", &subs(vec![reg("/usr/bin/foo")])).unwrap();
     }
 }
 

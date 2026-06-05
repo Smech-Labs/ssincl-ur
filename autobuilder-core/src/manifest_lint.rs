@@ -5,15 +5,15 @@
 //!
 //!   1. [`prune`] drops entries that should simply not ship -- the
 //!      built-in [`DEFAULT_PRUNE`] turds (`.packlist`, `perllocal.pod`,
-//!      the generated info `dir` index) plus the recipe's own
-//!      `[package] exclude` globs. A dropped entry leaves both the
-//!      manifest file table and the payload (the payload is built from
-//!      the entry list). This is the `%exclude` analogue: "don't ship
-//!      it", no source patch.
+//!      libtool `.la` archives, the generated info `dir` index) plus
+//!      the recipe's own `[package] exclude` globs. A dropped entry
+//!      leaves both the manifest file table and the payload (the
+//!      payload is built from the entry list). This is the `%exclude`
+//!      analogue: "don't ship it", no source patch.
 //!
 //!   2. [`lint`] matches what remains against the [`SPECS`] policy
-//!      table. A `Deny` hit hard-fails the build (`Error::Manifest-
-//!      Policy`); a `Warn` hit surfaces as a `Warning`.
+//!      table. Every hit hard-fails the build (`Error::Manifest-
+//!      Policy`).
 //!
 //! The split is deliberate. Prune is for *noise* -- files that are
 //! never wanted and whose correct fix is deletion. The gate is for
@@ -32,30 +32,23 @@ use std::collections::BTreeMap;
 use autobuilder_classify::Pattern;
 use pkg_format::FileEntry;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    /// Hard-fail the build.
-    Deny,
-    /// Surface a warning; the build proceeds.
-    Warn,
-}
-
 /// Built-in always-prune globs: universal install turds that are never
 /// wanted in any package, dropped before the gate runs. No recipe
 /// action required. Mirrors what every distro strips.
 pub const DEFAULT_PRUNE: &[&str] = &[
     "**/.packlist",        // ExtUtils per-install file registry
     "**/perllocal.pod",    // ExtUtils per-install registration pod
+    "**/*.la",             // libtool archives: leak build paths/RPATHs; modern linking uses .pc/.so
     "/usr/share/info/dir", // generated info index; conflicts across texinfo packages
 ];
 
-/// One row of the policy gate: a glob with a severity, a stable code,
-/// and an operator hint. Reserved for genuine bugs -- patterns whose
-/// correct fix is the recipe/build, not silent deletion.
+/// One row of the policy gate: a glob with a stable code and an
+/// operator hint. Reserved for genuine bugs -- patterns whose correct
+/// fix is the recipe/build, not silent deletion -- so every hit
+/// hard-fails the build.
 struct Spec {
     code: &'static str,
     glob: &'static str,
-    severity: Severity,
     hint: &'static str,
 }
 
@@ -63,50 +56,37 @@ const SPECS: &[Spec] = &[
     Spec {
         code: "usr-local",
         glob: "/usr/local/**",
-        severity: Severity::Deny,
         hint: "urlinux is /usr-native; install under /usr (force --prefix=/usr), never /usr/local",
     },
     Spec {
         code: "opt-dir",
         glob: "/opt/**",
-        severity: Severity::Deny,
         hint: "/opt is outside the managed FHS tree; fix the install prefix to land under /usr",
     },
     Spec {
         code: "usr-man",
         glob: "/usr/man/**",
-        severity: Severity::Deny,
         hint: "man pages belong under /usr/share/man, not /usr/man; fix the install prefix/mandir",
     },
     Spec {
         code: "usr-info",
         glob: "/usr/info/**",
-        severity: Severity::Deny,
         hint: "info pages belong under /usr/share/info, not /usr/info; fix the install prefix/infodir",
     },
     Spec {
         code: "root-man",
         glob: "/man/**",
-        severity: Severity::Deny,
         hint: "man pages belong under /usr/share/man, not the root /man; fix the install prefix/mandir",
     },
     Spec {
         code: "root-info",
         glob: "/info/**",
-        severity: Severity::Deny,
         hint: "info pages belong under /usr/share/info, not the root /info; fix the install prefix/infodir",
     },
     Spec {
         code: "root-share",
         glob: "/share/**",
-        severity: Severity::Deny,
         hint: "architecture-independent data belongs under /usr/share, not the root /share; force --prefix=/usr (a bare ${exec_prefix}/share leak)",
-    },
-    Spec {
-        code: "libtool-archive",
-        glob: "**/*.la",
-        severity: Severity::Warn,
-        hint: ".la libtool archives leak build paths and RPATHs; strip them (modern linking uses .pc/.so) or add them to [package] exclude",
     },
 ];
 
@@ -114,7 +94,6 @@ const SPECS: &[Spec] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
     pub code: &'static str,
-    pub severity: Severity,
     pub path: String,
     pub hint: &'static str,
 }
@@ -122,7 +101,6 @@ pub struct Violation {
 struct Rule {
     code: &'static str,
     pattern: Pattern,
-    severity: Severity,
     hint: &'static str,
 }
 
@@ -132,7 +110,6 @@ fn rules() -> Vec<Rule> {
         .map(|s| Rule {
             code: s.code,
             pattern: Pattern::compile(s.glob),
-            severity: s.severity,
             hint: s.hint,
         })
         .collect()
@@ -236,7 +213,6 @@ pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
             if let Some(rule) = rules.iter().find(|r| r.pattern.matches(path).is_some()) {
                 out.push(Violation {
                     code: rule.code,
-                    severity: rule.severity,
                     path: path.to_string(),
                     hint: rule.hint,
                 });
@@ -290,7 +266,6 @@ mod tests {
     fn usr_local_and_opt_are_denied() {
         let v = lint(&pkg(vec![reg("/usr/local/bin/foo"), reg("/opt/bar/x")]));
         assert_eq!(codes(&v), vec!["opt-dir", "usr-local"]);
-        assert!(v.iter().all(|x| x.severity == Severity::Deny));
     }
 
     #[test]
@@ -312,7 +287,6 @@ mod tests {
             codes(&v),
             vec!["root-info", "root-man", "root-share", "usr-info", "usr-man"]
         );
-        assert!(v.iter().all(|x| x.severity == Severity::Deny));
     }
 
     #[test]
@@ -334,13 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn la_is_a_warning() {
-        let v = lint(&pkg(vec![reg("/usr/lib64/libfoo.la")]));
-        assert_eq!(codes(&v), vec!["libtool-archive"]);
-        assert_eq!(v[0].severity, Severity::Warn);
-    }
-
-    #[test]
     fn symlink_paths_are_checked() {
         let v = lint(&pkg(vec![FileEntry::Symlink(SymlinkEntry {
             path: "/usr/local/lib/libfoo.so".to_string(),
@@ -350,20 +317,14 @@ mod tests {
         assert_eq!(codes(&v), vec!["usr-local"]);
     }
 
-    #[test]
-    fn first_rule_wins_no_double_report() {
-        // A .la under /usr/local matches both usr-local (deny) and
-        // libtool-archive (warn); only the first table row reports.
-        let v = lint(&pkg(vec![reg("/usr/local/lib/libfoo.la")]));
-        assert_eq!(codes(&v), vec!["usr-local"]);
-    }
-
     // --- prune ---
 
     #[test]
     fn default_prune_drops_turds_keeps_real_files() {
         let mut m = pkg(vec![
             reg("/usr/bin/perl"),
+            reg("/usr/lib64/libfoo.la"),
+            reg("/usr/lib64/libfoo.so.1"),
             reg("/usr/lib64/perl5/auto/Foo/.packlist"),
             reg("/usr/lib64/perl5/perllocal.pod"),
             reg("/usr/share/info/dir"),
@@ -373,12 +334,20 @@ mod tests {
         assert_eq!(
             dropped,
             vec![
+                "/usr/lib64/libfoo.la".to_string(),
                 "/usr/lib64/perl5/auto/Foo/.packlist".to_string(),
                 "/usr/lib64/perl5/perllocal.pod".to_string(),
                 "/usr/share/info/dir".to_string(),
             ]
         );
-        assert_eq!(paths(&m), vec!["/usr/bin/perl", "/usr/share/info/gawk.info"]);
+        assert_eq!(
+            paths(&m),
+            vec![
+                "/usr/bin/perl",
+                "/usr/lib64/libfoo.so.1",
+                "/usr/share/info/gawk.info"
+            ]
+        );
     }
 
     #[test]
