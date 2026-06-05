@@ -98,30 +98,36 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
         source,
     })?;
     let fmt = detect_format(archive)?;
+    let limit = decompress_limit(archive)?;
     let file = fs::File::open(archive).map_err(|source| Error::Read {
         path: archive.to_path_buf(),
         source,
     })?;
     let tar_bytes = match fmt {
-        ArchiveFormat::TarGzip => slurp(flate2::read::GzDecoder::new(file), archive)?,
+        ArchiveFormat::TarGzip => slurp(flate2::read::GzDecoder::new(file), archive, limit)?,
         ArchiveFormat::TarZstd => {
             let dec = zstd::Decoder::new(file).map_err(|source| Error::Read {
                 path: archive.to_path_buf(),
                 source,
             })?;
-            slurp(dec, archive)?
+            slurp(dec, archive, limit)?
         }
-        ArchiveFormat::TarBzip2 => slurp(bzip2::read::BzDecoder::new(file), archive)?,
+        ArchiveFormat::TarBzip2 => slurp(bzip2::read::BzDecoder::new(file), archive, limit)?,
         ArchiveFormat::TarXz => {
             let mut buffered = io::BufReader::new(file);
-            let mut out = Vec::new();
-            lzma_rs::xz_decompress(&mut buffered, &mut out).map_err(|e| {
-                Error::UnpackDecompress {
-                    path: archive.to_path_buf(),
-                    message: e.to_string(),
+            let mut out = CappedVec::new(limit);
+            match lzma_rs::xz_decompress(&mut buffered, &mut out) {
+                Ok(()) => out.into_inner(),
+                Err(_) if out.exceeded() => {
+                    return Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit });
                 }
-            })?;
-            out
+                Err(e) => {
+                    return Err(Error::UnpackDecompress {
+                        path: archive.to_path_buf(),
+                        message: e.to_string(),
+                    });
+                }
+            }
         }
         ArchiveFormat::Zip => {
             unpack_zip(archive, dest)?;
@@ -131,13 +137,75 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Option<String>, Error> {
     unpack_tar(&tar_bytes, archive, dest)
 }
 
-fn slurp<R: Read>(mut reader: R, archive: &Path) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    reader.read_to_end(&mut out).map_err(|source| Error::Read {
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    Ok(out)
+/// A high compression ratio is the signature of a decompression bomb:
+/// real source tarballs rarely exceed ~10x, so a 100x ceiling passes
+/// every legitimate upstream while bounding the resident decompressed
+/// size. The floor keeps small archives (which can legitimately expand a
+/// lot relative to a tiny compressed size) from being clipped. Both are
+/// tunable policy.
+const MAX_DECOMPRESS_RATIO: u64 = 100;
+const MIN_DECOMPRESS_CEILING: u64 = 256 * 1024 * 1024;
+
+/// Cap on the resident decompressed tar, scaled to the compressed input
+/// so it self-adjusts to package size: `max(floor, ratio * compressed)`.
+fn decompress_limit(archive: &Path) -> Result<u64, Error> {
+    let compressed = fs::metadata(archive)
+        .map_err(|source| Error::Read { path: archive.to_path_buf(), source })?
+        .len();
+    Ok(compressed
+        .saturating_mul(MAX_DECOMPRESS_RATIO)
+        .max(MIN_DECOMPRESS_CEILING))
+}
+
+/// A `Write` sink that buffers into a `Vec` but refuses to grow past
+/// `limit`, so a streaming decoder cannot balloon memory before the
+/// whole archive is resident. The over-limit write returns an io error;
+/// callers check [`exceeded`] to distinguish the cap from a real
+/// decode/IO error.
+struct CappedVec {
+    buf: Vec<u8>,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl CappedVec {
+    fn new(limit: u64) -> Self {
+        CappedVec { buf: Vec::new(), limit, exceeded: false }
+    }
+    fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+    fn into_inner(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl Write for CappedVec {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len() as u64 + data.len() as u64 > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "decompressed size cap exceeded",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn slurp<R: Read>(mut reader: R, archive: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+    let mut out = CappedVec::new(limit);
+    match io::copy(&mut reader, &mut out) {
+        Ok(_) => Ok(out.into_inner()),
+        Err(_) if out.exceeded() => {
+            Err(Error::UnpackTooLarge { path: archive.to_path_buf(), limit })
+        }
+        Err(source) => Err(Error::Read { path: archive.to_path_buf(), source }),
+    }
 }
 
 fn unpack_tar(
@@ -568,6 +636,59 @@ mod tests {
         unpack(&archive, &dest).unwrap();
         assert_eq!(read(&dest.join("hello.txt")), b"hi\n");
         assert_eq!(read(&dest.join("dir").join("file")), b"abc");
+    }
+
+    // -- decompressed-size cap (compression-bomb guard) --
+
+    #[test]
+    fn capped_vec_refuses_to_grow_past_limit() {
+        use std::io::Write;
+        let mut c = CappedVec::new(4);
+        assert_eq!(c.write(b"abc").unwrap(), 3);
+        assert!(c.write(b"de").is_err(), "3 + 2 > 4 must be refused");
+        assert!(c.exceeded());
+        assert_eq!(c.into_inner(), b"abc");
+    }
+
+    #[test]
+    fn slurp_rejects_a_reader_larger_than_the_limit() {
+        let big = vec![0u8; 1000];
+        let err = slurp(&big[..], Path::new("/x.tar.gz"), 100).unwrap_err();
+        assert!(matches!(err, Error::UnpackTooLarge { limit: 100, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn slurp_passes_a_reader_within_the_limit() {
+        let data = b"hello world";
+        let out = slurp(&data[..], Path::new("/x"), 1024).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn unpack_rejects_a_gzip_bomb_via_the_cap() {
+        // A tiny gzip that expands past a forced-low cap. We can't shrink
+        // the production floor, so drive the cap through slurp directly on
+        // the gzip decoder -- the same path unpack() takes.
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("bomb.tar.gz");
+        let inflated = vec![0u8; 64 * 1024];
+        write(&archive, &gzip(&inflated));
+        let file = std::fs::File::open(&archive).unwrap();
+        let err = slurp(flate2::read::GzDecoder::new(file), &archive, 1024).unwrap_err();
+        assert!(matches!(err, Error::UnpackTooLarge { limit: 1024, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn decompress_limit_floor_then_ratio() {
+        let tmp = tempdir().unwrap();
+        let small = tmp.path().join("small");
+        write(&small, &[0u8; 16]);
+        assert_eq!(decompress_limit(&small).unwrap(), MIN_DECOMPRESS_CEILING);
+
+        let big = tmp.path().join("big");
+        let big_size = (MIN_DECOMPRESS_CEILING / MAX_DECOMPRESS_RATIO) + 1024;
+        write(&big, &vec![0u8; big_size as usize]);
+        assert_eq!(decompress_limit(&big).unwrap(), big_size * MAX_DECOMPRESS_RATIO);
     }
 
     // -- tar.zst round-trip --

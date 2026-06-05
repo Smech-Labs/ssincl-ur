@@ -149,6 +149,9 @@ pub enum Error {
     #[error("unpack {path}: decompression failed: {message}")]
     UnpackDecompress { path: PathBuf, message: String },
 
+    #[error("unpack {path}: decompressed size exceeds the {limit}-byte cap (compression bomb?)")]
+    UnpackTooLarge { path: PathBuf, limit: u64 },
+
     #[error("unpack {archive}: unsafe entry path {entry:?}")]
     UnpackUnsafePath { archive: PathBuf, entry: PathBuf },
 

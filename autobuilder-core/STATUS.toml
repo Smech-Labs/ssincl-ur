@@ -4,6 +4,20 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-04"
 notes = """
+2026-06-04: bounded the in-memory decompress against compression bombs.
+A true single detect-and-extract pass is impossible for tar (strip
+detection needs all entry paths before the first extract), so rather
+than restructure, the OOM is bounded directly: new CappedVec Write sink
+refuses to grow past a per-archive limit; gzip/zstd/bzip2 write through
+it via slurp (io::copy into CappedVec) and xz via xz_decompress (output
+is a Write). Over-limit -> Error::UnpackTooLarge. Limit = max(256 MiB
+floor, 100x compressed size) (decompress_limit), self-scaling so no real
+upstream (<~10x) is clipped while a bomb (>1000x) is caught -- avoids the
+false-positive risk of a flat cap. The fast in-memory two-pass stays.
+Tests: CappedVec refusal, slurp over/under, end-to-end gzip bomb, floor-
+then-ratio formula. Closes the [Correctness] autobuilder-core
+full-decompress finding in antipattern-scan-2026-05-29.md.
+
 2026-06-04: download_to now caps the fetched body. copy_capped does
 io::copy over reader.take(max+1); copied > max removes the over-cap
 partial and returns the new Error::FetchTooLarge. Default ceiling 256
