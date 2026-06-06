@@ -1131,6 +1131,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deploy-env"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1229,6 +1236,7 @@ dependencies = [
  "autobuilder-api",
  "autobuilder-core",
  "crossterm",
+ "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
@@ -1297,6 +1305,7 @@ dependencies = [
  "autobuilder-api",
  "axum",
  "catalog",
+ "deploy-env",
  "dispatch-token",
  "hyper",
  "hyper-util",
@@ -1334,6 +1343,7 @@ dependencies = [
  "autobuilder-probe-setuptools",
  "autobuilder-probe-yarn",
  "axum",
+ "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
@@ -2220,6 +2230,7 @@ dependencies = [
  "autobuilder-api",
  "autobuilder-license",
  "base64",
+ "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
@@ -4319,6 +4330,7 @@ name = "upstream-resolver"
 version = "0.0.0"
 dependencies = [
  "autobuilder-api",
+ "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
  "hex",
