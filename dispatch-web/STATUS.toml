@@ -5,6 +5,42 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (latest): designer target review page streamlining.
+(1) review diff section: omitted for NEW recipes (degenerates to
+"everything added", duplicating the recipe-files section) and
+auto-opened for UPDATEs (open flag fires the lazy fetch on first
+paint). NEW-vs-UPDATE comes from a new recipe_kind field on the
+target-detail projection: dispatch-web reads canonical_recipes_root
+from the designer config.toml next to the journal and mirrors
+proposal_diff's <root>/recipes/<name> dir check; None (config
+unreadable) degrades to the old collapsed lazy disclosure.
+(2) mutation chain moved out of the diff panel into its own
+page-level collapsible section under build outputs, built from
+journal rows alone: AttemptView gains mutation + rule_slug
+(knowledge_rules join) on the target-detail projection only, and
+the SPA walks parent_id from the resolved proposal's winning
+attempt (else newest). Renders for NEW recipes too, no diff fetch.
+(3) recipe files / review diff / build outputs / mutation chain now
+share one details.target-section summary style (mono, bold,
+link-blue); recipe-files' h2 folded into its summary with the
+candidate path muted alongside; old .review-lazy/.build-outputs
+summary CSS removed.
+(4) per-subpackage pkg-meta before/after vs the target repo was
+structurally absent on pc-dad: scratch_stage_repo_root was
+commented out in /data/designer/config.toml, so designer-api built
+every diff with stage_root/scratch_root = None and subpackages came
+back empty. Enabled the knob (also turns on the runner's
+manifest-driven ClosureExpand suggestions when designer-run next
+restarts) + restarted designer-api; verified live: dbus-broker
+attempt diff now returns kind=update with 3 subpackages carrying
+contents_delta (pkg-meta unidiff suppressed there with the
+documented same-NVR note -- target already promoted; a pending
+UPDATE with a release bump gets the full unidiff). No designer
+code changes.
+Tests: 113 lib (+2: rule_slug/mutation chain fields, recipe_kind
+classification) + 33 smoke + 8 proxy green; node --check OK.
+Verified live on pc-dad:8081 after unit restart.
+
 2026-06-06 (later): contents-listing colorization. The shared
 contents modal (package-detail, designer-target outputs,
 job-detail outputs) and the proposal new_contents lazyPre now
