@@ -630,18 +630,38 @@ init: build designer-init
 	else
 	    echo "  stage0:  skip (bootstrap-assets/out/ empty -- run 'make seed' first)"
 	fi
+	# Idempotence: an already-imported stage0 repo keeps its
+	# [[stage_repos]] block even when bootstrap-assets/out is gone or
+	# the re-import failed -- regenerating dispatch.toml must never
+	# disconnect a populated repo the dispatcher is serving from.
+	if [ "$$have_stage0" = "0" ] && [ -n "$$(ls -A "$(STAGE0_REPO)/pkgs" 2>/dev/null)" ]; then
+	    have_stage0=1
+	    echo "  stage0:  existing repo at $(STAGE0_REPO) kept registered"
+	fi
 	if [ "$$have_stage0" = "1" ]; then
 	    atomic_write '{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}' "$(TRUST)/stage0.root.json"
 	fi
 	#
 	# 6. dispatch.toml ------------------------------------------------
+	# The template deliberately does not pin max_parallel_builds (the
+	# dispatcher defaults to available_parallelism/2), but an operator
+	# pin in the existing config survives regeneration.
+	mpb_line=""
+	if [ -f "$(CONFIG)/dispatch.toml" ]; then
+	    mpb="$$(sed -n 's/^max_parallel_builds[[:space:]]*=[[:space:]]*//p' "$(CONFIG)/dispatch.toml" | head -n1)"
+	    if [ -n "$$mpb" ]; then
+	        mpb_line="max_parallel_builds = $$mpb"$$'\n'
+	        echo "  dispatch: kept operator pin max_parallel_builds = $$mpb"
+	    fi
+	fi
 	dispatch_body="# Dev dispatcher config. Regenerated on each 'make init' run.
-	# max_parallel_builds is deliberately not pinned: the dispatcher
-	# defaults to available_parallelism/2, which scales per machine.
+	# max_parallel_builds is deliberately not pinned by the template:
+	# the dispatcher defaults to available_parallelism/2, which scales
+	# per machine. An operator-added pin survives regeneration.
 	socket_path = \"$(STATE)/api.sock\"
 	state_dir   = \"$(STATE)\"
 	worker_mode = \"subprocess\"
-	worker_run_pipeline = true
+	$${mpb_line}worker_run_pipeline = true
 	auth_verify_key_hex = \"$$auth_pub_hex\"
 
 	[[registries]]
