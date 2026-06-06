@@ -48,7 +48,7 @@ pub fn is_arch_specific(path: &Path) -> bool {
     };
     let head = &head[..n];
 
-    if head.len() >= 4 && &head[..4] == b"\x7FELF" {
+    if elf_read::is_elf(head) {
         return true;
     }
     if head.len() >= 8 && &head[..8] == b"!<arch>\n" {
@@ -197,14 +197,22 @@ mod tests {
         // CAFEBABE collides with Mach-O FAT but we deliberately don't
         // detect Mach-O in v1; class files must come out as noarch.
         let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "java/Foo.class", &[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 50]);
+        let p = write_file(
+            tmp.path(),
+            "java/Foo.class",
+            &[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 50],
+        );
         assert!(!is_arch_specific(&p));
     }
 
     #[test]
     fn wasm_is_arch_neutral() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = write_file(tmp.path(), "w/x.wasm", &[0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0]);
+        let p = write_file(
+            tmp.path(),
+            "w/x.wasm",
+            &[0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0],
+        );
         assert!(!is_arch_specific(&p));
     }
 
@@ -238,10 +246,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_file(tmp.path(), "usr/share/man/man1/foo.1", b".TH FOO 1\n");
         write_file(tmp.path(), "usr/bin/foo", b"\x7FELF\x02\x01\x01\x00rest");
-        let files = vec![
-            reg("/usr/share/man/man1/foo.1"),
-            reg("/usr/bin/foo"),
-        ];
+        let files = vec![reg("/usr/share/man/man1/foo.1"), reg("/usr/bin/foo")];
         assert_eq!(subpackage_arch(&files, tmp.path(), "x86_64"), "x86_64");
     }
 
