@@ -13,18 +13,3 @@ description = "Resolve the urlinux data root: explicit CLI argument, then URLINU
 
 [dev-dependencies]
 tempfile = { workspace = true }
-
-# Temporary so the crate builds standalone pre-join; the
-# workspace-join commit drops this block and adds the crate to the
-# root members array.
-[workspace]
-
-[workspace.package]
-version = "0.0.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
-
-[workspace.dependencies]
-tempfile = "3"
