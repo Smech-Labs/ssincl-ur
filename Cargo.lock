@@ -1233,6 +1233,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "libc",
+ "mcp-stdio",
  "pgp",
  "pkg-fetch",
  "pkg-format",
@@ -1246,9 +1247,10 @@ dependencies = [
  "smallvec",
  "tempfile",
  "thiserror 1.0.69",
- "tiny_http",
+ "time",
  "toml",
  "toml_edit 0.22.27",
+ "uds-http",
  "ulid",
 ]
 
@@ -1273,6 +1275,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "uds-http",
 ]
 
 [[package]]
@@ -2220,14 +2223,15 @@ dependencies = [
  "dispatch-token",
  "ed25519-dalek",
  "hex",
+ "mcp-stdio",
  "rusqlite",
  "serde",
  "serde_json",
  "spdx",
  "tempfile",
  "thiserror 1.0.69",
- "tiny_http",
  "toml",
+ "uds-http",
  "ulid",
 ]
 
@@ -2747,6 +2751,7 @@ dependencies = [
  "hex",
  "pgp",
  "rand 0.8.6",
+ "repo-layout",
  "sha2",
  "smallvec",
  "tempfile",
@@ -2910,7 +2915,6 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "pkg-format",
- "pkg-payload",
  "pkg-tuf",
  "repo-layout",
  "serde_json",
@@ -4318,6 +4322,7 @@ dependencies = [
  "dispatch-token",
  "ed25519-dalek",
  "hex",
+ "mcp-stdio",
  "pgp",
  "rand 0.8.6",
  "serde",
@@ -4325,8 +4330,8 @@ dependencies = [
  "smallvec",
  "tempfile",
  "thiserror 1.0.69",
- "tiny_http",
  "toml",
+ "uds-http",
  "ureq",
 ]
 
