@@ -4,6 +4,15 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (later): GET /api/v1/jobs gains ?limit= (default 1000,
+ceiling 10000, audit-style). The dashboard fetched the unbounded
+jobs table whole (~1.9KB/job -> multi-MB at scale); the cut keeps
+the newest ids (ULID order) while preserving the (layer, recipe,
+id) response ordering. Maintainer-approved cross-lane slice from
+the dispatch-web perf sweep; dispatch-web's SPA call sites
+right-sized in a paired commit. +2 api tests, 94 lib + suites
+green.
+
 2026-06-06: foundations migration, dispatcher slice (4 commits).
 Per docs/design/foundations.md: (1) both local seed-hex decoders
 (publisher_fs signer_from_seed_hex internals, worker_pipeline

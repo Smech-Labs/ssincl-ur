@@ -5,6 +5,21 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (later): perf fixes 1+2 from the sweep land. (1)
+packages::payload_sizes memoized by (mtime, len) -- published
+pkg-metas are immutable; warm /local/packages drops 1.5-2s ->
+~22ms live, /local/scratch 2-3.4s -> ~55-75ms (cold first request
+still pays the parse to fill the cache). (2) /local/scratch?job=
+scopes the walk to one attempt dir; the designer target page
+build-outputs expander and job-detail size join use it (~1.4ms
+live vs the full walk). #/scratch keeps the full walk and now
+requests /api/v1/jobs?limit=10000 for orphan detection; the
+convergence view + 30s header badge switch to ?state=running
+(pairs with the dispatcher's new GET /jobs ?limit=, default 1000
+newest, separate commit). +5 tests (2 cache, 2 scratch-job, 1
+smoke); 112 lib + 34 smoke + 8 proxy green; node --check OK.
+Verified live on pc-dad:8081 after unit restart.
+
 2026-06-06 (later): collapse the four path-component validators
 onto repo_layout::is_safe_path_component (a9b0a89), per
 docs/design/foundations.md. Strictness audit before collapsing:
