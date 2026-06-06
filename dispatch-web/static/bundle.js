@@ -5054,6 +5054,22 @@
     return span;
   }
 
+  // Resolve a symlink target against the link's own directory so the
+  // classifier sees an absolute path ("systemd-sysext" next to
+  // /usr/bin/systemd-confext is /usr/bin/systemd-sysext). Only used
+  // for classification; the displayed text stays the raw target.
+  function resolveLinkTarget(linkPath, target) {
+    if (target.startsWith("/")) return target;
+    const segs = linkPath.split("/").slice(0, -1).concat(target.split("/"));
+    const out = [];
+    for (const s of segs) {
+      if (s === "" || s === ".") continue;
+      if (s === "..") out.pop();
+      else out.push(s);
+    }
+    return "/" + out.join("/");
+  }
+
   function sizeClass(size) {
     if (size >= 104857600) return "fa-sz100";
     if (size >= 10485760) return "fa-sz10";
@@ -5125,11 +5141,15 @@
       if (target != null) {
         // " -> <target>": muted arrow, then the target colored by ITS
         // classification (kind "-": we point at the thing itself, not
-        // a link). Relative targets miss the tier-1 path globs and
-        // classify by extension; data renders plain, same as a path.
+        // a link). Relative targets resolve against the link's own
+        // directory first; data renders plain, same as a path.
         frag.appendChild(h("span", { class: "c-meta" }, " -> "));
         const tpath = target.slice(4);
-        const tcls = classifyContentsPath(tpath, "-", pkg);
+        const tcls = classifyContentsPath(
+          resolveLinkTarget(path, tpath),
+          "-",
+          pkg,
+        );
         if (tcls === "data") {
           frag.appendChild(document.createTextNode(tpath));
         } else {

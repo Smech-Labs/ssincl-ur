@@ -692,7 +692,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
    review signal. Files group into hue families: runtime code green
    (bin, script), objects purple (lib), build-time inputs orange/brown
    (dev, staticdev), documentation slate (doc, man, info), translations
-   mustard (lang), configuration raspberry (conf). data stays the
+   mustard (lang), configuration violet-gray (conf). data stays the
    default fg. c-meta mutes the repeated columns (subpkg tag, mode,
    owner, size) so paths and highlights carry the line. */
 .c-meta { color: var(--fg-mute); }
@@ -711,7 +711,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .fc-doc, .fc-man, .fc-info { color: #5a6e7f; }
 .fc-lang { color: #9f7a00; }
 .fc-license { color: #c0a626; } /* /usr/share/pkg-licenses: light yellowish */
-.fc-conf { color: #a8326e; }
+.fc-conf { color: #7f7aa6; } /* unit/conf-shaped files: calm violet-gray -- vendor units under /usr/lib/systemd are canonical, not an anomaly */
 .fc-etc { color: var(--fg); } /* /etc config is expected: plain, no tint */
 .fc-share { color: #64748b; } /* /usr/share/<own-pkgname>: neutral blue-gray */
 .fc-share-other { color: #4a7dbd; } /* /usr/share/<foreign name>: bluer tint */
