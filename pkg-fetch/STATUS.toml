@@ -2,8 +2,25 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
 progress_pct = 35
-last_updated = "2026-05-19"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: artifact writer routed through
+repo_layout::atomic_write_streamed (foundations.md migration).
+Deleted the hand-rolled stream_to (create_new tmp + sync_all +
+cleanup) and tmp_sibling (fixed <dest>.tmp); fetch() now streams
+the download inside the helper's closure (pid-suffixed tmp, file
+fsync, rename, parent-dir fsync -- dir fsync is new). Verification
+still happens BEFORE the rename: it runs inside the closure, and a
+failed verify returns Err so the helper removes the tmp and the
+destination is never touched. Typed errors tunnel through
+io::Error::other and are downcast back after.
+verify_gpg_sig now takes the body as &[u8]: the bytes are teed into
+memory during the stream only in GpgSig mode (the old code re-read
+the whole tmp file from disk for rpgp, so peak memory is
+unchanged). stream_into no longer manages file lifecycle. New dep:
+repo-layout. lib.rs cargo-fmt'ed (pre-existing nonconformance). 23
+tests green; clippy clean.
+
 2026-05-19 (correction): walk back Auto.gpg_keyring.
 
 The previous iteration parameterised `Verification::Auto`

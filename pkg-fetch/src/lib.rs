@@ -3,8 +3,9 @@
 //! Sole job: given a URL and a verification spec, fetch the bytes,
 //! verify, and report the resulting sha256 + size + verification
 //! outcome. The bytes are written to the caller's chosen
-//! destination path via tmp+rename so a half-fetched or
-//! verification-failed download never lands on disk.
+//! destination path via `repo_layout::atomic_write_streamed`
+//! (tmp + fsync + rename) so a half-fetched or verification-failed
+//! download never lands on disk.
 //!
 //! Network: `ureq` over TLS for `http://` and `https://`. The
 //! `file://` scheme is also accepted; it's used in tests and as the
@@ -41,7 +42,7 @@
 
 pub mod error;
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -62,9 +63,10 @@ pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
 pub struct FetchRequest<'a> {
     pub url: &'a str,
     pub verification: Verification<'a>,
-    /// Absolute path to write the verified bytes to. The directory
-    /// must already exist; the file is written via tmp+rename so a
-    /// failed verification never lands at this path.
+    /// Absolute path to write the verified bytes to. Written via
+    /// `repo_layout::atomic_write_streamed` (tmp+rename; parent dir
+    /// created if missing) so a failed verification never lands at
+    /// this path.
     pub destination: &'a Path,
     /// Maximum bytes to download before giving up. Defaults to
     /// [`DEFAULT_MAX_BYTES`].
@@ -106,7 +108,10 @@ pub enum VerificationOutcome {
     /// The bytes matched a trusted source's claim of their sha256.
     /// `method` is one of: `"operator"`, `"sibling_sha256"`,
     /// `"sha256sums"`. `source` is human-readable provenance.
-    Verified { method: &'static str, source: String },
+    Verified {
+        method: &'static str,
+        source: String,
+    },
     /// `Verification::None`. Bytes are on disk but no trusted
     /// source vouched for them.
     NotVerified,
@@ -119,86 +124,91 @@ pub enum VerificationOutcome {
 pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
 
-    // Stream bytes through sha256 into a tmp file. We don't commit
-    // to the destination until verification passes.
-    let tmp_path = tmp_sibling(req.destination);
-    let (sha256, size) = stream_to(&tmp_path, req.url, max_bytes)?;
-
-    let outcome_result: Result<VerificationOutcome, Error> = match &req.verification {
-        Verification::KnownSha256 { sha256: expected } => {
-            verify_known(expected, &sha256, "operator")
+    // Stream bytes through sha256 into atomic_write_streamed's tmp
+    // file and verify INSIDE the closure: a verification failure is
+    // an Err from the closure, so the helper removes the tmp and the
+    // rename onto destination never happens. Typed errors tunnel
+    // through io::Error and are recovered below.
+    let mut staged: Option<(String, u64, VerificationOutcome)> = None;
+    let write_result = repo_layout::atomic_write_streamed(req.destination, |file| {
+        // GpgSig is the one mode that needs the body again after
+        // hashing (rpgp verifies over a contiguous slice; the old
+        // code re-read the tmp file from disk, buffering the whole
+        // body anyway). Tee into memory only in that mode.
+        let mut tee: Option<Vec<u8>> =
+            matches!(req.verification, Verification::GpgSig { .. }).then(Vec::new);
+        let inner = (|| -> Result<(String, u64, VerificationOutcome), Error> {
+            let (sha256, size) = stream_into(file, req.url, max_bytes, tee.as_mut())?;
+            let outcome = match &req.verification {
+                Verification::KnownSha256 { sha256: expected } => {
+                    verify_known(expected, &sha256, "operator")?
+                }
+                Verification::Auto => verify_auto(req.url, &sha256, max_bytes)?,
+                Verification::GpgSig { sig_url, keyring } => {
+                    verify_gpg_sig(sig_url, keyring, tee.as_deref().unwrap_or(&[]), max_bytes)?
+                }
+                Verification::None => VerificationOutcome::NotVerified,
+            };
+            Ok((sha256, size, outcome))
+        })();
+        match inner {
+            Ok(v) => {
+                staged = Some(v);
+                Ok(())
+            }
+            Err(e) => Err(std::io::Error::other(e)),
         }
-        Verification::Auto => verify_auto(req.url, &sha256, max_bytes),
-        Verification::GpgSig { sig_url, keyring } => {
-            verify_gpg_sig(sig_url, keyring, &tmp_path, max_bytes)
-        }
-        Verification::None => Ok(VerificationOutcome::NotVerified),
-    };
-    let outcome = match outcome_result {
-        Ok(o) => o,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-    };
-
-    std::fs::rename(&tmp_path, req.destination)?;
+    });
+    if let Err(e) = write_result {
+        return Err(match e.downcast::<Error>() {
+            Ok(inner) => inner,
+            Err(e) => Error::Io(e),
+        });
+    }
+    let (sha256, size, verification) = staged.expect("closure ran to completion");
     Ok(FetchResult {
         bytes_path: req.destination.to_path_buf(),
         sha256,
         size,
-        verification: outcome,
+        verification,
     })
 }
 
-/// Stream `url` into `dest_tmp`, hashing as we go. Honors `max_bytes`.
-fn stream_to(dest_tmp: &Path, url: &str, max_bytes: u64) -> Result<(String, u64), Error> {
-    if let Some(parent) = dest_tmp.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let _ = std::fs::remove_file(dest_tmp);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest_tmp)?;
-
+/// Stream `url` into `file`, hashing as we go. Honors `max_bytes`.
+/// When `tee` is given, the body bytes are also appended there (the
+/// GpgSig path needs them again for signature verification).
+fn stream_into(
+    file: &mut File,
+    url: &str,
+    max_bytes: u64,
+    mut tee: Option<&mut Vec<u8>>,
+) -> Result<(String, u64), Error> {
     let mut reader: Box<dyn Read> = open_url_for_read(url)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
 
-    let result = (|| -> Result<(String, u64), Error> {
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            total = total
-                .checked_add(n as u64)
-                .ok_or_else(|| Error::Http("body size overflow".into()))?;
-            if total > max_bytes {
-                return Err(Error::Http(format!(
-                    "response exceeded max_bytes={max_bytes}"
-                )));
-            }
-            hasher.update(&buf[..n]);
-            file.write_all(&buf[..n])?;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
         }
-        let sha256 = hex::encode(hasher.finalize());
-        Ok((sha256, total))
-    })();
-    match result {
-        Ok(v) => {
-            file.sync_all()?;
-            drop(file);
-            Ok(v)
+        total = total
+            .checked_add(n as u64)
+            .ok_or_else(|| Error::Http("body size overflow".into()))?;
+        if total > max_bytes {
+            return Err(Error::Http(format!(
+                "response exceeded max_bytes={max_bytes}"
+            )));
         }
-        Err(e) => {
-            drop(file);
-            let _ = std::fs::remove_file(dest_tmp);
-            Err(e)
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])?;
+        if let Some(t) = tee.as_mut() {
+            t.extend_from_slice(&buf[..n]);
         }
     }
+    let sha256 = hex::encode(hasher.finalize());
+    Ok((sha256, total))
 }
 
 /// Build a reader for `url`. Supports `http`, `https`, `file`.
@@ -270,11 +280,7 @@ fn verify_known(
     }
 }
 
-fn verify_auto(
-    url: &str,
-    actual: &str,
-    max_bytes: u64,
-) -> Result<VerificationOutcome, Error> {
+fn verify_auto(url: &str, actual: &str, max_bytes: u64) -> Result<VerificationOutcome, Error> {
     // Try `<url>.sha256` first -- some upstreams ship a single-line
     // hex of just our file. Then fall back to a sibling `SHA256SUMS`
     // (or `sha256sums`) listing many files; we look up our filename.
@@ -315,11 +321,10 @@ fn verify_auto(
     })
 }
 
-/// Verify a detached GPG signature on the bytes at `data_path`
-/// using any public key found in `keyring`. `keyring` may be a
-/// single ASCII-armored or binary public-key file, or a directory
-/// of such files (we try every regular file in it; non-key files
-/// are silently skipped).
+/// Verify a detached GPG signature on `data` using any public key
+/// found in `keyring`. `keyring` may be a single ASCII-armored or
+/// binary public-key file, or a directory of such files (we try
+/// every regular file in it; non-key files are silently skipped).
 ///
 /// On success, returns `Verified { method: "gpg_sig", source:
 /// "<fingerprint>" }`. On no-keys-matched, returns
@@ -328,7 +333,7 @@ fn verify_auto(
 fn verify_gpg_sig(
     sig_url: &str,
     keyring: &Path,
-    data_path: &Path,
+    data: &[u8],
     max_bytes: u64,
 ) -> Result<VerificationOutcome, Error> {
     use pgp::composed::{Deserializable, StandaloneSignature};
@@ -348,10 +353,13 @@ fn verify_gpg_sig(
     // SIGNATURE-----); some projects ship binary .sig.
     let sig = match StandaloneSignature::from_armor_single(std::io::Cursor::new(&sig_bytes)) {
         Ok((s, _)) => s,
-        Err(_) => StandaloneSignature::from_bytes(std::io::Cursor::new(&sig_bytes))
-            .map_err(|e| Error::GpgSignatureInvalid {
-                reason: format!("could not parse signature ({e})"),
-            })?,
+        Err(_) => {
+            StandaloneSignature::from_bytes(std::io::Cursor::new(&sig_bytes)).map_err(|e| {
+                Error::GpgSignatureInvalid {
+                    reason: format!("could not parse signature ({e})"),
+                }
+            })?
+        }
     };
 
     let keys = load_keyring(keyring)?;
@@ -361,19 +369,20 @@ fn verify_gpg_sig(
         });
     }
 
-    let data = std::fs::read(data_path)?;
-
     // Try the primary key + every subkey of every transferable
     // public-key block. First match wins.
     for key in &keys {
-        if sig.verify(&key.primary_key, &data).is_ok() {
+        if sig.verify(&key.primary_key, data).is_ok() {
             return Ok(VerificationOutcome::Verified {
                 method: "gpg_sig",
-                source: format!("gpg:{}", hex::encode(key.primary_key.fingerprint().as_bytes())),
+                source: format!(
+                    "gpg:{}",
+                    hex::encode(key.primary_key.fingerprint().as_bytes())
+                ),
             });
         }
         for subkey in &key.public_subkeys {
-            if sig.verify(&subkey.key, &data).is_ok() {
+            if sig.verify(&subkey.key, data).is_ok() {
                 return Ok(VerificationOutcome::Verified {
                     method: "gpg_sig",
                     source: format!(
@@ -523,15 +532,6 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
     Some((parent.to_string(), file.to_string()))
 }
 
-fn tmp_sibling(dest: &Path) -> PathBuf {
-    let mut name = dest
-        .file_name()
-        .map(|s| s.to_os_string())
-        .unwrap_or_default();
-    name.push(".tmp");
-    dest.with_file_name(name)
-}
-
 /// Whether `host` is in `allowed`. Caller pulls `allowed` from
 /// `data/designer/upstream/policy.toml` (or wherever the trust
 /// policy lives) and decides whether a `NotVerified` outcome is
@@ -547,10 +547,7 @@ fn url_host(url: &str) -> Result<String, Error> {
         .split_once("://")
         .map(|(_, r)| r)
         .ok_or_else(|| Error::InvalidUrl(url.to_string(), "missing scheme"))?;
-    let host_port = after_scheme
-        .split('/')
-        .next()
-        .unwrap_or("");
+    let host_port = after_scheme.split('/').next().unwrap_or("");
     let host = host_port.split(':').next().unwrap_or("");
     if host.is_empty() {
         return Err(Error::InvalidUrl(url.to_string(), "empty host"));
@@ -620,8 +617,16 @@ mod tests {
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::Sha256Mismatch { .. }), "got {err:?}");
-        assert!(!dest.exists(), "destination must NOT exist after failed verify");
-        assert!(!dest.with_file_name("dest.bin.tmp").exists(), "tmp must be cleaned");
+        assert!(
+            !dest.exists(),
+            "destination must NOT exist after failed verify"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "src.bin")
+            .collect();
+        assert!(leftovers.is_empty(), "tmp must be cleaned: {leftovers:?}");
     }
 
     #[test]
@@ -769,10 +774,7 @@ mod tests {
 
     /// Sign `data` with `signing_key`, return the armored
     /// detached signature.
-    fn sign_detached(
-        signing_key: &pgp::composed::SignedSecretKey,
-        data: &[u8],
-    ) -> String {
+    fn sign_detached(signing_key: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
         use pgp::crypto::hash::HashAlgorithm;
         use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
@@ -783,12 +785,12 @@ mod tests {
             signing_key.algorithm(),
             HashAlgorithm::SHA2_256,
         );
-        cfg.hashed_subpackets =
-            vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
-                std::time::SystemTime::now().into(),
-            ))];
-        cfg.unhashed_subpackets =
-            vec![Subpacket::regular(SubpacketData::Issuer(signing_key.key_id()))];
+        cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
+            std::time::SystemTime::now().into(),
+        ))];
+        cfg.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::Issuer(
+            signing_key.key_id(),
+        ))];
         let sig = cfg
             .sign(signing_key, String::new, std::io::Cursor::new(data))
             .unwrap();
@@ -862,7 +864,10 @@ mod tests {
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
-        assert!(!dest.exists(), "destination must not exist after verify fail");
+        assert!(
+            !dest.exists(),
+            "destination must not exist after verify fail"
+        );
     }
 
     #[test]
@@ -919,7 +924,10 @@ mod tests {
             max_bytes: None,
         };
         let err = fetch(&req).unwrap_err();
-        assert!(matches!(err, Error::GpgSignatureInvalid { .. }), "got {err:?}");
+        assert!(
+            matches!(err, Error::GpgSignatureInvalid { .. }),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -1034,16 +1042,14 @@ mod tests {
 
     #[test]
     fn split_url_filename_basic() {
-        let (parent, name) =
-            split_url_filename("https://example.com/dir/foo-1.0.tar.gz").unwrap();
+        let (parent, name) = split_url_filename("https://example.com/dir/foo-1.0.tar.gz").unwrap();
         assert_eq!(parent, "https://example.com/dir");
         assert_eq!(name, "foo-1.0.tar.gz");
     }
 
     #[test]
     fn split_url_filename_drops_query() {
-        let (parent, name) =
-            split_url_filename("https://example.com/a/b?token=x").unwrap();
+        let (parent, name) = split_url_filename("https://example.com/a/b?token=x").unwrap();
         assert_eq!(parent, "https://example.com/a");
         assert_eq!(name, "b");
     }
@@ -1052,7 +1058,10 @@ mod tests {
     fn lookup_in_sha256sums_finds_named_file() {
         let body = "aaaa...  first\n0000000000000000000000000000000000000000000000000000000000000001  second.bin\n";
         let hash = lookup_in_sha256sums(body, "second.bin").unwrap();
-        assert_eq!(hash, "0000000000000000000000000000000000000000000000000000000000000001");
+        assert_eq!(
+            hash,
+            "0000000000000000000000000000000000000000000000000000000000000001"
+        );
     }
 
     #[test]

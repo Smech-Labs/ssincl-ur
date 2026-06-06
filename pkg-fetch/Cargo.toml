@@ -10,6 +10,7 @@ description = "Fetch a source tarball from an http(s):// or file:// URL, verify 
 [lib]
 
 [dependencies]
+repo-layout = { path = "../repo-layout" }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
