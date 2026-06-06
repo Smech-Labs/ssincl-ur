@@ -4966,7 +4966,10 @@
     if (/^\/usr\/share\/info\//.test(path)) return "info";
     if (/^\/usr\/share\/(doc|gtk-doc|pkg-licenses)\//.test(path)) return "doc";
     if (/^\/usr\/share\/locale\//.test(path)) return "lang";
-    if (/^\/usr\/(s?bin|libexec)\//.test(path)) return "bin";
+    // sbin is the bin bucket classifier-wise, but gets its own more
+    // cyan hue so admin binaries stand apart at a glance.
+    if (/^\/usr\/sbin\//.test(path)) return "sbin";
+    if (/^\/usr\/(bin|libexec)\//.test(path)) return "bin";
     if (/^\/etc\//.test(path)) return "conf";
     // tier 2: extension / basename, anywhere on disk
     const base = path.slice(path.lastIndexOf("/") + 1);
@@ -5082,14 +5085,28 @@
           target = rest.slice(arrow);
         }
       }
-      const cls = classifyContentsPath(path, mode[0]);
+      // Soname symlinks (libz.so.1 -> libz.so.1.3.1) take a lighter
+      // purple than the real object they point at.
+      let cls = classifyContentsPath(path, mode[0]);
+      if (cls === "lib" && mode[0] === "l") cls = "lib-ln";
       if (cls === "data") {
         frag.appendChild(document.createTextNode(path));
       } else {
         frag.appendChild(h("span", { class: `fc-${cls}` }, path));
       }
       if (target != null) {
-        frag.appendChild(h("span", { class: "c-meta" }, target));
+        // " -> <target>": muted arrow, then the target colored by ITS
+        // classification (kind "-": we point at the thing itself, not
+        // a link). Relative targets miss the tier-1 path globs and
+        // classify by extension; unknown stays muted.
+        frag.appendChild(h("span", { class: "c-meta" }, " -> "));
+        const tpath = target.slice(4);
+        const tcls = classifyContentsPath(tpath, "-");
+        if (tcls === "data") {
+          frag.appendChild(h("span", { class: "c-meta" }, tpath));
+        } else {
+          frag.appendChild(h("span", { class: `fc-${tcls}` }, tpath));
+        }
       }
       plain = "\n";
     }

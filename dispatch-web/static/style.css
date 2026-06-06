@@ -700,8 +700,10 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .fc-dir { color: #0b5fff; font-weight: 600; }
 .fc-link { color: #0e7490; }
 .fc-bin { color: #0a7d2c; }
+.fc-sbin { color: #0a8f7b; } /* admin binaries: cyan-shifted bin green */
 .fc-script { color: #4f8a10; }
 .fc-lib { color: #6f42c1; }
+.fc-lib-ln { color: #9678d6; } /* soname symlink, lighter than the object */
 .fc-dev { color: #bc4c00; }
 .fc-staticdev { color: #7a4d05; }
 .fc-debug { color: #9aa0a6; }
