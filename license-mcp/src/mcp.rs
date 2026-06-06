@@ -1,15 +1,19 @@
 //! Minimal MCP server: JSON-RPC 2.0 over stdio, line-delimited
 //! per the MCP stdio transport (protocol version 2025-03-26).
+//! The transport (read loop, envelope, error-code constants)
+//! lives in the shared `mcp-stdio` crate; this module owns the
+//! method dispatch and tool semantics.
 //!
-//! The wire layer is split into two halves so tests don't have
-//! to drive stdio:
+//! The wire layer is split so tests don't have to drive stdio:
 //!
-//! - [`handle_line`] is pure: it takes a [`Context`] + one JSON-
-//!   RPC line and returns the response line (or `None` for
-//!   notifications).
-//! - [`serve_stdio`] is the thin loop that reads stdin,
-//!   dispatches to [`handle_line`], writes stdout, until stdin
-//!   closes.
+//! - [`handle_request`] is pure: it takes a [`Context`] + one
+//!   parsed [`Request`] and returns the response line (or
+//!   `None` for notifications -- suppression lives here, not
+//!   in the transport).
+//! - [`handle_line`] parses one raw JSON-RPC line and delegates
+//!   to [`handle_request`]; unit tests drive it directly.
+//! - [`serve_stdio`] hands [`handle_request`] to the shared
+//!   transport loop until stdin closes.
 //!
 //! Tools today are the corpus curation surface:
 //!
@@ -30,9 +34,9 @@
 //! Scan + resolve_unknown tools land in slice 5.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
 
 use base64::Engine;
+use mcp_stdio::Request;
 use serde_json::{Value, json};
 
 use crate::TemplateStore;
@@ -42,9 +46,7 @@ use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
 use crate::model::PatternStatus;
 use crate::rows::{BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, TranslationEntry};
-use crate::scan::{
-    DetectionSource, MAX_FILE_BYTES, ScanReport, Submission, scan_submissions,
-};
+use crate::scan::{DetectionSource, MAX_FILE_BYTES, ScanReport, Submission, scan_submissions};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
@@ -55,11 +57,6 @@ pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// scans without retraction." Enforced at the MCP boundary;
 /// the journal layer is policy-free.
 pub const PROPOSED_TO_CURATED_MIN_HITS: i64 = 5;
-
-const JSONRPC_PARSE_ERROR: i64 = -32700;
-const JSONRPC_INVALID_REQUEST: i64 = -32600;
-const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
-const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
 /// What license-mcp's handlers see.
 ///
@@ -97,106 +94,67 @@ impl<'a> Context<'a> {
 }
 
 /// Read JSON-RPC messages from stdin, write responses to stdout
-/// until stdin closes. Notifications (no `id` field) generate no
-/// response. Anything that fails to parse becomes a JSON-RPC
-/// parse-error envelope on stdout -- the server does not exit
-/// on malformed input.
+/// until stdin closes, via the shared `mcp-stdio` transport.
+/// Notifications (no `id` field) generate no response. Anything
+/// that fails to parse becomes a JSON-RPC parse-error envelope
+/// on stdout -- the server does not exit on malformed input.
 pub fn serve_stdio(ctx: &Context<'_>) -> Result<(), Error> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| Error::Io {
-            path: "<stdin>".to_string(),
-            source: e,
-        })?;
-        if n == 0 {
-            return Ok(());
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = handle_line(ctx, trimmed) {
-            out.write_all(resp.as_bytes()).map_err(|e| Error::Io {
-                path: "<stdout>".to_string(),
-                source: e,
-            })?;
-            out.write_all(b"\n").map_err(|e| Error::Io {
-                path: "<stdout>".to_string(),
-                source: e,
-            })?;
-            out.flush().map_err(|e| Error::Io {
-                path: "<stdout>".to_string(),
-                source: e,
-            })?;
-        }
-    }
+    mcp_stdio::serve_stdio(|req| handle_request(ctx, req)).map_err(|e| Error::Io {
+        path: "<stdio>".to_string(),
+        source: e,
+    })
 }
 
-/// Pure entry point: parse one JSON-RPC line, dispatch, return
-/// the response line (or `None` for notifications). Unit tests
-/// drive this directly so the stdio loop stays out of the way.
+/// Parse one raw JSON-RPC line and dispatch. Unit tests drive
+/// this directly so the stdio loop stays out of the way.
 pub fn handle_line(ctx: &Context<'_>, line: &str) -> Option<String> {
     let parsed: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
-            return Some(error_response(
-                Value::Null,
-                JSONRPC_PARSE_ERROR,
+            return Some(mcp_stdio::error_response(
+                None,
+                mcp_stdio::PARSE_ERROR,
                 &format!("parse error: {e}"),
             ));
         }
     };
+    handle_request(
+        ctx,
+        Request {
+            method: parsed
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            params: parsed.get("params").cloned().unwrap_or(Value::Null),
+            id: parsed.get("id").cloned(),
+        },
+    )
+}
 
-    let id = parsed.get("id").cloned();
-    let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+/// Pure dispatch: one parsed [`Request`] in, the response line
+/// out (or `None` for notifications -- requests with no `id`
+/// are accepted silently: initialized, cancellation, log
+/// notifications, etc.).
+pub fn handle_request(ctx: &Context<'_>, req: Request) -> Option<String> {
+    let id = req.id?;
 
-    // Notifications have no `id` field. We accept them silently
-    // (initialized, cancellation, log notifications, etc.).
-    if id.is_none() {
-        return None;
-    }
-    let id = id.unwrap();
-
-    let outcome = match method {
+    let outcome = match req.method.as_str() {
         "initialize" => Ok(initialize_result()),
         "tools/list" => Ok(tools_list_result()),
-        "tools/call" => tools_call(ctx, &params),
+        "tools/call" => tools_call(ctx, &req.params),
         "ping" => Ok(json!({})),
-        "" => Err((JSONRPC_INVALID_REQUEST, "missing method".to_string())),
+        "" => Err((mcp_stdio::INVALID_REQUEST, "missing method".to_string())),
         other => Err((
-            JSONRPC_METHOD_NOT_FOUND,
+            mcp_stdio::METHOD_NOT_FOUND,
             format!("method not found: {other:?}"),
         )),
     };
 
-    match outcome {
-        Ok(result) => Some(success_response(id, result)),
-        Err((code, message)) => Some(error_response(id, code, &message)),
-    }
-}
-
-fn success_response(id: Value, result: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
+    Some(match outcome {
+        Ok(result) => mcp_stdio::success_response(&id, result),
+        Err((code, message)) => mcp_stdio::error_response(Some(&id), code, &message),
     })
-    .to_string()
-}
-
-fn error_response(id: Value, code: i64, message: &str) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": code, "message": message },
-    })
-    .to_string()
 }
 
 fn initialize_result() -> Value {
@@ -415,7 +373,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
-        .ok_or((JSONRPC_INVALID_PARAMS, "missing 'name'".to_string()))?;
+        .ok_or((mcp_stdio::INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let journal = ctx.journal;
     let payload = match name {
@@ -434,7 +392,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "translation_retire" => tool_translation_retire(journal, &args),
         other => {
             return Err((
-                JSONRPC_METHOD_NOT_FOUND,
+                mcp_stdio::METHOD_NOT_FOUND,
                 format!("unknown tool {other:?}"),
             ));
         }
@@ -483,9 +441,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| {
-                format!(
-                    "submission[{i}] ({label:?}) bytes_base64 not valid standard base64: {e}"
-                )
+                format!("submission[{i}] ({label:?}) bytes_base64 not valid standard base64: {e}")
             })?;
         if bytes.len() > MAX_FILE_BYTES {
             return Err(format!(
@@ -497,8 +453,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         decoded.push((label.to_string(), bytes));
     }
 
-    let started_at =
-        now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+    let started_at = now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
 
     // Materialize the custom store fresh: curation edits (a
     // promote, a retire) become visible on the next scan
@@ -537,8 +492,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     // any sqlite write fails we abandon the whole scan -- a
     // partial-write would leave dangling unknowns that point
     // at a missing scans row.
-    let finished_at =
-        now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+    let finished_at = now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
     let matched_count = (report.stats.spdx_tag
         + report.stats.spdx_tag_conflict
         + report.stats.askalono_builtin
@@ -590,16 +544,13 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             let policy: AggregationPolicy = serde_json::from_value(policy_val.clone())
                 .map_err(|e| format!("invalid policy: {e}"))?;
             let agg = aggregate(&report, &policy);
-            Some(
-                serde_json::to_value(&agg)
-                    .map_err(|e| format!("serialize aggregate: {e}"))?,
-            )
+            Some(serde_json::to_value(&agg).map_err(|e| format!("serialize aggregate: {e}"))?)
         }
         _ => None,
     };
 
-    let mut value = serde_json::to_value(&report)
-        .map_err(|e| format!("serialize scan report: {e}"))?;
+    let mut value =
+        serde_json::to_value(&report).map_err(|e| format!("serialize scan report: {e}"))?;
     // Surface the scan id so the client can correlate with the
     // scans table later (e.g. for a "show me past scans" view).
     if let Some(obj) = value.as_object_mut() {
@@ -671,8 +622,7 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
     if snippet.trim().is_empty() {
         return Err(
-            "snippet is empty after defaulting; cannot create a pattern with no text"
-                .to_string(),
+            "snippet is empty after defaulting; cannot create a pattern with no text".to_string(),
         );
     }
 
@@ -701,11 +651,9 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
 }
 
 fn now_rfc3339(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
-    conn.query_row(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-        [],
-        |row| row.get(0),
-    )
+    conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
+        row.get(0)
+    })
 }
 
 fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {
@@ -736,9 +684,7 @@ fn tool_pattern_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let status_str = opt_arg_string(args, "status");
     let patterns: Vec<Pattern> = if let Some(s) = status_str.as_deref() {
         let status = PatternStatus::from_str(s).ok_or_else(|| {
-            format!(
-                "unknown status {s:?}; expected one of: candidate, proposed, curated, retired"
-            )
+            format!("unknown status {s:?}; expected one of: candidate, proposed, curated, retired")
         })?;
         journal
             .list_patterns_by_status(status)
@@ -785,8 +731,7 @@ fn tool_pattern_promote(journal: &Journal, args: &Value) -> Result<Value, String
         .get_pattern(&id)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("pattern {id_str:?} not found"))?;
-    if current.status == PatternStatus::Proposed
-        && current.hit_count < PROPOSED_TO_CURATED_MIN_HITS
+    if current.status == PatternStatus::Proposed && current.hit_count < PROPOSED_TO_CURATED_MIN_HITS
     {
         return Err(format!(
             "refusing to promote {id_str:?} from Proposed to Curated: hit_count is \
@@ -999,7 +944,10 @@ mod tests {
         assert_eq!(v["jsonrpc"], "2.0");
         let err = v["error"].as_object().expect("expected error object");
         let code = err["code"].as_i64().expect("error.code is i64");
-        let msg = err["message"].as_str().expect("error.message is string").to_string();
+        let msg = err["message"]
+            .as_str()
+            .expect("error.message is string")
+            .to_string();
         (code, msg)
     }
 
@@ -1044,7 +992,7 @@ mod tests {
         let j = fresh();
         let resp = handle_line(&ctx(&j), "this is not json").expect("response expected");
         let (code, _) = parse_error(&resp);
-        assert_eq!(code, JSONRPC_PARSE_ERROR);
+        assert_eq!(code, mcp_stdio::PARSE_ERROR);
     }
 
     #[test]
@@ -1069,7 +1017,7 @@ mod tests {
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": ""});
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
         let (code, _) = parse_error(&resp);
-        assert_eq!(code, JSONRPC_INVALID_REQUEST);
+        assert_eq!(code, mcp_stdio::INVALID_REQUEST);
     }
 
     #[test]
@@ -1078,7 +1026,7 @@ mod tests {
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": "no/such"});
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
         let (code, _) = parse_error(&resp);
-        assert_eq!(code, JSONRPC_METHOD_NOT_FOUND);
+        assert_eq!(code, mcp_stdio::METHOD_NOT_FOUND);
     }
 
     #[test]
@@ -1137,7 +1085,7 @@ mod tests {
         });
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
         let (code, _) = parse_error(&resp);
-        assert_eq!(code, JSONRPC_METHOD_NOT_FOUND);
+        assert_eq!(code, mcp_stdio::METHOD_NOT_FOUND);
     }
 
     // ---- scan ----
@@ -1776,7 +1724,8 @@ copies or substantial portions of the Software.
         // snippet_text.
         let j = fresh();
         let unknown_id = scan_to_one_unknown(&j);
-        let custom_snippet = "Permission is hereby granted, free of charge, under the MIT license terms.";
+        let custom_snippet =
+            "Permission is hereby granted, free of charge, under the MIT license terms.";
         let resolved = parse_tool_success(&call_tool(
             &ctx(&j),
             "resolve_unknown",
@@ -1827,11 +1776,7 @@ copies or substantial portions of the Software.
         assert_eq!(body["token"], "BSD");
         assert_eq!(body["status"], "active");
 
-        let listed = parse_tool_success(&call_tool(
-            &ctx(&j),
-            "blacklist_list",
-            json!({}),
-        ));
+        let listed = parse_tool_success(&call_tool(&ctx(&j), "blacklist_list", json!({})));
         assert_eq!(listed["count"], 1);
         assert_eq!(listed["tokens"][0]["token"], "BSD");
         assert!(listed["tokens"][0]["retired_at"].is_null());
@@ -1853,11 +1798,7 @@ copies or substantial portions of the Software.
         let body = parse_tool_success(&result);
         assert_eq!(body["status"], "retired");
         // Active list now empty; include_retired sees the row.
-        let active = parse_tool_success(&call_tool(
-            &ctx(&j),
-            "blacklist_list",
-            json!({}),
-        ));
+        let active = parse_tool_success(&call_tool(&ctx(&j), "blacklist_list", json!({})));
         assert_eq!(active["count"], 0);
         let all = parse_tool_success(&call_tool(
             &ctx(&j),
@@ -1896,11 +1837,7 @@ copies or substantial portions of the Software.
                 "decided_by":  "alice",
             }),
         ));
-        let listed = parse_tool_success(&call_tool(
-            &ctx(&j),
-            "translation_list",
-            json!({}),
-        ));
+        let listed = parse_tool_success(&call_tool(&ctx(&j), "translation_list", json!({})));
         assert_eq!(listed["count"], 1);
         assert_eq!(listed["translations"][0]["from_string"], "Apache 2.0");
         assert_eq!(listed["translations"][0]["to_string"], "Apache-2.0");
@@ -1924,11 +1861,7 @@ copies or substantial portions of the Software.
             json!({"from_string": "GPLv3", "decided_by": "alice", "reason": "wrong-mapping"}),
         );
         assert_eq!(parse_tool_success(&result)["status"], "retired");
-        let active = parse_tool_success(&call_tool(
-            &ctx(&j),
-            "translation_list",
-            json!({}),
-        ));
+        let active = parse_tool_success(&call_tool(&ctx(&j), "translation_list", json!({})));
         assert_eq!(active["count"], 0);
     }
 
@@ -1941,7 +1874,8 @@ copies or substantial portions of the Software.
         // server canonicalizes; the resulting pattern carries
         // the SPDX form.
         let j = fresh();
-        j.add_translation("Apache 2.0", "Apache-2.0", "alice").unwrap();
+        j.add_translation("Apache 2.0", "Apache-2.0", "alice")
+            .unwrap();
         let unknown_id = scan_to_one_unknown(&j);
         let resolved = parse_tool_success(&call_tool(
             &ctx(&j),
@@ -2010,7 +1944,10 @@ copies or substantial portions of the Software.
         );
         let msg = parse_tool_error(&result);
         assert!(msg.contains("blacklisted"), "msg = {msg}");
-        assert!(msg.contains("BSD"), "msg should name the canonical form: {msg}");
+        assert!(
+            msg.contains("BSD"),
+            "msg should name the canonical form: {msg}"
+        );
     }
 
     // ---- corpus_stats ----
@@ -2085,11 +2022,7 @@ copies or substantial portions of the Software.
         let j = fresh();
         let id = insert(&j, "inspect target", "MIT");
         j.promote_pattern(&id, "alice", Some("ok")).unwrap();
-        let result = call_tool(
-            &ctx(&j),
-            "pattern_inspect",
-            json!({"id": id.to_string()}),
-        );
+        let result = call_tool(&ctx(&j), "pattern_inspect", json!({"id": id.to_string()}));
         let body = parse_tool_success(&result);
         assert_eq!(body["pattern"]["id"], id.to_string());
         assert_eq!(body["pattern"]["status"], "proposed");
@@ -2197,11 +2130,7 @@ copies or substantial portions of the Software.
     fn pattern_promote_missing_decided_by_returns_tool_error() {
         let j = fresh();
         let id = insert(&j, "to promote", "MIT");
-        let result = call_tool(
-            &ctx(&j),
-            "pattern_promote",
-            json!({"id": id.to_string()}),
-        );
+        let result = call_tool(&ctx(&j), "pattern_promote", json!({"id": id.to_string()}));
         let msg = parse_tool_error(&result);
         assert!(msg.contains("decided_by"), "msg = {msg}");
     }
