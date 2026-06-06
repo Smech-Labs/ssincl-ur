@@ -1,49 +1,43 @@
 phase = "mvp"
-api_stable = false
+api_stable = true
 spec = "docs/components/repo-layout.md"
-progress_pct = 80
-last_updated = "2026-05-21"
+progress_pct = 95
+last_updated = "2026-06-06"
 notes = """
-Initial scaffold. Pure path computations + atomic_write helper
-for the canonical repo layout in docs/design/repo.md.
+The zero-dep path-safety + atomic-IO foundation crate (ownership
+contract: docs/design/foundations.md). Invariant: zero external
+dependencies, permanently.
 
 Surface:
-  - data_path(root, sha256)            -> PathBuf
-  - data_target_key(sha256)            -> String
-  - pkgs_path(root, name, subpkg, ver, release, arch) -> PathBuf
-  - pkgs_target_key(name, subpkg, ver, release, arch) -> String
+  - data_path(root, sha256)     -> Result<PathBuf, LayoutError>
+  - data_target_key(sha256)     -> Result<String, LayoutError>
+  - data_path_for(root, &[u8;32])      -> PathBuf (infallible)
+  - data_target_key_for(&[u8;32])      -> String  (infallible)
+  - is_valid_sha256_hex(s)             -> bool
+  - is_safe_path_component(s)          -> bool (the single
+    workspace traversal predicate)
+  - pkgs_path / pkgs_target_key / parse_pkgs_target_key
+  - encode_subpkg_path / decode_subpkg_path
   - tmp_path(path)                     -> PathBuf
   - atomic_write(path, bytes)          -> io::Result<()>
+    (tmp + fsync + rename + parent-dir fsync)
+  - atomic_write_streamed(path, closure) -> io::Result<()>
   - relative_to_root(root, full)       -> String
 
-Pure functions throughout except atomic_write (the one I/O point).
-No deps beyond std + thiserror (which actually isn't pulled in --
-errors flow as std::io::Result). dev-deps: tempfile.
+2026-06-06: data_path/data_target_key validate 64-lowercase-hex and
+fail closed (no panicking slices); _for variants take raw digests.
+atomic_write gained the parent-dir fsync (pkg-state durability
+parity) and a streaming variant (pkg-fetch-blob). Consumers
+migrated: dispatcher, repo-server, pkg-tar, pkg-sysroot, pkg-cli,
+pkg-fetch-blob, pkg-fetch, pkg-state, upstream-watcher, pkg-format,
+dispatch-web (validators), autobuilder-core (sha validation).
 
-Tests (9 total, all unit):
-  - data_path / data_target_key shape + round-trip
-  - pkgs_path / pkgs_target_key shape + round-trip
-  - tmp_path appends rather than replaces (timestamp.json ->
-    timestamp.json.tmp, not timestamp.tmp)
-  - atomic_write creates nested parents, removes the tmp
-    sibling on completion, overwrites existing files
-  - relative_to_root strips when under, falls back when not
+api_stable = true: every layout writer/reader in the workspace now
+routes through this crate; signature changes from here ripple
+everywhere and need maintainer sequencing (foundations.md rule 3).
 
-Acceptance gaps to close before flipping api_stable = true:
-  - dispatcher's FilesystemPublisher migrates onto this crate
-    (deletes local data_path / pkgs_path / atomic_write /
-    pkgs_target_key copies).
-  - pkg-cli's FilesystemStore::canonical_path calls data_path.
-  - pkg-cli's repo::load canonical walk uses pkgs_path
-    semantics for symmetry (no functional change).
-  - pkg-fetch-blob's HttpStore::blob_url calls into
-    data_target_key.
-
-Carries a temporary [workspace] block in Cargo.toml so the crate
-builds in isolation. Per CLAUDE.md's \"scaffold workspace edit in
-its own commit\" rule, the workspace-join commit lands AFTER the
-dispatcher / pkg-cli / pkg-fetch-blob switchover commits, so the
-workspace stays green across each step.
+24 unit tests: shapes, round-trips, fail-closed rejection matrix,
+component-predicate contract, streamed-write success/error paths.
 """
 
 [blockers]
