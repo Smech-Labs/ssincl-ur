@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-01"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: per-subpkg contents view + multi-segment filtered walk;
+repo-layout dependency added.
+
+New pub fn contents::build_subpkg_contents_view(stage_root,
+target_name, subpkg, version, release) -> String renders one
+subpackage at one n-v-r: arch-sorted manifest headers, a license +
+requires/provides/conflicts block per manifest, then the file table
+via render_entry. subpkg is the logical name (lang/en@boldquot); the
+on-disk directory is resolved through
+repo_layout::encode_subpkg_path, so multi-segment and locale-modifier
+slices work. This is the canonical per-subpkg renderer for both the
+review TUI and dispatch-web; dispatch-web's render_subpkg_contents /
+render_pkg_meta_block / render_file_entry / format_mode mirror
+(server.rs) can now be deleted in that crate's lane.
+
+Bug fix: build_contents_view_filtered's filtered walk only looked one
+directory level deep for <sub>/<version>/<release>, so multi-segment
+subpkgs (lang/en two segments deep) were silently missing from
+filtered listings. The walk now descends (bounded by
+MAX_SUBPKG_SEGMENTS = 4) until a directory carries the
+<version>/<release> coordinate. Unfiltered walk was always recursive
+and is unchanged.
+
+Dependency note: pkg-format now depends on repo-layout (path dep) for
+encode_subpkg_path. repo-layout is the zero-external-dep Tier 0
+foundation crate (docs/design/foundations.md); the edge is
+dependency-correct and adds no supply-chain surface.
+
+format_mode and render_entry doc comments now state they are the
+single renderers for both the review TUI and the web contents views.
+
+Tests: 9 new in contents.rs (format_mode plain-mode KATs, render_entry
+exact line shapes, multi-segment + encoded filtered walks, subpkg view
+happy/meta-block/missing/parse-error paths). cargo test -p pkg-format
+green (31 lib + 47 units + corpus); clippy clean; contents.rs
+rustfmt'd.
+
 2026-06-01: BREAKING -- deps keys are namespaced capabilities.
 [deps.requires]/[deps.provides]/[deps.conflicts] move from flat string
 maps to per-namespace sub-tables ([deps.requires.package],

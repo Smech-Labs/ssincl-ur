@@ -56,26 +56,19 @@ pub fn build_contents_view_filtered(
     match filter {
         Some((version, release)) => {
             // Only collect pkg-meta at
-            // pkgs/<name>/<sub>/<version>/<release>/<arch>/pkg-meta.
+            // pkgs/<name>/<sub...>/<version>/<release>/<arch>/pkg-meta.
             // Walking the whole pkgs/<name>/ subtree would pull in
-            // stale releases the operator isn't reviewing.
-            let Ok(rd) = std::fs::read_dir(&pkgs_root) else {
-                return (
-                    title,
-                    format!("(read_dir {} failed)", pkgs_root.display()),
-                );
-            };
-            for sub_entry in rd.flatten() {
-                let sub_dir = sub_entry.path();
-                if !sub_dir.is_dir() {
-                    continue;
-                }
-                let ver_dir = sub_dir.join(version).join(release.to_string());
-                if !ver_dir.is_dir() {
-                    continue;
-                }
-                collect_pkg_meta_paths(&ver_dir, &mut paths);
-            }
+            // stale releases the operator isn't reviewing. The subpkg
+            // is variable-depth on disk (`bin` is one segment,
+            // `lang/en` is two), so descend until a directory carries
+            // the <version>/<release> coordinate.
+            collect_filtered_meta_paths(
+                &pkgs_root,
+                version,
+                &release.to_string(),
+                MAX_SUBPKG_SEGMENTS,
+                &mut paths,
+            );
         }
         None => {
             collect_pkg_meta_paths(&pkgs_root, &mut paths);
@@ -105,12 +98,11 @@ pub fn build_contents_view_filtered(
 
     // Sort subpackages by name, then by file path within each.
     manifests.sort_by(|a, b| {
-        (
-            &a.package.subpkg,
-            &a.package.version,
-            a.package.release,
-        )
-            .cmp(&(&b.package.subpkg, &b.package.version, b.package.release))
+        (&a.package.subpkg, &a.package.version, a.package.release).cmp(&(
+            &b.package.subpkg,
+            &b.package.version,
+            b.package.release,
+        ))
     });
 
     let subpkg_width = manifests
@@ -162,10 +154,143 @@ pub fn build_contents_view_filtered(
     (title, body)
 }
 
+/// Subpkg directory depth bound for the filtered walk. Logical
+/// subpkg names are one or two `/`-separated segments today
+/// (`bin`, `lang/en`); the cap leaves headroom without letting a
+/// degenerate tree recurse unbounded.
+const MAX_SUBPKG_SEGMENTS: usize = 4;
+
+/// Render the contents listing for one specific subpackage at one
+/// name-version-release. `subpkg` is the *logical* name (e.g.
+/// `lang/en@boldquot`); the on-disk directory is the
+/// [`repo_layout::encode_subpkg_path`] form, so multi-segment and
+/// locale-modifier slices resolve. Each arch manifest's header is
+/// followed by its license + requires/provides/conflicts block,
+/// then the file table rendered through [`render_entry`]. This is
+/// the single per-subpkg renderer for both the review TUI and the
+/// web contents views.
+pub fn build_subpkg_contents_view(
+    stage_root: &Path,
+    target_name: &str,
+    subpkg: &str,
+    version: &str,
+    release: u32,
+) -> String {
+    let sub_dir = stage_root
+        .join("pkgs")
+        .join(target_name)
+        .join(repo_layout::encode_subpkg_path(subpkg))
+        .join(version)
+        .join(release.to_string());
+    if !sub_dir.is_dir() {
+        return format!(
+            "(no pkg-meta found -- {} does not exist or is not a directory)\n",
+            sub_dir.display()
+        );
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    collect_pkg_meta_paths(&sub_dir, &mut paths);
+    paths.sort();
+    let mut manifests: Vec<Manifest> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for p in &paths {
+        match std::fs::read(p) {
+            Ok(bytes) => match crate::parse(&bytes) {
+                Ok(m) => manifests.push(m),
+                Err(e) => errors.push(format!("parse {}: {e}", p.display())),
+            },
+            Err(e) => errors.push(format!("read {}: {e}", p.display())),
+        }
+    }
+    if manifests.is_empty() {
+        let mut body = format!(
+            "(no parseable pkg-meta found under {})\n",
+            sub_dir.display()
+        );
+        for e in &errors {
+            body.push_str(&format!("  {e}\n"));
+        }
+        return body;
+    }
+    manifests.sort_by(|a, b| a.package.arch.cmp(&b.package.arch));
+    let sub_width = subpkg.len().max(4);
+    let mut body = String::new();
+    for m in &manifests {
+        body.push_str(&format!(
+            "[{:width$}]  {} {}-{}.{}  ({} files, {} payload bytes)\n",
+            m.package.subpkg,
+            m.package.name,
+            m.package.version,
+            m.package.release,
+            m.package.arch,
+            m.files.len(),
+            m.payload.size,
+            width = sub_width,
+        ));
+        body.push_str(&render_meta_block(m));
+        for entry in &m.files {
+            body.push_str(&render_entry(&m.package.subpkg, entry, sub_width));
+            body.push('\n');
+        }
+        body.push('\n');
+    }
+    if !errors.is_empty() {
+        body.push_str("errors:\n");
+        for e in &errors {
+            body.push_str(&format!("  {e}\n"));
+        }
+    }
+    body
+}
+
+/// The license + dependency block under each arch-manifest header in
+/// [`build_subpkg_contents_view`]: SPDX expression and the
+/// requires/provides/conflicts relations, labels aligned so the
+/// listing stays scannable in a fixed-width view.
+fn render_meta_block(m: &Manifest) -> String {
+    let spdx = if m.license.spdx.is_empty() {
+        "(unset)".to_string()
+    } else {
+        m.license.spdx.clone()
+    };
+    let requires = join_constraints(&m.deps.requires);
+    let provides = if m.deps.provides.is_empty() {
+        "(none)".to_string()
+    } else {
+        m.deps
+            .provides
+            .keys()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let conflicts = join_constraints(&m.deps.conflicts);
+    format!(
+        "  license:   {spdx}\n  requires:  {requires}\n  provides:  {provides}\n  conflicts: {conflicts}\n"
+    )
+}
+
+fn join_constraints(m: &std::collections::BTreeMap<crate::Capability, String>) -> String {
+    if m.is_empty() {
+        return "(none)".to_string();
+    }
+    m.iter()
+        .map(|(cap, c)| {
+            if c.is_empty() {
+                cap.to_string()
+            } else {
+                format!("{cap} {c}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Render one `FileEntry` as a single contents-overlay line:
 /// `[<subpkg>]  <mode>  <uid>:<gid>  <size>  <path>[ -> <target>]`,
-/// the subpkg column padded to `subpkg_width`. Public so the review
-/// TUI and the dispatch-web contents view share one renderer.
+/// the subpkg column padded to `subpkg_width`. This is the single
+/// file-entry renderer for both the review TUI and the web contents
+/// views; consumers must not carry their own copy.
 pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String {
     // Show `uid:gid` (numeric, `ls -ln` form) from the FileEntry.
     // The captured values reflect the staging tree's actual inode
@@ -210,7 +335,9 @@ pub fn render_entry(subpkg: &str, e: &FileEntry, subpkg_width: usize) -> String 
 /// Render a Unix mode word in `drwxrwxrwx` form. The first char
 /// is the type indicator the caller supplies (`-` for regular,
 /// `d` for directory). Setuid / setgid / sticky bits replace
-/// the relevant `x` slots with their conventional letters.
+/// the relevant `x` slots with their conventional letters. This is
+/// the single mode renderer for both the review TUI and the web
+/// contents views; consumers must not carry their own copy.
 pub fn format_mode(mode: u32, kind: char) -> String {
     let mut s = String::with_capacity(10);
     s.push(kind);
@@ -245,6 +372,39 @@ pub fn format_mode(mode: u32, kind: char) -> String {
         (false, false) => '-',
     });
     s
+}
+
+/// Find every `pkgs/<name>/<sub...>/<version>/<release>` directory
+/// under `root` and collect its pkg-meta files. A directory is a
+/// subpkg leaf when it carries the `<version>/<release>` coordinate;
+/// otherwise it is an intermediate subpkg namespace segment (e.g.
+/// `lang/` above `lang/en`) and the walk descends, bounded by
+/// `depth` segments.
+fn collect_filtered_meta_paths(
+    root: &Path,
+    version: &str,
+    release: &str,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let sub_dir = entry.path();
+        if !sub_dir.is_dir() {
+            continue;
+        }
+        let ver_dir = sub_dir.join(version).join(release);
+        if ver_dir.is_dir() {
+            collect_pkg_meta_paths(&ver_dir, out);
+        } else {
+            collect_filtered_meta_paths(&sub_dir, version, release, depth - 1, out);
+        }
+    }
 }
 
 fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
@@ -336,7 +496,10 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         let (title, body) = build_contents_view(tmp.path(), "nonexistent");
         assert!(title.contains("contents view -- nonexistent"));
-        assert!(body.contains("does not exist or is not a directory"), "{body}");
+        assert!(
+            body.contains("does not exist or is not a directory"),
+            "{body}"
+        );
     }
 
     #[test]
@@ -395,14 +558,9 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     /// existing write_meta hardcodes release=1). Uses minimal_meta
     /// as the body template with a one-line release substitution
     /// so the schema stays in sync.
-    fn write_meta_release(
-        dir: &Path,
-        subpkg: &str,
-        version: &str,
-        release: u32,
-    ) {
-        let body = minimal_meta(subpkg, version)
-            .replace("release = 1", &format!("release = {release}"));
+    fn write_meta_release(dir: &Path, subpkg: &str, version: &str, release: u32) {
+        let body =
+            minimal_meta(subpkg, version).replace("release = 1", &format!("release = {release}"));
         let p = dir
             .join("pkgs")
             .join("hello")
@@ -429,11 +587,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(all_body.contains("6 subpackages"), "got: {all_body}");
 
         // Filtered to release=2: exactly 2 subpackages, both at -2.
-        let (title, body) = build_contents_view_filtered(
-            tmp.path(),
-            "hello",
-            Some(("4.5.2", 2)),
-        );
+        let (title, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("4.5.2", 2)));
         assert!(title.contains("4.5.2-2"), "title: {title}");
         assert!(body.contains("2 subpackages"), "got: {body}");
         assert!(body.contains("4.5.2-2.x86_64"), "got: {body}");
@@ -447,11 +601,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // collapses to the "no parseable pkg-meta" placeholder.
         let tmp = tempfile::tempdir().unwrap();
         write_meta_release(tmp.path(), "bin", "4.5.2", 1);
-        let (_, body) = build_contents_view_filtered(
-            tmp.path(),
-            "hello",
-            Some(("4.5.2", 99)),
-        );
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("4.5.2", 99)));
         assert!(body.contains("no parseable pkg-meta"), "got: {body}");
     }
 
@@ -490,6 +640,167 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", "this is not valid TOML !!");
         let (_, body) = build_contents_view(tmp.path(), "hello");
+        assert!(body.contains("no parseable pkg-meta"), "{body}");
+        assert!(body.contains("parse "), "{body}");
+    }
+
+    /// Write a pkg-meta whose on-disk subpkg directory (`disk_sub`,
+    /// possibly the repo-layout encoded form, possibly multi-segment)
+    /// differs from the logical subpkg name recorded in the manifest.
+    fn write_meta_encoded(
+        dir: &Path,
+        disk_sub: &str,
+        logical_sub: &str,
+        version: &str,
+        release: u32,
+    ) {
+        let body = minimal_meta(logical_sub, version)
+            .replace("release = 1", &format!("release = {release}"));
+        let mut p = dir.join("pkgs").join("hello");
+        for seg in disk_sub.split('/') {
+            p = p.join(seg);
+        }
+        let p = p.join(version).join(release.to_string()).join("x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn format_mode_renders_plain_modes() {
+        assert_eq!(format_mode(0o644, '-'), "-rw-r--r--");
+        assert_eq!(format_mode(0o755, '-'), "-rwxr-xr-x");
+        assert_eq!(format_mode(0o755, 'd'), "drwxr-xr-x");
+        assert_eq!(format_mode(0o000, '-'), "----------");
+        assert_eq!(format_mode(0o777, 'd'), "drwxrwxrwx");
+    }
+
+    #[test]
+    fn render_entry_exact_line_shapes() {
+        let r = FileEntry::Regular(crate::RegularFile {
+            path: "/usr/share/x".into(),
+            mode: 0o644,
+            sha256: "00".repeat(32),
+            size: 42,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        });
+        let d = FileEntry::Directory(crate::DirectoryEntry {
+            path: "/usr/share".into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        });
+        let s = FileEntry::Symlink(crate::SymlinkEntry {
+            path: "/usr/bin/h".into(),
+            target: "/usr/bin/hello".into(),
+            uid: 0,
+            gid: 0,
+        });
+        assert_eq!(
+            render_entry("bin", &r, 4),
+            "[bin ]  -rw-r--r-- 0:0         42  /usr/share/x"
+        );
+        assert_eq!(
+            render_entry("bin", &d, 4),
+            "[bin ]  drwxr-xr-x 0:0          -  /usr/share"
+        );
+        assert_eq!(
+            render_entry("bin", &s, 4),
+            "[bin ]  lrwxrwxrwx 0:0          -  /usr/bin/h -> /usr/bin/hello"
+        );
+    }
+
+    #[test]
+    fn filtered_view_finds_multi_segment_subpkg() {
+        // lang/en lives two directory segments deep
+        // (pkgs/hello/lang/en/<v>/<r>/<arch>/pkg-meta); the filtered
+        // walk must descend past the namespace segment instead of
+        // expecting <sub>/<version> at depth one.
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta_encoded(tmp.path(), "bin", "bin", "1.0.0", 1);
+        write_meta_encoded(tmp.path(), "lang/en", "lang/en", "1.0.0", 1);
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
+        assert!(body.contains("[bin"), "{body}");
+        assert!(body.contains("[lang/en"), "{body}");
+        assert!(body.contains("2 subpackages"), "{body}");
+    }
+
+    #[test]
+    fn filtered_view_isolates_release_for_multi_segment_subpkg() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta_encoded(tmp.path(), "lang/en", "lang/en", "1.0.0", 1);
+        write_meta_encoded(tmp.path(), "lang/en", "lang/en", "1.0.0", 2);
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 2)));
+        assert!(body.contains("1 subpackage,"), "{body}");
+        assert!(body.contains("1.0.0-2.x86_64"), "{body}");
+        assert!(!body.contains("1.0.0-1.x86_64"), "release-1 leaked: {body}");
+    }
+
+    #[test]
+    fn filtered_view_finds_encoded_subpkg_dir() {
+        // lang/en@boldquot is stored under the repo-layout encoded
+        // directory lang/en\x40boldquot.
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
+        assert_eq!(disk, "lang/en\\x40boldquot");
+        write_meta_encoded(tmp.path(), &disk, "lang/en@boldquot", "1.0.0", 1);
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
+        assert!(body.contains("[lang/en@boldquot"), "{body}");
+        assert!(body.contains("1 subpackage,"), "{body}");
+    }
+
+    #[test]
+    fn subpkg_view_resolves_encoded_multi_segment_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = repo_layout::encode_subpkg_path("lang/en@boldquot");
+        write_meta_encoded(tmp.path(), &disk, "lang/en@boldquot", "1.0.0", 1);
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "lang/en@boldquot", "1.0.0", 1);
+        assert!(body.contains("[lang/en@boldquot]"), "{body}");
+        assert!(body.contains("hello 1.0.0-1.x86_64"), "{body}");
+        assert!(body.contains("3 files"), "{body}");
+        assert!(body.contains("/usr/bin/h -> /usr/bin/hello"), "{body}");
+    }
+
+    #[test]
+    fn subpkg_view_renders_license_and_deps_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body_toml = minimal_meta("bin", "1.0.0")
+            .replace(
+                "[deps.requires]",
+                "[deps.requires.soname]\n\"libc.so.6\" = \"\"",
+            )
+            .replace(
+                "[deps.provides]",
+                "[deps.provides.package]\n\"hello/bin\" = {}",
+            );
+        let p = tmp.path().join("pkgs/hello/bin/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), body_toml).unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
+        assert!(body.contains("license:   NOASSERTION"), "{body}");
+        assert!(body.contains("requires:  soname:libc.so.6"), "{body}");
+        assert!(body.contains("provides:  package:hello/bin"), "{body}");
+        assert!(body.contains("conflicts: (none)"), "{body}");
+    }
+
+    #[test]
+    fn subpkg_view_returns_placeholder_when_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
+        assert!(
+            body.contains("does not exist or is not a directory"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn subpkg_view_surfaces_parse_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkgs/hello/bin/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), "not valid TOML !!").unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
         assert!(body.contains("no parseable pkg-meta"), "{body}");
         assert!(body.contains("parse "), "{body}");
     }

@@ -10,6 +10,7 @@ description = "TOML manifest schema, parser, writer, and canonical-bytes seriali
 [lib]
 
 [dependencies]
+repo-layout = { path = "../repo-layout" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
