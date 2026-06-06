@@ -24,9 +24,10 @@ path = "src/bin/license-api.rs"
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
 # lives in autobuilder-license; license-mcp builds its own store from it.
 autobuilder-license = { path = "../autobuilder-license" }
-# RBAC review surface (license-api): UDS HTTP server, PASETO verify +
-# authorize, and the Role/TokenClaims types. Mirrors designer-api.
-tiny_http = { version = "0.12", default-features = false }
+# RBAC review surface (license-api): UDS HTTP serve harness, PASETO
+# verify + authorize, and the Role/TokenClaims types. Mirrors
+# designer-api. uds-http owns the workspace tiny_http pin.
+uds-http = { path = "../uds-http" }
 dispatch-token = { path = "../dispatch-token" }
 # JSON-RPC stdio transport shared by the workspace's MCP servers.
 mcp-stdio = { path = "../mcp-stdio" }

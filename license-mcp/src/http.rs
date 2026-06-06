@@ -1,8 +1,9 @@
 //! HTTP review surface over the license corpus: the `/license/v1/*`
 //! endpoints dispatch-web proxies for the corpus-review SPA. Twin of
-//! `designer-api`: sync `tiny_http` over a Unix socket, RBAC-gated by
-//! the shared `dispatch-token` crate, with the decision actor stamped
-//! from the verified token `sub` -- never the request body.
+//! `designer-api`: the shared `uds-http` serve harness over a Unix
+//! socket, RBAC-gated by the shared `dispatch-token` crate, with the
+//! decision actor stamped from the verified token `sub` -- never the
+//! request body.
 //!
 //! The corpus is global (not registry-scoped), so authorization checks
 //! the role only (viewer to read, curator to promote/retire); no
@@ -106,11 +107,9 @@ pub fn handle_request(
         ("GET", ["patterns"]) => {
             guarded(state, auth_header, Role::Viewer, |_c, st| patterns_list(st))
         }
-        ("GET", ["patterns", id]) => {
-            guarded(state, auth_header, Role::Viewer, |_c, st| {
-                pattern_detail(st, id)
-            })
-        }
+        ("GET", ["patterns", id]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
+            pattern_detail(st, id)
+        }),
         ("POST", ["patterns", id, "promote"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 pattern_promote(st, claims, id, &body_json)
@@ -208,12 +207,7 @@ fn pattern_detail(state: &ApiState, id: &str) -> HttpResponse {
     HttpResponse::ok(pattern_detail_json(&pattern, &events))
 }
 
-fn pattern_promote(
-    state: &ApiState,
-    claims: &TokenClaims,
-    id: &str,
-    body: &Value,
-) -> HttpResponse {
+fn pattern_promote(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
     let pid = PatternId::from(id);
     let note = body.get("note").and_then(|v| v.as_str());
     let j = state.journal();
@@ -244,12 +238,7 @@ fn pattern_promote(
     }
 }
 
-fn pattern_retire(
-    state: &ApiState,
-    claims: &TokenClaims,
-    id: &str,
-    body: &Value,
-) -> HttpResponse {
+fn pattern_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
     let reason = match body.get("reason").and_then(|v| v.as_str()) {
         Some(r) if !r.trim().is_empty() => r,
         _ => return HttpResponse::err(400, "missing required string field \"reason\""),
@@ -346,50 +335,27 @@ fn event_json(e: &PatternEvent) -> Value {
     })
 }
 
-/// Serve `/license/v1/*` over a Unix socket. A small worker pool calls
-/// the pure [`handle_request`]; mirrors `designer::http::serve_unix`.
+/// Serve `/license/v1/*` over a Unix socket via the shared `uds-http`
+/// harness (4 workers, per-request panic isolation), bridging each
+/// request into the pure [`handle_request`]. Blocks until the workers
+/// exit.
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(socket_path);
-    let server = tiny_http::Server::http_unix(socket_path)
-        .map_err(|e| std::io::Error::other(format!("bind {}: {e}", socket_path.display())))?;
-    let server = Arc::new(server);
+    let server = uds_http::serve_unix(socket_path, 4, move |request| {
+        let method = request.method().as_str().to_string();
+        let url = request.url().to_string();
+        let auth = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .map(|h| h.value.as_str().to_string());
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
 
-    let mut workers = Vec::new();
-    for _ in 0..4 {
-        let server = Arc::clone(&server);
-        let state = Arc::clone(&state);
-        workers.push(std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
-                let method = request.method().as_str().to_string();
-                let url = request.url().to_string();
-                let auth = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.as_str().to_string());
-                let mut body = String::new();
-                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-                let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_request(&state, &method, &url, auth.as_deref(), &body)
-                }))
-                .unwrap_or_else(|_| {
-                    HttpResponse::err(500, "internal error: request handler panicked")
-                });
-                let data = resp.body.to_string();
-                let header =
-                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-                        .expect("static header");
-                let response = tiny_http::Response::from_string(data)
-                    .with_status_code(resp.status)
-                    .with_header(header);
-                let _ = request.respond(response);
-            }
-        }));
-    }
-    for w in workers {
-        let _ = w.join();
-    }
+        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        uds_http::HttpResponse::json(resp.status, resp.body.to_string())
+    })
+    .map_err(std::io::Error::other)?;
+    server.join();
     Ok(())
 }
 
@@ -400,8 +366,7 @@ mod tests {
     use autobuilder_api::{Scope, TOKEN_AUDIENCE};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    const TEST_SEED_HEX: &str =
-        "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+    const TEST_SEED_HEX: &str = "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
 
     fn verifier() -> PasetoVerifier {
         let seed: [u8; 32] = hex::decode(TEST_SEED_HEX).unwrap().try_into().unwrap();
@@ -410,7 +375,10 @@ mod tests {
     }
 
     fn now() -> i64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
     }
 
     fn token(role: Role, sub: &str) -> String {
