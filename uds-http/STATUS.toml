@@ -1,0 +1,10 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/uds-http.md"
+progress_pct = 70
+last_updated = "2026-06-06"
+notes = "Scaffold: full spec API implemented (Client new/timeout/max_body/request/sse, Response, sse::Parser, serve_unix N-worker harness with per-request panic isolation, ServerHandle join/shutdown) plus loopback tests over a real UDS. Body allocation bounded by max_body (default 64 MiB), chunk extensions handled, socket read timeouts on by default (30s). Not yet in workspace members; consumer migrations (designer, dispatch-cli, designer-api, license-api, upstream-resolver) pending."
+
+[blockers]
+internal = []
+external = []

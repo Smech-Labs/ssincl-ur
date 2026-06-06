@@ -1,0 +1,18 @@
+[package]
+name = "uds-http"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Synchronous HTTP/1.1 over Unix domain sockets, both directions: std-only client (Content-Length + chunked decode, SSE data-field framing, bounded body allocation) and the N-worker tiny_http serve harness with per-request panic isolation. Owns the workspace tiny_http pin."
+
+[dependencies]
+thiserror = "1"
+tiny_http = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+# TEMP: removed when added to workspace members
+[workspace]

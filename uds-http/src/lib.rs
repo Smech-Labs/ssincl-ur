@@ -1,0 +1,21 @@
+//! Synchronous HTTP/1.1 over Unix domain sockets, both directions.
+//!
+//! Client: one request per fresh connection, Content-Length and
+//! chunked response framing, SSE streaming, body allocation bounded
+//! by a configurable cap. Server: N-worker accept loop over tiny_http
+//! with per-request panic isolation.
+//!
+//! Sync only by design; the async proxy in dispatch-web is the
+//! sanctioned divergence (see docs/design/foundations.md).
+
+#![forbid(unsafe_code)]
+
+mod client;
+mod error;
+mod server;
+pub mod sse;
+
+pub use client::{Client, DEFAULT_MAX_BODY, DEFAULT_TIMEOUT, Response};
+pub use error::Error;
+pub use server::{HttpResponse, ServerHandle, serve_unix};
+pub use tiny_http;
