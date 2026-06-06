@@ -3,8 +3,42 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-05"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: consume pkg-format's promoted contents renderer
+(pkg-format d63e3eb) and delete the server.rs mirror (~230 lines:
+render_subpkg_contents, render_pkg_meta_block, join_constraints,
+collect_pkg_meta_paths, render_file_entry, format_mode + their
+test blocks). The ?subpkg= contents handler now calls
+pkg_format::contents::build_subpkg_contents_view (logical subpkg
+name in, encoding inside). Byte-parity verified before deletion
+with a temporary equality test across five scenarios (missing
+dir, multi-segment lang/af, encoded lang/en\x40boldquot, deps +
+license block, parse-error surfacing) -- mirror and upstream
+renderer produced identical bytes in all five. Rendering
+coverage now lives in pkg-format's own tests. 110 lib + 32
+smoke + 8 proxy green; clippy: no new warnings.
+
+2026-06-06: perf sweep (new perf-sweep.sh, repeatable). Findings at
+76-recipe scale, live debug unit on pc-dad:8081: /local/packages
+~1.5s and /local/scratch ~2.1s; every other endpoint <100ms.
+Both are CPU-bound (strace: 0.05s syscalls of 2.2s wall) on
+full pkg_format::parse of every pkg-meta per request --
+packages::payload_sizes parses the whole [[files]] table of all
+1238 stage metas (packages) / 1447 scratch metas (scratch), no
+cache. Release build is 10-15x faster (0.14s / 0.22s) -- the
+systemd unit runs a debug build via cargo run. Designer target
+view's "build outputs" expander fetches ALL of /local/scratch to
+find one job's packages (the user-visible "very slow" report).
+Extrapolation to 2000 recipes (~32k metas, ~16/recipe): packages
+~3.6s release / ~37s debug per load, re-fetched every 180s per
+open tab by the SPA auto-refresh; /local/packages JSON ~7MB.
+Also unbounded: /api/v1/jobs payload (514KB at 268 jobs, no
+pagination), scratch tree (no GC). Fix directions (not yet
+implemented): mtime-keyed payload_sizes cache or publish-time
+size persistence; job-scoped /local/scratch?job= for the target
+view; release-profile units; jobs pagination.
+
 2026-06-05: header worker-slot gauge (#slotbox), placed left of the
 token box. Polls GET /api/v1/slots (new dispatcher endpoint:
 {capacity, running, pending}, capacity = max_parallel_builds) every
