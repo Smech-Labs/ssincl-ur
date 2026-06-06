@@ -16,8 +16,10 @@
 #     make install-units; make enable   # systemd user units
 #
 # Everything is idempotent: keys are generated once and reused; the
-# catalog, trust roots, config, recipe cache, and designer token are
-# regenerated/re-primed from the current keys and current shape.
+# catalog, trust roots, and recipe cache are regenerated/re-primed
+# from the current keys and current shape; dispatch.toml, probes.toml,
+# and the designer token are written only when absent (operator-owned
+# thereafter).
 #
 # Layout and intent for the data tree: data/README.md.
 # Bootstrap-asset lifecycle: docs/design/build-assets.md.
@@ -698,7 +700,7 @@ init: build designer-init
 	#
 	# 6b. probes.toml: per-distro build-flag policy (install-once) -----
 	# The distro owns this file after first install; setup never
-	# clobbers it (unlike dispatch.toml, which is regenerated). The
+	# clobbers it (same contract as dispatch.toml above). The
 	# default is autobuilder-core's compiled-in reference policy, so a
 	# fresh install matches builtin behaviour byte-for-byte. The
 	# dispatcher loads it (sibling of dispatch.toml) at startup; absent
