@@ -971,22 +971,99 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
 /// the cross-recipe sysroot pass fails. Returns an empty Vec if the
 /// name dir is absent (the caller may be probing for cross-recipe deps
 /// that haven't been built yet, a closure-walk artifact, not an error).
+///
+/// Only subpackages present at the recipe's single newest
+/// (version, release) build are returned; leftover dirs from older
+/// builds are skipped with a warning (see the coherence comment in
+/// the body).
 fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     let base = stage_repo.join("pkgs").join(name);
     if !base.is_dir() {
         return Ok(Vec::new());
     }
+    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
+    collect_subpkg_leaves(&base, &base, &mut leaves)?;
+
+    // One coherent (version, release) per recipe. Every build
+    // publishes its full subpackage set at one (v, r), but older
+    // builds' dirs linger on disk -- and a rebuild that DROPS a
+    // subpackage (a content-class going empty, a classifier change)
+    // leaves the dropped dir behind at the old release only.
+    // Listing every leaf at its own per-dir latest then mixes files
+    // from different builds into one sysroot. Pick the newest
+    // (v, r) across all leaves and keep only the subpackages that
+    // exist at exactly that build.
+    //
+    // Ordering is string-lexicographic on the (v, r) dir-name pair,
+    // deliberately mirroring pkg-sysroot::find_manifest's path sort
+    // so the build chosen here is exactly the one assembly resolves
+    // per leaf. Proper version comparison is a future pkg-sysroot
+    // concern; matching its current order is what keeps the set
+    // coherent.
+    let mut builds: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (logical, leaf_dir) in leaves {
+        builds.push((logical, leaf_builds(&leaf_dir)?));
+    }
+    let Some(newest) = builds.iter().flat_map(|(_, vr)| vr.iter()).max().cloned() else {
+        return Ok(Vec::new());
+    };
+
     let mut out: Vec<String> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut out)?;
+    for (logical, vr) in builds {
+        if vr.contains(&newest) {
+            out.push(logical);
+        } else if let Some((v, r)) = vr.iter().max() {
+            eprintln!(
+                "worker: {name}: skipping stale subpkg {logical} \
+                 (newest {v}-{r}, recipe build is {}-{})",
+                newest.0, newest.1,
+            );
+        }
+    }
     out.sort();
     Ok(out)
 }
 
-/// Walk `dir`, emitting each subpackage-leaf's path relative to `base`
-/// (slash-joined). A leaf is a directory holding the
-/// `<v>/<r>/<arch>/pkg-meta` layout; anything else is a namespace dir
-/// and we recurse into its children.
-fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Error> {
+/// Enumerate the `(version, release)` dir-name pairs that hold at
+/// least one `<arch>/pkg-meta` under a subpackage leaf.
+fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
+    let read = |dir: &Path| {
+        std::fs::read_dir(dir).map_err(|e| Error::Publish {
+            message: format!("read {}: {e}", dir.display()),
+        })
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for v in read(leaf)?.flatten() {
+        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        for r in read(&v.path())?.flatten() {
+            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let has_meta = read(&r.path())?
+                .flatten()
+                .any(|a| a.path().join("pkg-meta").is_file());
+            if has_meta {
+                out.push((
+                    v.file_name().to_string_lossy().into_owned(),
+                    r.file_name().to_string_lossy().into_owned(),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Walk `dir`, emitting each subpackage-leaf's logical path relative
+/// to `base` (slash-joined) together with the leaf's on-disk dir. A
+/// leaf is a directory holding the `<v>/<r>/<arch>/pkg-meta` layout;
+/// anything else is a namespace dir and we recurse into its children.
+fn collect_subpkg_leaves(
+    base: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), Error> {
     if dir_has_pkg_meta_layout(dir) {
         if let Ok(rel) = dir.strip_prefix(base) {
             // Each path component is the encoded form (see
@@ -1006,7 +1083,7 @@ fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<String>) -> Resu
             // an unrelated foreign directory. Logging surfaces drift if
             // the encoder/decoder ever truly disagree.
             match repo_layout::decode_subpkg_path(&encoded.join("/")) {
-                Ok(logical) => out.push(logical),
+                Ok(logical) => out.push((logical, dir.to_path_buf())),
                 Err(e) => {
                     eprintln!(
                         "worker: skipping subpkg dir {} -- not a valid encoded path: {e}",
@@ -1377,6 +1454,46 @@ mod tests {
     fn subpackages_of_absent_name_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(subpackages_of(tmp.path(), "nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn subpackages_of_drops_subpkg_left_behind_at_older_release() {
+        // Regression: a rebuild at release 2 that drops the `extra`
+        // subpackage leaves extra's dir behind at release 1 only.
+        // Enumerating every leaf at its own latest then installs
+        // release-1 extra alongside release-2 bin/doc -- files from
+        // two different builds in one sysroot. Only the subpackages
+        // present at the recipe's newest (v, r) may be listed; a dir
+        // carrying both releases (bin) is of course kept.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (subpkg, rel) in [("bin", 1), ("bin", 2), ("doc", 2), ("extra", 1)] {
+            let meta = repo_layout::pkgs_path(root, "m4", subpkg, "1.4.19", rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        assert_eq!(
+            subpackages_of(root, "m4").unwrap(),
+            vec!["bin".to_string(), "doc".to_string()],
+            "stale release-1-only subpkg must be skipped"
+        );
+    }
+
+    #[test]
+    fn subpackages_of_coherent_across_version_bump() {
+        // Same hazard across a version bump: doc was last built at
+        // 1.4.19-3 and never republished at 1.4.20; mixing it into a
+        // 1.4.20 install set would pair files from different
+        // upstream versions.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = repo_layout::pkgs_path(root, "m4", "doc", "1.4.19", 3, "noarch");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"x").unwrap();
+        let new = repo_layout::pkgs_path(root, "m4", "bin", "1.4.20", 1, "x86_64");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, b"x").unwrap();
+        assert_eq!(subpackages_of(root, "m4").unwrap(), vec!["bin".to_string()]);
     }
 
     #[test]
