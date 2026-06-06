@@ -207,8 +207,20 @@ fn worker_subcommand_rejects_missing_config_arg() {
         return;
     }
 
+    // Scrub the deploy-env fallbacks (env var, $HOME deploy.env) so
+    // the missing --config cannot resolve from the host's deployment.
+    let (_home_tmp, scrub_home) = state_dir();
     let (_tmp, sd) = state_dir();
-    let h = SubprocessWorkerHarness::new(runner_bin, sd.clone());
+    let h = SubprocessWorkerHarness::with_command_builder(
+        move |job_id| {
+            let mut cmd = Command::new(&runner_bin);
+            cmd.arg("worker").arg("--job").arg(job_id.as_str());
+            cmd.env_remove("URLINUX_DATA_ROOT");
+            cmd.env("HOME", &scrub_home);
+            cmd
+        },
+        sd.clone(),
+    );
     let job_id = JobId::from("01J-real");
     let handle = h.spawn(&job_id).expect("spawn");
     let exit = h.wait(handle).expect("wait");
