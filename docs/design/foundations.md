@@ -111,6 +111,21 @@ test 4 bytes. pkg-gc (DT_NEEDED/DT_SONAME), pkg-strip (build-id),
 autobuilder-core (autodep scan) build on the shared preamble. Owns
 the workspace `object` pin.
 
+### deploy-env (new 2026-06-06, Tier 0)
+
+Data-root resolution for CLI binaries -- the same one-variable
+contract the systemd units already follow. Owns the
+`URLINUX_DATA_ROOT` precedence chain (explicit argument > process
+environment > `~/.config/urlinux/deploy.env`) and the
+EnvironmentFile-subset parser. Zero external dependencies, std
+only. No layout knowledge: what lives *under* the resolved root is
+repo-layout's and each consumer's business (rule 2).
+
+Consumers: designer (3 binaries, suffix `designer`), license-mcp
+(2 binaries, suffix `license`), upstream-resolver (2 binaries,
+root), dispatch-web (root), dispatcher (`<root>/config/
+dispatch.toml` default for `--config`).
+
 ### Existing owners -- API promotions (no topology change)
 
 | Owner | Promotion | Copies deleted |

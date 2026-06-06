@@ -31,6 +31,7 @@ Can all start on day one, in parallel.
 | `mcp-stdio` | serde_json | XS (2d) |
 | `uds-http` | tiny_http | S (1w) |
 | `elf-read` | object | XS (2d) |
+| `deploy-env` | -- | XS (1d) |
 
 ### Tier 1 -- depend on Tier 0 only
 
