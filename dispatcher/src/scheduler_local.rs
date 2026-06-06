@@ -37,6 +37,7 @@ use autobuilder_api::{
 use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
 
 use crate::Error;
+use crate::clock::now_rfc3339;
 use crate::config::RegistryConfig;
 use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
@@ -395,14 +396,3 @@ fn mint_job_id() -> JobId {
     JobId::from(ulid::Ulid::new().to_string().as_str())
 }
 
-/// Current wall-clock time, formatted as an RFC3339 UTC string. If
-/// the clock somehow refuses to format (extremely unlikely; would
-/// indicate a bug in `time`), fall back to the Unix epoch so the row
-/// still inserts.
-fn now_rfc3339() -> String {
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}

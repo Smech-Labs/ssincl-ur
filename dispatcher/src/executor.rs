@@ -36,6 +36,7 @@ use autobuilder_api::{BuildMode, JobEvent, JobId, JobState, RunId};
 use std::path::PathBuf;
 
 use crate::Error;
+use crate::clock::now_rfc3339;
 use crate::config::GcConfig;
 use crate::event_bus::{EventBus, EventMessage};
 use crate::publisher::StageRepoPublisher;
@@ -350,14 +351,6 @@ impl LayerExecutor {
     }
 }
 
-/// Wall-clock time formatted as an RFC3339 UTC string.
-fn now_rfc3339() -> String {
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}
 
 #[cfg(test)]
 mod tests {

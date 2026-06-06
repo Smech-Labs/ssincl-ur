@@ -25,6 +25,7 @@
 mod api;
 mod auth;
 mod auth_paseto;
+mod clock;
 mod config;
 mod convergence;
 mod daemon;

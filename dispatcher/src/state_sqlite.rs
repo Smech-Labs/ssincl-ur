@@ -27,6 +27,7 @@ use autobuilder_api::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
+use crate::clock::now_rfc3339;
 use crate::state::{AuditEntry, BackoffRow, JobFilter, StateStore};
 
 /// SQLite-backed state store.
@@ -836,17 +837,6 @@ impl StateStore for SqliteStateStore {
     }
 }
 
-/// Wall-clock time formatted as an RFC3339 UTC string. Duplicates the
-/// helper in api.rs / executor.rs / scheduler_local.rs; a future cleanup
-/// could fold the three into a single module-private helper, but each
-/// site is private to its own module today.
-fn now_rfc3339() -> String {
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}
 
 fn event_ts(event: &JobEvent) -> &str {
     match event {
