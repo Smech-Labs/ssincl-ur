@@ -4,8 +4,9 @@
 //! Runs inside `pkg-build`'s build phase, after install and before
 //! `walk_staging` captures file hashes -- stripping mutates binary
 //! content, so the manifest must hash the stripped binary that ships.
-//! The build-id is read Rust-native here; the debug-section separation
-//! itself is delegated to `eu-strip` (elfutils) via [`Separator`].
+//! The build-id is read Rust-native via the shared `elf-read` crate; the
+//! debug-section separation itself is delegated to `eu-strip` (elfutils)
+//! via [`Separator`].
 //!
 //! Authoritative spec: `docs/design/debuginfo.md`.
 //!
@@ -16,16 +17,27 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::Path;
 
-mod elf;
 mod error;
 mod layout;
 
-pub use elf::{is_elf, read_build_id};
+pub use elf_read::is_elf;
 pub use error::Error;
 pub use layout::{build_id_link_path, build_id_link_target, debug_file_path, eu_strip_argv};
+
+/// Read the GNU build-id from `.note.gnu.build-id`, lowercase-hex encoded.
+///
+/// `Ok(None)` for a non-ELF input or an ELF that carries no build-id note;
+/// `Err` for ELF magic followed by bytes that fail to parse.
+pub fn read_build_id(data: &[u8]) -> Result<Option<String>, Error> {
+    match elf_read::build_id(data) {
+        Ok(raw) => Ok(raw.map(hex::encode)),
+        Err(elf_read::Error::NotElf) => Ok(None),
+        Err(elf_read::Error::Malformed(msg)) => Err(Error::Elf(msg)),
+    }
+}
 
 /// One ELF file discovered in a staging tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +81,9 @@ pub struct StripConfig {
 
 impl Default for StripConfig {
     fn default() -> Self {
-        Self { warn_missing_build_id: true }
+        Self {
+            warn_missing_build_id: true,
+        }
     }
 }
 
@@ -91,12 +105,20 @@ pub fn scan(staging: &Path) -> Result<Vec<ElfScan>, Error> {
 }
 
 fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error> {
-    let entries = fs::read_dir(dir).map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
+    let entries = fs::read_dir(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
+        let entry = entry.map_err(|source| Error::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|source| Error::Io { path: path.clone(), source })?;
+        let meta = fs::symlink_metadata(&path).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
         if meta.is_dir() {
             scan_dir(root, &path, out)?;
         } else if meta.is_file() {
@@ -104,25 +126,30 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
             // routinely holds large non-ELF payloads (firmware blobs,
             // fonts, archives, data files); slurping each fully into a
             // Vec just to reject it is an OOM hazard on big trees.
-            let mut f = fs::File::open(&path)
-                .map_err(|source| Error::Io { path: path.clone(), source })?;
-            let mut magic = [0u8; 4];
-            match f.read_exact(&mut magic) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => continue,
-                Err(source) => return Err(Error::Io { path: path.clone(), source }),
-            }
-            if !is_elf(&magic) {
+            let mut f = fs::File::open(&path).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if !elf_read::is_elf_file(&mut f).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })? {
                 continue;
             }
-            // Confirmed ELF: read the rest for the build-id note. Cursor
-            // is at offset 4, so appending continues the file.
-            let mut data = magic.to_vec();
-            f.read_to_end(&mut data)
-                .map_err(|source| Error::Io { path: path.clone(), source })?;
+            // Confirmed ELF: read the rest for the build-id note. The
+            // cursor sits at offset 4, so seeding the buffer with the
+            // magic and appending continues the file.
+            let mut data = b"\x7fELF".to_vec();
+            f.read_to_end(&mut data).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
             let build_id = read_build_id(&data).unwrap_or(None);
             let install_path = install_path_of(root, &path)?;
-            out.push(ElfScan { install_path, build_id });
+            out.push(ElfScan {
+                install_path,
+                build_id,
+            });
         }
     }
     Ok(())
@@ -130,7 +157,9 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
 
 fn install_path_of(root: &Path, path: &Path) -> Result<String, Error> {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    let rel = rel.to_str().ok_or_else(|| Error::NonUtf8Path(path.to_path_buf()))?;
+    let rel = rel
+        .to_str()
+        .ok_or_else(|| Error::NonUtf8Path(path.to_path_buf()))?;
     Ok(format!("/{rel}"))
 }
 
@@ -209,15 +238,19 @@ fn under(staging: &Path, install_path: &str) -> std::path::PathBuf {
 
 fn create_parent(path: &Path) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
+        fs::create_dir_all(parent).map_err(|source| Error::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
     }
     Ok(())
 }
 
 fn symlink_file(target: &str, link: &Path) -> Result<(), Error> {
-    std::os::unix::fs::symlink(target, link)
-        .map_err(|source| Error::Io { path: link.to_path_buf(), source })
+    std::os::unix::fs::symlink(target, link).map_err(|source| Error::Io {
+        path: link.to_path_buf(),
+        source,
+    })
 }
 
 /// Default [`Separator`] that shells out to `eu-strip`. pkg-build supplies its

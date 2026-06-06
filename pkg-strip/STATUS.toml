@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 60
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: migrated onto the shared elf-read foundation crate.
+
+Local ELF dispatch deleted: src/elf.rs removed entirely. is_elf is now
+a re-export of elf_read::is_elf; read_build_id is a thin wrapper in
+lib.rs over elf_read::build_id (raw bytes -> hex::encode at the call
+site), mapping elf_read::Error::NotElf -> Ok(None) and Malformed(msg)
+-> Error::Elf(msg), preserving the public signature and error surface.
+The invalid-EI_CLASS message changes from "invalid EI_CLASS" to
+elf-read's "unknown ELF class {n}" -- no test pinned the string.
+scan_dir's 4-byte magic probe is now elf_read::is_elf_file (cursor at
+offset 4; buffer seeded with the constant magic, read_to_end as
+before). Cargo.toml: object dependency dropped (elf-read owns the
+workspace object pin per docs/design/foundations.md), elf-read added;
+hex kept for the encode. Tests unchanged and green (16); pkg-build
+suite green. Closes pkg-strip's side of the shared elf-reader dedup.
+
 2026-06-04: scan_dir no longer reads every staging file fully just to
 test the 4-byte ELF magic. It opens each regular file and read_exacts
 only the magic (sub-4-byte file -> continue via UnexpectedEof), skipping
@@ -14,7 +30,7 @@ Removes the OOM hazard on large trees flagged by the debuginfo spec.
 Extended scan_finds_elf_and_skips_non_elf with a sub-magic file. Closes
 the [Structural] cluster:pkg-small whole-file-read finding in
 antipattern-scan-2026-05-29.md. (The shared elf-reader dedup with
-pkg-gc remains open.)
+pkg-gc: pkg-strip side closed 2026-06-06, see above.)
 
 2026-05-30: strip_entries dedups the .build-id symlink by build-id.
 

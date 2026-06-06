@@ -10,7 +10,7 @@ description = "ELF stripping, build-id read, and debug-tree layout for urlinux p
 [lib]
 
 [dependencies]
-object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
+elf-read = { path = "../elf-read" }
 thiserror = { workspace = true }
 hex = { workspace = true }
 
