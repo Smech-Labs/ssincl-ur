@@ -453,7 +453,8 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         decoded.push((label.to_string(), bytes));
     }
 
-    let started_at = now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+    let started_at =
+        crate::journal::now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
 
     // Materialize the custom store fresh: curation edits (a
     // promote, a retire) become visible on the next scan
@@ -492,7 +493,8 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     // any sqlite write fails we abandon the whole scan -- a
     // partial-write would leave dangling unknowns that point
     // at a missing scans row.
-    let finished_at = now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
+    let finished_at =
+        crate::journal::now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
     let matched_count = (report.stats.spdx_tag
         + report.stats.spdx_tag_conflict
         + report.stats.askalono_builtin
@@ -648,12 +650,6 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
             "Pattern lands as Candidate. Run pattern_promote(decided_by=...) to advance it to Proposed; \
              it will not participate in future scans until then.",
     }))
-}
-
-fn now_rfc3339(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
-    conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
-        row.get(0)
-    })
 }
 
 fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {

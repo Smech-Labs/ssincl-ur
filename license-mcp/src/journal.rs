@@ -29,8 +29,7 @@ use crate::error::Error;
 use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
 use crate::rows::{
-    BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry,
-    UnknownRow,
+    BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry, UnknownRow,
 };
 use crate::store_match::TemplateStore;
 
@@ -46,7 +45,10 @@ pub const SCHEMA_VERSION: i64 = 3;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_scans_and_unknowns.sql")),
-    (3, include_str!("../migrations/0003_blacklist_and_translations.sql")),
+    (
+        3,
+        include_str!("../migrations/0003_blacklist_and_translations.sql"),
+    ),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -98,11 +100,9 @@ impl Journal {
     pub fn schema_version(&self) -> Result<Option<i64>, Error> {
         let v: Option<i64> = self
             .conn
-            .query_row(
-                "SELECT MAX(version) FROM schema_version",
-                [],
-                |row| row.get::<_, Option<i64>>(0),
-            )
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
             .optional()?
             .flatten();
         Ok(v)
@@ -194,10 +194,7 @@ impl Journal {
 
     /// List patterns in a given status, ordered by `created_at`
     /// (oldest first). Useful for the curation UI / agent tools.
-    pub fn list_patterns_by_status(
-        &self,
-        status: PatternStatus,
-    ) -> Result<Vec<Pattern>, Error> {
+    pub fn list_patterns_by_status(&self, status: PatternStatus) -> Result<Vec<Pattern>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, snippet_text, spdx, status, created_by, created_at, \
                     decided_by, decided_at, hit_count, retired_at, retire_reason \
@@ -246,9 +243,9 @@ impl Journal {
         decided_by: &str,
         note: Option<&str>,
     ) -> Result<Pattern, Error> {
-        let current = self.get_pattern(id)?.ok_or_else(|| Error::PatternNotFound {
-            id: id.to_string(),
-        })?;
+        let current = self
+            .get_pattern(id)?
+            .ok_or_else(|| Error::PatternNotFound { id: id.to_string() })?;
         let next = match current.status {
             PatternStatus::Candidate => PatternStatus::Proposed,
             PatternStatus::Proposed => PatternStatus::Curated,
@@ -304,9 +301,9 @@ impl Journal {
         if reason.trim().is_empty() {
             return Err(Error::RetireReasonRequired { id: id.to_string() });
         }
-        let current = self.get_pattern(id)?.ok_or_else(|| Error::PatternNotFound {
-            id: id.to_string(),
-        })?;
+        let current = self
+            .get_pattern(id)?
+            .ok_or_else(|| Error::PatternNotFound { id: id.to_string() })?;
         if current.status == PatternStatus::Retired {
             return Err(Error::IllegalPatternTransition {
                 id: id.to_string(),
@@ -498,11 +495,7 @@ impl Journal {
     /// verbatim against post-translation SPDX submissions in
     /// resolve_unknown. Returns an error if the token is
     /// already present and active.
-    pub fn add_blacklist_token(
-        &self,
-        token: &str,
-        decided_by: &str,
-    ) -> Result<(), Error> {
+    pub fn add_blacklist_token(&self, token: &str, decided_by: &str) -> Result<(), Error> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
             return Err(Error::BlacklistTokenEmpty);
@@ -522,11 +515,9 @@ impl Journal {
             )
             .optional()?;
         match existing {
-            Some(row) if row.retired_at.is_none() => {
-                Err(Error::BlacklistTokenAlreadyActive {
-                    token: trimmed.to_string(),
-                })
-            }
+            Some(row) if row.retired_at.is_none() => Err(Error::BlacklistTokenAlreadyActive {
+                token: trimmed.to_string(),
+            }),
             Some(_retired) => {
                 self.conn.execute(
                     "UPDATE blacklist \
@@ -578,10 +569,7 @@ impl Journal {
 
     /// List blacklist rows. When `include_retired` is false
     /// (the common case), only active rows are returned.
-    pub fn list_blacklist(
-        &self,
-        include_retired: bool,
-    ) -> Result<Vec<BlacklistEntry>, Error> {
+    pub fn list_blacklist(&self, include_retired: bool) -> Result<Vec<BlacklistEntry>, Error> {
         let sql = if include_retired {
             "SELECT token, decided_by, decided_at, retired_at, retire_reason \
              FROM blacklist ORDER BY token ASC"
@@ -636,11 +624,9 @@ impl Journal {
             )
             .optional()?;
         match existing {
-            Some(row) if row.retired_at.is_none() => {
-                Err(Error::TranslationAlreadyActive {
-                    from_string: from_trim.to_string(),
-                })
-            }
+            Some(row) if row.retired_at.is_none() => Err(Error::TranslationAlreadyActive {
+                from_string: from_trim.to_string(),
+            }),
             Some(_retired) => {
                 self.conn.execute(
                     "UPDATE translations \
@@ -689,10 +675,7 @@ impl Journal {
         Ok(())
     }
 
-    pub fn list_translations(
-        &self,
-        include_retired: bool,
-    ) -> Result<Vec<TranslationEntry>, Error> {
+    pub fn list_translations(&self, include_retired: bool) -> Result<Vec<TranslationEntry>, Error> {
         let sql = if include_retired {
             "SELECT from_string, to_string, decided_by, decided_at, retired_at, retire_reason \
              FROM translations ORDER BY from_string ASC"
@@ -737,13 +720,11 @@ impl Journal {
         id: &UnknownId,
         pattern_id: &PatternId,
     ) -> Result<(), Error> {
-        let current = self.get_unknown(id)?.ok_or_else(|| Error::UnknownNotFound {
-            id: id.to_string(),
-        })?;
+        let current = self
+            .get_unknown(id)?
+            .ok_or_else(|| Error::UnknownNotFound { id: id.to_string() })?;
         if current.resolved_at.is_some() {
-            return Err(Error::UnknownAlreadyResolved {
-                id: id.to_string(),
-            });
+            return Err(Error::UnknownAlreadyResolved { id: id.to_string() });
         }
         let now = now_rfc3339(&self.conn)?;
         self.conn.execute(
@@ -763,10 +744,7 @@ impl Journal {
     /// millisecond have a random tail and would sort
     /// non-deterministically -- the audit log's chronological
     /// order is the load-bearing property here.
-    pub fn list_pattern_events(
-        &self,
-        pattern_id: &PatternId,
-    ) -> Result<Vec<PatternEvent>, Error> {
+    pub fn list_pattern_events(&self, pattern_id: &PatternId) -> Result<Vec<PatternEvent>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, pattern_id, event, from_status, to_status, decided_by, decided_at, note \
              FROM pattern_events WHERE pattern_id = ?1 ORDER BY decided_at ASC, rowid ASC",
@@ -814,12 +792,13 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-fn now_rfc3339(conn: &Connection) -> Result<String, Error> {
-    let s: String = conn.query_row(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-        [],
-        |row| row.get(0),
-    )?;
+/// The crate's single wall-clock-to-RFC3339 helper. The journal owns
+/// time for its rows; mcp.rs borrows it for scan timestamps so the
+/// format cannot drift between the two.
+pub(crate) fn now_rfc3339(conn: &Connection) -> Result<String, Error> {
+    let s: String = conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
+        row.get(0)
+    })?;
     Ok(s)
 }
 
@@ -993,7 +972,10 @@ See the accompanying LICENSE file for the full text.
         let id = j
             .insert_pattern(&new_pattern(SAMPLE_HEADER, "MIT"))
             .unwrap();
-        let row = j.get_pattern(&id).unwrap().expect("inserted pattern present");
+        let row = j
+            .get_pattern(&id)
+            .unwrap()
+            .expect("inserted pattern present");
         assert_eq!(row.snippet_text, SAMPLE_HEADER);
         assert_eq!(row.spdx, "MIT");
         assert_eq!(row.status, PatternStatus::Candidate);
@@ -1046,22 +1028,21 @@ See the accompanying LICENSE file for the full text.
     #[test]
     fn list_patterns_by_status_returns_only_matching_rows() {
         let j = fresh();
-        let a = j.insert_pattern(&new_pattern(SAMPLE_HEADER, "MIT")).unwrap();
+        let a = j
+            .insert_pattern(&new_pattern(SAMPLE_HEADER, "MIT"))
+            .unwrap();
         let b = j
             .insert_pattern(&new_pattern("other snippet text here", "Apache-2.0"))
             .unwrap();
         // Promote `b` to Proposed; `a` stays Candidate.
-        j.promote_pattern(&b, "reviewer", Some("looks correct")).unwrap();
-
-        let candidates = j
-            .list_patterns_by_status(PatternStatus::Candidate)
+        j.promote_pattern(&b, "reviewer", Some("looks correct"))
             .unwrap();
+
+        let candidates = j.list_patterns_by_status(PatternStatus::Candidate).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].id, a);
 
-        let proposed = j
-            .list_patterns_by_status(PatternStatus::Proposed)
-            .unwrap();
+        let proposed = j.list_patterns_by_status(PatternStatus::Proposed).unwrap();
         assert_eq!(proposed.len(), 1);
         assert_eq!(proposed[0].id, b);
 
@@ -1171,7 +1152,10 @@ See the accompanying LICENSE file for the full text.
                 .retire_pattern(&id, "alice", "was a false positive")
                 .unwrap();
             assert_eq!(retired.status, PatternStatus::Retired);
-            assert_eq!(retired.retire_reason.as_deref(), Some("was a false positive"));
+            assert_eq!(
+                retired.retire_reason.as_deref(),
+                Some("was a false positive")
+            );
             assert!(retired.retired_at.is_some());
         }
         // From Proposed.
@@ -1300,7 +1284,10 @@ See the accompanying LICENSE file for the full text.
         // by_template_name map that pattern_id maps back to
         // ("MIT", id).
         match match_store(SAMPLE_HEADER.as_bytes(), &snapshot.store) {
-            StoreMatchOutcome::Found { spdx: template_name, score } => {
+            StoreMatchOutcome::Found {
+                spdx: template_name,
+                score,
+            } => {
                 assert_eq!(template_name, id.as_str());
                 assert!(
                     score >= HIGH_CONFIDENCE,
@@ -1445,9 +1432,7 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
         let uid = j.insert_unknown(&scan_id, "a", "snippet").unwrap();
-        let pid = j
-            .insert_pattern(&new_pattern("any text", "MIT"))
-            .unwrap();
+        let pid = j.insert_pattern(&new_pattern("any text", "MIT")).unwrap();
         j.mark_unknown_resolved(&uid, &pid).unwrap();
         let err = j.mark_unknown_resolved(&uid, &pid).unwrap_err();
         match err {
@@ -1465,9 +1450,7 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
         let uid = j.insert_unknown(&scan_id, "a", "snippet").unwrap();
-        let pid = j
-            .insert_pattern(&new_pattern("any text", "MIT"))
-            .unwrap();
+        let pid = j.insert_pattern(&new_pattern("any text", "MIT")).unwrap();
         j.mark_unknown_resolved(&uid, &pid).unwrap();
         let row = j.get_unknown(&uid).unwrap().unwrap();
         assert_eq!(row.resolved_by_pattern_id.as_ref(), Some(&pid));
@@ -1512,7 +1495,8 @@ See the accompanying LICENSE file for the full text.
     fn add_blacklist_token_un_retires_a_retired_row() {
         let j = fresh();
         j.add_blacklist_token("BSD", "alice").unwrap();
-        j.retire_blacklist_token("BSD", "alice", "no longer needed").unwrap();
+        j.retire_blacklist_token("BSD", "alice", "no longer needed")
+            .unwrap();
         assert!(!j.is_blacklisted("BSD").unwrap());
         j.add_blacklist_token("BSD", "bob").unwrap();
         assert!(j.is_blacklisted("BSD").unwrap());
@@ -1526,7 +1510,9 @@ See the accompanying LICENSE file for the full text.
         let err = j.retire_blacklist_token("GPL", "alice", "  ").unwrap_err();
         matches!(err, Error::RetireReasonRequired { .. });
         // Unknown token -> error.
-        let err = j.retire_blacklist_token("NOSUCH", "alice", "x").unwrap_err();
+        let err = j
+            .retire_blacklist_token("NOSUCH", "alice", "x")
+            .unwrap_err();
         matches!(err, Error::BlacklistTokenNotFound { .. });
     }
 
@@ -1547,7 +1533,8 @@ See the accompanying LICENSE file for the full text.
     fn add_translation_and_lookup_round_trips() {
         let j = fresh();
         assert!(j.lookup_translation("Apache 2.0").unwrap().is_none());
-        j.add_translation("Apache 2.0", "Apache-2.0", "alice").unwrap();
+        j.add_translation("Apache 2.0", "Apache-2.0", "alice")
+            .unwrap();
         assert_eq!(
             j.lookup_translation("Apache 2.0").unwrap().as_deref(),
             Some("Apache-2.0")
