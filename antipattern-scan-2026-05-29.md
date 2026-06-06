@@ -6,10 +6,43 @@ Read-only audit of 49 units across 55 crates (~147k LOC). pkg-lua re-scan includ
 
 - **169 findings**: 22 high, 63 medium, 84 low
 - By category: convention 52, correctness 41, structural 57, security 20
+- Re-assessment 2026-06-06: +5 new findings (2 medium, 3 low) -- see "New findings (2026-06-06 re-assessment)" at the end
 
 ## Executive summary
 
 The urlinux workspace is in solid early-design health: findings skew heavily toward medium/low severity, and the recurring problems are coherent and systemic rather than scattered one-offs, which means a small number of well-placed shared crates plus a few discipline fixes would clear most of the backlog. The dominant signal is **duplication of foundational primitives that already have a designated owner crate** -- content-addressed sha sharding (`repo_layout::data_path`), atomic durable writes (`repo_layout::atomic_write`), RFC3339 timestamps, ELF header dispatch, JSON-RPC stdio transport, UDS HTTP/1.1 framing, and recipe.toml parsing are each reimplemented in three to twelve places. The CLAUDE.md anti-pattern "cross-crate logic that's almost the same" is the single most pervasive theme.
+
+## Re-assessment 2026-06-06
+
+Full re-verification of every finding against HEAD (~276 commits, roughly +33k/-8k lines across 425 files since the scan), plus a coverage sweep over code the scan never saw.
+
+**Reading convention from here on:** any finding or duplication entry WITHOUT a status annotation dated 2026-06-06 or later was re-verified on 2026-06-06 and remains OPEN as written -- the cited pattern still exists in current code, though file line numbers may have shifted.
+
+### Verdict tally
+
+- Everything previously annotated FIXED/RESOLVED (the path-traversal, unwrap/poison, and blocking-IO [HIGH] themes plus ~44 individual findings) spot-confirmed still fixed; no regressions found.
+- Newly closed since the last annotation pass: the probe-boilerplate extraction and the probe repro-env divergence (both via the data-driven `ProbePolicy` engine, 47ce019, 2026-05-31), and the autobuilder-deps stage doc-drift. The license match-engine sharing (08eb520, 2026-06-04) partially closed the aggregate-duplication finding.
+- Still open: ~120 findings, dominated by [MEDIUM]/[LOW] structural duplication and doc drift. One reshaped: designer review `apply_action` was refactored in structure but not in size.
+- New findings from the sweep: 5 -- see "New findings (2026-06-06 re-assessment)" at the end of this document.
+
+### Major code motion relevant to the scan
+
+- **ProbePolicy** (47ce019): probes are now one-line delegates to `ProbePolicy::active().build_plan_for(name, ...)`; plan-env assembly, serial handling, and repro-env injection are centralized in `autobuilder-core/src/probe_policy.rs` + `default_probes.toml`. This retires the scan's single largest finding cluster.
+- **Unified recipe.toml parser** (49de63c): `autobuilder-core/src/recipe.rs` (~1.9k LOC) is now the canonical recipe reader; autobuilder-deps consumes it (b63152c). The designer write side serializes via `toml` + `recipe_fmt` (banned templating gone). The dispatcher (`parse_recipe_minimal`) and designer `review.rs` readers have NOT migrated yet.
+- **Shared license match engine** (08eb520): Store + thresholds + match ladder now live in autobuilder-license; license-mcp adapts. `aggregate_spdx` and its parenthesization divergence remain duplicated.
+- **Subpackage vocabulary flag-day** (59aa0d8/4f29b0e/63029ab) and the manifest prune/policy-gate work reshaped autobuilder-core's pipeline; spot-checks found no new antipatterns there.
+
+### Coverage gaps (code the 2026-05-29 scan never saw)
+
+- **upstream-resolver** (new crate, 29b1f2c, 2026-06-03, ~3.2k LOC) -- mini-scanned this pass. Clean on correctness/security: network reads bounded via `take(max_bytes)`, fingerprint hex-validated before any path join, no shell-outs (rpgp in-process, not gpg), unwraps guarded. Structural duplication only (third JSON-RPC stdio copy, UDS HTTP serving) -- filed below.
+- **autobuilder-core** `recipe.rs` + `probe_policy.rs` (~3.2k LOC new) -- spot-checked clean apart from the probe_policy panic filed below.
+- **autobuilder-classify** (~0.4k LOC; predates the scan but absent from the findings) and `manifest_lint.rs` -- spot-checked clean: typed rule structs, no stringly-typed dispatch, first-match-wins kept simple.
+- **dispatcher** `convergence.rs` (predates the scan, grew since) -- one LOW cast filed below.
+- **designer** `proposal_diff.rs`, `reap.rs`, `recipe_fmt.rs` and the dispatch-web closures-SPA growth -- spot-checked clean (reap bounds paths to the data dir; recipe_fmt uses toml_edit, no string templating).
+
+### Duplication is actively growing
+
+Two known duplication families gained members since the scan: the path-component validators (a fourth copy, `is_safe_pkg_component`, dispatch-web/src/server.rs:928) and the JSON-RPC stdio transport (a third verbatim copy in upstream-resolver/src/mcp.rs). New surface keeps re-implementing the same primitives because no shared home exists -- the strongest signal that the shared-crate extractions in the duplication section below remain the right next investment.
 
 The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** -- the most severe correctness/security cluster. Multiple network- and filesystem-facing surfaces (repo-server, dispatch-web, pkg-tar, pkg-install, pkg-state, catalog, triggers-runner, autobuilder-core) join attacker- or manifest-supplied `name`/`version`/`subpkg` components into filesystem paths with no `..` rejection, while `pkg-payload::path` already owns the correct traversal-rejecting logic but keeps it private. Exporting that and routing every path join through it (plus name/version/arch validation in `repo-layout`) closes a whole severity-high class. (2) **`unwrap()`/poison and blocking-in-async on production paths** -- `designer/src/http.rs:216` poisons the worker pool on first panic, and `dispatcher/src/api.rs` does blocking `std::fs` reads inside async handlers; both are high-severity reliability bugs. (3) **The autobuilder probe family** -- 12 crates copy-paste plan-env assembly and `BuildPlan` construction, and 11 of 12 silently ignore `env.serial` and `env.extra_env`, which is a correctness bug masquerading as boilerplate; an `autobuilder-probe-common` crate (mirroring the compose-core relationship) fixes both at once. (4) **Hand-rolled TOML/recipe templating in designer** -- explicitly banned by the component spec and already producing a real correctness bug (malformed TOML on backslash/newline in url/description).
 
@@ -33,32 +66,41 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 ### [MEDIUM] Stale module/doc comments claiming NotImplemented/scaffold behavior for code that is fully implemented, plus dead NotImplemented error variants.
 - **Units:** pkg-build, pkg-fetch, pkg-install, autobuilder-deps, cluster:pkg-small, pkg-strip, test-vm, dispatcher:api+daemon, dispatcher:pipeline, repo-server, license-mcp:scan+aggregate, pkg-sysroot
 - **Fix:** Sweep crate/module docstrings for 'returns Error::NotImplemented' / 'is a scaffold' / 'rejected at runtime until X' claims and delete or correct them; remove the never-constructed Error::NotImplemented and HostNotAllowed variants. Fix doc/code mismatches (test-vm QMP-vs-HMP, daemon TCP-vs-UDS, pkg-sandbox spec drift) and align STATUS.toml notes with shipped code (dispatch-token).
+- **Status (2026-06-06):** Mostly OPEN. Closed members: pkg-sandbox spec drift (docs reconciled, ff89bb8), pkg-strip strip_tree doc, autobuilder-deps stage.rs doc. Still live: autobuilder-deps lib.rs:11 NotImplemented claim, dispatcher worker.rs:27 scaffold claim + daemon.rs TCP claim, pkg-build/pkg-fetch/pkg-install stale scaffold docs, test-vm QMP-vs-HMP, dispatch-token STATUS.toml (still last_updated 2026-05-18, still describes a two-function surface), and dead NotImplemented variants in ~7 crates.
 
 ### [MEDIUM] God functions mixing orchestration, routing, and operator logging in a single body.
 - **Units:** designer:runner, designer:review, autobuilder-core:pipeline
 - **Fix:** Decompose finalize_attempt (runner.rs:837, six routing concerns), apply_action (review.rs:608), and pipeline.rs:160 run() into focused helpers; separate the heavy operator-logging side-channel from the control flow.
+- **Status (2026-06-06):** OPEN. finalize_attempt is now runner.rs:866-1099 (~230 lines, same six concerns); apply_action was restructured (confirm logic inlined as match arms) but is still ~360 lines; pipeline run() still interleaves stage logic with inline eprintln logging.
 
 ### [MEDIUM] Stringly-typed enums/dispatch with magic literals and silent fallthrough where a typed enum belongs.
 - **Units:** designer:runner, designer:bin+http+config, dispatch-web:views, triggers-runner, cluster:probes, license-mcp:scan+aggregate
 - **Fix:** Replace stringly-typed dispatch with enums: budget_class 'default' literal (runner.rs:547), block-instruction parsing (http.rs:118), fixed-point 'pass'/'fail' status (stages.rs:88), parameterized-rule names with silent fallthrough (triggers-runner/src/resolver.rs:48), and the probe marker/precedence string tables; let from_str live behind a real FromStr.
+- **Status (2026-06-06):** OPEN, except the probe marker/precedence tables, which moved into the typed ProbePolicy/default_probes.toml engine (47ce019). budget_class is still a String with scattered "default" literals; block-instruction parsing is still hand-rolled twice (mcp.rs:1410, http.rs:504); stages.rs pass/fail string and triggers-runner resolver fallthrough unchanged.
 
 ### [MEDIUM] Errors silently discarded (`let _ =`, message-substring recovery, fabricated values) instead of propagated.
 - **Units:** designer:runner, dispatcher:pipeline, dispatcher:state+gc+conv, pkg-payload, designer:bin+http+config
 - **Fix:** Propagate dropped errors: PASS-path classification suggestion (runner.rs:897), set_job_failure_kind (worker_pipeline.rs:179), dashboard query swallowed as 0 (designer.rs:1216). Stop recovering overflow by matching an error-message substring (pkg-payload/src/reader.rs:641) and stop reporting fabricated actual sizes (reader.rs:208). [pkg-payload portion FIXED 2026-05-30 -- typed OuterHasher overflow signal + OuterSizeExceeded variant.]
+- **Status (2026-06-06):** PARTIAL. pkg-payload fixed 2026-05-30; the rest re-verified live: runner.rs:926 still drops the PASS-path suggestion with `let _ =`, worker_pipeline.rs:179 still discards set_job_failure_kind, and the dashboard still swallows query errors as 0 (and still prints the non-diagnostic "nope", bin/designer.rs:1446).
 
 ### [MEDIUM] Unchecked integer casts and arithmetic on build-/registry-/clock-derived data.
 - **Units:** dispatcher:state+gc+conv, dispatcher:rest, autobuilder-core:pipeline, dispatch-web:rest, dispatch-token
 - **Fix:** Guard usize/i64->u32/u64 casts (state_sqlite.rs:533 interrupt_count, scheduler_local.rs:96, pipeline.rs:654) with try_from + error; reject negative duration_s before storage (state_sqlite.rs:453); use checked_mul on statvfs counts (diskfree.rs:39); stop coercing clock-before-epoch to 0 (verify.rs:180).
+- **Status (2026-06-06):** OPEN. All members re-verified live (interrupt_count cast now at state_sqlite.rs:569; scheduler_local.rs:109-127; diskfree.rs:39-40; verify.rs unwrap_or(0); negative duration_s unchanged), and the theme gained a member: dispatcher/src/convergence.rs:542 `count() as u32` -- see New findings (2026-06-06).
 
 ### [MEDIUM] Crypto/signing seeds not zeroized and crypto primitives hand-rolled per crate instead of via pkg-sign.
 - **Units:** dispatcher:rest, dispatcher:pipeline, pkg-tuf, pkg-fetch
 - **Fix:** Route all seed-hex->Ed25519 key loading through one zeroizing pkg-sign helper (replaces signer_from_seed_hex/privkey_from_seed_hex), and move constant-time eq + sha256-hex (pkg-tuf/src/hashes.rs) into pkg-sign; ensure GPG verification in pkg-fetch checks expiry/revocation (fail-closed).
+- **Status (2026-06-06):** OPEN. signer_from_seed_hex (publisher_fs.rs:185) and privkey_from_seed_hex (worker_pipeline.rs) both still decode without zeroizing; no shared pkg-sign helper; pkg-fetch GPG expiry/revocation check still absent.
 
 ### [LOW] Per-crate external/runtime dependencies not pinned via workspace and unused deps adding signature surface.
 - **Units:** pkg-sandbox, pkg-gc, pkg-tar, autobuilder-deps, pkg-cli
 - **Fix:** Pin tempfile (pkg-sandbox) and object (pkg-gc) via workspace deps; drop unused pkg-payload (pkg-tar), pkg-format (autobuilder-deps), and the unused pkg-cli runtime deps per the supply-chain anti-pattern in CLAUDE.md.
+- **Status (2026-06-06):** OPEN. All members re-verified: no workspace pinning landed; the unused deps are still declared.
 
 ## Cross-crate duplication (shared-crate extraction opportunities)
+
+Re-verified 2026-06-06: entries below WITHOUT a 2026-06-06 status line were rechecked and remain open at their cited locations (line numbers may have shifted). None of the proposed shared-crate extractions has landed except the probe-boilerplate one (ProbePolicy) and the license match engine (partial).
 
 ### Content-addressed two-level sha shard path <root>/data/<sha[:2]>/<sha[2:4]>/<sha>, hand-rolled by string slicing (and panicking on short/non-hex sha).
 - **Proposed home:** repo-layout::data_path, hardened to validate 64-char lowercase-hex and fail-closed; all four duplicators delete their inline shard math and call it.
@@ -98,9 +140,11 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### JSON-RPC 2.0 line-delimited stdio transport: serve_stdio/handle_line/success_response/error_response and the four standard JSON-RPC error-code constants.
 - **Proposed home:** A new shared mcp-stdio crate carrying transport + envelope only (same fn names/signatures and -32700/-32600/-32601/-32602 constants already match verbatim).
+- **Status (2026-06-06):** GREW. A third verbatim copy landed with the upstream-resolver crate (upstream-resolver/src/mcp.rs:20-122 -- same serve_stdio/handle_line skeleton and the same four error-code constants). See New findings (2026-06-06).
 - **Locations:**
   - designer/src/mcp.rs:104-200
   - license-mcp/src/mcp.rs:104-200
+  - upstream-resolver/src/mcp.rs:20-122 (added 2026-06-03, 29b1f2c)
 
 ### TemplateStore over askalono::Store + match ladder with HIGH_CONFIDENCE=0.9/LOW_CONFIDENCE=0.5 tiering, MAX_FILE_BYTES=1MiB cap, and distinct-SPDX AND-join with NOASSERTION-on-empty aggregation.
 - **Proposed home:** autobuilder-license becomes the shared license-engine crate; license-mcp depends on it for Store, thresholds, the byte cap, and aggregate_spdx. Resolves the silent AND-join parenthesization divergence.
@@ -118,6 +162,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### recipe.toml deserialization (version/release, build_deps, stage, the 'license_hint is required' check) hand-rolled with local serde structs / toml::Value instead of consuming the owner crate.
 - **Proposed home:** autobuilder-deps (RecipeToml/RecipeHeader, read_recipe_toml) as the single recipe.toml type; designer and dispatcher consume it for both reading and (via serialize) writing, eliminating the banned string templating.
+- **Status (2026-06-06):** PARTIAL. The canonical owner now exists and is better than proposed: autobuilder-core/src/recipe.rs (49de63c, ~1.9k LOC, validates section order + unknown keys) with autobuilder-deps consuming it (b63152c); the designer write side serializes via toml + recipe_fmt (string templating gone, fixed 2026-05-30). NOT yet migrated: dispatcher api.rs parse_recipe_minimal/with_deps and designer review.rs recipe_version_release still hand-parse.
 - **Locations:**
   - designer/src/review.rs:62-76 + promote.rs:301-330
   - dispatcher/src/api.rs:1087-1141 (ParsedRecipeMinimal/parse_recipe_minimal/with_deps)
@@ -132,6 +177,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### Per-FileEntry canonical SHA-256 encoding (tag byte + LE-u32 length-prefixed fields over a sorted record set) -- the reproducibility canary, copied byte-for-byte into the oracle meant to track it.
 - **Proposed home:** Export pkg-build's files_hash/canonical encoding (or hoist into pkg-format) so test-repro consumes the real encoder instead of re-deriving it; consider a shared canonical-hashing helper for the same length-prefix/tag convention in catalog, compose-slice, pkg-payload.
+- **Status (2026-06-06):** PARTIAL. The silent-desync risk is closed by the KAT guard added 2026-05-30 (test-repro asserts files_hash([e]) == entry_digest(e), so drift fails the build); the duplication itself remains pending the cross-crate API change.
 - **Locations:**
   - pkg-build/src/staging.rs:21-61 (files_hash) + canonical.rs:108 (env_hash)
   - test-repro/src/entry_digest.rs:8-44
@@ -150,8 +196,9 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### Path-component safety predicates (reject traversal/hidden/empty segments) reimplemented per call site, including an explicit copy of is_valid_repo_name.
 - **Proposed home:** The same shared traversal-safe path helper proposed for repo-layout/pkg-payload; dispatch-web's three predicates and pkg-install's unlink path-derivation collapse onto it.
+- **Status (2026-06-06):** GREW. dispatch-web added a fourth hand-rolled validator, is_safe_pkg_component (server.rs:928), with its own test block -- the missing shared module is actively producing new copies as endpoints are added. See New findings (2026-06-06). (pkg-install's unlink derivation itself was hardened in-lane 2026-06-04.)
 - **Locations:**
-  - dispatch-web/src/server.rs:629 (is_safe_subpkg), :848 (is_safe_job_id), :856 (is_safe_repo_name == repos::is_valid_repo_name)
+  - dispatch-web/src/server.rs:688 (is_safe_subpkg), :907 (is_safe_job_id), :915 (is_safe_repo_name == repos::is_valid_repo_name), :928 (is_safe_pkg_component, added since the scan)
   - pkg-install/src/engine.rs:366 (trim_start_matches('/') with no .. rejection)
 
 ### Read-only build-tree teardown (chmod u+wx then retry remove on mode-0555 install dirs) and rootless userns bring-up primitives (newuidmap/newgidmap shellout, async-signal-safe /proc/self/uid_map writes).
@@ -162,6 +209,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### autobuilder probe boilerplate: SOURCE_DATE_EPOCH seeding, extra_env append loop, BuildPlan { net: NetMode::None, sysroot: env.sysroot.clone(), work_dir: None, probe: name, ... } construction -- plus env.serial ignored by 11/12 probes and env.extra_env dropped by the make probe, plus marker-file precedence tables split across crates.
 - **Proposed home:** A new autobuilder-probe-common helper crate (mirroring compose-core), owning plan_env assembly + BuildPlan construction + repro-env policy + shell quoting; the marker/precedence table moves into autobuilder-core as the owner of owned_files non-overlap. This also fixes the env.serial/extra_env correctness bugs in one place.
+- **Status (2026-06-06):** RESOLVED -- by a different (better) shape than proposed. The data-driven ProbePolicy engine (autobuilder-core/src/probe_policy.rs + default_probes.toml, 47ce019, 2026-05-31) now owns plan-env assembly, BuildPlan construction, serial handling, repro-env injection ([env.repro] + per-probe inject_repro), and the precedence/order table; every probe crate is a one-line delegate to ProbePolicy::active().build_plan_for(). One new finding in the engine itself (panic on unknown probe name) -- see New findings (2026-06-06).
 - **Locations:**
   - autobuilder-probe-cmake/src/lib.rs:60-81 (and meson:66-87, cargo:63-81, make:116-119, gradle/npm/yarn/setuptools marker lists)
   - autobuilder-probe-autotools/src/lib.rs:196-244 (compose_repro_env) + 140-152 (shell_single_quote)
@@ -190,8 +238,9 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
 
 ### HIGH (22)
 
-- **[OUT-OF-SCOPE 2026-06-01] [Convention] cluster:probes** -- Probe boilerplate is copy-pasted across all 12 crates instead of a shared helper
+- **[RESOLVED 2026-05-31] [Convention] cluster:probes** -- Probe boilerplate is copy-pasted across all 12 crates instead of a shared helper
   - _Out-of-scope (2026-06-01):_ Delegated to a separate agent. The fix requires creating a new `autobuilder-probe-common` crate (an isolated workspace-`members` commit per the CLAUDE.md carve-out) and then rerouting all 12 probe crates through it -- a 13-crate change that does not fit a single in-lane commit. Tracked elsewhere; not to be worked from this scan pass.
+  - _Resolution (re-verified 2026-06-06):_ Landed as the data-driven ProbePolicy engine (47ce019, 2026-05-31) rather than a separate helper crate: autobuilder-core/src/probe_policy.rs + default_probes.toml own plan-env assembly, BuildPlan construction, serial, repro env, and precedence; each probe crate's build_plan is now a one-liner delegating to `ProbePolicy::active().build_plan_for(name, ...)` (e.g. autobuilder-probe-cmake/src/lib.rs:39). The verbatim env-loop copies described below no longer exist.
   - `autobuilder-probe-cmake/src/lib.rs:60-67`
   - Every probe crate reimplements the identical scaffolding: a stateless ZST struct, a `pub fn probe()` constructor, the `name()` accessor, the `owned_files()` PathPattern list, and -- most damningly -- the plan_env assembly (`SOURCE_DATE_EPOCH` push followed by `for (k,v) in &env.extra_env { plan_env.push((k.clone(), v.clone())); }`) and the final `BuildPlan { source_tree, phases, env, net: NetMode::None, sysroot: env.sysroot.clone(), work_dir: None }` literal. This exact env-loop appears verbatim in cmake:60-67, meson:66-73, cargo:63-71, go:45-59, gradle:62-73, maven:52-63, npm:64-74, pep517:52-62, setuptools:54-63, yarn:61-72. CLAUDE.md explicitly forbids 'cross-crate logic that is almost the same' and requires factoring into a shared crate. This is the canonical instance: 12 near-identical templates with no shared probe-helper crate.
   - _Fix:_ Add a shared crate (e.g. autobuilder-probe-common) exposing helpers: a `base_plan_env(env) -> Vec<(String,String)>` that seeds SOURCE_DATE_EPOCH and appends extra_env, and a `BuildPlan` builder taking source_tree/phases/env. Each probe then only declares its markers and phase commands.
@@ -332,7 +381,8 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - `autobuilder-deps/src/lib.rs:9-12`
   - The lib.rs doc says: 'Status: scaffold ... load(), order(), and closure() return Error::NotImplemented until the parser + DAG land.' All three functions are fully implemented (registry.rs:273, 503, 649) and none ever returns Error::NotImplemented. This is doc/code drift; in this workspace the docs are authoritative and code follows, so a docstring that contradicts shipped behavior is a real convention breach and will mislead any consumer reading the crate-level docs.
   - _Fix:_ Update the module docstring to reflect that the parser and DAG are implemented, and drop the NotImplemented mention.
-- **[Convention] autobuilder-license** -- SPDX aggregation logic duplicated from license-mcp with a silent format divergence
+- **[PARTIAL 2026-06-04] [Convention] autobuilder-license** -- SPDX aggregation logic duplicated from license-mcp with a silent format divergence
+  - _Status (2026-06-06):_ 08eb520 shared the Store + match ladder + thresholds (license-mcp now adapts autobuilder-license's engine), closing the broader sharing gap -- but aggregate_spdx itself is still duplicated and the AND-join parenthesization divergence (`Apache-2.0 AND MIT` vs `(Apache-2.0 AND MIT)`) remains live in both crates.
   - `autobuilder-license/src/aggregate.rs:26`
   - aggregate_spdx here implements exactly the same policy as license-mcp/src/aggregate.rs::join_distinct/aggregate: collect distinct SPDX ids into a BTreeSet, empty -> NOASSERTION, single -> passthrough, multiple -> alphabetical AND-join. This is the 'cross-crate logic that's almost the same' anti-pattern the workspace CLAUDE.md forbids, and license-mcp/CLAUDE.md already anticipates sharing helpers with this crate ('License-mcp will eventually share askalono Store helpers with that crate'). Worse, the two copies are NOT byte-identical: this crate emits `Apache-2.0 AND MIT` (no parentheses, aggregate.rs:37-41) while license-mcp emits `(Apache-2.0 AND MIT)` (parenthesized, license-mcp/src/aggregate.rs:305). A consumer (autobuilder-core) comparing or hashing the aggregate from both paths would see divergent strings for the identical license set, which is a real reproducibility/comparison hazard since both crates claim byte-stable output.
   - _Fix:_ Factor the distinct-set -> conservative-SPDX join into one shared helper (a small shared crate, or have license-mcp depend on autobuilder-license once that integration lands as its CLAUDE.md plans) and standardize on a single output format (parenthesized vs not). Pick one and update both call sites.
@@ -353,7 +403,8 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - `compose-slice/src/lib.rs:210-222`
   - `SliceComposer::extract` rebuilds the exact install-side set (`closure.install` chained with `closure.upgrade` new-side) and the manifest resolution (`repo.candidates(&sel.id).iter().find(|m| m.package.version == sel.version)`) that compose-core already encodes privately in `verify.rs::install_side` (lib lines 45-50) and `verify.rs::repo_manifest` (lines 80-84). The code comment at lib.rs:215 even acknowledges it must stay 'the same resolution compose-core's verify step uses.' Because both copies are independent, drift between them would let the backend extract a different manifest/version set than the one whose signature compose-core just verified -- a verify/use mismatch, not just cosmetic duplication. This is precisely the 'cross-crate logic that is almost the same' antipattern CLAUDE.md calls out.
   - _Fix:_ Promote `install_side(&Closure) -> impl Iterator<&Selected>` and `repo_manifest(&RepoIndex, &Selected) -> Option<&Manifest>` to compose-core's public API and have compose-slice (and the future oci/disk extractors) consume them, so the verified set and the extracted set are guaranteed identical by construction.
-- **[Convention] cluster:pkg-small** -- Doc drift: strip_tree described as a NotImplemented stub but is fully implemented
+- **[FIXED 2026-06-06-verified] [Convention] cluster:pkg-small** -- Doc drift: strip_tree described as a NotImplemented stub but is fully implemented
+  - _Status (2026-06-06):_ The module doc now states scan/strip_entries/strip_tree are implemented with only the pkg-build wiring remaining (pkg-strip/src/lib.rs:12-15) -- matches shipped code.
   - `pkg-strip/src/lib.rs:12-15`
   - The module doc (lib.rs:12-15) and pkg-strip/CLAUDE.md ("Current state: ... strip_tree is a NotImplemented stub") both claim the debug-tree orchestration is unimplemented. In fact strip_tree (lib.rs:121-128) and strip_entries (lib.rs:134-175) are fully implemented and call the Separator. The docs are authoritative in this project and code follows; here the code has moved ahead of its own stated status without the doc being updated, which misleads anyone wiring pkg-strip into pkg-build.
   - _Fix:_ Update the module doc and CLAUDE.md/STATUS.toml to reflect that strip_tree/strip_entries are implemented (only the pkg-build wiring remains), so the stated phase matches reality.
@@ -370,7 +421,8 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - scan_dir does fs::read(&path) -- pulling the entire file content into RAM -- for every regular file in the staging tree, solely to call is_elf(&data) (which inspects only the first 4 bytes) and then read_build_id. A staging tree routinely contains large non-ELF payloads (firmware blobs, data files, archives); reading each fully into a Vec before discarding non-ELF files is an unnecessary memory/IO cost and an OOM hazard on big trees. The debuginfo spec explicitly notes static archives and arbitrary non-ELF files live in the tree.
   - _Resolution (2026-06-04):_ `scan_dir` now opens each regular file and `read_exact`s only the 4-byte magic (sub-4-byte file -> `continue` via UnexpectedEof); non-ELF files are skipped without reading their bodies. Only a confirmed ELF is read fully for `read_build_id`, reusing the magic as the buffer prefix (cursor at offset 4, no seek). Mirrors the pkg-gc::elf fix. Extended `scan_finds_elf_and_skips_non_elf` with a sub-magic file to cover the EOF-skip branch. pkg-strip suite green, clippy clean. (The shared elf-reader-crate dedup with pkg-gc -- the related Convention finding -- stays open.)
   - _Fix:_ Read only a small prefix (e.g. first 4-16 bytes) to test ELF magic; fall back to a full read (or memory-map) only for files that pass the magic check and need build-id parsing.
-- **[Convention] cluster:probes** -- Reproducibility-env injection diverges across probes with no shared policy
+- **[FIXED 2026-05-31] [Convention] cluster:probes** -- Reproducibility-env injection diverges across probes with no shared policy
+  - _Status (2026-06-06):_ Resolved by the ProbePolicy centralization (47ce019): default_probes.toml carries a global [env.repro] layer plus per-probe inject_repro flags (cmake/meson/autotools true, make deliberately false), so repro-env policy is declared once and applied uniformly instead of living inside the autotools probe.
   - `autobuilder-probe-cmake/src/lib.rs:60-64`
   - Spec invariant (docs/components/autobuilder-probes.md:58) requires build plans be deterministic and SOURCE_DATE_EPOCH-aware, and reproducibility is a CLAUDE.md week-one CI gate. autotools injects a full repro env layer (-ffile-prefix-map, -frandom-seed=0, -Wl,--build-id=sha1, composed with user CFLAGS) via compose_repro_env (autotools:196-244). cmake and meson -- which also drive a C/C++ compiler and bake DWARF paths and build-ids -- inject none of it, only SOURCE_DATE_EPOCH. So a cmake-built package is materially less reproducible than an autotools one for no documented reason. cmake supports -DCMAKE_C_FLAGS/CMAKE_EXE_LINKER_FLAGS and meson supports -Dc_args/c_link_args, so the same prefix-map/build-id flags are expressible there. The compose_repro_env logic living in one probe rather than a shared crate is why it never reached the others.
   - _Fix:_ Lift compose_repro_env into the shared probe-helper crate and apply it (in build-system-appropriate flag form) from every compiled-language probe; if a probe deliberately opts out (e.g. make installer recipes), document the WHY at the call site as make does.
@@ -582,7 +634,8 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - ureq::get(url).call() follows redirects by default and io::copy streams the entire response body to disk with no maximum-size guard. Content is sha256-pinned post-download so substitution is not possible, but a recipe URL that redirects to an attacker-influenced host or returns an enormous body can fill the cache disk before the hash check runs (matches the documented work-dir disk-full hazard in project memory).
   - _Fix:_ Cap the copied byte count (e.g. io::copy on a Read::take with a generous ceiling) and consider pinning/limiting redirects, failing closed with Error::FetchHttp when exceeded.
   - _Resolution (2026-06-04):_ `download_to` now caps the copied body via a `copy_capped` helper (`io::copy` over `reader.take(max + 1)`); `copied > max` removes the over-cap partial and returns the new `Error::FetchTooLarge { url, limit }`. The default ceiling is 256 MiB (`DEFAULT_FETCH_MAX_BYTES`), overridable per-run via the `URLINUX_FETCH_MAX_BYTES` env var for the rare upstream that ships a larger source drop -- 99% of packages never set it, and a malformed/zero value falls back to the default. Chose an env knob over a per-source recipe field because sources.toml is machine-generated by prime-recipes, so a new `[[source]]` field would cross that tool boundary + the recipe-format docs; the env knob keeps the change isolated to fetch.rs. Reading env here is reproducibility-safe -- the cap only gates failure, never the output bytes. Redirects are left to ureq's bounded default (not infinite); tightening redirect policy is a smaller follow-up. Tests: `copy_capped` stops one past the limit / passes within it, and `fetch_max_bytes` defaults when the env is unset. autobuilder-core fetch tests green, clippy clean. (The related in-memory-decompress OOM finding is handled separately below.)
-- **[Convention] autobuilder-deps** -- Stage doc comment points at the wrong recipe file (overrides.toml vs recipe.toml)
+- **[FIXED 2026-06-06-verified] [Convention] autobuilder-deps** -- Stage doc comment points at the wrong recipe file (overrides.toml vs recipe.toml)
+  - _Status (2026-06-06):_ stage.rs:6-7 now reads "Recipes may declare stage_min and/or stage_max in their recipe.toml [stage] table" -- matches docs/design/recipes.md and the code.
   - `autobuilder-deps/src/stage.rs:6-7`
   - The Stage doc says 'Recipes may declare stage_min and/or stage_max in their overrides.toml [stage] table.' Both the authoritative design doc (docs/design/recipes.md:90-94 places [stage] in recipe.toml) and the actual code (registry.rs:357-366 reads recipe_toml.stage) use recipe.toml's [stage] table, not overrides.toml. The comment will mislead a recipe author into editing the wrong file.
   - _Fix:_ Change the doc comment to reference recipe.toml's [stage] table, matching docs/design/recipes.md and the code.
@@ -663,6 +716,7 @@ The highest-leverage fixes, in priority order: (1) **Path-traversal hardening** 
   - clone_dir_contents (recipe_gen.rs) and copy_dir_recursive (promote.rs) are two independent recursive directory copiers with the same traversal contract (regular files only, skip symlinks/specials). They differ only in atomic-vs-fs::copy and counting. This is the "almost the same" cross-file duplication the workspace warns about; a recipe dir copy helper could be shared. clone_dir_contents also slurps each file fully into a Vec<u8> before write_atomic, which is fine for small recipes but is an unbounded read of whatever lands in a candidate dir.
   - _Fix:_ Factor a single recipe-tree copy helper (atomic-write variant) and have promote reuse it, or at least note the shared contract; document that recipe dirs are assumed small if the full-read is intentional.
 - **[Structural] designer:review** -- apply_action is a god function
+  - _Status (2026-06-06):_ CHANGED but still open: refactored to a flat top-level match over Action variants (confirm logic inlined as match arms at review.rs:827-971 instead of a nested ConfirmPrompt match), yet still ~360 lines (615-975) and the Accept/Reject/Withdraw arms still repeat the label/wake/refresh structure.
   - `designer/src/review.rs:608`
   - apply_action spans roughly lines 608-968 (~360 lines) with a top-level match over every Action variant, and the ConfirmPrompt arm (820-965) itself nests a multi-armed match over Prompt variants, each containing further match-on-Result and current()-clone logic. The Accept/Reject/Withdraw confirm arms repeat near-identical structure (resolve label, call journal, build flash, wake, refresh). This concentrates most of the module's mutating behavior in one place and makes each decision path hard to test or change in isolation.
   - _Fix:_ Extract per-action handlers (e.g. confirm_accept, confirm_reject, confirm_withdraw, confirm_deny) returning the flash string, so apply_action becomes a thin dispatch table and the shared label/wake/refresh boilerplate lives in one helper.
@@ -922,3 +976,33 @@ Notably clean: the unsafe FFI core in sandbox.rs/sys.rs is well-justified -- the
   - `pkg-lua/src/host_api.rs:231-318`
   - Same getfield/type-check/lua_next-walk skeleton; only value handling differs. Duplicated error-format strings drift if one is edited.
   - _Fix:_ Factor a generic table-walk helper parameterised by a per-entry FnMut closure.
+
+## New findings (2026-06-06 re-assessment)
+
+From the coverage sweep over code added or grown since 2026-05-29. The new surface is notably clean overall -- upstream-resolver in particular (bounded network reads, hex-validated path joins, no shell-outs, guarded unwraps), and autobuilder-classify / manifest_lint / recipe.rs / reap / recipe_fmt all spot-checked without findings.
+
+### MEDIUM (2)
+
+- **[Correctness] autobuilder-core:probe_policy** -- build_plan_for panics on a probe name absent from the active policy
+  - `autobuilder-core/src/probe_policy.rs:401`
+  - The probe-name lookup ends in `.unwrap_or_else(|| panic!("probe \`{probe_name}\` is not defined in the active policy"))`. Every probe crate delegates here with its own hardcoded name, so against the builtin policy the lookup is a programmer invariant -- but the active policy is the operator-editable disk copy (data/config/probes.toml), so an edited/stale policy that drops a probe section turns the first recipe matched by that probe into a builder panic instead of a typed failure. The probes.toml [order]-drift incident already demonstrated how easily the on-disk copy diverges from the builtin. A data-driven seam should fail with a typed error, not a panic.
+  - _Fix:_ Return Result from the lookup (PolicyError::UnknownProbe) and surface it as a normal build failure; alternatively validate at policy-load time that every registered probe name has a section, making the later panic genuinely unreachable.
+- **[Convention] dispatch-web:designer+server** -- is_safe_pkg_component is the fourth hand-rolled path-component validator in one module
+  - `dispatch-web/src/server.rs:928`
+  - Added since the scan, alongside is_safe_subpkg (:688), is_safe_job_id (:907), and is_safe_repo_name (:915), each with its own tests. This is the path-safety-predicate duplication family actively growing: every new endpoint mints a new private validator instead of consuming a shared one, and a hardening fix to one silently leaves the others weaker. Compounds the existing is_safe_repo_name duplication finding and the systemic shared-traversal-helper gap.
+  - _Fix:_ Same as the systemic theme: one validation module (in-crate at minimum, repo-layout/pkg-payload ultimately) that all four predicates collapse onto.
+
+### LOW (3)
+
+- **[Correctness] dispatcher:convergence** -- consecutive-failure tally cast with unchecked `as u32`
+  - `dispatcher/src/convergence.rs:542`
+  - `terminals.iter().rev().take_while(|t| t.failed).count() as u32` -- practically unreachable truncation, but the same class as the open unchecked-cast theme; counted there as a new member.
+  - _Fix:_ try_from or saturating conversion, consistent with whatever the theme-level fix picks.
+- **[Convention] upstream-resolver** -- third verbatim copy of the JSON-RPC stdio transport
+  - `upstream-resolver/src/mcp.rs:20-122`
+  - The serve_stdio/handle_line/success_response/error_response skeleton and the four error-code constants (-32700/-32600/-32601/-32602) match designer/src/mcp.rs and license-mcp/src/mcp.rs. The proposed shared mcp-stdio crate now has three would-be consumers.
+  - _Fix:_ Fold into the mcp-stdio extraction tracked in the duplication section.
+- **[Convention] upstream-resolver** -- UDS HTTP serving duplicates the designer serve_unix pattern
+  - `upstream-resolver/src/http.rs:155-198`
+  - Four-worker-thread UDS accept loop mirroring designer-api's serve_unix. Structural only; no correctness issue found.
+  - _Fix:_ Candidate consumer for the shared UDS-HTTP extraction alongside the client-side duplication already tracked above.
