@@ -4957,12 +4957,12 @@
     if (/^\/usr\/lib(64)?\/lib[^/]*\.so\.[0-9]/.test(path)) return "lib";
     if (/^\/usr\/include\//.test(path)) return "dev";
     if (/^\/usr\/lib(64)?\/lib[^/]*\.a$/.test(path)) return "staticdev";
-    // unversioned top-level lib*.so: linker symlink -> dev (lighter
-    // orange than real dev files; its target colors as the lib it
-    // points at), regular file (libtool -release / LD_PRELOAD
-    // object) -> lib
+    // unversioned top-level lib*.so: linker symlink ships in dev but
+    // colors as a lib symlink (lighter purple) -- it points into the
+    // lib world, and its target colors as the lib it is. A regular
+    // file here (libtool -release / LD_PRELOAD object) -> lib.
     if (/^\/usr\/lib(64)?\/lib[^/]*\.so$/.test(path)) {
-      return kind === "l" ? "dev-ln" : "lib";
+      return kind === "l" ? "lib-ln" : "lib";
     }
     if (/^\/usr\/lib(64)?\/[^/]*\.so$/.test(path)) return "lib";
     if (/^\/usr\/lib(64)?\/(pkgconfig|cmake)\//.test(path)) return "dev";
