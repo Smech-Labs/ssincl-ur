@@ -19,7 +19,9 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         version: "1.0".to_string(),
         release: 0,
         description: String::new(),
+        homepage: String::new(),
         license_hint: "MIT".to_string(),
+        summary: String::new(),
         arch: None,
     };
     let recipe = RecipeToml {

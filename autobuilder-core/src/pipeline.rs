@@ -9,8 +9,8 @@ use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, detect as detect_license};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
-    Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, MultiInstallable,
-    PackageHeader, PayloadRef, ProvideAttrs, Signature,
+    Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, Meta,
+    MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, Signature,
 };
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
@@ -412,6 +412,14 @@ pub fn run(
     // Post-build manifest policy: any hit hard-fails here, before emit.
     check_manifest_policy(&identity.name, &subpackages)?;
     let license_hint = tree.recipe.recipe.license_hint.trim();
+    // Uniform replication: every subpackage of this source build carries
+    // the identical [meta] verbatim from the recipe header. Class-specific
+    // wording is pkg-cli's display-time concern, never baked in here.
+    let meta = Meta {
+        description: tree.recipe.recipe.description.clone(),
+        homepage: tree.recipe.recipe.homepage.clone(),
+        summary: tree.recipe.recipe.summary.clone(),
+    };
     let (mut manifests, payloads) = emit_manifests(
         &identity,
         &subpackages,
@@ -421,6 +429,7 @@ pub fn run(
         &tree.overrides,
         &skeleton,
         license_hint,
+        &meta,
     )?;
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
@@ -1004,6 +1013,7 @@ fn emit_manifests(
     overrides: &crate::overrides::OverridesToml,
     skeleton: &BTreeSet<String>,
     license_hint: &str,
+    meta: &Meta,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
@@ -1090,7 +1100,7 @@ fn emit_manifests(
         };
 
         let mut manifest = Manifest {
-            meta: Default::default(),
+            meta: meta.clone(),
             package: header,
             payload: PayloadRef {
                 algorithm: "tar.zst".to_string(),
@@ -1635,7 +1645,9 @@ mod identity_tests {
             version: version.to_string(),
             release,
             description: String::new(),
+            homepage: String::new(),
             license_hint: "MIT".to_string(),
+            summary: String::new(),
             arch: arch.map(String::from),
         }
     }
@@ -2409,6 +2421,7 @@ mod skeleton_prune_tests {
             &overrides,
             &skeleton,
             "BSD-3-Clause",
+            &Meta::default(),
         )
         .unwrap();
 
@@ -2464,6 +2477,7 @@ mod skeleton_prune_tests {
             &overrides,
             &BTreeSet::new(),
             hint,
+            &Meta::default(),
         )
         .unwrap();
         assert_eq!(manifests[0].license.spdx, hint);
@@ -2512,10 +2526,71 @@ mod skeleton_prune_tests {
             &overrides,
             &skeleton,
             "BSD-3-Clause",
+            &Meta::default(),
         )
         .unwrap();
 
         let subpkgs: Vec<&str> = manifests.iter().map(|m| m.package.subpkg.as_str()).collect();
         assert_eq!(subpkgs, vec!["lib"], "empty data must be dropped");
+    }
+
+    #[test]
+    fn emit_replicates_meta_identically_across_all_subpackages() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        for rel in ["usr/bin/bsdcat", "usr/lib64/libbsd.so.0", "usr/share/doc/libbsd/README"] {
+            let on_disk = root.join(rel);
+            std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+            std::fs::write(&on_disk, b"").unwrap();
+        }
+
+        let reg = |path: &str| {
+            FileEntry::Regular(RegularFile {
+                path: path.into(),
+                ..Default::default()
+            })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("bin".into(), vec![reg("/usr/bin/bsdcat")]);
+        subpackages.insert("lib".into(), vec![reg("/usr/lib64/libbsd.so.0")]);
+        subpackages.insert("doc".into(), vec![reg("/usr/share/doc/libbsd/README")]);
+
+        let identity = PackageIdentity {
+            name: "libbsd".into(),
+            version: "0.12.2".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let meta = Meta {
+            description: "Utility functions from BSD systems".into(),
+            homepage: "https://libbsd.freedesktop.org/".into(),
+            summary: "libbsd provides useful functions commonly found on BSD\nsystems.\n".into(),
+        };
+
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &BTreeSet::new(),
+            "BSD-3-Clause",
+            &meta,
+        )
+        .unwrap();
+
+        assert_eq!(manifests.len(), 3, "bin/lib/doc all ship");
+        for m in &manifests {
+            assert_eq!(
+                m.meta, meta,
+                "subpkg {} must carry the recipe meta verbatim",
+                m.package.subpkg
+            );
+        }
     }
 }

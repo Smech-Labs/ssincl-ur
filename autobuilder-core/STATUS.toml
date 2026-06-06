@@ -4,6 +4,37 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: recipe homepage/summary keys; [meta] replicated to
+every emitted manifest.
+
+RecipeHeader gains pub homepage and pub summary (String,
+empty-string defaults, #[serde(default)] on RawRecipe). The emit
+path builds one pkg_format::Meta from the recipe header
+(description/homepage/summary) and stamps it verbatim on every
+subpackage manifest of the source build -- uniform replication,
+debug/lang/data included; there is no main subpackage to hang it
+on, and class-specific wording is pkg-cli display-time derivation.
+emit_manifests takes the meta by reference (one new parameter).
+
+Spec: docs/design/recipes.md ([recipe] homepage/summary, F1 prefix)
+and docs/design/format.md ("Human-facing metadata ([meta])"),
+landed first. pkg-format side landed under that crate's lane (Meta
+struct, canonical omit-when-empty -- existing manifests
+byte-identical, no re-signing).
+
+Tests: homepage_and_summary_parse (multi-line TOML summary;
+absent-key empty defaults asserted in minimal_recipe_parses) and
+emit_replicates_meta_identically_across_all_subpackages (3
+subpkgs, m.meta == recipe meta for each). cargo test -p
+autobuilder-core green (266 lib). autobuilder-deps' stub_tree test
+fixture gained the two empty fields in the same coordinated commit
+(RecipeHeader literal, mechanical).
+
+Recipe seeding across the 101 live recipes (with release bumps and
+a rebuild wave) is a separate maintainer-triggered step; until it
+lands most recipes have empty homepage/summary, which emit as no
+[meta] keys (and no [meta] table when description is empty too).
+
 2026-06-06: recipe-level reserved-env-key check now delegates to
 pkg_build::is_reserved_env_key (newly re-exported) plus
 SOURCE_DATE_EPOCH, which stays reserved here only -- the pipeline

@@ -55,7 +55,9 @@ pub struct RecipeHeader {
     pub version: String,
     pub release: u32,
     pub description: String,
+    pub homepage: String,
     pub license_hint: String,
+    pub summary: String,
     pub arch: Option<String>,
 }
 
@@ -188,7 +190,11 @@ struct RawRecipe {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    homepage: String,
+    #[serde(default)]
     license_hint: String,
+    #[serde(default)]
+    summary: String,
     #[serde(default)]
     arch: Option<String>,
 }
@@ -449,7 +455,9 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             version: raw.recipe.version,
             release: raw.recipe.release,
             description: raw.recipe.description,
+            homepage: raw.recipe.homepage,
             license_hint: raw.recipe.license_hint,
+            summary: raw.recipe.summary,
             arch: raw.recipe.arch,
         },
         sources,
@@ -675,6 +683,44 @@ sha256 = "{SHA}"
         assert_eq!(r.sources.sources.len(), 1);
         assert!(r.patches.patches.is_empty());
         assert!(r.env.is_empty());
+        assert_eq!(r.recipe.homepage, "");
+        assert_eq!(r.recipe.summary, "");
+    }
+
+    #[test]
+    fn homepage_and_summary_parse() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = "GNU hello"
+homepage = "https://www.gnu.org/software/hello/"
+license_hint = "GPL-3.0-or-later"
+summary = """
+The GNU Hello program produces a familiar, friendly greeting.
+It allows non-programmers to use a classic tool.
+"""
+
+[[source]]
+name = "main"
+url = "https://example.org/hello-1.0.0.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.recipe.description, "GNU hello");
+        assert_eq!(r.recipe.homepage, "https://www.gnu.org/software/hello/");
+        assert!(
+            r.recipe
+                .summary
+                .starts_with("The GNU Hello program produces")
+        );
+        assert!(r.recipe.summary.contains('\n'));
     }
 
     #[test]
