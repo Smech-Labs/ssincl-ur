@@ -1210,17 +1210,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-/// Compute the data-blob path the publisher writes for a given sha.
-/// Useful for tests that want to assert on the on-disk layout
-/// without re-implementing the shard math.
-pub fn data_blob_path(stage_repo_root: &Path, sha256: &str) -> PathBuf {
-    stage_repo_root
-        .join("data")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256)
-}
-
 /// Compute the pkg-meta path the publisher writes for a given
 /// artifact.
 pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf {
@@ -1568,12 +1557,6 @@ mod tests {
             pkg_sign::decode_pubkey(&parsed.signature.public_key).unwrap();
         let sig = pkg_sign::Signature::from_hex(&parsed.signature.value).unwrap();
         pkg_sign::verify(&pubkey, &parsed, &sig).expect("signature verifies");
-    }
-
-    #[test]
-    fn data_blob_path_uses_sha_shards() {
-        let p = data_blob_path(Path::new("/srv/stage"), "abcdef1234567890");
-        assert!(p.to_string_lossy().ends_with("data/ab/cd/abcdef1234567890"));
     }
 
     fn manifest_for(name: &str, version: &str) -> pkg_format::Manifest {

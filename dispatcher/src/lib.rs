@@ -69,9 +69,7 @@ pub use state::{AuditEntry, BackoffRow, JobFilter, RunRecord, StateStore};
 pub use state_sqlite::SqliteStateStore;
 pub use executor::LayerExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
-pub use worker_pipeline::{
-    DemoWorkerArgs, data_blob_path, default_probes, pkg_meta_path, run_demo_worker,
-};
+pub use worker_pipeline::{DemoWorkerArgs, default_probes, pkg_meta_path, run_demo_worker};
 pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 
 // Re-export wire types so consumers of this crate's lib API can speak

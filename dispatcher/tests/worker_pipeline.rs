@@ -11,8 +11,8 @@ use std::sync::Arc;
 use dispatcher::{
     ArtifactRef, BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobState, RecipeName,
     RegistryConfig, RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
-    StageRepoName, StateStore, Trigger, WorkerMode, data_blob_path, default_probes,
-    pkg_meta_path, run_demo_worker,
+    StageRepoName, StateStore, Trigger, WorkerMode, default_probes, pkg_meta_path,
+    run_demo_worker,
 };
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -182,7 +182,7 @@ fn demo_worker_publishes_pkg_format_manifest() {
     h.update(payload);
     let expected_payload_sha = hex::encode(h.finalize());
 
-    let data = data_blob_path(&fx.stage_repo_root, &expected_payload_sha);
+    let data = repo_layout::data_path(&fx.stage_repo_root, &expected_payload_sha).unwrap();
     assert!(data.exists(), "data blob missing at {data:?}");
     assert_eq!(fs::read(&data).unwrap(), payload);
 
@@ -1024,7 +1024,7 @@ needed = []
     let sig = pkg_sign::Signature::from_hex(&main_meta.signature.value).unwrap();
     pkg_sign::verify(&pubkey, &main_meta, &sig).expect("signature verifies");
 
-    let data = data_blob_path(&stage_repo_root, &main_meta.payload.sha256);
+    let data = repo_layout::data_path(&stage_repo_root, &main_meta.payload.sha256).unwrap();
     assert!(data.exists(), "data blob missing for main subpkg at {data:?}");
     let data_bytes = fs::read(&data).unwrap();
     assert!(!data_bytes.is_empty(), "main payload must carry bytes");
