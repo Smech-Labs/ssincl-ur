@@ -19,4 +19,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 autobuilder-patch = { path = "../autobuilder-patch" }
 proptest = "1"
-tempfile = "3"
+tempfile = { workspace = true }

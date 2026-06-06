@@ -14,7 +14,7 @@ thiserror = { workspace = true }
 libc = { workspace = true }
 landlock = { workspace = true }
 seccompiler = { workspace = true }
-tempfile = "3"
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

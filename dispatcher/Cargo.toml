@@ -22,9 +22,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
-rusqlite = { version = "0.32", features = ["bundled"] }
-ulid = "1"
-time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
+rusqlite = { workspace = true }
+ulid = { workspace = true }
+time = { workspace = true, features = ["formatting", "parsing"] }
 hex = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
@@ -53,12 +53,12 @@ autobuilder-probe-make = { path = "../autobuilder-probe-make" }
 autobuilder-patch = { path = "../autobuilder-patch" }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 # Test-only: forge PASETO tokens (including deliberately invalid ones)
 # to exercise the verifier wrapper. Production verification goes
 # through dispatch-token.
 rusty_paseto = { version = "0.7", default-features = false, features = ["v4_public"] }
-time = { version = "0.3", default-features = false, features = ["std"] }
+time = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tar = { workspace = true }

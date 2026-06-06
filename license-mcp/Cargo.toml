@@ -45,9 +45,9 @@ thiserror = "1"
 # Journal storage. `bundled` is mandatory: urlinux's
 # reproducibility CI gate would otherwise depend on the host's
 # libsqlite3. Same convention as designer.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { workspace = true }
 # ULID row ids (sortable + stable across journal compaction).
-ulid = "1"
+ulid = { workspace = true }
 # JSON cannot carry raw bytes, so scan submissions arrive
 # base64-encoded. Standard-alphabet only -- license-mcp does
 # not need url-safe variants. default-features disabled to keep
@@ -55,7 +55,7 @@ ulid = "1"
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 # http.rs tests mint PASETO tokens to exercise the RBAC gate.
 hex = { workspace = true }
 ed25519-dalek = { workspace = true }

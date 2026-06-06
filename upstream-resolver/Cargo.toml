@@ -31,7 +31,7 @@ hex = { workspace = true }
 # Synchronous HTTP client for existence/checksum probes + keyserver
 # lookups. Same crate + feature set pkg-fetch / autobuilder-core /
 # upstream-watcher use; no new supply-chain surface.
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { workspace = true }
 # rpgp -- pure-Rust OpenPGP. Used only to read a detached signature's
 # issuer and to parse + re-armor a transferable public key. No key
 # generation, no signing. Same dep pkg-fetch already carries.
@@ -42,7 +42,7 @@ pgp = { version = "0.14", default-features = false }
 uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 # Test-only: mint a fresh PGP keypair / detached signature so the
 # sig_inspect + key_lookup paths are self-contained (no checked-in
 # fixtures, no system gpg). Mirrors pkg-fetch's test pattern.

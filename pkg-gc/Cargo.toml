@@ -16,4 +16,4 @@ elf-read = { path = "../elf-read" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

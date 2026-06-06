@@ -15,4 +15,4 @@ pkg-build = { path = "../pkg-build" }
 pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

@@ -13,7 +13,7 @@ description = "Reproducibility CI gate for urlinux: rebuild N times in fresh san
 pkg-build = { path = "../pkg-build" }
 pkg-format = { path = "../pkg-format" }
 sha2 = { workspace = true }
-tempfile = "3"
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

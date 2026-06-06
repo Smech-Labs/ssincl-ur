@@ -53,7 +53,7 @@ repo-layout = { path = "../repo-layout" }
 # api_stable = false and a path dep would invite tighter coupling
 # than the queries actually need. The SQL is small enough that
 # review-by-comparison-to-designer/migrations/*.sql is honest.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { workspace = true }
 serde_json = { workspace = true }
 # Header disk-free indicator (`GET /local/diskfree`): statvfs the
 # data-dir filesystem. libc is already in the workspace tree
@@ -61,4 +61,4 @@ serde_json = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

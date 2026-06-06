@@ -27,7 +27,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 elf-read = { path = "../elf-read" }
 repo-layout = { path = "../repo-layout" }
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { workspace = true }
 tar = { workspace = true }
 zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -36,6 +36,6 @@ bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
 autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }

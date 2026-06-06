@@ -14,4 +14,4 @@ object = { version = "0.39", default-features = false, features = ["read_core", 
 thiserror = "1"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

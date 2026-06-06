@@ -16,13 +16,13 @@ thiserror = { workspace = true }
 pkg-install = { path = "../pkg-install" }
 pkg-tuf = { path = "../pkg-tuf" }
 repo-layout = { path = "../repo-layout" }
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { workspace = true }
 
 [dev-dependencies]
 # tiny_http used only by tests for an in-process HTTP server.
 # Not in the runtime dep graph.
-tiny_http = "0.12"
-tempfile = "3"
+tiny_http = { workspace = true }
+tempfile = { workspace = true }
 # Test-only TUF signing surface.
 pkg-sign = { path = "../pkg-sign" }
 repo-server = { path = "../repo-server" }
