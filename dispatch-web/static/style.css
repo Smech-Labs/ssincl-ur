@@ -686,6 +686,38 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
   background: var(--bg-panel);
 }
 
+/* Contents-listing colorization. Path hues name the
+   autobuilder-classify bucket the file belongs to (the subpkg
+   vocabulary), so color disagreeing with the modal's subpkg title is a
+   review signal. Files group into hue families: runtime code green
+   (bin, script), objects purple (lib), build-time inputs orange/brown
+   (dev, staticdev), documentation slate (doc, man, info), translations
+   mustard (lang), configuration raspberry (conf). data stays the
+   default fg. c-meta mutes the repeated columns (subpkg tag, mode,
+   owner, size) so paths and highlights carry the line. */
+.c-meta { color: var(--fg-mute); }
+.c-hdr { font-weight: 600; }
+.fc-dir { color: #0b5fff; font-weight: 600; }
+.fc-link { color: #0e7490; }
+.fc-bin { color: #0a7d2c; }
+.fc-script { color: #4f8a10; }
+.fc-lib { color: #6f42c1; }
+.fc-dev { color: #bc4c00; }
+.fc-staticdev { color: #7a4d05; }
+.fc-debug { color: #9aa0a6; }
+.fc-doc, .fc-man, .fc-info { color: #5a6e7f; }
+.fc-lang { color: #9f7a00; }
+.fc-conf { color: #a8326e; }
+.fc-special { color: #c026d3; font-weight: 600; }
+/* Risk bits in the mode word, ownership, and size tiers. Sticky
+   world-writable (/tmp 1777) is expected and downgrades to warn. */
+.fa-sid, .fa-ww { color: #fff; background: var(--fail); border-radius: 2px; }
+.fa-ww-sticky, .fa-gw { color: #fff; background: var(--warn); border-radius: 2px; }
+.fa-own { color: var(--warn); font-weight: 600; }
+.fa-sz1 { color: var(--warn); }
+.fa-sz10 { color: #d2570f; font-weight: 600; }
+.fa-sz100 { color: var(--fail); font-weight: 600; }
+
 /* License snippet-vs-reference compare modal: two equal panes, each
    scrolling independently, so the matched header and the canonical SPDX
    text sit side by side. */

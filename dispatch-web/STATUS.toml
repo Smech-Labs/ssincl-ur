@@ -5,6 +5,25 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (later): contents-listing colorization. The shared
+contents modal (package-detail, designer-target outputs,
+job-detail outputs) and the proposal new_contents lazyPre now
+render through contentsFragment(): per-line spans over the
+stable render_entry grammar. Path hue = the autobuilder-classify
+bucket the file would land in (subpkg vocabulary + dir/link/
+conf/script), tier-1 path globs mirroring default_classifier +
+tier-2 extension rules inventoried from 43k file entries across
+98 stage-dev packages (~96% explicitly recognized). Orthogonal
+risk highlights: setuid/setgid, group/world-writable (sticky
+downgrades to warn; symlink modes exempt -- lrwxrwxrwx carries
+no information), non-root uid:gid, size tiers 1M/10M/100M.
+Colorized DOM textContent is byte-identical to the plain body
+(copy-paste safe), verified by node harness round-trip over 7
+real listings incl. python/data (9.3k lines). contents-add/
+del/chg delta pres keep their status tint (red there means
+removed, not setuid). Verified live on pc-dad:8081 after unit
+restart.
+
 2026-06-06: deploy-env wiring -- bare `serve` (no positional, no
 --config/--socket) resolves the data root like the systemd unit
 does ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env) and

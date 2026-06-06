@@ -3801,7 +3801,9 @@
       box.appendChild(renderContentsDelta(s.contents_delta));
     } else if (s.new_contents) {
       box.appendChild(
-        lazyPre(`contents (${s.new_contents.length})`, () => s.new_contents.join("\n")),
+        lazyPre(`contents (${s.new_contents.length})`, () =>
+          contentsFragment(s.new_contents.join("\n")),
+        ),
       );
     }
     return box;
@@ -4928,6 +4930,173 @@
     return root;
   }
 
+  // ---- contents-listing colorizer ----------------------------------
+  //
+  // Classify one file path into a color class. The vocabulary is the
+  // subpackage taxonomy from autobuilder-classify::default_classifier
+  // (bin/lib/dev/staticdev/debug/doc/man/info/lang/data) plus dir,
+  // link, conf, and script -- so a file's color names the bucket the
+  // classifier would put it in, and a color that disagrees with the
+  // modal's subpkg title is itself a review signal.
+  //
+  // Tier 1 mirrors the classifier's path globs in rule order. Tier 2
+  // extends by extension/basename so files living outside the canonical
+  // trees (python stdlib, nested plugin .so, stray headers) still get
+  // the right hue. Extension set inventoried from the 43k file entries
+  // across 98 packages in stage-dev (2026-06-06); tier 1 + tier 2
+  // explicitly recognize ~96% of entries, the rest fall to data.
+  function classifyContentsPath(path, kind) {
+    if (kind === "d") return "dir";
+    // tier 1: classifier path globs, in default_classifier order
+    if (/^\/usr\/lib\/debug\//.test(path)) return "debug";
+    if (/^\/usr\/lib(64)?\/lib[^/]*-gdb\.py$/.test(path)) return "debug";
+    if (/^\/usr\/lib(64)?\/lib[^/]*\.so\.[0-9]/.test(path)) return "lib";
+    if (/^\/usr\/include\//.test(path)) return "dev";
+    if (/^\/usr\/lib(64)?\/lib[^/]*\.a$/.test(path)) return "staticdev";
+    // unversioned top-level lib*.so: linker symlink -> dev, regular
+    // file (libtool -release / LD_PRELOAD object) -> lib
+    if (/^\/usr\/lib(64)?\/lib[^/]*\.so$/.test(path)) {
+      return kind === "l" ? "dev" : "lib";
+    }
+    if (/^\/usr\/lib(64)?\/[^/]*\.so$/.test(path)) return "lib";
+    if (/^\/usr\/lib(64)?\/(pkgconfig|cmake)\//.test(path)) return "dev";
+    if (/^\/usr\/lib(64)?\/[^/]*\.o$/.test(path)) return "dev";
+    if (/^\/usr\/share\/aclocal[^/]*\//.test(path)) return "dev";
+    if (/^\/usr\/share\/man\//.test(path)) return "man";
+    if (/^\/usr\/share\/info\//.test(path)) return "info";
+    if (/^\/usr\/share\/(doc|gtk-doc|pkg-licenses)\//.test(path)) return "doc";
+    if (/^\/usr\/share\/locale\//.test(path)) return "lang";
+    if (/^\/usr\/(s?bin|libexec)\//.test(path)) return "bin";
+    if (/^\/etc\//.test(path)) return "conf";
+    // tier 2: extension / basename, anywhere on disk
+    const base = path.slice(path.lastIndexOf("/") + 1);
+    if (/\.so(\.[0-9.]+)?$/.test(base)) return "lib"; // nested = dlopen module
+    if (/\.(h|hh|hpp|hxx|tcc|pc|cmake|m4|la|o|def|inc)$/.test(base)) return "dev";
+    if (/\.(a|LIB)$/.test(base)) return "staticdev";
+    if (/\.debug$/.test(base)) return "debug";
+    if (/\.(mo|po|pot)$/.test(base)) return "lang";
+    if (/\.(txt|md|rst|html|pdf|pod|texi)$/.test(base)) return "doc";
+    if (/^(README|COPYING|LICEN[CS]E|AUTHORS|NEWS|ChangeLog|TODO|CHANGES|NOTICE)/.test(base)) return "doc";
+    if (/\.(py|pyc|pyi|pm|pl|sh|awk|el|tcl|bash|zsh|fish|csh|vim)$/.test(base)) return "script";
+    if (/\.(service|target|socket|timer|mount|slice|preset|conf|rules|hwdb|network|link|cnf|cfg|ini)$/.test(base)) return "conf";
+    return kind === "l" ? "link" : "data";
+  }
+
+  // One render_entry line from pkg-format:
+  //   [sub]  <10-char mode> <uid>:<gid> <right-aligned size|->  <path>[ -> <target>]
+  // Whitespace is captured so the colorized DOM's textContent is
+  // byte-identical to the plain body (copy-paste safe).
+  const CONTENTS_ENTRY_RE =
+    /^(\[[^\]]*\] {2})([dlcbps-][rwxsStT-]{9})( )(\d+:\d+)( +)(\d+|-)( {2})(.+)$/;
+  const CONTENTS_HEADER_RE = /^\[[^\]]*\] {2}\S+ \S+\.\S+ {2}\(\d+ files/;
+
+  // The 10-char mode word: muted baseline, with per-char highlights for
+  // the type char and the risk bits (setuid/setgid, group/world write).
+  // A sticky world-writable dir (/tmp 1777) downgrades to the warn hue.
+  // Symlink modes are fixed at lrwxrwxrwx and carry no information, so
+  // risk bits are not highlighted on symlink lines.
+  function renderModeWord(mode) {
+    const span = h("span", { class: "c-meta" });
+    const symlink = mode[0] === "l";
+    const sticky = mode[9] === "t" || mode[9] === "T";
+    let plain = "";
+    const flush = () => {
+      if (plain) span.appendChild(document.createTextNode(plain));
+      plain = "";
+    };
+    for (let i = 0; i < mode.length; i++) {
+      const ch = mode[i];
+      let cls = null;
+      if (i === 0) {
+        if (ch === "d") cls = "fc-dir";
+        else if (ch === "l") cls = "fc-link";
+        else if (ch !== "-") cls = "fc-special"; // c/b/p/s device nodes
+      } else if (!symlink && (i === 3 || i === 6) && (ch === "s" || ch === "S")) {
+        cls = "fa-sid";
+      } else if (!symlink && i === 5 && ch === "w") {
+        cls = "fa-gw";
+      } else if (!symlink && i === 8 && ch === "w") {
+        cls = sticky ? "fa-ww-sticky" : "fa-ww";
+      }
+      if (cls) {
+        flush();
+        span.appendChild(h("span", { class: cls }, ch));
+      } else {
+        plain += ch;
+      }
+    }
+    flush();
+    return span;
+  }
+
+  function sizeClass(size) {
+    if (size >= 104857600) return "fa-sz100";
+    if (size >= 10485760) return "fa-sz10";
+    if (size >= 1048576) return "fa-sz1";
+    return "c-meta";
+  }
+
+  // Colorize a whole contents body into a DocumentFragment. Tolerant:
+  // lines that are not render_entry-shaped (arch headers, the
+  // license/deps block, footer, error text) pass through as plain
+  // text, so any caller holding render_entry output can use this.
+  function contentsFragment(text) {
+    const frag = document.createDocumentFragment();
+    let plain = "";
+    const flushPlain = () => {
+      if (plain) frag.appendChild(document.createTextNode(plain));
+      plain = "";
+    };
+    for (const line of text.split("\n")) {
+      const m = CONTENTS_ENTRY_RE.exec(line);
+      if (!m) {
+        if (CONTENTS_HEADER_RE.test(line)) {
+          flushPlain();
+          frag.appendChild(h("span", { class: "c-hdr" }, line));
+          plain = "\n";
+        } else {
+          plain += line + "\n";
+        }
+        continue;
+      }
+      flushPlain();
+      const [, sub, mode, sp1, own, sp2, size, sp3, rest] = m;
+      frag.appendChild(h("span", { class: "c-meta" }, sub));
+      frag.appendChild(renderModeWord(mode));
+      frag.appendChild(document.createTextNode(sp1));
+      frag.appendChild(
+        h("span", { class: own === "0:0" ? "c-meta" : "fa-own" }, own),
+      );
+      frag.appendChild(document.createTextNode(sp2));
+      frag.appendChild(
+        h("span", { class: size === "-" ? "c-meta" : sizeClass(Number(size)) }, size),
+      );
+      frag.appendChild(document.createTextNode(sp3));
+      // Symlink lines carry "path -> target"; the target stays muted.
+      let path = rest;
+      let target = null;
+      if (mode[0] === "l") {
+        const arrow = rest.indexOf(" -> ");
+        if (arrow !== -1) {
+          path = rest.slice(0, arrow);
+          target = rest.slice(arrow);
+        }
+      }
+      const cls = classifyContentsPath(path, mode[0]);
+      if (cls === "data") {
+        frag.appendChild(document.createTextNode(path));
+      } else {
+        frag.appendChild(h("span", { class: `fc-${cls}` }, path));
+      }
+      if (target != null) {
+        frag.appendChild(h("span", { class: "c-meta" }, target));
+      }
+      plain = "\n";
+    }
+    flushPlain();
+    return frag;
+  }
+
   // Modal containing one subpackage's contents listing. Pure DOM: the
   // X, the backdrop, and Esc all call close(), which removes the node
   // and invokes the caller's onClose -- no hash navigation, so the host
@@ -5056,7 +5225,10 @@
       fetchText(subpkg)
         .then((text) => {
           const body = modal.backdrop.querySelector(".contents-body");
-          if (body) body.textContent = text;
+          if (body) {
+            clear(body);
+            body.appendChild(contentsFragment(text));
+          }
         })
         .catch((e) => {
           const body = modal.backdrop.querySelector(".contents-body");
