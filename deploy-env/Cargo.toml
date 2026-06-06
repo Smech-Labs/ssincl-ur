@@ -1,0 +1,30 @@
+[package]
+name = "deploy-env"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Resolve the urlinux data root: explicit CLI argument, then URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env (the same file the systemd units read via EnvironmentFile=)."
+
+[lib]
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+# Temporary so the crate builds standalone pre-join; the
+# workspace-join commit drops this block and adds the crate to the
+# root members array.
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+tempfile = "3"

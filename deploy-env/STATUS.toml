@@ -1,0 +1,37 @@
+phase = "mvp"
+api_stable = true
+spec = "docs/components/deploy-env.md"
+progress_pct = 95
+last_updated = "2026-06-06"
+notes = """
+Tier-0 foundation crate (ownership contract: docs/design/
+foundations.md). Zero external dependencies, std only.
+
+Resolves the urlinux data root for CLI binaries the same way the
+systemd units do, so the <data-dir> positional can be omitted.
+Precedence: explicit argument > URLINUX_DATA_ROOT process env >
+~/.config/urlinux/deploy.env (the EnvironmentFile= the units read;
+make install-units writes it).
+
+Surface:
+  - DATA_ROOT_VAR / DEPLOY_ENV_SUBPATH constants
+  - read_env_file(path) -> BTreeMap (KEY=VALUE subset: blank/#/;
+    comment lines, optional matching quotes; malformed line = hard
+    error, never silently skipped)
+  - deploy_env_path() -> Option<PathBuf> ($HOME-anchored)
+  - data_root() -> Result<Option<Resolved>, Error>
+  - resolve_data_dir(explicit, suffix) -> Result<Resolved, Error>
+    (suffix = per-binary subtree: "designer", "license", "")
+  - Resolved carries provenance (Source) for startup logging
+
+Consumers: designer (3 bins), license-mcp (2 bins),
+upstream-resolver (2 bins), dispatch-web, dispatcher.
+
+16 unit tests: parse subset matrix, precedence, empty-value and
+absent-file fallthrough, fail-loud malformed file, suffix join,
+error display contract.
+"""
+
+[blockers]
+internal = []
+external = []
