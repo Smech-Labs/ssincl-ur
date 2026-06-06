@@ -51,10 +51,16 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     }
     let data_dir = match data_dir {
         Some(d) => d,
-        None => {
-            eprintln!("designer-api serve: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match designer::cli::implied_data_dir() {
+            Ok((dir, source)) => {
+                eprintln!("designer-api serve: data dir {dir} (from {source})");
+                dir
+            }
+            Err(e) => {
+                eprintln!("designer-api serve: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     let dirs = DataDirs::at(&data_dir);
 

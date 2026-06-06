@@ -32,10 +32,16 @@ fn main() -> ExitCode {
 fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer-mcp serve: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match designer::cli::implied_data_dir() {
+            Ok((dir, source)) => {
+                eprintln!("designer-mcp serve: data dir {dir} (from {source})");
+                dir
+            }
+            Err(e) => {
+                eprintln!("designer-mcp serve: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {

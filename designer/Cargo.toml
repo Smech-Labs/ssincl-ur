@@ -23,6 +23,7 @@ path = "src/bin/designer-api.rs"
 
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
+deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
 libc = { workspace = true }
 # Shared JSON-RPC 2.0 line-delimited stdio transport (the MCP wire

@@ -56,6 +56,11 @@ fn main() -> ExitCode {
 const USAGE: &str = "\
 designer -- autonomous recipe-crafting agent for urlinux
 
+<data-dir> may be omitted everywhere: it then resolves from
+$URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env (the file the
+systemd units read), suffixed /designer. An explicit <data-dir>
+always wins.
+
 usage:
     designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
     designer status       <data-dir>                  report schema version + row counts
@@ -180,13 +185,52 @@ usage:
 See docs/components/designer.md for the full architecture.
 ";
 
+fn implied_data_dir(ctx: &str) -> Result<String, ExitCode> {
+    match designer::cli::implied_data_dir() {
+        Ok((dir, source)) => {
+            eprintln!("designer {ctx}: data dir {dir} (from {source})");
+            Ok(dir)
+        }
+        Err(e) => {
+            eprintln!("designer {ctx}: {e}");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+/// Leading non-flag tokens, capped at `max` -- the positionals that
+/// precede the first `--flag`. One short of a subcommand's full
+/// arity means the `<data-dir>` positional was omitted.
+fn leading_count(args: &[String], max: usize) -> usize {
+    args.iter()
+        .take(max)
+        .take_while(|a| !a.starts_with("--"))
+        .count()
+}
+
+/// Guard for implied-data-dir forms: closure/seed names never
+/// contain `/` and never name an existing directory, so either
+/// almost always means the caller intended `<data-dir>` and forgot
+/// a later positional.
+fn reject_pathlike(ctx: &str, what: &str, value: &str) -> Result<(), ExitCode> {
+    if value.contains('/') || Path::new(value).is_dir() {
+        eprintln!(
+            "designer {ctx}: {what} {value:?} looks like a path; with an implied \
+             data dir the positionals shift left -- pass <data-dir> explicitly \
+             if that was one"
+        );
+        return Err(ExitCode::from(2));
+    }
+    Ok(())
+}
+
 fn init<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer init: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match implied_data_dir("init") {
+            Ok(d) => d,
+            Err(code) => return code,
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     if let Err(e) = init_data_dir(&dirs) {
@@ -226,10 +270,10 @@ fn init<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer status: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match implied_data_dir("status") {
+            Ok(d) => d,
+            Err(code) => return code,
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     let j = match Journal::open_or_init(&dirs.journal_path) {
@@ -259,23 +303,27 @@ fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn reap<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer reap: missing <data-dir> argument");
-            return ExitCode::from(2);
+fn reap<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let lead = leading_count(&args, 2);
+    let (data_dir, closure) = match lead {
+        2 => (args[0].clone(), args[1].clone()),
+        1 => {
+            if let Err(code) = reject_pathlike("reap", "<closure>", &args[0]) {
+                return code;
+            }
+            match implied_data_dir("reap") {
+                Ok(d) => (d, args[0].clone()),
+                Err(code) => return code,
+            }
         }
-    };
-    let closure = match args.next() {
-        Some(c) => c,
-        None => {
+        _ => {
             eprintln!("designer reap: missing <closure> argument");
             return ExitCode::from(2);
         }
     };
     let mut dry_run = false;
-    for a in args {
+    for a in &args[lead..] {
         match a.as_str() {
             "--dry-run" => dry_run = true,
             other => {
@@ -502,16 +550,13 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer load-closure: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
-    };
-    let spec_arg = match args.next() {
-        Some(p) => p,
-        None => {
+    let (data_dir, spec_arg) = match (args.next(), args.next()) {
+        (Some(d), Some(s)) => (d, s),
+        (Some(s), None) => match implied_data_dir("load-closure") {
+            Ok(d) => (d, s),
+            Err(code) => return code,
+        },
+        _ => {
             eprintln!("designer load-closure: missing <closure.toml> argument");
             return ExitCode::from(2);
         }
@@ -550,9 +595,20 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 }
 
 fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 3) == 2 {
+        for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
+            if let Err(code) = reject_pathlike("add-seed", what, v) {
+                return code;
+            }
+        }
+        match implied_data_dir("add-seed") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
     if args.len() < 3 {
-        eprintln!("designer add-seed: needs <data-dir> <closure> <name>");
+        eprintln!("designer add-seed: needs [<data-dir>] <closure> <name>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -718,10 +774,21 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
 /// named closure. The operator iterates as for any other designer
 /// target -- `designer run`, review proposals, promote.
 fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 3) == 2 {
+        for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
+            if let Err(code) = reject_pathlike("redo", what, v) {
+                return code;
+            }
+        }
+        match implied_data_dir("redo") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
     if args.len() < 3 {
         eprintln!(
-            "designer redo: needs <data-dir> <closure> <name> --recipe-path PATH"
+            "designer redo: needs [<data-dir>] <closure> <name> --recipe-path PATH"
         );
         return ExitCode::from(2);
     }
@@ -884,9 +951,18 @@ fn fetch_and_write_stub(
 }
 
 fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 2) == 1 {
+        if let Err(code) = reject_pathlike("suggest", "<name>", &args[0]) {
+            return code;
+        }
+        match implied_data_dir("suggest") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
     if args.len() < 2 {
-        eprintln!("designer suggest: needs <data-dir> <name>");
+        eprintln!("designer suggest: needs [<data-dir>] <name>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -994,9 +1070,18 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
 }
 
 fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 3) == 2 {
+        if let Err(code) = reject_pathlike("notify-version", "<name>", &args[0]) {
+            return code;
+        }
+        match implied_data_dir("notify-version") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
     if args.len() < 3 {
-        eprintln!("designer notify-version: needs <data-dir> <name> <version>");
+        eprintln!("designer notify-version: needs [<data-dir>] <name> <version>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -1056,10 +1141,10 @@ fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
 fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer retire-rules: missing <data-dir>");
-            return ExitCode::from(2);
-        }
+        None => match implied_data_dir("retire-rules") {
+            Ok(d) => d,
+            Err(code) => return code,
+        },
     };
     // Journal-only: bypass Runner::open so an operator can run
     // retire-rules against an idle data dir without a live
@@ -1097,18 +1182,34 @@ fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     }
 }
 
-fn seed_classification_corpus<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer seed-classification-corpus: missing <data-dir>");
+fn seed_classification_corpus<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    // Optional trailing positional: an alternative corpus TOML path
+    // (the bundled corpus is used without it). With one argument,
+    // a .toml / existing-file path is the corpus and the data dir
+    // is implied; anything else is the data dir (the pre-deploy-env
+    // form).
+    let (data_dir, alt_path) = match args.len() {
+        0 => match implied_data_dir("seed-classification-corpus") {
+            Ok(d) => (d, None),
+            Err(code) => return code,
+        },
+        1 if args[0].ends_with(".toml") || Path::new(&args[0]).is_file() => {
+            match implied_data_dir("seed-classification-corpus") {
+                Ok(d) => (d, Some(args[0].clone())),
+                Err(code) => return code,
+            }
+        }
+        1 => (args[0].clone(), None),
+        2 => (args[0].clone(), Some(args[1].clone())),
+        _ => {
+            eprintln!(
+                "designer seed-classification-corpus: too many arguments \
+                 (takes [<data-dir>] [<corpus.toml>])"
+            );
             return ExitCode::from(2);
         }
     };
-    // Optional second positional argument: an alternative TOML
-    // path. Without it, the bundled corpus shipped in the binary
-    // is used.
-    let alt_path = args.next();
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
@@ -1150,14 +1251,14 @@ fn seed_classification_corpus<I: Iterator<Item = String>>(mut args: I) -> ExitCo
 }
 
 fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    let data_dir = match args.first() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer rule-export: missing <data-dir>");
-            return ExitCode::from(2);
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 1) == 0 {
+        match implied_data_dir("rule-export") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
         }
-    };
+    }
+    let data_dir = &args[0];
     let mut out_path: Option<String> = None;
     let mut knowledge = true;
     let mut curation = true;
@@ -1263,17 +1364,41 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
-    let data_dir = match args.first() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer rule-import: needs <data-dir> [bundle.toml | dir]");
-            return ExitCode::from(2);
+    // The first positional may be the data dir (the pre-deploy-env
+    // form) or, with an implied data dir, the bundle path itself.
+    // Tiebreak for a single leading path: a .toml / existing file is
+    // a bundle; a dir holding journal.sqlite is the data dir; beyond
+    // that, a resolvable data root makes it a bundle dir, no root
+    // makes it the data dir.
+    let implied = |args: &[String], rest_from: usize| match implied_data_dir("rule-import") {
+        Ok(d) => Ok((d, args[rest_from..].to_vec())),
+        Err(code) => Err(code),
+    };
+    let split = match args.first() {
+        None => implied(&args, 0),
+        Some(a) if a.starts_with("--") => implied(&args, 0),
+        Some(a) => {
+            let p = Path::new(a);
+            if a.ends_with(".toml") || p.is_file() {
+                implied(&args, 0)
+            } else if p.join("journal.sqlite").exists() {
+                Ok((a.clone(), args[1..].to_vec()))
+            } else if matches!(deploy_env::data_root(), Ok(Some(_))) {
+                implied(&args, 0)
+            } else {
+                Ok((a.clone(), args[1..].to_vec()))
+            }
         }
     };
+    let (data_dir, args) = match split {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let data_dir = &data_dir;
     let mut explicit: Option<String> = None;
     let mut knowledge = true;
     let mut curation = true;
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
@@ -1359,10 +1484,10 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
 fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer dashboard: missing <data-dir>");
-            return ExitCode::from(2);
-        }
+        None => match implied_data_dir("dashboard") {
+            Ok(d) => d,
+            Err(code) => return code,
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -1487,10 +1612,10 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("designer review: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match implied_data_dir("review") {
+            Ok(d) => d,
+            Err(code) => return code,
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -1560,18 +1685,19 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => {
-            eprintln!("designer run: missing <data-dir> argument");
-            return ExitCode::from(2);
+fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let mut collected: Vec<String> = args.collect();
+    let data_dir = if leading_count(&collected, 1) == 1 {
+        collected.remove(0)
+    } else {
+        match implied_data_dir("run") {
+            Ok(d) => d,
+            Err(code) => return code,
         }
     };
     let mut once = false;
     let mut watch = false;
     let mut poll_secs: u64 = 30;
-    let collected: Vec<String> = args.collect();
     let mut i = 0;
     while i < collected.len() {
         match collected[i].as_str() {

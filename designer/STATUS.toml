@@ -4,6 +4,17 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: deploy-env wiring -- every <data-dir> positional across all
+three binaries may now be omitted; it resolves like the systemd units
+do ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env, suffixed
+/designer; explicit argument always wins; one stderr line names the
+source when implied). Shared shim in src/cli.rs over the deploy-env
+crate. Multi-positional subcommands detect omission by leading-arity;
+rule-import / seed-classification-corpus disambiguate a single
+leading path (.toml/file = bundle, dir with journal.sqlite = data
+dir, else resolvable-root = bundle); a shifted positional containing
+/ or naming an existing dir fails loud rather than misparse.
+
 2026-06-06: foundations migration (docs/design/foundations.md) -- three
 commits. (1) mcp.rs consumes the shared mcp-stdio crate for the JSON-RPC
 stdio transport (the crate was extracted from this file): local error-code
