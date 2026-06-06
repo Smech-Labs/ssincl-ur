@@ -4,8 +4,8 @@ use serde::Deserialize;
 
 use crate::{
     Capability, Deps, DirectoryEntry, Drops, Error, FileEntry, License, LicenseFileEntry, Manifest,
-    MultiInstallable, Namespace, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature,
-    SymlinkEntry, spdx, validate,
+    Meta, MultiInstallable, Namespace, PackageHeader, PayloadRef, ProvideAttrs, RegularFile,
+    Signature, SymlinkEntry, spdx, validate,
 };
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
@@ -26,6 +26,8 @@ struct RawManifest {
     #[serde(default)]
     drops: RawDrops,
     license: RawLicense,
+    #[serde(default)]
+    meta: RawMeta,
     #[serde(rename = "files", default)]
     files: Vec<RawFileEntry>,
     signature: RawSignature,
@@ -88,6 +90,17 @@ struct RawLicense {
     spdx: String,
     #[serde(default)]
     files: Vec<RawLicenseFile>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMeta {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    homepage: String,
+    #[serde(default)]
+    summary: String,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +174,7 @@ impl RawManifest {
         };
         let drops = self.drops.into_typed();
         let license = self.license.into_typed()?;
+        let meta = self.meta.into_typed()?;
 
         let mut files = Vec::with_capacity(self.files.len());
         let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -182,8 +196,22 @@ impl RawManifest {
             multi_installable,
             drops,
             license,
+            meta,
             files,
             signature,
+        })
+    }
+}
+
+impl RawMeta {
+    fn into_typed(self) -> Result<Meta, Error> {
+        validate::check_meta_description(&self.description)?;
+        validate::check_meta_homepage(&self.homepage)?;
+        validate::check_meta_summary(&self.summary)?;
+        Ok(Meta {
+            description: self.description,
+            homepage: self.homepage,
+            summary: self.summary,
         })
     }
 }

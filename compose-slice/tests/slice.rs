@@ -66,6 +66,7 @@ fn sha256_hex(b: &[u8]) -> String {
 
 fn manifest_with(name: &str, files: &[(&str, &[u8], u32)]) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

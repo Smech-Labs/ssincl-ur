@@ -145,3 +145,21 @@ file        = "24-value-non-hex-chars.toml"
 description = "signature.value contains 'z' (non-hex) repeated to correct length"
 expect      = "error"
 error_kind  = "bad-signature-hex-chars"
+
+[[vector]]
+file        = "25-meta-unknown-key.toml"
+description = "unknown key 'details' under [meta]"
+expect      = "error"
+error_kind  = "unknown-field"
+
+[[vector]]
+file        = "26-meta-homepage-not-http.toml"
+description = "[meta].homepage is an ftp:// URL; must be absolute http(s)"
+expect      = "error"
+error_kind  = "bad-meta-field"
+
+[[vector]]
+file        = "27-meta-multiline-description.toml"
+description = "[meta].description contains newlines; must be single-line"
+expect      = "error"
+error_kind  = "bad-meta-field"

@@ -14,6 +14,7 @@ fn sample_manifest() -> Manifest {
     provides.insert(Capability::soname("libstdc++.so.6"), ProvideAttrs {});
 
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "gcc".into(),
             subpkg: "lib".into(),
@@ -673,4 +674,132 @@ fn canonical_string_escapes_all_control_chars() {
     }
     let parsed = pkg_format::parse(&bytes).expect("re-parses");
     assert_eq!(m.drops.sysusers, parsed.drops.sysusers);
+}
+
+fn full_meta() -> pkg_format::Meta {
+    pkg_format::Meta {
+        description: "GNU Compiler Collection".into(),
+        homepage: "https://gcc.gnu.org/".into(),
+        summary: "The GNU Compiler Collection includes front ends for\nC, C++, Fortran, Ada, Go, and D.\n".into(),
+    }
+}
+
+#[test]
+fn meta_full_round_trips_byte_identically() {
+    let mut m = sample_manifest();
+    m.meta = full_meta();
+    let a = pkg_format::canonical_bytes(&m);
+    let parsed = pkg_format::parse(&a).expect("parses");
+    assert_eq!(m, parsed);
+    assert_eq!(a, pkg_format::canonical_bytes(&parsed));
+}
+
+#[test]
+fn meta_partial_emits_only_nonempty_keys() {
+    let mut m = sample_manifest();
+    m.meta.homepage = "https://gcc.gnu.org/".into();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    assert!(s.contains("[meta]\nhomepage = \"https://gcc.gnu.org/\"\n"), "got: {s}");
+    assert!(!s.contains("description"), "empty description must be omitted: {s}");
+    assert!(!s.contains("summary"), "empty summary must be omitted: {s}");
+    let parsed = pkg_format::parse(s.as_bytes()).expect("parses");
+    assert_eq!(m, parsed);
+}
+
+#[test]
+fn meta_empty_emits_no_meta_bytes() {
+    let with = sample_manifest();
+    let s = String::from_utf8(pkg_format::write(&with)).unwrap();
+    assert!(!s.contains("[meta]"), "all-empty meta must omit the table: {s}");
+}
+
+#[test]
+fn meta_emitted_between_license_and_files() {
+    let mut m = sample_manifest();
+    m.meta = full_meta();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    let lic = s.find("[license]").expect("license section");
+    let meta = s.find("[meta]").expect("meta section");
+    let files = s.find("[[files]]").expect("files section");
+    assert!(lic < meta && meta < files, "section order wrong: {s}");
+}
+
+#[test]
+fn meta_keys_in_fixed_order() {
+    let mut m = sample_manifest();
+    m.meta = full_meta();
+    let s = String::from_utf8(pkg_format::write(&m)).unwrap();
+    let d = s.find("description = ").unwrap();
+    let h = s.find("homepage = ").unwrap();
+    let su = s.find("summary = ").unwrap();
+    assert!(d < h && h < su, "meta key order wrong: {s}");
+}
+
+#[test]
+fn meta_absent_table_parses_to_empty_defaults() {
+    let bytes = pkg_format::write(&sample_manifest());
+    let parsed = pkg_format::parse(&bytes).expect("parses");
+    assert!(parsed.meta.is_empty());
+    assert_eq!(parsed.meta, pkg_format::Meta::default());
+}
+
+#[test]
+fn meta_description_rejects_newline() {
+    let err = parse_with(|m| m.meta.description = "two\nlines".into());
+    let msg = err.to_string();
+    assert!(msg.contains("meta field description"), "got: {msg}");
+}
+
+#[test]
+fn meta_description_rejects_non_ascii() {
+    let err = parse_with(|m| m.meta.description = "caf\u{e9}".into());
+    assert!(err.to_string().contains("meta field description"), "got: {err}");
+}
+
+#[test]
+fn meta_homepage_rejects_non_http_scheme() {
+    let err = parse_with(|m| m.meta.homepage = "ftp://example.org/".into());
+    assert!(err.to_string().contains("meta field homepage"), "got: {err}");
+}
+
+#[test]
+fn meta_homepage_rejects_bare_scheme() {
+    for bad in ["https://", "http://"] {
+        let err = parse_with(|m| m.meta.homepage = bad.into());
+        assert!(err.to_string().contains("meta field homepage"), "got: {err}");
+    }
+}
+
+#[test]
+fn meta_homepage_rejects_whitespace() {
+    let err = parse_with(|m| m.meta.homepage = "https://example.org/a b".into());
+    assert!(err.to_string().contains("meta field homepage"), "got: {err}");
+}
+
+#[test]
+fn meta_homepage_accepts_http_and_https() {
+    for ok in ["http://example.org/", "https://gcc.gnu.org/"] {
+        let mut m = sample_manifest();
+        m.meta.homepage = ok.into();
+        let bytes = pkg_format::write(&m);
+        let parsed = pkg_format::parse(&bytes).expect("parses");
+        assert_eq!(parsed.meta.homepage, ok);
+    }
+}
+
+#[test]
+fn meta_summary_allows_newlines_rejects_other_controls() {
+    let mut m = sample_manifest();
+    m.meta.summary = "line one\nline two\n".into();
+    let parsed = pkg_format::parse(&pkg_format::write(&m)).expect("parses");
+    assert_eq!(parsed.meta.summary, m.meta.summary);
+
+    let err = parse_with(|m| m.meta.summary = "tabs\tare out".into());
+    assert!(err.to_string().contains("meta field summary"), "got: {err}");
+}
+
+#[test]
+fn meta_summary_rejects_non_ascii() {
+    let err = parse_with(|m| m.meta.summary = "smart \u{2019} quote".into());
+    assert!(err.to_string().contains("meta field summary"), "got: {err}");
 }

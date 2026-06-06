@@ -37,6 +37,7 @@ fn manifest_with_one_file(
     content: &[u8],
 ) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

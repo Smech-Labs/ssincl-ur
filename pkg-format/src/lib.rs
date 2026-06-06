@@ -26,8 +26,29 @@ pub struct Manifest {
     pub multi_installable: MultiInstallable,
     pub drops: Drops,
     pub license: License,
+    pub meta: Meta,
     pub files: Vec<FileEntry>,
     pub signature: Signature,
+}
+
+/// Human-facing metadata from the recipe: one-line `description`,
+/// project `homepage` URL, multi-line `summary` prose. All fields
+/// default to empty; absent `[meta]` parses as all-empty, and the
+/// canonical writer omits the table entirely when all three are
+/// empty, so pre-`[meta]` manifests stay byte-identical (same
+/// back-compat shape as the empty-deps anchor). Identical verbatim
+/// across all subpackages of a source build.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub description: String,
+    pub homepage: String,
+    pub summary: String,
+}
+
+impl Meta {
+    pub fn is_empty(&self) -> bool {
+        self.description.is_empty() && self.homepage.is_empty() && self.summary.is_empty()
+    }
 }
 
 /// Identity tuple `(name, subpkg, version, release, arch)` -- the package coordinate.

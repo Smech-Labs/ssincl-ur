@@ -11,6 +11,7 @@ use pkg_format::{
 
 pub fn manifest(name: &str, sub: &str, version: &str, files: Vec<FileEntry>) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: sub.into(),

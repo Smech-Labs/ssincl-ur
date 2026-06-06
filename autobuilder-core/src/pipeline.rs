@@ -1090,6 +1090,7 @@ fn emit_manifests(
         };
 
         let mut manifest = Manifest {
+            meta: Default::default(),
             package: header,
             payload: PayloadRef {
                 algorithm: "tar.zst".to_string(),
@@ -2205,6 +2206,7 @@ mod skeleton_prune_tests {
 
     fn closure_manifest(name: &str, dirs: &[&str]) -> Manifest {
         Manifest {
+            meta: Default::default(),
             package: PackageHeader {
                 name: name.into(),
                 subpkg: "data".into(),

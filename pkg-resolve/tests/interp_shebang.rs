@@ -29,6 +29,7 @@ fn pkg(name: &str, version: &str, interp_requires: &[&str], files: &[&str]) -> M
         req.insert(Capability::interp(*k), String::new());
     }
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

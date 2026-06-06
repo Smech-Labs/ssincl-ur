@@ -59,6 +59,9 @@ pub enum Error {
 
     #[error("empty capability name in {context} under namespace {namespace:?}")]
     EmptyCapabilityName { context: String, namespace: String },
+
+    #[error("invalid meta field {field}: {message}")]
+    InvalidMetaField { field: &'static str, message: String },
 }
 
 impl From<toml::de::Error> for Error {

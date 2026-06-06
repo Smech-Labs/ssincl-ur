@@ -24,6 +24,7 @@ fn sha256_of(bytes: &[u8]) -> [u8; 32] {
 fn manifest_for_blob(name: &str, blob: &[u8]) -> Manifest {
     let key = sha256_of(blob);
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

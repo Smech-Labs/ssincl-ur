@@ -66,6 +66,7 @@ fn lib_manifest(abs_path: &str, content: &[u8]) -> Manifest {
 
 fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

@@ -215,6 +215,7 @@ fn expected_substring(kind: Option<&str>) -> Option<&'static str> {
         "bad-utf8" => Some("UTF-8"),
         "bad-signature-hex-length" => Some("expected"),
         "bad-signature-hex-chars" => Some("lowercase hex"),
+        "bad-meta-field" => Some("meta field"),
         _ => None,
     }
 }

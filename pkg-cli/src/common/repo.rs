@@ -106,6 +106,7 @@ mod tests {
 
     fn fixture(name: &str, ver: &str) -> Manifest {
         Manifest {
+            meta: Default::default(),
             package: PackageHeader {
                 name: name.into(),
                 subpkg: "bin".into(),

@@ -13,6 +13,7 @@ pub fn pkg_bin() -> &'static str {
 #[allow(dead_code)]
 pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

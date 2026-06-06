@@ -49,6 +49,7 @@ impl PayloadStore for MapStore {
 
 pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: sub.into(),

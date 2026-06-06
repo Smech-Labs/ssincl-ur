@@ -5,6 +5,7 @@ use pkg_format::{
 
 pub fn base() -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "gcc".into(),
             subpkg: "lib".into(),

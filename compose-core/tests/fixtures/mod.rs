@@ -14,6 +14,7 @@ pub fn empty_repo() -> RepoIndex {
 
 pub fn sample_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

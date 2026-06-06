@@ -29,6 +29,7 @@ pub fn mk_manifest(
         requires.insert(Capability::soname(*s), String::new());
     }
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.to_string(),
             subpkg: "bin".to_string(),

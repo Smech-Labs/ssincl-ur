@@ -57,3 +57,11 @@ expect           = "ok"
 canonical_check  = "single-trailing-newline"
 canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
 property         = "single-trailing-newline"
+
+[[vector]]
+file             = "07-empty-meta-omitted.toml"
+description      = "explicit [meta] with all-empty fields canonicalizes to zero [meta] bytes"
+expect           = "ok"
+canonical_check  = "empty-meta-omitted"
+canonical_sha256 = "4f8bf4364cbf310783e34849b59579b821ca01262d4277f828f9046d70159814"
+property         = "empty-meta-omitted"

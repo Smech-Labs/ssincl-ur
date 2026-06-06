@@ -37,6 +37,7 @@ pub fn empty_license() -> License {
 
 pub fn make_manifest(files: Vec<FileEntry>) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "demo".into(),
             subpkg: "bin".into(),

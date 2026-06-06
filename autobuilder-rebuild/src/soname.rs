@@ -125,6 +125,7 @@ mod tests {
             r.insert(Capability::soname(*s), String::new());
         }
         Manifest {
+            meta: Default::default(),
             package: PackageHeader {
                 name: "x".into(),
                 subpkg: "bin".into(),

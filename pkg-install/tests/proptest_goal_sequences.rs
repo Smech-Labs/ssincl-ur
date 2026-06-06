@@ -92,6 +92,7 @@ fn build_and_register(id: u8, store: &MapStore) -> Manifest {
     let content = content_for(id);
 
     let mut m = Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.clone(),
             subpkg: "bin".into(),

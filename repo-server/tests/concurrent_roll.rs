@@ -23,6 +23,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn build_item(name: &str, payload: &[u8]) -> PublishItem {
     let sha = sha256_hex(payload);
     let m = Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

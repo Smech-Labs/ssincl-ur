@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::{
-    Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
+    Capability, Deps, Drops, FileEntry, License, Manifest, Meta, MultiInstallable, PackageHeader,
     PayloadRef, Signature,
 };
 
@@ -20,6 +20,7 @@ pub(crate) fn canonical_bytes(m: &Manifest) -> Vec<u8> {
     out.push('\n');
     write_license(&mut out, &m.license);
     out.push('\n');
+    write_meta(&mut out, &m.meta);
     write_files(&mut out, &m.files);
     write_signature(&mut out, &m.signature);
     out.into_bytes()
@@ -143,6 +144,28 @@ fn write_license(out: &mut String, l: &License) {
         }
         out.push_str("]\n");
     }
+}
+
+/// Emit the `[meta]` table. Omitted entirely (header included, plus
+/// the section separator) when all three fields are empty, so a
+/// metadata-free manifest's canonical bytes are identical to the
+/// pre-`[meta]` format. Otherwise only nonempty keys are emitted, in
+/// the fixed order description, homepage, summary.
+fn write_meta(out: &mut String, m: &Meta) {
+    if m.is_empty() {
+        return;
+    }
+    out.push_str("[meta]\n");
+    if !m.description.is_empty() {
+        write_kv_string(out, "description", &m.description);
+    }
+    if !m.homepage.is_empty() {
+        write_kv_string(out, "homepage", &m.homepage);
+    }
+    if !m.summary.is_empty() {
+        write_kv_string(out, "summary", &m.summary);
+    }
+    out.push('\n');
 }
 
 fn write_files(out: &mut String, files: &[FileEntry]) {

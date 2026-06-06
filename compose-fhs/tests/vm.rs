@@ -112,6 +112,7 @@ fn regular(path: &str, content: &[u8], mode: u32) -> FileEntry {
 /// default ldconfig trigger rule) plus an executable under /usr/bin.
 fn fixture_manifest(lib: (&str, &[u8]), bin: (&str, &[u8])) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "foo".into(),
             subpkg: "bin".into(),

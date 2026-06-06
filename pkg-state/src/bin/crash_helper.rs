@@ -34,6 +34,7 @@ const HEX128_SIG: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe
 
 fn manifest(name: &str, subpkg: &str) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: subpkg.into(),

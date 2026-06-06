@@ -4,6 +4,50 @@ spec = "docs/components/pkg-format.md"
 progress_pct = 95
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: Manifest gains [meta] -- description/homepage/summary.
+
+New pub struct Meta { description, homepage, summary: String } with
+empty-string defaults (uid/gid absent-defaults precedent; no Option
+nesting), new field Manifest.meta between license and files.
+PackageHeader stays a pure identity tuple. Plan: the
+"Recipe and pkg-meta: description, homepage, summary" cross-component
+plan; docs/design/format.md "Human-facing metadata ([meta])" is the
+authoritative spec, landed first.
+
+Wire shape: optional [meta] table, #[serde(default)] +
+deny_unknown_fields (RawMeta). Validation when nonempty:
+description single-line printable ASCII; homepage absolute http(s)
+URL, printable ASCII, no whitespace; summary ASCII with newline as
+the only control char. New Error::InvalidMetaField.
+
+Canonical form: table omitted entirely when all three fields are
+empty (no header, no separator -- pre-[meta] manifests stay
+byte-identical, matching the empty-deps-anchor precedent; NOT the
+uid/gid always-emit style); only nonempty keys emitted, fixed order
+description, homepage, summary. [meta] is replicated verbatim across
+all subpackages of a source build by autobuilder-core (that crate's
+lane).
+
+Schema additivity: every in-tree Manifest struct literal gained
+meta: Default::default() in the same coordinated commit (~35 sites
+across pkg-state, pkg-install, pkg-cli, pkg-tar, pkg-gc, pkg-sign,
+pkg-payload, pkg-resolve, pkg-fetch-blob, repo-server, compose-*,
+dispatcher, autobuilder-*). cargo build/test --workspace green.
+
+Corpus: happy 13-with-meta + 14-partial-meta; canonical
+07-empty-meta-omitted pins canonical_sha256 IDENTICAL to
+01-key-ordering's (the byte-identity proof); malformed 25 (unknown
+key under [meta]), 26 (non-http homepage), 27 (multi-line
+description), new error_kind bad-meta-field.
+
+Tests: 14 new in tests/units.rs (round-trip full/partial, omit-when-
+empty, section position license < meta < files, fixed key order,
+absent-table defaults, validator accept/reject paths). 61 units + 4
+corpus + 31 lib green.
+
+api_stable stays true: additive schema growth, signalled here, same
+coordinated-bump pattern as build_id.
+
 2026-06-06: per-subpkg contents view + multi-segment filtered walk;
 repo-layout dependency added.
 

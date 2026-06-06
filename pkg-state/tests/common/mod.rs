@@ -12,6 +12,7 @@ const HEX128_SIG: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe
 
 pub fn manifest(name: &str, subpkg: &str, files: Vec<FileEntry>) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: subpkg.into(),

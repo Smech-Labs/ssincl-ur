@@ -34,6 +34,7 @@ pub fn manifest(
         conf.insert(Capability::package(*k), (*v).to_string());
     }
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: sub.into(),

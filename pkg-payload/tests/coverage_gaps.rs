@@ -729,6 +729,7 @@ fn hardlink_out_of_order_rejected() {
 
 fn empty_files_manifest_with_outer(payload: &[u8]) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "demo".into(),
             subpkg: "bin".into(),

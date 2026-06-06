@@ -250,6 +250,7 @@ mod tests {
 
     fn manifest(sha: &str) -> Manifest {
         Manifest {
+            meta: Default::default(),
             package: PackageHeader {
                 name: "foo".into(),
                 subpkg: "".into(),

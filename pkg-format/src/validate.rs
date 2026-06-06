@@ -239,6 +239,59 @@ pub(crate) fn check_capability_name(
     Ok(())
 }
 
+/// `[meta].description`: when nonempty, single-line printable ASCII.
+pub(crate) fn check_meta_description(s: &str) -> Result<(), Error> {
+    for c in s.chars() {
+        if !c.is_ascii() || c.is_ascii_control() {
+            return Err(Error::InvalidMetaField {
+                field: "description",
+                message: format!("must be single-line printable ASCII; got {c:?}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// `[meta].homepage`: when nonempty, an absolute http(s) URL in
+/// printable ASCII with no whitespace.
+pub(crate) fn check_meta_homepage(s: &str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Ok(());
+    }
+    for c in s.chars() {
+        if !c.is_ascii() || c.is_ascii_control() || c == ' ' {
+            return Err(Error::InvalidMetaField {
+                field: "homepage",
+                message: format!("must be printable ASCII with no whitespace; got {c:?}"),
+            });
+        }
+    }
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"));
+    match rest {
+        Some(host) if !host.is_empty() => Ok(()),
+        _ => Err(Error::InvalidMetaField {
+            field: "homepage",
+            message: "must be an absolute http:// or https:// URL".into(),
+        }),
+    }
+}
+
+/// `[meta].summary`: when nonempty, ASCII prose; newline is the only
+/// control character allowed (multi-line value).
+pub(crate) fn check_meta_summary(s: &str) -> Result<(), Error> {
+    for c in s.chars() {
+        if !c.is_ascii() || (c.is_ascii_control() && c != '\n') {
+            return Err(Error::InvalidMetaField {
+                field: "summary",
+                message: format!("must be ASCII; only newline control characters; got {c:?}"),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_symlink_target(context: &str, value: &str) -> Result<(), Error> {
     if value.is_empty() || value.contains('\0') {
         return Err(Error::InvalidPath {

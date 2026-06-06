@@ -62,3 +62,13 @@ expect      = "ok"
 file        = "12-subpkg-lib.toml"
 description = "subpkg=libs; provides multiple sonames"
 expect      = "ok"
+
+[[vector]]
+file        = "13-with-meta.toml"
+description = "full [meta] table: description, homepage, multi-line summary"
+expect      = "ok"
+
+[[vector]]
+file        = "14-partial-meta.toml"
+description = "[meta] with only homepage; absent keys parse as empty strings"
+expect      = "ok"

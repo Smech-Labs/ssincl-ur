@@ -315,6 +315,7 @@ fn build_manifest_and_payload(
     let payload_sha256 = sha256_hex(&payload_bytes);
 
     let mut manifest = pkg_format::Manifest {
+        meta: Default::default(),
         package: pkg_format::PackageHeader {
             name: name.to_string(),
             subpkg: "bin".to_string(),
@@ -1561,6 +1562,7 @@ mod tests {
 
     fn manifest_for(name: &str, version: &str) -> pkg_format::Manifest {
         pkg_format::Manifest {
+            meta: Default::default(),
             package: pkg_format::PackageHeader {
                 name: name.into(),
                 subpkg: "bin".into(),

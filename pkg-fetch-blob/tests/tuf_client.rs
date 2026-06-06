@@ -30,6 +30,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn fixture_manifest(name: &str, payload_sha: &str, size: u64) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

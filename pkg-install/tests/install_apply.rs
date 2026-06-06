@@ -21,6 +21,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: name.into(),
             subpkg: "bin".into(),

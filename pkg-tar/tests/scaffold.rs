@@ -10,6 +10,7 @@ use pkg_tar::{BundleReader, Closure, Error, Sha256, TufSnapshot};
 
 fn dummy_manifest() -> Manifest {
     Manifest {
+        meta: Default::default(),
         package: PackageHeader {
             name: "hello".into(),
             subpkg: "bin".into(),
