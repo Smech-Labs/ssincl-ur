@@ -681,52 +681,53 @@ async fn serve_local_package_contents(
 }
 
 /// Validate the *logical* subpkg name (e.g. `lang/en@boldquot`).
-/// Allow letters / digits / `-` / `_` / `.` / `@` (the gettext
-/// locale-modifier separator) and the single `/` used for
-/// `lang/<locale>` slices. Reject `..` traversal, leading dot,
-/// backslash, etc. The on-disk path is the [`repo_layout`]-encoded
-/// form; the pkg-format renderer re-encodes before touching the
+/// Subpkg names legitimately contain `/` as the namespace
+/// separator, so each `/`-separated SEGMENT routes through the
+/// shared [`repo_layout::is_safe_path_component`] predicate, plus
+/// a stricter domain charset (letters / digits / `-` / `_` / `.`
+/// / `@`, the gettext locale-modifier separator). The `..`
+/// substring check is layered on top: it also rejects interior
+/// dot-dots like `a..b` that the per-segment predicate would
+/// allow. The on-disk path is the [`repo_layout`]-encoded form;
+/// the pkg-format renderer re-encodes before touching the
 /// filesystem.
 fn is_safe_subpkg(s: &str) -> bool {
-    if s.is_empty() || s.contains("..") || s.contains('\\') || s.starts_with('.') || s.starts_with('/') || s.ends_with('/') {
-        return false;
-    }
-    s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@'))
+    !s.is_empty()
+        && !s.contains("..")
+        && s.split('/').all(|seg| {
+            repo_layout::is_safe_path_component(seg)
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
+        })
 }
 
-/// Guard for the `?scratch=<job_id>` query param. Job IDs are ULIDs
-/// (26 chars, Crockford base32) so anything outside ASCII alphanum
-/// is bogus; we keep the check loose enough to also accept any
-/// dispatcher that swaps the ID scheme later, but tight enough to
-/// reject path traversal.
+/// Guard for the `?scratch=<job_id>` query param. Routes through
+/// the shared traversal predicate, then layers the stricter
+/// domain charset on top: job IDs are ULIDs (26 chars, Crockford
+/// base32), so a 64-byte cap and ASCII-alphanumeric-only keep
+/// room for a future ID scheme while staying tighter than the
+/// shared rule.
 fn is_safe_job_id(s: &str) -> bool {
-    !s.is_empty()
+    repo_layout::is_safe_path_component(s)
         && s.len() <= 64
         && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Mirror of repos::is_valid_repo_name. Server-side guard for the
-/// `?repo=` query param: refuse traversal, hidden, and empty names.
+/// Server-side guard for the `?repo=` query param. Thin wrapper
+/// over the shared traversal predicate (same rule as
+/// repos::is_valid_repo_name).
 fn is_safe_repo_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains('/')
-        && !name.contains('\\')
-        && name != "."
-        && name != ".."
-        && !name.starts_with('.')
+    repo_layout::is_safe_path_component(name)
 }
 
-/// Server-side guard for the `{name}` / `{version}` URL path segments,
-/// which axum percent-decodes before this handler sees them. Refuse
-/// traversal, separators, hidden, and empty so the raw segments cannot
-/// escape stage_root in the `pkgs/<name>/.../<version>/...` joins.
+/// Server-side guard for the `{name}` / `{version}` URL path
+/// segments, which axum percent-decodes before this handler sees
+/// them. Thin wrapper over the shared traversal predicate so the
+/// raw segments cannot escape stage_root in the
+/// `pkgs/<name>/.../<version>/...` joins.
 fn is_safe_pkg_component(s: &str) -> bool {
-    !s.is_empty()
-        && !s.contains('/')
-        && !s.contains('\\')
-        && s != "."
-        && s != ".."
-        && !s.starts_with('.')
+    repo_layout::is_safe_path_component(s)
 }
 
 async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
@@ -961,39 +962,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn safe_repo_name_accepts_plain_names() {
-        assert!(is_safe_repo_name("myrepo"));
+    fn safe_repo_name_delegates_to_shared_predicate() {
+        // Full contract matrix lives in repo-layout; pin the
+        // delegation with representative accepts + rejects.
         assert!(is_safe_repo_name("repo-1"));
         assert!(is_safe_repo_name("foo.bar")); // dot allowed mid-name
-    }
-
-    #[test]
-    fn safe_repo_name_rejects_traversal_and_hidden() {
         assert!(!is_safe_repo_name(""));
         assert!(!is_safe_repo_name("a/b"));
         assert!(!is_safe_repo_name("a\\b"));
-        assert!(!is_safe_repo_name("."));
         assert!(!is_safe_repo_name(".."));
         assert!(!is_safe_repo_name(".hidden"));
     }
 
     #[test]
-    fn safe_pkg_component_accepts_names_and_versions() {
+    fn safe_pkg_component_delegates_to_shared_predicate() {
         assert!(is_safe_pkg_component("gawk"));
-        assert!(is_safe_pkg_component("lib-foo_bar"));
-        assert!(is_safe_pkg_component("1.2.3"));
         assert!(is_safe_pkg_component("4.5.2-1+git")); // typical version forms
-    }
-
-    #[test]
-    fn safe_pkg_component_rejects_traversal_and_separators() {
         assert!(!is_safe_pkg_component(""));
-        assert!(!is_safe_pkg_component(".."));
         assert!(!is_safe_pkg_component("../../etc"));
         assert!(!is_safe_pkg_component("a/b"));
         assert!(!is_safe_pkg_component("a\\b"));
-        assert!(!is_safe_pkg_component("."));
         assert!(!is_safe_pkg_component(".hidden"));
+    }
+
+    #[test]
+    fn safe_job_id_layers_charset_on_shared_predicate() {
+        assert!(is_safe_job_id("01KSZPWW6CYB0K53MC1QRTWEQ2"));
+        assert!(!is_safe_job_id(""));
+        assert!(!is_safe_job_id("a/b"));
+        assert!(!is_safe_job_id(".."));
+        // Stricter than the shared predicate: charset + length.
+        assert!(!is_safe_job_id("job-id")); // '-' not alphanumeric
+        assert!(!is_safe_job_id("a.b")); // '.' not alphanumeric
+        assert!(!is_safe_job_id(&"a".repeat(65))); // over the cap
     }
 
     #[test]
@@ -1019,6 +1020,13 @@ mod tests {
         assert!(!is_safe_subpkg(".hidden"));
         assert!(!is_safe_subpkg("a\\b"));
         assert!(!is_safe_subpkg("space subpkg"));
+        // Layered local check: interior `..` stays rejected even
+        // though each segment alone would pass the shared predicate.
+        assert!(!is_safe_subpkg("a..b"));
+        // Per-segment routing through the shared predicate tightens
+        // shapes the old single-string check let through.
+        assert!(!is_safe_subpkg("lang/.hidden"));
+        assert!(!is_safe_subpkg("lang/."));
+        assert!(!is_safe_subpkg("a//b"));
     }
-
 }

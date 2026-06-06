@@ -197,15 +197,11 @@ pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
 }
 
 /// Repo names map 1:1 to filesystem directory names under
-/// `<data-dir>/repo/`. Reject anything that could escape that
-/// scope: traversal, absolute paths, hidden / system-ish names.
+/// `<data-dir>/repo/`. Thin wrapper over the shared traversal
+/// predicate: rejects traversal, absolute paths, hidden /
+/// system-ish names.
 fn is_valid_repo_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains('/')
-        && !name.contains('\\')
-        && name != "."
-        && name != ".."
-        && !name.starts_with('.')
+    repo_layout::is_safe_path_component(name)
 }
 
 fn load_recent_runs(repo: &str, stage_root: &Path) -> Vec<RunSummaryView> {
@@ -334,18 +330,14 @@ mod tests {
     }"#;
 
     #[test]
-    fn valid_repo_name_accepts_plain_names() {
-        assert!(is_valid_repo_name("myrepo"));
+    fn valid_repo_name_delegates_to_shared_predicate() {
+        // Full contract matrix lives in repo-layout; pin the
+        // delegation with representative accepts + rejects.
         assert!(is_valid_repo_name("repo-1"));
         assert!(is_valid_repo_name("foo.bar")); // dot allowed mid-name
-    }
-
-    #[test]
-    fn valid_repo_name_rejects_traversal_and_hidden() {
         assert!(!is_valid_repo_name(""));
         assert!(!is_valid_repo_name("a/b"));
         assert!(!is_valid_repo_name("a\\b"));
-        assert!(!is_valid_repo_name("."));
         assert!(!is_valid_repo_name(".."));
         assert!(!is_valid_repo_name(".hidden"));
     }

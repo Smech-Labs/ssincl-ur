@@ -5,6 +5,28 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (later): collapse the four path-component validators
+onto repo_layout::is_safe_path_component (a9b0a89), per
+docs/design/foundations.md. Strictness audit before collapsing:
+is_safe_repo_name, is_safe_pkg_component (server.rs) and
+repos::is_valid_repo_name were all EXACTLY the shared predicate
+(their explicit "." / ".." cases are subsumed by the
+leading-dot rule) -> now thin wrappers, nothing loosened.
+is_safe_job_id is strictly TIGHTER (<=64 len, ASCII-alphanumeric
+only) -> routes through the shared predicate with the domain
+charset layered on top. is_safe_subpkg validates the logical
+multi-segment name (namespace '/'): now splits on '/' and routes
+each SEGMENT through the shared predicate plus the domain
+charset (alnum - _ . @); the substring ".." check is kept
+layered because it also rejects interior dot-dots (a..b) the
+per-segment rule would allow. Net effect on subpkg is STRICTER:
+lang/.hidden, lang/. and a//b (empty segment) were previously
+accepted by the single-string check and are now rejected.
+Test dedup: one delegation test per wrapper (full matrix lives
+in repo-layout), new is_safe_job_id coverage (was untested),
+new subpkg strictness cases. 108 lib + 32 smoke + 8 proxy
+green; clippy: no new warnings.
+
 2026-06-06: consume pkg-format's promoted contents renderer
 (pkg-format d63e3eb) and delete the server.rs mirror (~230 lines:
 render_subpkg_contents, render_pkg_meta_block, join_constraints,
