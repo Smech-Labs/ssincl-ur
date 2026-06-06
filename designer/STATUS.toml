@@ -2,8 +2,35 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: foundations migration (docs/design/foundations.md) -- three
+commits. (1) mcp.rs consumes the shared mcp-stdio crate for the JSON-RPC
+stdio transport (the crate was extracted from this file): local error-code
+constants, success/error envelope builders, and the stdin line loop
+deleted; notification suppression (id None -> no response) now lives in
+designer's handle_request per the shared transport contract; all tool
+dispatch/schemas/semantics unchanged. (2) uds-http both directions:
+transport.rs deleted (its hand-rolled HTTP client, including the unbounded
+vec![0; len] body allocations from the antipattern scan, is replaced by
+uds_http::Client with a 64MiB max_body cap), and http.rs's 4-worker
+tiny_http accept loop with catch_unwind moved onto uds_http::serve_unix
+(same panic->500 body, stale-socket removal, bind-error shape); direct
+tiny_http dep dropped (re-exported by uds-http). Non-parity edge:
+DispatcherClient.request_timeout = None ("disable") is now approximated
+with a 24h read timeout since uds-http always enforces one; nothing in the
+tree sets None. (3) journal.rs now_rfc3339 no longer opens an in-memory
+SQLite connection per timestamp: plain format! over
+time::OffsetDateTime::now_utc(), byte-for-byte the
+strftime('%Y-%m-%dT%H:%M:%fZ') shape (second precision + exactly 3
+fractional digits + literal Z), infallible -- both .expect()s gone. time
+0.3 (std feature only) added; already in the workspace lock via
+dispatcher. New tests: sqlite-strftime byte-parity at fixed instants +
+shape pin. Suite 614 unit + 9 integration green per commit; clippy no new
+warnings; remaining rustfmt drift in mcp.rs/http.rs/journal.rs/
+dispatcher.rs is pre-existing (whole files were never rustfmt'd) and left
+untouched to keep the diffs reviewable.
+
 2026-06-04: scheduler -- the wait phase refills idle slots while a long
 build runs, instead of only when a build finishes. run_until_idle_seeded's
 wait loop previously broke back to the fill phase ONLY on a freed slot

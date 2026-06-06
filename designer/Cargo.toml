@@ -45,6 +45,9 @@ toml = { workspace = true, features = ["preserve_order"] }
 toml_edit = "0.22"
 thiserror = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
+# Journal timestamps (now_rfc3339). Already in the workspace lock via
+# dispatcher, so this adds no new supply-chain surface.
+time = { version = "0.3", default-features = false, features = ["std"] }
 ulid = "1"
 ratatui = "0.29"
 crossterm = "0.28"

@@ -2125,18 +2125,25 @@ pub fn now_rfc3339_public() -> String {
 }
 
 fn now_rfc3339() -> String {
-    // SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` is what the
-    // migration uses for `schema_version`; matching format keeps the
-    // journal's timestamps comparable across rows. Reading the value
-    // back from sqlite is the cheapest way to get exactly that
-    // format from inside Rust.
-    let conn = Connection::open_in_memory().expect("open :memory: never fails");
-    conn.query_row(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-        [],
-        |row| row.get::<_, String>(0),
+    format_rfc3339(time::OffsetDateTime::now_utc())
+}
+
+// Byte-for-byte the shape of SQLite's
+// `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`, which the migration uses
+// for `schema_version`; matching it keeps the journal's timestamps
+// comparable across rows. Infallible by construction (no per-call
+// SQLite connection, no format-string parsing).
+fn format_rfc3339(t: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond(),
     )
-    .expect("strftime never fails")
 }
 
 #[cfg(test)]
@@ -3732,5 +3739,37 @@ mod tests {
         }).unwrap();
         let got = j.get_target(&id).unwrap().unwrap();
         assert_eq!(got.recipe_path.as_deref(), Some("/abs/recipe"));
+    }
+
+    // ---- timestamps ----
+
+    #[test]
+    fn format_rfc3339_matches_sqlite_strftime_byte_for_byte() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (secs, nanos) in [
+            (1_234_567_890.125_f64, 1_234_567_890_125_000_000_i128),
+            (0.0, 0),
+            (1_767_225_599.999, 1_767_225_599_999_000_000),
+        ] {
+            let sqlite: String = conn
+                .query_row(
+                    "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch')",
+                    [secs],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let t = time::OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap();
+            assert_eq!(format_rfc3339(t), sqlite);
+        }
+    }
+
+    #[test]
+    fn now_rfc3339_shape_is_utc_millis_z() {
+        let s = now_rfc3339();
+        assert_eq!(s.len(), 24, "got {s:?}");
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[10..11], "T");
+        assert_eq!(&s[19..20], ".");
+        assert!(s.ends_with('Z'), "got {s:?}");
     }
 }
