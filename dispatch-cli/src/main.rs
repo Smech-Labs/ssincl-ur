@@ -31,7 +31,13 @@
 //! converts "the daemon has nothing more to say right now" into a
 //! graceful exit (this is how snapshot-only behaviour falls out of
 //! the always-live-tailing /events endpoint).
+//!
+//! Transport is the shared `uds-http` foundation crate. Buffered
+//! requests error on read timeout or unclean EOF (no silent
+//! truncation); only the SSE streaming path treats a timeout as a
+//! graceful end of stream.
 
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -41,8 +47,6 @@ use autobuilder_api::{
 };
 
 mod error;
-mod http;
-mod sse;
 
 use error::Error;
 
@@ -120,7 +124,11 @@ fn usage(exe: &str) -> String {
 }
 
 fn print_version() -> Result<(), Error> {
-    println!("dispatch-cli {} (wire api v{})", env!("CARGO_PKG_VERSION"), API_VERSION);
+    println!(
+        "dispatch-cli {} (wire api v{})",
+        env!("CARGO_PKG_VERSION"),
+        API_VERSION
+    );
     Ok(())
 }
 
@@ -295,8 +303,7 @@ fn post_job_submit(req: &JobSubmitRequest) -> Result<(), Error> {
 /// scheduler's cancel path is still stubbed in the daemon -- the
 /// CLI surfaces the daemon's `code` + `message` verbatim either way.
 fn cancel(args: &[String]) -> Result<(), Error> {
-    let id = first_positional(args)
-        .ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
+    let id = first_positional(args).ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
     let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{id}"), None, true)?;
     check_status(status, &resp)?;
     // 204 NO_CONTENT carries no body; print a confirmation line so
@@ -381,9 +388,13 @@ fn job(args: &[String]) -> Result<(), Error> {
 /// nothing else to say" doesn't keep the user waiting.
 const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// `uds-http` always arms a socket read timeout; for `--follow`
+/// (block until the daemon closes or SIGINT) use one that is
+/// effectively forever.
+const SSE_FOLLOW_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24 * 365);
+
 fn log(args: &[String]) -> Result<(), Error> {
-    let id = first_positional(args)
-        .ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?;
+    let id = first_positional(args).ok_or_else(|| Error::Usage("log requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
     let mut path = format!("/api/v1/jobs/{id}/log");
     if follow {
@@ -393,8 +404,7 @@ fn log(args: &[String]) -> Result<(), Error> {
 }
 
 fn events(args: &[String]) -> Result<(), Error> {
-    let id = first_positional(args)
-        .ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?;
+    let id = first_positional(args).ok_or_else(|| Error::Usage("events requires JOB_ID".into()))?;
     let follow = has_flag(args, "--follow");
     let after = parse_flag(args, "--after");
     let limit = parse_flag(args, "--limit");
@@ -430,39 +440,46 @@ fn events(args: &[String]) -> Result<(), Error> {
 /// `follow = false` sets a short idle read timeout: the daemon's
 /// /events endpoint always live-tails, so without a timeout the
 /// snapshot-only case would never terminate after the replay
-/// catches up. The chunked decoder treats a timeout as graceful
-/// EOF and the function returns.
+/// catches up. uds-http's SSE mode treats a timeout as graceful
+/// end of stream and the function returns.
 ///
 /// `follow = true` blocks until the daemon closes the connection
-/// (in practice, until SIGINT). Each chunk that arrives gets
-/// parsed and emitted live.
+/// (in practice, until SIGINT). Each event that arrives gets
+/// emitted live.
 fn stream_sse(path: &str, follow: bool, mut emit: impl FnMut(&str)) -> Result<(), Error> {
     let socket = resolve_socket()?;
     let token = resolve_token()?;
     let auth = format!("Bearer {token}");
     let headers = [("authorization", auth.as_str())];
-    let timeout = if follow { None } else { Some(SSE_IDLE_TIMEOUT) };
-    let (status, mut stream) =
-        http::open_stream(&socket, "GET", path, &headers, None, timeout)?;
-    if !(200..300).contains(&status) {
-        // Collect the (small) error body and translate.
-        let mut body = Vec::new();
-        while let Some(chunk) = stream.read_chunk()? {
-            body.extend_from_slice(&chunk);
+    let timeout = if follow {
+        SSE_FOLLOW_TIMEOUT
+    } else {
+        SSE_IDLE_TIMEOUT
+    };
+    let client = uds_http::Client::new(&socket).timeout(timeout);
+    match client.sse(path, &headers, |ev| {
+        emit(ev);
+        ControlFlow::Continue(())
+    }) {
+        Ok(()) => Ok(()),
+        // sse() reports a non-2xx as a bare status, dropping the
+        // body. Re-fetch buffered (short timeout) to recover the
+        // daemon's structured code/message for the error surface.
+        Err(uds_http::Error::Status(status)) => {
+            let client = uds_http::Client::new(&socket).timeout(SSE_IDLE_TIMEOUT);
+            match client.request("GET", path, &headers, None) {
+                Ok(resp) if !(200..300).contains(&resp.status) => {
+                    check_status(resp.status, &resp.body)
+                }
+                _ => Err(Error::Api {
+                    status,
+                    code: String::new(),
+                    message: String::new(),
+                }),
+            }
         }
-        return check_status(status, &body);
+        Err(e) => Err(e.into()),
     }
-
-    let mut parser = sse::Parser::new();
-    while let Some(chunk) = stream.read_chunk()? {
-        for ev in parser.feed(&chunk) {
-            emit(&ev);
-        }
-    }
-    for ev in parser.flush() {
-        emit(&ev);
-    }
-    Ok(())
 }
 
 fn registries(_args: &[String]) -> Result<(), Error> {
@@ -475,21 +492,14 @@ fn registries(_args: &[String]) -> Result<(), Error> {
 
 // --- transport / auth ----------------------------------------------
 
+/// Buffered request against the daemon. Read timeouts and unclean
+/// EOF are hard errors -- a partial body is never presented as a
+/// successful response.
 fn call(
     method: &str,
     path: &str,
     body: Option<&[u8]>,
     need_auth: bool,
-) -> Result<(u16, Vec<u8>), Error> {
-    call_streaming(method, path, body, need_auth, None)
-}
-
-fn call_streaming(
-    method: &str,
-    path: &str,
-    body: Option<&[u8]>,
-    need_auth: bool,
-    read_timeout: Option<Duration>,
 ) -> Result<(u16, Vec<u8>), Error> {
     let socket = resolve_socket()?;
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -500,9 +510,12 @@ fn call_streaming(
     if body.is_some() {
         headers.push(("content-type".into(), "application/json".into()));
     }
-    let header_refs: Vec<(&str, &str)> =
-        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    http::request_with_timeout(&socket, method, path, &header_refs, body, read_timeout)
+    let header_refs: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let resp = uds_http::Client::new(&socket).request(method, path, &header_refs, body)?;
+    Ok((resp.status, resp.body))
 }
 
 fn resolve_socket() -> Result<PathBuf, Error> {
@@ -742,4 +755,3 @@ mod tests {
         assert_eq!(req, back);
     }
 }
-

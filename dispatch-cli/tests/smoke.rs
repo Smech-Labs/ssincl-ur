@@ -19,7 +19,11 @@ fn version_prints_version_and_wire_api() {
         .arg("version")
         .output()
         .expect("run dispatch-cli version");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.starts_with("dispatch-cli "), "stdout = {s:?}");
     assert!(s.contains("wire api v"), "stdout = {s:?}");

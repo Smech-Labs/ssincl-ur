@@ -36,3 +36,18 @@ pub enum Error {
         message: String,
     },
 }
+
+impl From<uds_http::Error> for Error {
+    fn from(e: uds_http::Error) -> Error {
+        match e {
+            uds_http::Error::Connect { path, source } => Error::Connect { path, source },
+            uds_http::Error::Io(source) => Error::Io(source),
+            uds_http::Error::Status(status) => Error::Api {
+                status,
+                code: String::new(),
+                message: String::new(),
+            },
+            other => Error::Http(other.to_string()),
+        }
+    }
+}

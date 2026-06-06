@@ -3,8 +3,34 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 55
 last_invocation_works = true
-last_updated = "2026-05-26"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: migrated to the uds-http foundation crate.
+
+src/http.rs (323 lines) and src/sse.rs (202 lines) deleted; all
+transport now goes through uds_http::Client (request + sse per
+docs/design/foundations.md). uds-http added as a path dependency.
+Error mapping: From<uds_http::Error> in src/error.rs preserves the
+existing surface (Connect/Io verbatim, Protocol/BodyTooLarge ->
+Error::Http, Status -> Error::Api). On a non-2xx SSE open the CLI
+re-fetches the path buffered to recover the daemon's structured
+ApiError code/message, keeping today's error text.
+
+DELIBERATE behavior change: buffered requests no longer convert
+read timeouts to silent graceful EOF mid-Content-Length body --
+truncated bodies were presented as success. uds-http errors on
+timeout/unclean EOF in request(); only SSE streaming stays lenient
+(idle-timeout graceful exit for non---follow log/events is
+unchanged). --follow now uses an effectively-infinite read timeout
+(uds-http always arms one) instead of no timeout.
+
+The dead read_timeout parameter on call_streaming dissolved; call()
+talks to uds_http::Client directly. No tests pinned the truncation
+behavior outside the deleted modules' own unit tests (chunked
+framing + SSE parsing coverage now lives in uds-http). dispatch-cli
+suite: 21 tests green (14 unit + 7 smoke).
+
+----------------------------------------------------------------
 2026-05-26: `converge` subcommand.
 
 `dispatch-cli converge [--registry NAME]` POSTs /api/v1/converge to run
