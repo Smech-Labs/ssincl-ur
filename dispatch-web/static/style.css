@@ -438,15 +438,9 @@ table.recipes td.desc {
 .recipe-inspect > summary:hover { color: var(--fg); }
 .recipe-inspect[open] > summary { margin-bottom: 0.5em; }
 
-/* Designer proposal recipe-files inspector. Outer details wraps
-   the candidate dir; each file is an inner collapsible details. */
-.recipe-files { margin-bottom: 1em; }
-.recipe-files > summary {
-  cursor: pointer;
-  font-size: 0.9em;
-  color: var(--fg-mute);
-}
-.recipe-files > summary:hover { color: var(--fg); }
+/* Designer proposal recipe-files inspector. Outer details (a
+   target-section) names the section; each file is an inner
+   collapsible details. */
 .recipe-files-body { margin-top: 0.6em; }
 .recipe-file { margin: 0 0 0.4em; }
 .recipe-file > summary {
@@ -1009,26 +1003,20 @@ pre.contents-chg { color: var(--running); }
 tr.attempt-diff-row > td { background: #f6f8fb; padding: 0.6em 1em; }
 .diff-panel { font-size: 0.95em; }
 
-/* Lazy review-diff disclosure (click to load the heavy payload) */
-details.review-lazy { margin: 0.6em 0 1em; }
-details.review-lazy > summary {
+/* Shared collapsible section on the target review page: recipe
+   files, review diff, build outputs, mutation chain all use one
+   summary look (mono, bold, link-blue). */
+details.target-section { margin: 0.6em 0 1em; }
+details.target-section > summary {
   cursor: pointer;
   font-weight: 600;
   font-family: var(--mono);
+  font-size: 1em;
   color: var(--link);
   padding: 0.3em 0;
 }
-details.review-lazy > summary:hover { text-decoration: underline; }
-
-/* Collapsible build-outputs section (summary stands in for its old h2) */
-details.build-outputs { margin: 1em 0; }
-details.build-outputs > summary {
-  cursor: pointer;
-  font-size: 1.3em;
-  font-weight: 600;
-  margin: 0.4em 0;
-}
-details.build-outputs > summary:hover { color: var(--link); }
+details.target-section > summary:hover { text-decoration: underline; }
+.section-path { color: var(--fg-mute); font-size: 0.85em; font-weight: 400; }
 
 /* Collapsed locale section: lang/** is grouped + closed by default in
    every view that lists subpackages (outputs tables, diff, detail). */

@@ -3826,11 +3826,8 @@
       ),
     );
     wrap.appendChild(renderDiffFromTo(diff));
-    const chain = renderMutationChain(diff.mutation_chain);
-    if (chain) {
-      wrap.appendChild(h("h5", null, `mutation chain (${diff.mutation_chain.length})`));
-      wrap.appendChild(chain);
-    }
+    // Mutation chain deliberately not rendered here: the target page
+    // shows it once as its own section under build outputs.
     wrap.appendChild(h("h5", null, "recipe"));
     wrap.appendChild(renderRecipeDiffSection(diff.recipe));
     wrap.appendChild(h("h5", null, "package"));
@@ -3864,7 +3861,7 @@
     let loaded = false;
     const det = h(
       "details",
-      { class: "review-lazy" },
+      { class: "target-section" },
       h("summary", null, label),
     );
     det.addEventListener("toggle", () => {
@@ -4080,8 +4077,13 @@
     let loaded = false;
     const details = h(
       "details",
-      { class: "recipe-files" },
-      h("summary", null, h("span", { class: "id-target" }, recipePath)),
+      { class: "recipe-files target-section" },
+      h(
+        "summary",
+        null,
+        "recipe files ",
+        h("span", { class: "section-path" }, recipePath),
+      ),
       body,
     );
     async function load() {
@@ -4300,13 +4302,24 @@
           window.location.hash = "#/designer";
         },
       }));
-      wrap.appendChild(
-        renderLazyDiff("review diff (vs target repo)", "proposals", d.pending_proposal.id),
-      );
+      // NEW recipes: the diff degenerates to "everything added", which
+      // the recipe-files section below already shows -- omit it. For
+      // an UPDATE the delta is the whole review, so auto-open (the
+      // open flag fires toggle, which starts the lazy fetch). Unknown
+      // kind (no designer config readable) keeps the collapsed lazy
+      // disclosure.
+      if (d.recipe_kind !== "new") {
+        const diff = renderLazyDiff(
+          "review diff (vs target repo)",
+          "proposals",
+          d.pending_proposal.id,
+        );
+        if (d.recipe_kind === "update") diff.open = true;
+        wrap.appendChild(diff);
+      }
     }
 
     if (t.recipe_path) {
-      wrap.appendChild(h("h2", null, "recipe files"));
       wrap.appendChild(renderRecipeFilesInspector(t.recipe_path));
     }
 
@@ -4322,6 +4335,11 @@
     const buildOutputs = renderTargetBuildOutputs(d, targetId, onSubpkgClick);
     if (buildOutputs) {
       wrap.appendChild(buildOutputs);
+    }
+
+    const chain = renderTargetMutationChain(d);
+    if (chain) {
+      wrap.appendChild(chain);
     }
 
     wrap.appendChild(h("h2", null, `decided proposals (${d.decided_proposals.length})`));
@@ -4369,6 +4387,38 @@
     return { proposal, attempt };
   }
 
+  // Page-level mutation chain: root-first ancestry of the attempt the
+  // page reviews (the resolved proposal's winning attempt, else the
+  // newest attempt), built purely from the journal rows the target
+  // detail already carries -- no diff fetch needed, so it renders for
+  // NEW recipes whose review-diff section is omitted.
+  function renderTargetMutationChain(d) {
+    const attempts = d.attempts || [];
+    if (!attempts.length) return null;
+    const byId = new Map(attempts.map((a) => [a.id, a]));
+    const proposal = d.pending_proposal
+      || (d.decided_proposals && d.decided_proposals[0])
+      || null;
+    let cur = (proposal && byId.get(proposal.winning_attempt_id)) || attempts[0];
+    const steps = [];
+    while (cur && steps.length < 256) {
+      steps.push({
+        attempt_id: cur.id,
+        rule_slug: cur.rule_slug,
+        verdict: cur.verdict,
+        mutation: cur.mutation,
+      });
+      cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+    }
+    steps.reverse();
+    return h(
+      "details",
+      { class: "target-section" },
+      h("summary", null, `mutation chain (${steps.length})`),
+      renderMutationChain(steps),
+    );
+  }
+
   function renderTargetBuildOutputs(d, targetId, onSubpkgClick) {
     const resolved = resolveBuildOutputAttempt(d);
     if (!resolved) return null;
@@ -4381,7 +4431,7 @@
     // Collapsible + lazy: the review diff above already surfaces the
     // resulting contents, so this stays closed until the operator wants
     // the scratch-repo subpackage table; it fetches on first expand.
-    const wrap = h("details", { class: "build-outputs" }, h("summary", null, heading));
+    const wrap = h("details", { class: "target-section" }, h("summary", null, heading));
     const slot = h("div");
     wrap.appendChild(slot);
     let loaded = false;
